@@ -13,6 +13,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -103,3 +105,33 @@ it.effect.each([false, true, "interrupt"] as const)(
     }).pipe(Effect.provide(layerTest));
   },
 );
+
+it.effect("a slow workspace cannot hold the next turn's baseline past its budget", () => {
+  const scope: OrchestrationV2CheckpointScope = {
+    id: CheckpointScopeId.make("checkpoint-scope:slow"),
+    threadId: ThreadId.make("thread:slow"),
+    runId: RunId.make("run:slow"),
+    nodeId: NodeId.make("node:slow"),
+    providerThreadId: ProviderThreadId.make("provider-thread:slow"),
+    parentScopeId: null,
+    kind: "root_run",
+    ordinalWithinParent: 0,
+    advancesAppRunCount: true,
+    cwd: "/slow-repo",
+    createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
+  };
+  const layerTest = CheckpointService.layer.pipe(
+    Layer.provide(Layer.mergeAll(
+      IdAllocator.layer,
+      Layer.mock(CheckpointStore.CheckpointStore)({ isGitRepository: () => Effect.never }),
+    )),
+    Layer.provideMerge(NodeCrypto.layer),
+  );
+  return Effect.gen(function* () {
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const fiber = yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 }).pipe(Effect.forkChild);
+    yield* TestClock.adjust("5 seconds");
+    const result = yield* Effect.flip(Fiber.join(fiber));
+    assert.instanceOf(result, CheckpointService.CheckpointBaselineCaptureError);
+  }).pipe(Effect.provide(layerTest));
+});

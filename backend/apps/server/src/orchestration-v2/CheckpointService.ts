@@ -23,6 +23,9 @@ import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Dif
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 
+// The provider can start without a rollback baseline when Git or this folder is slow.
+// Keep the whole wait (including a competing workspace lock) out of the turn's long tail.
+const BASELINE_CAPTURE_BUDGET = "5 seconds";
 const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 
@@ -290,6 +293,7 @@ export const layer: Layer.Layer<
           });
         }),
       ).pipe(
+        Effect.timeout(BASELINE_CAPTURE_BUDGET),
         Effect.mapError(
           (cause) =>
             new CheckpointBaselineCaptureError({
@@ -398,19 +402,20 @@ export const layer: Layer.Layer<
             .captureCheckpoint({
               cwd: input.scope.cwd,
               checkpointRef,
+              ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
             })
             .pipe(
-              Effect.as(true),
+              Effect.map((result) => ({ reused: result === "reused" })),
               Effect.catch((cause) =>
                 Effect.logWarning("orchestration V2 checkpoint capture failed", {
                   scopeId: input.scope.id,
                   checkpointRef,
                   cause: String(cause),
-                }).pipe(Effect.as(false)),
+                }).pipe(Effect.as(null)),
               ),
             );
 
-          if (!captured) {
+          if (captured === null) {
             return makeCheckpoint({
               id: checkpointId,
               scope: input.scope,
@@ -426,20 +431,22 @@ export const layer: Layer.Layer<
             });
           }
 
-          const previousExists = yield* checkpointStore
-            .hasCheckpointRef({
-              cwd: input.scope.cwd,
-              checkpointRef: previousCheckpointRef,
-            })
-            .pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
-                  scopeId: input.scope.id,
-                  checkpointRef: previousCheckpointRef,
-                  cause: String(cause),
-                }).pipe(Effect.as(false)),
-              ),
-            );
+          const previousExists =
+            !captured.reused &&
+            (yield* checkpointStore
+              .hasCheckpointRef({
+                cwd: input.scope.cwd,
+                checkpointRef: previousCheckpointRef,
+              })
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
+                    scopeId: input.scope.id,
+                    checkpointRef: previousCheckpointRef,
+                    cause: String(cause),
+                  }).pipe(Effect.as(false)),
+                ),
+              ));
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,

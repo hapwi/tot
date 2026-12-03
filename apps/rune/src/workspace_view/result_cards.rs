@@ -12,10 +12,16 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(17.);
 const BIG: TextStyle = TextStyle::new(25., 600.).lh(32.);
 const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 
-pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str) -> El {
+pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str) -> El {
     let scope = format!("result/{entry}/");
-    let expanded = state.expanded_messages.iter().filter(|key| key.starts_with(&scope)).cloned().collect();
-    decorated(body, *c, scope, expanded).render(style)
+    let mut expanded: Vec<&str> = state.expanded_messages.iter()
+        .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
+    expanded.sort_unstable();
+    // Unchanged replies are not parsed/rebuilt for catalog polling, typing, or a new
+    // reply streaming below them. Theme changes and result disclosures invalidate the row.
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded), || {
+        decorated(body, *c, scope.clone(), expanded.iter().map(|id| (*id).to_owned()).collect()).render(style)
+    })
 }
 
 fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>) -> Markdown {

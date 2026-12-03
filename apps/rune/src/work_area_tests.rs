@@ -383,6 +383,24 @@ fn make_state(endpoint: &str) -> WorkAreaState {
 }
 
 #[test]
+fn quickly_opened_agent_tabs_each_keep_their_own_history_request() {
+    let server = MockWorkbenchServer::start(true);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    for id in ["slow-first", "second"] {
+        wa.open_agent(&crate::work_area::AgentCandidate {
+            project_bot_id: "bot".into(), project_name: "Field Notes".into(),
+            thread_id: id.into(), title: id.into(), role: None,
+            status: "Finished".into(), attention: None,
+        });
+    }
+    wait_until(&mut wa, &catalog, |wa| {
+        wa.tabs.iter().all(|tab| matches!(&tab.kind, WorkTabKind::Agent(agent)
+            if !agent.loading && !agent.messages.is_empty()))
+    });
+}
+
+#[test]
 fn workbench_project_tools_roundtrip_with_disposable_fixture() {
     let server = MockWorkbenchServer::start(true);
     let catalog = sample_catalog();
@@ -1182,7 +1200,7 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
         let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
         assert_eq!(strips.len(), 1);
         assert!(!on(rt, "chrome-usage"));
-        for key in ["sidebar-toggle", "work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
+        for key in ["work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
             let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
         }
@@ -1194,6 +1212,25 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
     assert!(on(&rt, "changes-menu"));
     click_app(&mut rt, "chrome-project-changes");
     assert!(!on(&rt, "changes-menu") && rt.state.work_area);
+}
+
+#[test]
+fn thread_actions_stay_left_of_work_area_tabs_through_reversals() {
+    for width in [360., 900., 1400.] {
+        let mut rt = app(width);
+        rt.set_titlebar_inset(76.);
+        rt.poll = Some(reveal_poll);
+        settle_app(&mut rt);
+        let verify = |rt: &Runtime<crate::State>| {
+            let [x, w, _] = track(rt, "chrome-actions").unwrap();
+            let [tabs, _, _] = track(rt, "work-area-chrome-lane").unwrap();
+            assert!(x + w <= tabs + 0.5, "global actions overlap Work area chrome at {width}: {x} + {w} > {tabs}");
+        };
+        for seconds in [8, 5, 35, 35] {
+            rt.key(chord('e', false));
+            for _ in 0..seconds { rt.frame(1. / 60.); verify(&rt); }
+        }
+    }
 }
 
 fn click_app(rt: &mut Runtime<crate::State>, key: &str) {

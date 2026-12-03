@@ -1886,8 +1886,8 @@ fn agent_view<S: 'static>(
         )
         .child(action_button(
             "agent-tab-refresh",
-            if narrow { "↻" } else { "Refresh" },
-            true,
+            if agent.loading { "Refreshing…" } else { "Refresh" },
+            !agent.loading,
             false,
             c,
             move |s: &mut S| get_mut(s).load_agent_history(tab_id),
@@ -1911,12 +1911,13 @@ fn agent_view<S: 'static>(
         .gap(10.)
         .scroll(ScrollSpec::default());
 
+    if let Some(err) = &agent.error {
+        body = body.child(txt(err, BODY, c.status("Failed")).wrap().role("alert"));
+    }
     if agent.loading && agent.messages.is_empty() {
-        body = body.child(txt("Loading agent transcript…", BODY, c.muted));
-    } else if let Some(err) = &agent.error {
-        body = body.child(txt(err, BODY, c.status("Failed")));
-    } else if agent.messages.is_empty() {
-        body = body.child(txt("No messages recorded for this worker yet.", BODY, c.muted));
+        body = body.child(txt("Loading messages…", BODY, c.muted).role("status"));
+    } else if agent.messages.is_empty() && agent.error.is_none() {
+        body = body.child(txt("No messages yet", BODY, c.muted));
     } else {
         let prose = rune_kit::MarkdownStyle::neutral(c.dark);
         for (idx, msg) in agent.messages.iter().enumerate() {
@@ -1926,7 +1927,7 @@ fn agent_view<S: 'static>(
                 "Agent"
             };
             let card = col()
-                .key(&format!("agent-msg-{idx}"))
+                .key(format!("agent-msg-{tab_id}/{}", crate::workspace_view::entry_key(msg, idx)))
                 .w_full()
                 .padding(10.)
                 .gap(4.)

@@ -3,7 +3,7 @@
 use super::DesktopSurfacesState;
 use super::models::{HostMachineInfo, NetworkMode, PairingAccessLevel, PrivateNetworkStatus};
 use super::ui::{
-    BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
+    BODY, LABEL, META, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
     external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -1203,12 +1203,7 @@ fn client_self_update_section<S: 'static>(
                 .shrink()
                 .min_w(0.)
                 .gap(3.)
-                .child(
-                    row()
-                        .gap(6.)
-                        .items_center()
-                        .child(txt(&heading, LABEL, c.text)),
-                )
+                .child(txt(&heading, LABEL, c.text).w_full().wrap())
                 .child(
                     txt(&status_line, META, if is_error { c.error } else { c.secondary })
                         .w_full()
@@ -1278,26 +1273,8 @@ fn client_self_update_section<S: 'static>(
         .gap(10.)
         .child(header_row);
 
-    // Visual progress bar while downloading/verifying/unpacking.
     if let ClientUpdatePhase::Downloading { progress, .. } = phase {
-        let pct = (*progress as f32).clamp(0., 100.);
-        card = card.child(
-            row()
-                .key("client-updates-progress-track")
-                .w_full()
-                .h(6.)
-                .radius(3.)
-                .fill(c.pill)
-                .child(
-                    el().key("client-updates-progress-bar")
-                        .h(6.)
-                        .radius(3.)
-                        .fill(c.accent)
-                        .grow(pct)
-                        .shrink(),
-                )
-                .child(el().grow((100. - pct).max(0.)).shrink()),
-        );
+        card = card.child(super::fleet::update_progress("client-updates-progress-track", *progress, c));
     }
 
     // Explicit install confirmation bar (preserves user control before quit & swap).
@@ -1358,6 +1335,27 @@ fn client_self_update_section<S: 'static>(
     section
 }
 
+pub(super) fn settings_updates_actions<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> El {
+    let checking = s.update_check_pending();
+    let busy = checking || s.mutation.is_pending();
+    let plan = s.update_plan();
+    let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
+    let working = s.fleet_busy();
+    let mut actions = row().key("settings-update-tools").gap(8.).items_center()
+        .child(secondary_button("client-updates-check".into(), if busy { "Checking…" } else { "Check for updates" },
+            false, busy || working || confirming || !s.scopes().can_read, c, move |root: &mut S| write(root).refresh_update_page())
+            .min_w(128.));
+    if plan.count() > 1 && !confirming {
+        actions = actions.child(primary_button("updates-all", "Update all", working || busy, c,
+            move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(plan.clone()); } }));
+    }
+    actions
+}
+
 pub fn settings_updates_body<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -1368,20 +1366,9 @@ pub fn settings_updates_body<S: 'static>(
     let checking = s.update_check_pending();
     let mutating = s.mutation.is_pending();
     let busy = checking || mutating;
-
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let working = s.fleet_busy();
-    let mut actions = row().w_full().gap(8.).items_center().child(el().grow(1.))
-        .child(secondary_button("client-updates-check".into(), if busy { "Checking…" } else { "Check for updates" },
-            false, busy || working || confirming || !s.scopes().can_read, c, move |root: &mut S| write(root).refresh_update_page())
-            .min_w(128.));
-    if plan.count() > 1 && !confirming {
-        let all = plan.clone();
-        actions = actions.child(primary_button("updates-all", "Update all", working || checking, c,
-            move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(all.clone()); } }));
-    }
-    body = body.child(actions);
     if let Some(pending) = &s.fleet.confirm {
         let local_hosted = s.coordinates_local_host();
         let mut lines = Vec::new();
@@ -1422,53 +1409,27 @@ pub fn settings_updates_body<S: 'static>(
         } else {
             "Fleet update"
         };
-        run_box = run_box.child(txt(heading, LABEL, c.text));
-        if let Some(host) = &run.connected_host {
-            let line = match &host.status {
-                super::fleet::StepStatus::Waiting => format!("{} · Waiting", host.target.name),
-                super::fleet::StepStatus::Starting => format!("{} · Starting…", host.target.name),
-                super::fleet::StepStatus::Running { detail, .. } => format!("{} · {detail}", host.target.name),
-                super::fleet::StepStatus::Done => format!("{} · Updated to v{}", host.target.name, host.target.version),
-                super::fleet::StepStatus::Failed(err) => format!("{} · Failed: {err}", host.target.name),
-            };
-            run_box = run_box.child(
-                txt(&line, META, if host.status.is_failed() { c.error } else { c.secondary })
-                    .w_full()
-                    .wrap(),
-            );
+        run_box = run_box.child(txt(heading, PAGE_TITLE, c.text));
+        let mut steps = col().w_full().padding(10.).gap(12.);
+        let combined = run.desktop.as_ref().filter(|desktop| desktop.coordinates_local_host);
+        if let Some(desktop) = combined {
+            let status = if desktop.status.is_done() {
+                run.connected_host.as_ref().map_or(&desktop.status, |host| &host.status)
+            } else { &desktop.status };
+            steps = steps.child(super::fleet::run_step_row("This desktop & host", &desktop.version, status, None, c));
+        } else if let Some(host) = &run.connected_host {
+            steps = steps.child(super::fleet::run_step_row(&host.target.name, &host.target.version, &host.status, None, c));
         }
         for peer in &run.peers {
-            let line = match &peer.status {
-                super::fleet::StepStatus::Waiting => format!("{} · Waiting for hosting computer", peer.target.name),
-                super::fleet::StepStatus::Starting => format!("{} · Starting…", peer.target.name),
-                super::fleet::StepStatus::Running { detail, .. } => format!("{} · {detail}", peer.target.name),
-                super::fleet::StepStatus::Done => format!("{} · Updated to v{}", peer.target.name, peer.target.version),
-                super::fleet::StepStatus::Failed(err) => format!("{} · Failed: {err}", peer.target.name),
-            };
-            run_box = run_box.child(
-                txt(&line, META, if peer.status.is_failed() { c.error } else { c.secondary })
-                    .w_full()
-                    .wrap(),
-            );
+            steps = steps.child(super::fleet::run_step_row(&peer.target.name, &peer.target.version, &peer.status, Some("Waiting for host"), c));
         }
-        if let Some(desktop) = &run.desktop {
-            let name = if desktop.coordinates_local_host { "This desktop & host" } else { "This desktop" };
-            let line = match &desktop.status {
-                super::fleet::StepStatus::Waiting => format!("{name} · Waiting"),
-                super::fleet::StepStatus::Starting => format!("{name} · Starting…"),
-                super::fleet::StepStatus::Running { detail, .. } => format!("{name} · {detail}"),
-                super::fleet::StepStatus::Done => format!("{name} · Updated to v{}", desktop.version),
-                super::fleet::StepStatus::Failed(err) => format!("{name} · Failed: {err}"),
-            };
-            run_box = run_box.child(
-                txt(&line, META, if desktop.status.is_failed() { c.error } else { c.secondary })
-                    .w_full()
-                    .wrap(),
-            );
+        if combined.is_none() && let Some(desktop) = &run.desktop {
+            steps = steps.child(super::fleet::run_step_row("This desktop", &desktop.version, &desktop.status, Some("Restarts last"), c));
         }
+        run_box = run_box.child(well_box(steps, c, 8.));
         if !run.is_active() {
             let mut run_actions = row().w_full().gap(8.).justify_end();
-            if run.has_failures() {
+            if run.has_failures() && s.can_retry_fleet_run(run) {
                 run_actions = run_actions.child(primary_button(
                     "updates-fleet-retry",
                     "Retry failed",
@@ -1582,14 +1543,12 @@ pub fn settings_updates_body<S: 'static>(
         if let Some(policy) = &data.policy {
             let enabled = policy.enabled;
             let inst_id = policy.instance_id.clone();
-            let desc = policy.reason.as_deref().unwrap_or(
-                "Resume active threads after an update.",
-            );
+            let desc = policy.reason.as_deref();
             body = body.child(
                 col()
                     .w_full()
                     .gap(8.)
-                    .child(txt("UPDATE RECOVERY", SECTION_TITLE, c.muted))
+                    .child(txt("Update recovery", SECTION_TITLE, c.muted))
                     .child(card_box(
                         row()
                             .w_full()
@@ -1602,12 +1561,12 @@ pub fn settings_updates_body<S: 'static>(
                                     .shrink()
                                     .min_w(0.)
                                     .gap(2.)
-                                    .child(txt("Continue threads after host update", LABEL, c.text))
-                                    .child(txt(desc, META, c.secondary).w_full().wrap()),
+                                    .child(txt("Resume threads after updates", LABEL, c.text))
+                                    .children(desc.map(|copy| txt(copy, META, c.secondary).w_full().wrap())),
                             )
                             .child(toggle_pill(
                                 "updates-recovery-toggle",
-                                "Continue threads after host update",
+                                "Resume threads after updates",
                                 enabled,
                                 !can_manage || mutating || !policy.available,
                                 c,

@@ -2,7 +2,7 @@ use super::{DesktopClient, DesktopSurface, DesktopSurfacesState, SettingsTab, ho
 use super::models::{HostUpdateView, UpdatesSnapshot};
 use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext, LastUpdateOutcome};
 use super::ui::{
-    BADGE, LABEL, META, META_ON, badge_pill, banner, card_box, external_url_button,
+    BADGE, LABEL, META, META_ON, banner, card_box, external_url_button,
     primary_button, secondary_button, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -329,7 +329,7 @@ const HOST_RECOVERY_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 pub(super) const PLAN_CHANGED: &str = "Available updates changed. Check again.";
 pub(super) const CHECK_FAILED: &str = "Couldn’t check for desktop updates. Showing the last result.";
 pub(super) const NO_REMOTE_CLIENT_CONTROLLER_NOTE: &str =
-    "Other paired clients (like iPhone or other computers) have no remote update controller and update on each device.";
+    "Other paired clients update separately.";
 
 pub(crate) fn disconnected(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -1522,7 +1522,7 @@ impl DesktopSurfacesState {
         self.advance_fleet_run(now_ms);
     }
 
-    fn can_retry_fleet_run(&self, run: &FleetRun) -> bool {
+    pub(super) fn can_retry_fleet_run(&self, run: &FleetRun) -> bool {
         if run.is_active() {
             return false;
         }
@@ -2578,9 +2578,10 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     open_settings: fn(&mut S),
     c: &ThemeColors,
-    narrow: bool,
+    size: (f32, f32),
 ) -> El {
-    let width = if narrow { 300. } else { 360. };
+    let width = (size.0 - 24.).clamp(1., 376.);
+    let height = (size.1 - 76.).clamp(80., 480.);
     let close_btn = row()
         .key("sidebar-update-close")
         .size(26., 26.)
@@ -2592,18 +2593,18 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         .focus_fill(c.hover)
         .cursor(Cursor::Pointer)
         .role("button")
-        .label("Close")
+        .label("Close updates")
         .focusable(true)
         .on_press(move |root: &mut S| {
             write(root).close_sidebar_update_popover();
         })
-        .child(txt("×", LABEL, c.secondary));
+        .child(rune::icon(&crate::icons::CLEAR, 12.).color(c.secondary));
 
     if let Some(run) = &s.fleet.run {
-        return sidebar_run_card(s, run, write, open_settings, c, width, close_btn);
+        return sidebar_run_card(s, run, write, open_settings, c, (width, height), close_btn);
     }
 
-    sidebar_offer_card(s, write, open_settings, c, width, close_btn)
+    sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
 
 fn sidebar_offer_card<S: 'static>(
@@ -2611,7 +2612,7 @@ fn sidebar_offer_card<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     open_settings: fn(&mut S),
     c: &ThemeColors,
-    width: f32,
+    size: (f32, f32),
     close_btn: El,
 ) -> El {
     let plan = s.update_plan();
@@ -2634,28 +2635,17 @@ fn sidebar_offer_card<S: 'static>(
                     .map_or("host", |h| h.name.as_str())
             )
         }
+    } else if checking {
+        "Checking for updates…".to_owned()
     } else {
-        "Updates available".to_owned()
+        "Updates".to_owned()
     };
 
-    let mut card = col()
-        .key("sidebar-update-popover")
-        .role("dialog")
-        .label(&title)
-        .w(width)
-        .padding(12.)
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.)
-                .child(txt(&title, LABEL, c.text).grow(1.))
-                .child(close_btn),
-        );
+    let card = update_popover(&title, size, close_btn, c);
+    let mut details = update_details();
 
     if let Some(msg) = &s.fleet.feedback {
-        card = card.child(banner(msg, true, c));
+        details = details.child(banner(msg, true, c));
     }
     if let ClientUpdatePhase::Error {
         context: ErrorContext::Download | ErrorContext::Install,
@@ -2663,18 +2653,11 @@ fn sidebar_offer_card<S: 'static>(
         ..
     } = &s.client_update_phase
     {
-        card = card.child(banner(message, true, c));
+        details = details.child(banner(message, true, c));
     }
 
     // Updatable devices in exact execution order.
-    let mut rows = col()
-        .w_full()
-        .max_h(220.)
-        .min_h(0.)
-        .shrink()
-        .gap(6.)
-        .padding(8.)
-        .scroll(ScrollSpec { stick_bottom: false });
+    let mut rows = col().w_full().gap(10.).padding(10.);
     let mut row_count = 0usize;
 
     let has_peers = plan.hosts.iter().any(|h| h.peer.is_some());
@@ -2685,7 +2668,7 @@ fn sidebar_offer_card<S: 'static>(
         let note = if has_peers {
             "Updates first · restarts app & host; linked hosts follow"
         } else {
-            "Restarts this app & local host"
+            ""
         };
         rows = rows.child(plan_row(
             "This desktop & host",
@@ -2713,14 +2696,14 @@ fn sidebar_offer_card<S: 'static>(
         let note = if is_connected && (has_peers || plan.desktop.is_some()) {
             "Updates first · restarts host"
         } else if is_connected {
-            "Restarts host"
+            ""
         } else if has_connected_host
             || plan.in_progress_host.is_some()
             || (local_hosted && plan.desktop.is_some())
         {
             "Updates after host recovers · restarts"
         } else {
-            "Restarts linked host"
+            ""
         };
         rows = rows.child(plan_row(
             &target.name,
@@ -2736,7 +2719,7 @@ fn sidebar_offer_card<S: 'static>(
         let note = if !plan.hosts.is_empty() || plan.in_progress_host.is_some() {
             "Restarts last"
         } else {
-            "Restarts this app"
+            ""
         };
         rows = rows.child(plan_row(
             "This desktop",
@@ -2748,7 +2731,7 @@ fn sidebar_offer_card<S: 'static>(
     }
 
     if row_count > 0 {
-        card = card.child(well_box(rows, c, 8.));
+        details = details.child(well_box(rows, c, 8.));
     }
 
     // Clear restart confirmation copy.
@@ -2761,20 +2744,20 @@ fn sidebar_offer_card<S: 'static>(
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
         let restart_copy = if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
-                "Each selected host restarts before the next phase, and this desktop reopens automatically. Active threads on the hosting computer can resume after restart."
+                "Hosts restart in order, then Tot reopens. Eligible threads can resume."
             } else {
-                "Each selected host restarts before the next phase (interrupting active runs), and this desktop reopens automatically."
+                "Hosts restart in order and interrupt active runs. Tot reopens automatically."
             }
         } else if restarts_any_host {
             if resumes_threads {
-                "Each selected host restarts to apply its update. Active threads on the hosting computer can resume after restart."
+                "Hosts restart to install. Eligible threads can resume."
             } else {
-                "Each selected host restarts to apply its update and interrupts active runs."
+                "Hosts restart to install, interrupting active runs."
             }
         } else {
-            "Tot will download, verify, and reopen automatically to finish updating."
+            "Tot reopens automatically after installing."
         };
-        card = card.child(txt(restart_copy, META, c.secondary).w_full().wrap());
+        details = details.child(txt(restart_copy, META, c.secondary).w_full().wrap());
     }
 
     // Honest skipped machines list.
@@ -2802,11 +2785,14 @@ fn sidebar_offer_card<S: 'static>(
                 move |root: &mut S, res| write(root).record_settings_url_open(res),
             ));
         }
-        card = card.child(card_box(skipped_box, c, 8.));
+        details = details.child(card_box(skipped_box, c, 8.));
     }
 
-    // Honest note about other paired clients that have no remote update controller.
-    card = card.child(
+    if row_count == 0 && !checking && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
+        details = details.child(txt("No updates available", META, c.secondary).wrap());
+    }
+    // Other paired clients may not have a remote update controller.
+    details = details.child(
         txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
             .w_full()
             .wrap()
@@ -2819,23 +2805,13 @@ fn sidebar_offer_card<S: 'static>(
         .items_center()
         .child(secondary_button(
             "sidebar-update-open-settings".into(),
-            "Settings",
+            "Update settings",
             false,
             false,
             c,
             open_settings,
         ))
-        .child(el().grow(1.))
-        .child(secondary_button(
-            "sidebar-update-cancel".into(),
-            "Cancel",
-            false,
-            false,
-            c,
-            move |root: &mut S| {
-                write(root).close_sidebar_update_popover();
-            },
-        ));
+        .child(el().grow(1.));
 
     if count > 0 {
         footer = footer.child(primary_button(
@@ -2849,7 +2825,7 @@ fn sidebar_offer_card<S: 'static>(
         ));
     }
 
-    card.child(footer)
+    card.child(details).child(footer)
 }
 
 fn sidebar_run_card<S: 'static>(
@@ -2858,43 +2834,23 @@ fn sidebar_run_card<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     open_settings: fn(&mut S),
     c: &ThemeColors,
-    width: f32,
+    size: (f32, f32),
     close_btn: El,
 ) -> El {
     let title = if run.all_done() {
         "Update complete"
     } else if run.is_active() {
-        "Updating fleet"
+        "Updating Tot"
     } else if run.has_failures() {
         "Update failed"
     } else {
-        "Fleet update"
+        "Updates"
     };
 
-    let mut card = col()
-        .key("sidebar-update-popover")
-        .role("dialog")
-        .label(title)
-        .w(width)
-        .padding(12.)
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.)
-                .child(txt(title, LABEL, c.text).grow(1.))
-                .child(close_btn),
-        );
+    let card = update_popover(title, size, close_btn, c);
+    let mut details = update_details();
 
-    let mut rows = col()
-        .w_full()
-        .max_h(240.)
-        .min_h(0.)
-        .shrink()
-        .gap(8.)
-        .padding(8.)
-        .scroll(ScrollSpec { stick_bottom: false });
+    let mut rows = col().w_full().gap(12.).padding(10.);
 
     let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
 
@@ -2968,7 +2924,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    card = card.child(well_box(rows, c, 8.));
+    details = details.child(well_box(rows, c, 8.));
 
     if !run.skipped.is_empty() {
         let mut skipped_box = col().w_full().gap(3.).padding(8.).child(txt(
@@ -2983,7 +2939,7 @@ fn sidebar_run_card<S: 'static>(
                     .wrap(),
             );
         }
-        card = card.child(card_box(skipped_box, c, 8.));
+        details = details.child(card_box(skipped_box, c, 8.));
     }
 
     let can_manual_restart_desktop = !run.is_active()
@@ -2998,7 +2954,7 @@ fn sidebar_run_card<S: 'static>(
         });
 
     if can_manual_restart_desktop {
-        card = card.child(
+        details = details.child(
             row()
                 .w_full()
                 .gap(8.)
@@ -3026,7 +2982,7 @@ fn sidebar_run_card<S: 'static>(
         .items_center()
         .child(secondary_button(
             "sidebar-update-open-settings".into(),
-            "Settings",
+            "Update settings",
             false,
             false,
             c,
@@ -3055,7 +3011,20 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    card.child(footer)
+    card.child(details).child(footer)
+}
+
+fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> El {
+    col().key("sidebar-update-popover").role("dialog").label(title)
+        .w(size.0).max_h(size.1).padding(14.).gap(12.)
+        .child(row().w_full().gap(8.).items_center()
+            .child(txt(title, super::ui::PAGE_TITLE, c.text).grow(1.).min_w(0.).max_lines(2))
+            .child(close))
+}
+
+fn update_details() -> El {
+    col().key("sidebar-update-details").w_full().min_h(0.).shrink().gap(10.)
+        .scroll(ScrollSpec { stick_bottom: false })
 }
 
 fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColors) -> El {
@@ -3063,57 +3032,49 @@ fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColor
         Some(prev) if !prev.is_empty() && prev != to => format!("v{prev} → v{to}"),
         _ => format!("v{to}"),
     };
-    col()
-        .w_full()
-        .gap(2.)
-        .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(txt(name, LABEL, c.text).grow(1.).min_w(0.))
-                .child(badge_pill(&version, c.pill, c.secondary)),
-        )
-        .child(txt(note, BADGE, c.muted).w_full().wrap())
+    col().w_full().gap(2.)
+        .child(txt(name, LABEL, c.text).w_full().wrap())
+        .child(txt(&version, META, c.secondary).w_full().wrap())
+        .children((!note.is_empty()).then(|| txt(note, BADGE, c.muted).w_full().wrap()))
 }
 
-fn run_step_row(
+pub(super) fn update_progress(key: &'static str, percent: u8, c: &ThemeColors) -> El {
+    let pct = percent.min(100) as f32;
+    well_box(row().key(key).role("progressbar").label("Update progress").range_value(f64::from(pct), 0., 100.)
+        .w_full().h(5.)
+        .children((pct > 0.).then(|| el().key("client-updates-progress-bar").h(5.)
+            .radius(2.5).fill(c.accent).grow(pct)))
+        .child(el().grow(100. - pct)), c, 2.5)
+}
+
+pub(super) fn run_step_row(
     name: &str,
     version: &str,
     status: &StepStatus,
     waiting_hint: Option<&str>,
     c: &ThemeColors,
 ) -> El {
-    let (status_label, status_bg, status_fg) = match status {
-        StepStatus::Waiting => (
-            waiting_hint.unwrap_or("Waiting").to_owned(),
-            c.pill,
-            c.muted,
-        ),
-        StepStatus::Starting => ("Starting…".to_owned(), c.pill, c.secondary),
-        StepStatus::Running {
-            detail, progress, ..
-        } => {
-            let label = match progress {
-                Some(pct) if !detail.contains('%') => format!("{detail} · {pct}%"),
-                _ => detail.clone(),
-            };
-            (label, c.pill, c.text)
-        }
-        StepStatus::Done => ("Updated".to_owned(), c.working_bg, c.working),
-        StepStatus::Failed(_) => ("Failed".to_owned(), c.waiting_bg, c.error),
+    let (status_label, fg, progress) = match status {
+        StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), c.muted, None),
+        StepStatus::Starting => ("Starting…", c.secondary, None),
+        StepStatus::Running { detail, progress, .. } => (detail.as_str(), c.secondary, *progress),
+        StepStatus::Done => ("Updated", c.working, None),
+        StepStatus::Failed(_) => ("Failed", c.error, None),
     };
-
-    let mut item = col().w_full().gap(3.).child(
-        row()
-            .w_full()
-            .gap(8.)
-            .items_center()
-            .child(txt(&format!("{name} · v{version}"), LABEL, c.text).grow(1.).min_w(0.))
-            .child(badge_pill(&status_label, status_bg, status_fg)),
-    );
+    let version = format!("v{version}");
+    let detail = match progress {
+        Some(pct) if !status_label.contains('%') => format!("{status_label} · {pct}%"),
+        _ => status_label.to_owned(),
+    };
+    let mut item = col().w_full().gap(3.)
+        .child(txt(name, LABEL, c.text).w_full().wrap())
+        .child(txt(&version, BADGE, c.muted).w_full().wrap())
+        .child(txt(&detail, META, fg).w_full().wrap().role("status"));
+    if let Some(percent) = progress {
+        item = item.child(update_progress("update-step-progress", percent, c));
+    }
     if let Some(err) = status.error_message() {
-        item = item.child(txt(err, META, c.error).w_full().wrap());
+        item = item.child(txt(err, META, c.error).w_full().wrap().role("alert"));
     }
     item
 }

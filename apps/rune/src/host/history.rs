@@ -63,7 +63,9 @@ impl Host {
                 .get(self.origin.join("/api/agent").unwrap())
                 .query(&[("threadId", id)]);
             let request = if let Some(env) = environment { request.query(&[("environmentId", env)]) } else { request };
-            let request = if project { request.query(&[("view", "messages")]) } else { request };
+            // Both Rune observers show messages only. Let Tot's bundled backend filter
+            // before paging so a tool-heavy turn cannot use up the opening window.
+            let request = request.query(&[("view", "messages")]);
             let request = request.query(&[("trackMessageId", message_id)]);
             let window: ThreadWindow = self.execute(match before {
                 None => request.query(&[("window", "recent")]),

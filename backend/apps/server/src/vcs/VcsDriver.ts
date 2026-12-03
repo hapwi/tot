@@ -17,7 +17,11 @@ import * as VcsProcess from "./VcsProcess.ts";
 export interface VcsCaptureCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
+  readonly previousCheckpointRef?: CheckpointRef;
 }
+
+/** A reused commit has exactly the staged tree and HEAD parent of a new capture. */
+export type VcsCaptureCheckpointResult = "reused" | void;
 
 export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
@@ -48,7 +52,9 @@ export interface VcsDeleteCheckpointRefsInput {
 }
 
 export interface VcsCheckpointOps {
-  readonly captureCheckpoint: (input: VcsCaptureCheckpointInput) => Effect.Effect<void, VcsError>;
+  readonly captureCheckpoint: (
+    input: VcsCaptureCheckpointInput,
+  ) => Effect.Effect<VcsCaptureCheckpointResult, VcsError>;
   readonly hasCheckpointRef: (
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
   ) => Effect.Effect<boolean, VcsError>;

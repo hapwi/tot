@@ -63,12 +63,13 @@ const CHROME_BAND_H: f32 = 52.;
 const CHROME_LIGHT_DIAMETER: f32 = 14.;
 const CHROME_LIGHTS_X: f32 = 16.;
 const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
-const CHROME_LEADING_X: f32 = 10.;
 const CHROME_LIGHTS_GAP: f32 = 10.;
 const CHROME_RAIL_INSET: f32 = 8.;
 const SIDEBAR_TOGGLE_W: f32 = 32.;
 const SIDEBAR_TOGGLE_H: f32 = 24.;
-const SIDEBAR_GLYPH: f32 = 18.;
+const SIDEBAR_GLYPH: f32 = 17.;
+const SIDEBAR_SPINE_W: f32 = SIDEBAR_TOGGLE_W + 4.;
+const SIDEBAR_HOME_H: f32 = 32.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
@@ -662,7 +663,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
-    let row_h = if narrow { 44. } else { 32. };
+    let row_h = if narrow { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 10. };
     let mut nav = col()
         .key("channels")
@@ -693,6 +694,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
+    } else if !narrow {
+        row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 10.).child(home)
     } else {
         home
     });
@@ -1086,7 +1089,7 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
         .child(footer_bar)
 }
 
-fn sidebar_update_overlay(s: &State, c: &Colors, narrow: bool) -> El {
+fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
     let card = crate::desktop_surfaces::fleet::sidebar_update_card(
         &s.surfaces,
         |state: &mut State| &mut state.surfaces,
@@ -1095,9 +1098,9 @@ fn sidebar_update_overlay(s: &State, c: &Colors, narrow: bool) -> El {
             state.surfaces.open_updates();
         },
         c,
-        narrow,
+        size,
     );
-    let card = surface(card, c, 11.)
+    let card = surface(card, c, 12.)
         .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Start, 8.)
         .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
             if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
@@ -1141,51 +1144,29 @@ pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> S
         .map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
 }
 
-/// Window-relative leading x for the desktop sidebar toggle: clears native macOS traffic lights
-/// (or left-side desktop caption controls) with native breathing room, and aligns cleanly to the
-/// sidebar's leading edge when no leading window controls are present.
-fn sidebar_toggle_x(left: f32, leading_chrome: f32) -> f32 {
-    if leading_chrome > 0. {
-        left + (leading_chrome + CHROME_LIGHTS_GAP).max(CHROME_LEADING_X)
-    } else {
-        left + CHROME_LEADING_X
-    }
-}
-
-/// One borderless toolbar button stays alive as it travels between the rail's trailing edge
-/// and the traffic lights. Its hit target and keyboard focus travel with the glyph.
-fn sidebar_toggle(s: &State, c: &Colors) -> El {
-    let open = if s.narrow.get() { s.sidebar } else { !s.rail_hidden };
+/// Keep a single keyed control across sidebar transitions so it moves with the rail and
+/// retains focus. Wide windows put it beside Tot chat, below the native titlebar.
+fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
+    let open = if narrow { s.sidebar } else { !s.rail_hidden };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
     let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
-    el().key("sidebar-toggle")
+    let button = el().key("sidebar-toggle")
         .size(SIDEBAR_TOGGLE_W, SIDEBAR_TOGGLE_H)
         .center()
-        .radius(6.)
+        .radius(7.)
         .continuous_corners()
         .role("button")
         .label(action)
+        .expanded(open)
         .help(format!("{action} ({shortcut})"))
         .focusable(true)
         .no_window_drag()
-        .hover_fill(c.hover)
         .focus_fill(c.hover)
         .focus_ring(2., 1.5, c.secondary)
         .cursor(Cursor::Pointer)
         .on_press(State::toggle_sidebar)
-        .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary))
-}
-
-/// Put the sidebar toggle above, not inside, the drag band so its entire hit target works.
-fn chrome_band(s: &State, c: &Colors, toggle_x: f32, top: f32) -> [El; 2] {
-    let toggle_y = top + (CHROME_LIGHTS_MID_Y - SIDEBAR_TOGGLE_H / 2.).max(0.);
-    [
-        el().key("chrome-band")
-            .pin(Some(0.), Some(0.), Some(0.), None)
-            .h(top + CHROME_BAND_H)
-            .window_drag(),
-        sidebar_toggle(s, c).absolute(toggle_x, toggle_y).frame_motion(RAIL_MOTION),
-    ]
+        .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary));
+    if narrow { button.hover_fill(c.hover) } else { well(button, c, 7.).hover_fill(c.well_hover) }
 }
 
 const CHROME_ACTION_GAP: f32 = 2.;
@@ -1738,18 +1719,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
-    let collapsed_toggle_x = sidebar_toggle_x(left, lights);
-    let toggle_x = if rail {
-        (left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W).max(collapsed_toggle_x)
+    let spine = if !narrow && !rail { SIDEBAR_SPINE_W } else { 0. };
+    let toggle_x = if narrow {
+        left + (lights + CHROME_LIGHTS_GAP).max(INSET)
+    } else if rail {
+        left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W
     } else {
-        collapsed_toggle_x
+        left + inset
     };
     let mut root = row()
         .w_full()
         .grow(1.)
         .min_h(0.)
         .gap(inset)
-        .pl(left + if rail { 0. } else { inset })
+        .pl(left + if rail { 0. } else { inset + spine })
         .pr(right + inset);
     // The full width an inset panel may take after the rail and outer gaps.
     let content_width = width
@@ -1758,7 +1741,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         - if rail {
             rail_width + 2. * inset
         } else {
-            2. * inset
+            2. * inset + spine
         };
     let bench = &s.work_area_state.bench;
     let bench_row = content_width - inset;
@@ -1787,6 +1770,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
+    let chrome_end = width - chrome_right - inset;
+    let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
+    let chrome_start = if narrow {
+        toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP
+    } else {
+        left + (lights + CHROME_LIGHTS_GAP).max(inset)
+    };
+    let pane_width = if bench.split() { bench_width } else { content_width };
+    const GROUP_GAP: f32 = 8.;
+    let tabs_x = (width - right - inset - pane_width + 4.)
+        .max(chrome_start + CHROME_ACTION_W + GROUP_GAP);
+    let actions_x = if show_work_tabs { tabs_x - CHROME_ACTION_W - GROUP_GAP } else { chrome_end - CHROME_ACTION_W };
     let frame = |root: El| {
         let mut window = col()
             .w_full()
@@ -1811,16 +1806,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
         }
         if s.changes_menu.open {
-            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, chrome_right + inset));
+            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, actions_x + CHROME_ACTION_W));
         }
         if s.terminals_menu.open {
-            window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, chrome_right + inset));
+            window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
         if s.add_project.open {
             window = window.child(add_project::overlay(s, &c, narrow));
         }
         if s.surfaces.sidebar_update_open() {
-            window = window.child(sidebar_update_overlay(s, &c, narrow));
+            window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
         window = window.children(composer_model::overlays(s, &c, (width, window_size.1 - keyboard - top - bottom)));
         window = window.children(composer_files::viewer(s, &c, window_size));
@@ -1828,24 +1823,29 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         if window_band {
-            window = window.children(chrome_band(s, &c, toggle_x, chrome_y));
-            let actions_x = width - chrome_right - inset - CHROME_ACTION_W;
-            let y = chrome_y + CHROME_LIGHTS_MID_Y;
-            // Kept mounted and slid past the window's right edge when closed, as the panel
-            // below it is, so it travels with the panel instead of fading.
-            if work_tabs_in_band {
-                let pane_width = if bench.split() { bench_width } else { content_width };
-                let x = (width - right - inset - pane_width + 4.)
-                    .max(toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP);
-                let shown_x = if show_work_tabs { x } else { x + pane_width + right + 2. * inset + 24. };
-                let tabs = work_area_view::chrome_tab_bar(
+            let toggle_y = if narrow {
+                chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.
+            } else {
+                content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.
+            };
+            window = window.child(el().key("chrome-band")
+                .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
+                .child(sidebar_toggle(s, &c, narrow).absolute(toggle_x, toggle_y).frame_motion(work_motion));
+            // Both horizontal endpoints keep the global actions left of the Work area controls.
+            // The shared spring preserves that ordering throughout opening and reversal.
+            let shown_x = if show_work_tabs { tabs_x } else { chrome_end + inset + 24. };
+            let mut lane = el().key("work-area-chrome-lane")
+                .w((chrome_end - tabs_x).max(0.)).h(CHROME_TAB_H)
+                .absolute(shown_x, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .clip_rounded(0.).instant_entrances().frame_motion(work_motion);
+            if show_work_tabs || work_lingering {
+                lane = lane.child(work_area_view::chrome_tab_bar(
                     s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
                     |s| &s.browser, |s| &mut s.browser,
-                ).w((actions_x - x - 8.).max(0.)).absolute(shown_x, y - CHROME_TAB_H / 2.)
-                    .instant_entrances().frame_motion(work_motion);
-                window = window.child(if show_work_tabs { tabs } else { tabs.inert() });
+                ));
             }
-            window = window.child(chrome_actions(s, &c).absolute(actions_x, y - CHROME_BUTTON_H / 2.));
+            window = window.child(if show_work_tabs { lane } else { lane.inert() })
+                .child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion));
         }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
@@ -1884,7 +1884,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let nav = navigation(s, &c, rail_width, false)
             .fill(c.chrome)
             .absolute(if rail { 0. } else { -rail_width }, 0.)
-            .frame_motion(RAIL_MOTION);
+            .frame_motion(work_motion);
         root = root.child(el().key("rail-clip")
             .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
             .child(if rail { nav } else { nav.inert() }));
@@ -1908,7 +1908,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_shown = s.work_area && !(narrow && s.sidebar);
     let work_layer = |float: Option<El>| -> Option<El> {
         if s.embedded { return None; }
-        let pane_width = if bench.split() { bench_width } else { content_width };
         let pane = if s.work_area || work_lingering {
             crate::work_area::view(
                 s,
@@ -2279,6 +2278,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         title
     };
+    let (_, palette) = s.surfaces.appearance.resolve_palette(cx.system_dark());
     let prose = rune_kit::MarkdownStyle::neutral(c.dark)
         .text(c.prose)
         .muted(c.muted)
@@ -2409,7 +2409,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
             }
         } else {
-            let content = result_cards::markdown(body, &prose, &c, s, &entry);
+            let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id);
             if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
                 let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                 if let Some(id) = sender_id {

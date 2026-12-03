@@ -225,6 +225,7 @@ pub struct DesktopSurfacesState {
 
     // Banners
     pub(crate) settings_error: Option<String>,
+    settings_read_errors: std::collections::HashMap<SettingsTab, String>,
     pub(crate) settings_notice: Option<String>,
     pub(crate) usage_error: Option<String>,
     pub(crate) usage_notice: Option<String>,
@@ -426,6 +427,7 @@ impl DesktopSurfacesState {
             client_update_progress: self_update::DownloadProgressTracker::default(),
             pending_quit: false,
             settings_error: None,
+            settings_read_errors: Default::default(),
             settings_notice: None,
             usage_error: None,
             usage_notice: None,
@@ -607,6 +609,14 @@ impl DesktopSurfacesState {
         }
     }
 
+    fn set_settings_read_error(&mut self, tab: SettingsTab, error: Option<String>) {
+        if let Some(error) = error {
+            self.settings_read_errors.insert(tab, error);
+        } else {
+            self.settings_read_errors.remove(&tab);
+        }
+    }
+
     pub fn poll(&mut self, now: f64) -> bool {
         let mut changed = false;
 
@@ -615,16 +625,15 @@ impl DesktopSurfacesState {
             changed = true;
         }
         if let Some(result) = self.settings_load.take() {
-            match result {
+            let error = match result {
                 Ok(snapshot) => {
                     self.apply_host_snapshot(snapshot);
-                    self.settings_error = self.prefs_save_error.clone();
+                    None
                 }
-                Err(error) => {
-                    if self.active == Some(DesktopSurface::Settings) {
-                        self.settings_error = Some(error);
-                    }
-                }
+                Err(error) => Some(error),
+            };
+            for tab in [SettingsTab::General, SettingsTab::Appearance, SettingsTab::Hapstack] {
+                self.set_settings_read_error(tab, error.clone());
             }
             changed = true;
         }
@@ -719,9 +728,9 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.memory_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::Memory, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::Memory, Some(error)),
             }
             changed = true;
         }
@@ -730,9 +739,9 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.projects_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::Projects, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::Projects, Some(error)),
             }
             changed = true;
         }
@@ -741,9 +750,9 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.personas_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::Personas, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::Personas, Some(error)),
             }
             changed = true;
         }
@@ -752,9 +761,9 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.routines_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::Routines, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::Routines, Some(error)),
             }
             changed = true;
         }
@@ -779,9 +788,9 @@ impl DesktopSurfacesState {
                         self.provider_add_driver = first_driver.clone();
                     }
                     self.providers_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::Providers, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::Providers, Some(error)),
             }
             changed = true;
         }
@@ -851,9 +860,9 @@ impl DesktopSurfacesState {
                 Ok(data) => {
                     self.sync_network_drafts_from(&data);
                     self.host_devices_data = Some(data);
-                    self.settings_error = None;
+                    self.set_settings_read_error(SettingsTab::HostDevices, None);
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => self.set_settings_read_error(SettingsTab::HostDevices, Some(error)),
             }
             changed = true;
         }

@@ -792,6 +792,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     "core.fsyncMethod=fsync",
   ] as const;
 
+  const recentCheckpointTrees = new Map<
+    string,
+    { readonly cwd: string; readonly tree: string; readonly commit: string; readonly head: string }
+  >();
+  const rememberCheckpoint = (ref: string, cwd: string, tree: string, commit: string, head: string) => {
+    recentCheckpointTrees.delete(ref);
+    recentCheckpointTrees.set(ref, { cwd, tree, commit, head });
+    if (recentCheckpointTrees.size > 64) {
+      const oldest = recentCheckpointTrees.keys().next().value;
+      if (oldest !== undefined) recentCheckpointTrees.delete(oldest);
+    }
+  };
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     captureCheckpoint: Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (input) {
       const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
@@ -819,8 +832,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         { discard: true },
       );
 
-      yield* Effect.gen(function* () {
-        const headExists = yield* hasHeadCommit(input.cwd);
+      return yield* Effect.gen(function* () {
+        const head = yield* resolveHeadCommit(input.cwd);
         const sparseConfig = yield* execute({
           operation,
           cwd: input.cwd,
@@ -837,7 +850,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
           sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
         }
-        if (headExists) {
+        if (head !== null) {
           const reusedIndex = yield* Effect.gen(function* () {
             const indexPath = yield* execute({
               operation,
@@ -853,7 +866,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             yield* execute({
               operation,
               cwd: input.cwd,
-              args: [...indexConfig, "read-tree", "--reset", "HEAD"],
+              args: [...indexConfig, "read-tree", "--reset", head],
               env: commitEnv,
             });
             // read-tree can rewrite the index, so restore its racy timestamp afterward.
@@ -934,8 +947,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               operation,
               cwd: input.cwd,
               args: sparseCheckout
-                ? [...indexConfig, "-c", "index.sparse=true", "read-tree", "--reset", "HEAD"]
-                : ["read-tree", "HEAD"],
+                ? [...indexConfig, "-c", "index.sparse=true", "read-tree", "--reset", head]
+                : ["read-tree", head],
               env: commitEnv,
             });
           }
@@ -1024,8 +1037,29 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
 
+        // Adapted from T3 Code #48231. This engine still stages its scratch index, so
+        // compare the exact tree. Use the in-process hint only to decide whether to try
+        // a ref transaction. Git atomically verifies HEAD and the source ref before reuse.
+        const previousRef = input.previousCheckpointRef;
+        const previous = previousRef === undefined ? undefined : recentCheckpointTrees.get(previousRef);
+        if (head !== null && previousRef !== undefined && previousRef !== input.checkpointRef &&
+            previous?.cwd === input.cwd && previous.tree === treeOid && previous.head === head &&
+            !previousRef.includes("\0") && !input.checkpointRef.includes("\0")) {
+          const refWrite = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...durableWrite, "update-ref", "--stdin", "-z"],
+            stdin: `verify HEAD\0${head}\0verify ${previousRef}\0${previous.commit}\0update ${input.checkpointRef}\0${previous.commit}\0\0`,
+            allowNonZeroExit: true,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (refWrite?.exitCode === 0) {
+            rememberCheckpoint(input.checkpointRef, input.cwd, treeOid, previous.commit, head);
+            return "reused" as const;
+          }
+        }
+
         const message = `t3 checkpoint ref=${input.checkpointRef}`;
-        // HEAD is the parent so listAuthoredPaths can see how HEAD moved between checkpoints.
+        // Use the same HEAD for the index seed and parent, even if the branch moved mid-capture.
         const commitTreeResult = yield* execute({
           operation,
           cwd: input.cwd,
@@ -1033,7 +1067,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...durableWrite,
             "commit-tree",
             treeOid,
-            ...(headExists ? ["-p", "HEAD"] : []),
+            ...(head === null ? [] : ["-p", head]),
             "-m",
             message,
           ],
@@ -1055,6 +1089,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           cwd: input.cwd,
           args: [...durableWrite, "update-ref", input.checkpointRef, commitOid],
         });
+        if (head !== null) rememberCheckpoint(input.checkpointRef, input.cwd, treeOid, commitOid, head);
       }).pipe(Effect.ensuring(cleanupTempIndex));
     }),
 

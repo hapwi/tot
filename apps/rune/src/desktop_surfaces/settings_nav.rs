@@ -9,7 +9,7 @@ use super::settings_integrations::{
 use super::settings_personal::{
     settings_appearance_body, settings_general_body, settings_memory_body,
 };
-use super::settings_system::{settings_host_devices_body, settings_updates_body};
+use super::settings_system::{settings_host_devices_body, settings_updates_actions, settings_updates_body};
 use super::settings_workspace::{
     settings_hapstack_body, settings_personas_body, settings_projects_body,
     settings_routines_body,
@@ -112,8 +112,7 @@ fn back_to_app<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &T
 }
 
 fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    row().key("settings-search-box").w_full().h(34.).px(10.).gap(8.).items_center()
-        .radius(8.).continuous_corners().fill(c.raised)
+    super::ui::well_box(row().key("settings-search-box").w_full().h(34.).px(10.).gap(8.).items_center(), c, 8.)
         .child(icon(&icons::SEARCH, 15.).color(c.muted))
         .child(
             text_input(&s.settings_search, BODY).key("settings-search").grow(1.).min_w(0.).h(30.).py(5.)
@@ -157,7 +156,7 @@ fn directory<S: 'static>(
                     write(root).select_settings_tab(tab);
                     tx.scroll_to_y("settings-scroll", 0.);
                 });
-            if active { item = item.fill(c.active); }
+            if active { item = super::ui::lifted(item, c); }
             entries = entries.child(item);
         }
         if visible {
@@ -238,10 +237,19 @@ pub fn settings_view<S: 'static>(
     if s.settings_tab == SettingsTab::Apps {
         heading = heading.child(badge_pill("Alpha", c.paused_bg, c.paused));
     }
-    let heading = col().key("settings-header").w_full().child(heading);
-    let mut content = col().w_full().max_w(720.).gap(18.).pb(24.).child(heading);
+    let updates = s.settings_tab == SettingsTab::Updates;
+    let mut heading = row().key("settings-header").w_full().max_w(720.).gap(8.).items_center()
+        .child(heading.grow(1.).min_w(0.));
+    if updates {
+        heading = heading.child(settings_updates_actions(s, write, c));
+    }
+    let (fixed_heading, scroll_heading) = if updates {
+        (Some(heading.pb(12.)), None)
+    } else { (None, Some(heading)) };
+    let mut content = col().w_full().max_w(720.).gap(18.).pb(24.).children(scroll_heading);
 
-    if let Some(err) = &s.settings_error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {
+    let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&s.settings_tab));
+    if let Some(err) = error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {
         content = content.child(banner(err, true, c));
     } else if let Some(note) = &s.settings_notice {
         content = content.child(banner(note, false, c));
@@ -262,11 +270,9 @@ pub fn settings_view<S: 'static>(
         SettingsTab::Updates => settings_updates_body(s, write, c, content),
     };
 
-    if let Some(version) = &s.host_version {
-        content = content.child(txt(&format!("Tot host v{version}"), META, c.muted).pt(4.));
-    }
-    let page = col().key("settings-scroll").w_full().grow(1.).min_h(0.)
-        .scroll(ScrollSpec { stick_bottom: false }).child(content);
+    let page = col().w_full().grow(1.).min_h(0.).children(fixed_heading)
+        .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.)
+            .scroll(ScrollSpec { stick_bottom: false }).child(content));
 
     if narrow {
         let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();

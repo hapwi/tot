@@ -246,7 +246,8 @@ impl State {
     }
     /// A refreshed recent window. Once earlier pages are shown, rows merge by id, so the
     /// conversation stays continuous while the recent window slides forward.
-    fn recent_loaded(&mut self, page: HistoryPage) {
+    fn recent_loaded(&mut self, page: HistoryPage) -> bool {
+        let mut changed = !self.history_loaded;
         self.history_loaded = true;
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
@@ -255,23 +256,43 @@ impl State {
                 send.last_receipt = Some(std::time::Instant::now());
             } else {
                 self.send_started.remove(&self.page);
+                changed = true;
             }
         }
         if self.older_messages.is_empty() {
+            changed |= self.older != page.older || self.messages != page.messages;
             self.messages = page.messages;
             self.older = page.older;
-            return;
+            return changed;
         }
         if page.messages.iter().any(|m| m.id.is_none()) {
+            changed |= self.messages != page.messages;
             self.messages = page.messages;
-            return;
+            return changed;
         }
-        for message in page.messages {
-            match self.messages.iter_mut().find(|m| m.id == message.id) {
-                Some(row) => *row = message,
-                None => self.messages.push(message),
+        // Refreshes are frequent while a reply streams. Index this bounded update by ID,
+        // not by repeatedly searching the entire retained tail for each incoming row.
+        let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
+            .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
+        let mut replacements = Vec::new();
+        let mut seen = vec![false; page.messages.len()];
+        for (i, message) in self.messages.iter().enumerate() {
+            if let Some(index) = message.id.as_deref().and_then(|id| incoming.remove(id)) {
+                seen[index] = true;
+                if message != &page.messages[index] {
+                    replacements.push((index, i));
+                }
             }
         }
+        drop(incoming);
+        let mut messages: Vec<_> = page.messages.into_iter().map(Some).collect();
+        changed |= !replacements.is_empty() || seen.contains(&false);
+        for (from, to) in replacements {
+            self.messages[to] = messages[from].take().expect("replacement is unique");
+        }
+        self.messages.extend(messages.into_iter().zip(seen).filter_map(|(m, already_seen)|
+            if already_seen { None } else { m }));
+        changed
     }
     /// An earlier page goes above the shown history, keeping the first shown row in place.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
@@ -390,17 +411,17 @@ impl State {
         true
     }
 
-    fn refreshed(&mut self, result: Result<Catalog, String>) {
+    fn refreshed(&mut self, result: Result<Catalog, String>) -> bool {
         match result {
             Ok(catalog) => {
-                let previous = self.target();
+                let previous_target = self.target();
                 let previous_reply = self.sidebar_reply().map(|(_, reply)| reply.to_owned());
-                self.catalog = catalog;
-                self.catalog_loaded = true;
+                let previous = std::mem::replace(&mut self.catalog, catalog);
+                let first_load = !std::mem::replace(&mut self.catalog_loaded, true);
+                let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_visited_projects();
-                self.catalog_error = None;
-                if self.target() != previous {
+                if self.target() != previous_target {
                     self.history_loaded = false;
                     self.messages.clear();
                     self.forget_earlier();
@@ -409,8 +430,21 @@ impl State {
                     self.reply_changed = true;
                 }
                 self.load_next_mark();
+                // Refresh the clock anchor for live timers, without invalidating the view
+                // only because the host supplied a later clock sample.
+                first_load || cleared_error
+                    || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
+                    || previous.inline_chat_window != self.catalog.inline_chat_window
+                    || previous.latest_reply_id != self.catalog.latest_reply_id
+                    || previous.project_bots != self.catalog.project_bots
+                    || previous.personas != self.catalog.personas
             }
-            Err(error) => self.catalog_error = Some(format!("Couldn’t refresh channels. {error}")),
+            Err(error) => {
+                let error = format!("Couldn’t refresh channels. {error}");
+                let changed = self.catalog_error.as_deref() != Some(&error);
+                self.catalog_error = Some(error);
+                changed
+            }
         }
     }
     // Latest shares four workers with foreground history, sends and decisions. Queue only
@@ -616,7 +650,7 @@ impl State {
             .iter()
             .position(|cached| cached.target == target)
             .and_then(|i| self.recent.remove(i));
-        self.history_prefetch_remaining = if cached.is_some() { 0 } else { 3 };
+        self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.scroll_y = Default::default();
         self.restore_scroll = Some(None);
@@ -634,11 +668,13 @@ impl State {
         if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
         // A project may have finished loading while another tab was in front.
         // Consume that result before the first frame of this conversation.
-        if let Some(Ok(page)) = self.history.take() {
+        let used_prefetch = if let Some(Ok(page)) = self.history.take() {
             self.recent_loaded(page);
-        }
+            self.prefetch_history();
+            true
+        } else { false };
         self.reconcile();
-        if !self.history.is_pending() { self.load(); }
+        if !used_prefetch && !self.history.is_pending() { self.load(); }
     }
     fn steer_target(&self) -> Option<(&str, &str)> {
         let Page::Worker { project, thread } = &self.page else {
@@ -916,11 +952,14 @@ impl State {
     }
     /// Shows or hides navigation: the rail on desktop, the channel list on a phone.
     fn toggle_sidebar(&mut self) {
-        if self.narrow.get() {
+        let closing = if self.narrow.get() {
             self.sidebar = !self.sidebar;
+            !self.sidebar
         } else {
             self.rail_hidden = !self.rail_hidden;
-        }
+            self.rail_hidden
+        };
+        if closing { self.surfaces.close_sidebar_update_popover(); }
     }
     /// Steps back one level: an open overlay, the filter, then from a worker to its project.
     /// Opens the conversation a decision belongs to: its project bot or worker thread.
@@ -1119,8 +1158,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.activity.watch_startup(s.page.clone(), now);
     }
     if let Some(result) = s.refresh.take() {
-        s.refreshed(result);
-        changed = true;
+        changed |= s.refreshed(result);
     }
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
@@ -1133,14 +1171,18 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.history.take() {
         match result {
             Ok(page) => {
-                s.recent_loaded(page);
+                let updated = s.recent_loaded(page);
+                let was_pending = s.earlier.is_pending();
                 s.prefetch_history();
-                s.history_error = None;
-                s.reconcile();
+                let cleared_error = s.history_error.take().is_some();
+                changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
+                if updated { s.reconcile(); }
             }
-            Err(error) => s.history_error = Some(error),
+            Err(error) => {
+                changed |= s.history_error.as_deref() != Some(&error);
+                s.history_error = Some(error);
+            }
         }
-        changed = true;
     }
     if let Some(result) = s.earlier.take() {
         match result {

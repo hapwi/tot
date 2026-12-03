@@ -114,7 +114,7 @@ fn action_row<S: 'static>(
                 .min_w(0.)
                 .gap(1.)
                 .child(txt(title, LABEL, c.text).wrap())
-                .child(txt(detail, META, c.muted).wrap()),
+                .children((!detail.is_empty()).then(|| txt(detail, META, c.muted).wrap())),
         );
     if !narrow {
         r = r.child(keycap(shortcut, c));
@@ -146,11 +146,11 @@ pub(super) fn launcher_view<S: 'static>(
     let agent_count = wa.catalog_agents.len();
     let project_detail = match projects.len() {
         0 => wa.projects_error.clone().unwrap_or_else(|| "No projects yet".into()),
-        1 => format!("Files, changes and changelog for {}", projects[0].title),
-        n => format!("Search {n} projects"),
+        1 => projects[0].title.clone(),
+        _ => String::new(),
     };
     let agent_detail = match agent_count {
-        0 => "No project workers running".to_string(),
+        0 => "No active workers".to_string(),
         1 => "1 project worker".to_string(),
         n => format!("{n} project workers"),
     };
@@ -179,8 +179,8 @@ pub(super) fn launcher_view<S: 'static>(
         ))
         .child(action_row(
             "launcher-browser",
-            "New tab",
-            "Search or open a website",
+            "New browser tab",
+            "",
             "B",
             &browser::GLOBE,
             narrow,
@@ -199,8 +199,8 @@ pub(super) fn launcher_view<S: 'static>(
         ))
         .child(action_row(
             "launcher-simulator",
-            "Simulator",
-            "Inspect and control iOS simulators",
+            "iOS Simulator",
+            "",
             "S",
             &ICON_PHONE,
             narrow,
@@ -214,7 +214,6 @@ pub(super) fn launcher_view<S: 'static>(
         .max_w(COLUMN_W + 2. * GUTTER)
         .gap(8.)
         .padding(if narrow { NARROW_GUTTER } else { GUTTER })
-        .child(section("Open", None, c))
         .child(actions);
 
     if !projects.is_empty() {
