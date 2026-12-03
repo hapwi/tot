@@ -1303,7 +1303,6 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         if active.is_empty() && s.decisions.reconcile_channel_activity(p).is_none() {
             continue;
         }
-        let selected = s.page == Page::Project(p.id.clone());
         let mut lead = row()
             .key(format!("flight-project/{}", p.id))
             .w_full()
@@ -1313,7 +1312,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             .items_center()
             .radius(8.)
             .continuous_corners()
-            .hover_fill(if selected { c.active } else { c.well_hover })
+            .hover_fill(c.hover)
             .cursor(Cursor::Pointer)
             .role("button")
             .label(format!("Open {}", p.name))
@@ -1340,16 +1339,13 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             lead = lead.child(activity::status_slot(&s.activity, state, 15., 16., c));
         }
         lead = lead.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
-        if selected {
-            lead = selected_fill(lead, c);
-        }
 
         let mut group = well(col().key(format!("flight-group/{}", p.id)), c, 12.)
             .w_full()
             .max_w(720.)
             .gap(2.)
             .padding(4.)
-            .child(lead);
+            .child(selected_fill(lead, c));
         for (worker, status) in active {
             group = group.child(worker_button(s, p, worker, status, c, narrow));
         }
