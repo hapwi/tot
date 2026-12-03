@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 1.3.2
+
+- Removed the extra Channels button in narrow desktop windows. Use the sidebar toggle to open your channels.
+
 ## 1.3.1 - 2026-12-03
 
 GitHub published release `467757941` as Latest stable from `7ca87c6fdc0b9923edd824c4dd9b6c2d979799c5` with twelve verified assets. [Tot 1.3.1](https://github.com/hapwi/tot/releases/tag/v1.3.1)

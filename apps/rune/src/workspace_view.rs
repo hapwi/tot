@@ -1290,7 +1290,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         .px(side)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    if narrow {
+    if s.embedded {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let header = if total > 0 { top.child(heading) } else { top };
@@ -1443,7 +1443,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             true
         });
     }
-    if compact {
+    if s.embedded {
         pane = pane.child(row().w_full().px(4.).child(open_channels(c)));
     }
     let active_count = p
@@ -2003,7 +2003,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pb(if narrow { 10. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
-    if narrow {
+    if s.embedded {
         header_col = header_col.child(open_channels(&c));
     }
     if !split
@@ -2515,7 +2515,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(mini_chat_header(s, project, &c, work_area_size));
     } else if s.page != Page::Main {
         body = body.child(header);
-    } else if narrow {
+    } else if s.embedded {
         body = body.child(open_channels(&c));
     }
     // Compact keeps only the draft and its controls.

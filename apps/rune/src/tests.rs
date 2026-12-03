@@ -1102,12 +1102,12 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     // Close, minimise and zoom at (16, 19), 14pt on a 23pt pitch.
     let lights = [12., 15., 68., 22.];
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
+    let s = state("http://127.0.0.1:1", false);
     let mut rt = Runtime::new(s, view, (495., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
     let check = |rt: &Runtime<State>, scene: &str| {
+        assert!(find(rt, "open-channels").is_none(), "{scene}: redundant Channels button");
         for e in rt.elements() {
             if e.role == "button" {
                 assert!(!overlaps(e.rect, lights), "{scene}: {:?} {:?} under the lights", e.key, e.rect);
@@ -1115,14 +1115,18 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
         }
     };
     settle(&mut rt);
-    check(&rt, "project");
-    press(&mut rt, "open-channels");
+    check(&rt, "main chat");
+    press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     assert!(rt.state.sidebar);
     check(&rt, "channels");
     rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
     settle(&mut rt);
     assert!(!rt.state.sidebar);
+    rt.state.page = Page::Project("project".into());
+    rt.invalidate();
+    settle(&mut rt);
+    check(&rt, "project");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     press(&mut rt, "open-flight");
