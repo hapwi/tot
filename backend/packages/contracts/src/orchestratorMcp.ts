@@ -25,6 +25,7 @@ import {
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import { ThreadLinkedPullRequest } from "./threadPullRequest.ts";
 import { ThreadTitleRegeneration } from "./threadTitle.ts";
+import { ChatAttachment } from "./chatAttachment.ts";
 import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -407,6 +408,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   subagentId: Schema.optional(NodeId),
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
+  attachments: Schema.optional(Schema.Array(ChatAttachment)),
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   type: Schema.String,

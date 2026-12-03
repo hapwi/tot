@@ -15,7 +15,7 @@ pub(super) fn site_host(input: &str) -> Option<String> {
         .then(|| host.to_owned())
 }
 
-fn storage_path() -> Option<PathBuf> {
+pub(super) fn storage_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())?;
     let config = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")

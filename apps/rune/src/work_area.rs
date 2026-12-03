@@ -86,6 +86,8 @@ struct ProjectLocalJobs {
     changelogs_job: Latest<(u64, String, Result<ChangelogsResponse, String>)>,
     changelog_file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
     servers_job: Latest<(u64, Result<ServersResponse, String>)>,
+    last_files_read: Option<std::time::Instant>,
+    last_file_read: Option<std::time::Instant>,
 }
 
 impl ProjectLocalJobs {
@@ -219,6 +221,7 @@ impl ProjectTab {
 }
 
 pub struct AgentTab {
+    pub environment: Option<String>,
     pub project_bot_id: String,
     pub project_name: String,
     pub thread_id: String,
@@ -293,6 +296,7 @@ pub(crate) fn simulator_key(device: &SimulatorDevice) -> String {
 
 pub enum WorkTabKind {
     Browser,
+    Record(Box<crate::work_area_record::RecordTab>),
     Project(Box<ProjectTab>),
     File(Box<ProjectTab>),
     Agent(Box<AgentTab>),
@@ -308,6 +312,7 @@ impl WorkTab {
     pub fn title(&self) -> String {
         match &self.kind {
             WorkTabKind::Browser => "Browser".into(),
+            WorkTabKind::Record(record) => record.data.title.clone(),
             WorkTabKind::Project(p) => p.project_title.clone(),
             WorkTabKind::File(p) => p.selected_file.as_deref()
                 .and_then(|path| path.rsplit('/').next())
@@ -319,6 +324,8 @@ impl WorkTab {
 }
 
 pub struct WorkAreaState {
+    pub can_stop_work: bool,
+    pub can_reconcile_work: bool,
     client: WorkAreaClient,
     host: Host,
     wake: Option<rune::Waker>,
@@ -628,6 +635,8 @@ impl WorkAreaState {
             workspace_preview_projects: std::collections::HashSet::new(),
             project_jobs: ProjectJobs::default(),
             catalog_agents: vec![],
+            can_stop_work: false,
+            can_reconcile_work: false,
             context_project_id: None,
             pending_open_page: None,
             pending_open_url: None,
@@ -643,6 +652,9 @@ impl WorkAreaState {
             sim_screenshot_job: Latest::default(),
         }
     }
+
+    pub(crate) fn record_host(&self) -> &Host { &self.host }
+    pub(crate) fn waker(&self) -> Option<&rune::Waker> { self.wake.as_ref() }
 
     pub fn set_client(&mut self, client: WorkAreaClient) {
         self.client = client;
@@ -925,16 +937,33 @@ impl WorkAreaState {
         file.target = target;
         if let Some(wake) = &self.wake {
             file.local.set_waker(wake);
+            file.extra.set_waker(wake);
         }
         self.tabs.push(WorkTab { id, kind: WorkTabKind::File(Box::new(file)) });
         self.active = Some(self.tabs.len() - 1);
         self.open_file(id, path);
     }
 
+    pub fn open_project_file_link(&mut self, tab_id: u64, path: &str, line: Option<usize>) {
+        self.open_file_tab(tab_id, path);
+        if let Some(tab) = self.active_tab_mut()
+            && let WorkTabKind::File(file) = &mut tab.kind
+            && file.selected_file.as_deref() == Some(path)
+        {
+            file.extra.document.line = line.map(|line| (line, file.extra.document.next_line_request()));
+            if line.is_some() {
+                file.render_markdown = false;
+            }
+        }
+    }
+
     pub fn open_agent(&mut self, candidate: &AgentCandidate) {
+        self.open_agent_in_environment(candidate, None);
+    }
+    pub(crate) fn open_agent_in_environment(&mut self, candidate: &AgentCandidate, environment: Option<String>) {
         self.picker = None;
         if let Some(i) = self.tabs.iter().position(|t| match &t.kind {
-            WorkTabKind::Agent(a) => a.thread_id == candidate.thread_id,
+            WorkTabKind::Agent(a) => a.thread_id == candidate.thread_id && a.environment == environment,
             _ => false,
         }) {
             self.active = Some(i);
@@ -946,6 +975,7 @@ impl WorkAreaState {
         self.tabs.push(WorkTab {
             id,
             kind: WorkTabKind::Agent(Box::new(AgentTab {
+                environment,
                 project_bot_id: candidate.project_bot_id.clone(),
                 project_name: candidate.project_name.clone(),
                 thread_id: candidate.thread_id.clone(),
@@ -1068,6 +1098,7 @@ impl WorkAreaState {
         let Some(p) = self.project_tab_mut(tab_id) else { return };
         p.files_loading = true;
         p.files_error = None;
+        p.local.last_files_read = Some(std::time::Instant::now());
         p.local.files_job.request(
             (tab_id, project_id, target, path),
             move |(id, pid, tgt, dir)| {
@@ -1078,6 +1109,10 @@ impl WorkAreaState {
     }
 
     pub fn open_file(&mut self, tab_id: u64, file_path: &str) {
+        self.request_file(tab_id, file_path, true);
+    }
+
+    fn request_file(&mut self, tab_id: u64, file_path: &str, replace: bool) {
         let client = self.client.clone();
         let Some(p) = self.project_tab_mut(tab_id) else {
             return;
@@ -1086,12 +1121,19 @@ impl WorkAreaState {
         let target = p.target.clone();
         let path = file_path.to_owned();
         p.view = ProjectSubView::Files;
+        if p.selected_file.as_deref() != Some(path.as_str()) {
+            p.extra.document.clear();
+        }
         p.selected_file = Some(path.clone());
-        p.file_content = None;
-        p.file_image = None;
-        p.file_image_error = None;
+        if replace {
+            p.file_content = None;
+            p.file_image = None;
+            p.file_image_error = None;
+            p.extra.document.clear_images();
+        }
         p.file_loading = true;
         p.file_error = None;
+        p.local.last_file_read = Some(std::time::Instant::now());
         p.local.file_job.request(
             (tab_id, project_id, target, path),
             move |(id, pid, tgt, file)| {
@@ -1115,6 +1157,21 @@ impl WorkAreaState {
         p.file_image_error = None;
             p.file_error = None;
             p.file_loading = false;
+            p.extra.document.clear();
+        }
+    }
+
+    fn refresh_visible_files(&mut self, id: u64) {
+        const REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
+        let Some(p) = self.project_tab_mut(id) else { return };
+        if p.view != ProjectSubView::Files { return; }
+        if let Some(path) = p.selected_file.clone() {
+            if !p.file_loading && p.local.last_file_read.is_none_or(|t| t.elapsed() >= REFRESH) {
+                self.request_file(id, &path, false);
+            }
+        } else if !p.files_loading && p.local.last_files_read.is_none_or(|t| t.elapsed() >= REFRESH) {
+            let path = p.path.clone();
+            self.load_files(id, &path);
         }
     }
 
@@ -1337,12 +1394,13 @@ impl WorkAreaState {
             return;
         };
         let thread_id = agent.thread_id.clone();
+        let environment = agent.environment.clone();
         agent.loading = true;
         agent.error = None;
         let host = self.host.clone();
         self.agent_history_job
             .request((tab_id, thread_id), move |(id, thr)| {
-                (id, host.history_page(Some(&thr), false, None))
+                (id, host.history_in_environment(Some(&thr), false, None, environment.as_deref()))
             });
     }
 
@@ -1518,6 +1576,7 @@ impl WorkAreaState {
         }
         if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.file_job.take()) {
             let mut fetch_image = None;
+            let client = self.client.clone();
             if let Some(p) = self.project_tab_mut(tab_id)
                 && p.target == target
                 && p.selected_file.as_deref() == Some(path.as_str())
@@ -1525,8 +1584,17 @@ impl WorkAreaState {
                 p.file_loading = false;
                 match res {
                     Ok(file) => {
-                        if file.kind == "image" && let Some(mime) = file.mime_type.clone() {
-                            fetch_image = Some((p.project_id.clone(), target.clone(), path.clone(), mime));
+                        if p.file_content.as_ref() != Some(&file) {
+                            if file.kind == "image" && let Some(mime) = file.mime_type.clone() {
+                                fetch_image = Some((p.project_id.clone(), target.clone(), path.clone(), mime));
+                            }
+                            if crate::work_area_project::document::is_markdown(&path)
+                                && let Some(text) = file.text.as_deref()
+                            {
+                                p.extra.document.load(client, p.project_id.clone(), target.clone(), &path, text);
+                            } else {
+                                p.extra.document.clear_images();
+                            }
                         }
                         p.file_content = Some(file);
                         p.file_error = None;
@@ -1656,6 +1724,9 @@ impl WorkAreaState {
             }
             changed = true;
         }
+        if let Some(p) = self.project_tab_mut(id) {
+            changed |= p.extra.document.poll();
+        }
         changed
     }
 
@@ -1663,6 +1734,7 @@ impl WorkAreaState {
         let mut changed = self.poll_project_views();
         let active = self.active.filter(|_| open && self.picker.is_none());
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if let WorkTabKind::Record(r) = &mut tab.kind { changed |= r.poll(&self.host, active == Some(idx)); }
             if let WorkTabKind::Project(p) = &mut tab.kind {
                 let refresh = (active == Some(idx) && p.view == ProjectSubView::Workspace)
                     .then_some((&self.client, p.project_id.as_str()));
@@ -1700,7 +1772,11 @@ impl WorkAreaState {
         }
         for index in 0..self.tabs.len() {
             if matches!(self.tabs[index].kind, WorkTabKind::Project(_) | WorkTabKind::File(_)) {
-                changed |= self.poll_local_project(self.tabs[index].id);
+                let id = self.tabs[index].id;
+                changed |= self.poll_local_project(id);
+                if active == Some(index) {
+                    self.refresh_visible_files(id);
+                }
             }
         }
         if let Some((tab_id, res)) = self.agent_history_job.take() {

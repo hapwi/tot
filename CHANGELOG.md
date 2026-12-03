@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Ask Tot to open a project, file, worker thread, or web page in the Rune window where you sent the message. Tot confirms when the requested view opens and reports if you switch away first.
+- Desktop workers can receive photos and files with or without a message. You can paste an image alongside text and download attachments from Tot-owned project and worker conversations.
+- Open a saved Brief document inside Work area, use the keyboard to open a file in its own tab, and submit a pull request comment with Command-Enter on Mac or Ctrl-Enter on Linux.
+- Authorized agents can open, navigate, resize, capture and close their tabs on the desktop where you sent the request. Use Take control to pause agent interactions on a tab.
+- Project files refresh while open. Follow repository-relative images and source-line links in Markdown, and toggle line wrapping in highlighted source and diffs.
+
 ## 0.81.0 - 2026-12-02
 
 GitHub published release `467021565` as Latest stable from `ff792b1a15a28330d6567ccb4ef18b26f7b67975` with twelve verified assets. [Tot 0.81.0](https://github.com/hapwi/tot/releases/tag/v0.81.0)

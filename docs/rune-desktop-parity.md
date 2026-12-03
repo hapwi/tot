@@ -21,6 +21,12 @@ The reference desktop is Tot 0.79.0 at `bd6b75f048253c39066da85532098329ceca1bd6
 - A headless Rune fixture sent attachments after a failed attempt using the same message ID and uploaded files. A thread-switch check recovered previously loaded messages and the older-page cursor. Native decision fixtures covered draft recovery, offline state, real options and host-reported historical submissions.
 - The iPhone candidate compiled for a physical device and passed code-signature verification. A disposable host verified the version and pinned host identity in an iPhone-style update request.
 
+## Requesting desktop and project workflows
+
+- Messages from a paired desktop carry its window identity. Project and file requests check that the intended view opened. Agent browser commands are bound to a specific device and tab. Taking control pauses those commands.
+- Project and worker attachments in Tot-owned history can be downloaded. Worker follow-ups accept files alone and preserve the attachment order on retry.
+- Project files support opening in their own tab, live refresh, local Markdown media and source-line links. Protected Brief documents open inside Work area. Source and diff views support wrapping and syntax highlighting.
+
 ## Additional platform checks
 
 - Inspect Mac gestures, Mini Chat and native page clipping on an unlocked display.

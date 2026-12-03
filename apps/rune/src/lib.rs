@@ -15,7 +15,9 @@ mod provider_icons;
 mod transcript;
 mod work_area;
 mod work_area_client;
+mod work_window;
 mod work_area_project;
+mod work_area_record;
 mod work_area_simulator;
 mod work_area_view;
 pub use host::Connection;
@@ -140,6 +142,7 @@ struct State {
     work_area_chat_return: Option<Page>,
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
+    window_actions: work_window::WindowActions,
 }
 impl State {
     fn target(&self) -> History {
@@ -502,8 +505,11 @@ impl State {
         else {
             return;
         };
-        // Its files go back to the draft with their host ids, so a resend reuses the uploads.
-        self.attachments.restore(self.page.clone(), entry.attachments);
+        if matches!(entry.target, outbox::DeliveryTarget::Worker { .. }) {
+            self.attachments.restore_for_resend(self.page.clone(), entry.attachments, &self.host, self.wake.as_ref());
+        } else {
+            self.attachments.restore(self.page.clone(), entry.attachments);
+        }
         if let Some(reply) = entry.reply { self.reply_drafts.entry(self.page.clone()).or_insert(reply); }
         if self.editor.text.trim().is_empty() {
             self.editor = TextEdit::new(&entry.text);
@@ -516,14 +522,13 @@ impl State {
             }
         }
     }
-    /// Whether this conversation takes attachments: Tot chat and project bots do; a worker
-    /// follow-up has no attachment field on the host.
+    /// Uploads need chat access, and a worker follow-up needs its exact steer target.
     fn accepts_attachments(&self) -> bool {
         self.can_chat
             && match &self.page {
                 Page::Main => true,
                 Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
-                Page::Worker { .. } => false,
+                Page::Worker { .. } => self.steer_target().is_some(),
             }
     }
     /// Adds picked or dropped files to `page`'s draft and starts their uploads.
@@ -962,7 +967,19 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         });
         changed = true;
     }
-    let browser_visible = !s.changes_menu.open && !s.terminals_menu.open && !s.usage_overlay_open() && s.work_area && s.work_area_state.is_browser_visible();
+    changed |= s.browser.poll_device_browser(s.window_actions.visible);
+    if s.work_area && s.window_actions.visible && let Some(artifact) = s.work_area_state.take_project_artifact() {
+        s.browser.open_project_artifact(artifact.title, artifact.html);
+        s.work_area_state.show_browser();
+        changed = true;
+    }
+    if s.window_actions.visible && s.browser.take_device_reveal() {
+        if !s.work_area { s.open_work_area(); }
+        s.work_area_state.show_browser();
+        changed = true;
+    }
+    changed |= work_window::poll(s, now, tx);
+    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && !s.usage_overlay_open() && s.work_area && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
@@ -1096,6 +1113,7 @@ fn workspace(
     can_chat: bool,
     can_operate: bool,
     desktop_navigation: bool,
+    hosting_here: bool,
 ) -> App<State> {
     let spec = AppSpec {
         fonts: APP_FONTS,
@@ -1122,7 +1140,15 @@ fn workspace(
             s.activity.set_waker(w.clone());
             s.activity.refresh_coordinator_if_idle(&s.host);
             s.work_area_state.set_waker(w.clone());
-            s.wake = Some(w);
+            s.wake = Some(w.clone());
+            if s.window_actions.enabled {
+                work_window::update_context(s);
+                s.window_actions.set_waker(w);
+                if let Some(hosting) = s.window_actions.hosting
+                    && browser::capability() == browser::Capability::Embedded {
+                    s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
+                }
+            }
             s.refresh_catalog();
             s.load();
         }),
@@ -1143,6 +1169,8 @@ fn workspace(
         state.decisions.can_answer = can_answer;
         state.can_operate = can_operate;
         state.desktop_navigation = desktop_navigation;
+        state.window_actions.enabled = !embedded && can_chat;
+        state.window_actions.hosting = state.surfaces.scopes().can_control_browser.then_some(hosting_here);
         state
     })
     // The Work area's web views attach to the native window and must leave before it does.
@@ -1150,6 +1178,8 @@ fn workspace(
     .on_window_released(browser::detach_window)
     .on_focus(|s, focused, tx| s.orb.set_focused(focused, tx))
     .on_visibility(|s, visible, tx| {
+        s.window_actions.visible = visible;
+        work_window::update_context(s);
         s.orb.set_visible(visible, tx);
         s.activity.set_visible(visible, tx);
     });
@@ -1173,8 +1203,10 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("provider-antigravity.png"))
                 .expect("bundled Antigravity mark");
         let decisions = decisions::DecisionState::new(host.clone(), false);
-        let work_area_state =
+        let mut work_area_state =
             work_area::WorkAreaState::new(work_area_client::WorkAreaClient::unconfigured(), host.clone());
+        work_area_state.can_stop_work = client.scopes().can_operate;
+        work_area_state.can_reconcile_work = client.scopes().can_manage_work;
         Self {
             orb: orb::OrbController::new(),
             activity: activity::ActivityState::new(),
@@ -1240,6 +1272,7 @@ impl State {
             work_area_chat_return: None,
             work_area_state,
             browser: browser::Browser::new(),
+            window_actions: Default::default(),
         }
     }
 }
@@ -1258,7 +1291,7 @@ pub fn run(connection: Connection) -> Result<(), String> {
         None,
     )?;
     let can_answer = decisions::can_answer_from_scopes(None, !connection.access_token.is_empty());
-    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, false, true, true, false).run();
+    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, false, true, true, false, false).run();
     Ok(())
 }
 
@@ -1327,7 +1360,7 @@ pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(),
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
     let (host, client, work_area_client, can_answer, can_chat, can_operate) = record.host()?;
-    let app = workspace(host, client, work_area_client, can_answer, false, can_chat, can_operate, navigation);
+    let app = workspace(host, client, work_area_client, can_answer, false, can_chat, can_operate, navigation, hosting_here);
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app);
     } else {
@@ -1434,7 +1467,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize) -> *mut st
         .ok()
         .and_then(|record| record.host().ok())
         .map(|(host, client, work_area_client, can_answer, can_chat, can_operate)| {
-            workspace(host, client, work_area_client, can_answer, true, can_chat, can_operate, false)
+            workspace(host, client, work_area_client, can_answer, true, can_chat, can_operate, false, false)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())

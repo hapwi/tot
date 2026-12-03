@@ -6,9 +6,17 @@ use super::models::{
     Brief, LivePage, PULL_REQUEST_PAGE, PatchResponse, PullRequestAction, PullRequestDetail,
     PullRequestFilter, PullRequestList, split_patch,
 };
-use crate::work_area::{WorkAreaState, WorkTabKind};
+pub(crate) use super::artifact::ProjectArtifact;
+use super::avatars::PullAvatars;
+use crate::{
+    work_area::{ProjectSubView, WorkAreaState, WorkTabKind},
+    work_area_client::WorkAreaClient,
+};
 use rune::{Latest, TextEdit};
 use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
 
 /// The detail view's sections, as GitHub names them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +93,7 @@ pub struct PullRequestState {
     pub patches: Option<(String, Vec<(String, String)>)>,
     pub patch_loading: bool,
     pub patch_error: Option<String>,
+    pub wrap_diff: bool,
     pub comment: TextEdit,
     /// The action in flight (`comment`, `merge`, …); every action waits for it.
     pub busy: Option<&'static str>,
@@ -109,6 +118,7 @@ impl PullRequestState {
             patches: None,
             patch_loading: false,
             patch_error: None,
+            wrap_diff: true,
             comment: TextEdit::new(""),
             busy: None,
             action_error: None,
@@ -140,15 +150,21 @@ pub struct ProjectExtra {
     pub brief: Option<Brief>,
     pub brief_loading: bool,
     pub brief_error: Option<String>,
+    pub artifact_loading: Option<String>,
+    pub artifact_error: Option<String>,
+    artifact_ready: Option<(WorkAreaClient, ProjectArtifact)>,
     pub pulls: PullRequestListState,
     pub pull: Option<PullRequestState>,
+    pub(super) avatars: PullAvatars,
     pub workspace: super::view::workspace::WorkspaceState,
+    pub document: super::document::ProjectDocument,
     jobs: DetailJobs,
 }
 
 /// Requests belong to their project tab so working in one project cannot cancel another.
 struct DetailJobs {
     brief: Latest<Result<Brief, String>>,
+    artifact: Latest<(WorkAreaClient, Result<ProjectArtifact, String>)>,
     pulls: Latest<(String, Result<PullRequestList, String>)>,
     pulls_search: Latest<(String, Result<PullRequestList, String>)>,
     pull: Latest<(u64, Result<PullRequestDetail, String>)>,
@@ -160,6 +176,7 @@ impl Default for DetailJobs {
     fn default() -> Self {
         Self {
             brief: Latest::default(),
+            artifact: Latest::default(),
             pulls: Latest::default(),
             pulls_search: Latest::default().debounce(Duration::from_millis(350)),
             pull: Latest::default(),
@@ -172,6 +189,9 @@ impl Default for DetailJobs {
 impl ProjectExtra {
     pub fn set_waker(&self, wake: &rune::Waker) {
         self.jobs.brief.set_waker(wake.clone());
+        self.jobs.artifact.set_waker(wake.clone());
+        self.avatars.set_waker(wake);
+        self.document.set_waker(wake);
         self.workspace.set_waker(wake);
         self.jobs.pulls.set_waker(wake.clone());
         self.jobs.pulls_search.set_waker(wake.clone());
@@ -233,14 +253,53 @@ impl WorkAreaState {
             .comment
     }
 
+    pub fn post_pull_comment(&mut self, tab_id: u64) {
+        let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_ref()) else {
+            return;
+        };
+        let body = pull.comment.text.trim().to_owned();
+        if !body.is_empty() {
+            self.act_on_pull_request(tab_id, PullRequestAction::Comment(body));
+        }
+    }
+
     pub fn pull_file(&mut self, tab_id: u64) -> Option<String> {
         self.extra_mut(tab_id)?.pull.as_ref()?.file.clone()
     }
 
-    pub fn open_project_artifact(&mut self, id: &str) {
-        if let Some(url) = self.client().artifact_url(id) {
-            self.request_open_url_in_browser(url);
+    pub fn toggle_pull_diff_wrap(&mut self, tab_id: u64) {
+        if let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) {
+            pull.wrap_diff = !pull.wrap_diff;
         }
+    }
+
+    pub fn open_project_artifact(&mut self, tab_id: u64, id: &str) {
+        let client = self.client().clone();
+        let Some(extra) = self.extra_mut(tab_id) else { return };
+        let Some(output) = extra.brief.as_ref().and_then(|brief| {
+            brief.outputs.iter().find(|output| output.id == id)
+        }) else { return };
+        if extra.artifact_loading.as_deref() == Some(id) {
+            return;
+        }
+        extra.artifact_loading = Some(id.to_owned());
+        extra.artifact_error = None;
+        extra.artifact_ready = None;
+        extra.jobs.artifact.request((id.to_owned(), output.title.clone()), move |(id, title)| {
+            let result = client.artifact_document(&id)
+                .map(|html| ProjectArtifact::new(title, &html));
+            (client, result)
+        });
+    }
+
+    pub(crate) fn take_project_artifact(&mut self) -> Option<ProjectArtifact> {
+        let (client, artifact) = match &mut self.active_tab_mut()?.kind {
+            WorkTabKind::Project(project) if project.view == ProjectSubView::Brief => {
+                project.extra.artifact_ready.take()?
+            }
+            _ => return None,
+        };
+        client.same_connection(self.client()).then_some(artifact)
     }
 
     pub fn load_brief(&mut self, tab_id: u64) {
@@ -515,11 +574,23 @@ impl WorkAreaState {
     pub(crate) fn poll_project_views(&mut self) -> bool {
         let mut changed = false;
         let mut reload_patches = Vec::new();
+        let active = self.active_tab().map(|tab| tab.id);
         for tab in &mut self.tabs {
             let WorkTabKind::Project(project) = &mut tab.kind else {
                 continue;
             };
             let extra = &mut project.extra;
+            if let Some((client, result)) = extra.jobs.artifact.take() {
+                extra.artifact_loading = None;
+                match result {
+                    Ok(artifact) if active == Some(tab.id) && project.view == ProjectSubView::Brief => {
+                        extra.artifact_ready = Some((client, artifact));
+                    }
+                    Ok(_) => {}
+                    Err(error) => extra.artifact_error = Some(error),
+                }
+                changed = true;
+            }
             if let Some(result) = extra.jobs.brief.take() {
                 extra.brief_loading = false;
                 match result {
@@ -548,9 +619,10 @@ impl WorkAreaState {
             let detail = extra.jobs.pull.take();
             let patch = extra.jobs.patch.take();
             let action = extra.jobs.action.take();
-            let Some(pull) = &mut extra.pull else {
-                continue;
-            };
+            if active == Some(tab.id) && project.view == ProjectSubView::PullRequests {
+                changed |= extra.avatars.poll(extra.pulls.shown(), extra.pull.as_ref());
+            }
+            let Some(pull) = &mut extra.pull else { continue };
             let mut refreshed = false;
             if let Some((number, result)) = detail
                 && pull.number == number

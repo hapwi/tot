@@ -1808,6 +1808,7 @@ struct AttachmentHost {
     discards: Vec<String>,
     fail_sends: usize,
     history: Vec<Value>,
+    worker_history: Vec<Value>,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -1872,8 +1873,12 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         h.discards.push(input["id"].as_str().unwrap().to_owned());
                         ("200 OK", json!({"ok":true}))
                     }
-                    route @ ("/api/message" | "/api/project-chat/photo-message" | "/api/project-chat/message") => {
+                    route @ ("/api/message" | "/api/project-chat/photo-message" | "/api/project-chat/message" | "/api/agent/native-control") => {
                         let input: Value = serde_json::from_slice(&body).unwrap();
+                        if route == "/api/agent/native-control" && input["action"] != "follow-up" {
+                            let _ = write!(conn, "HTTP/1.1 404 Unknown\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            return;
+                        }
                         h.sends.push((route.to_owned(), input.clone()));
                         if h.fail_sends > 0 {
                             h.fail_sends -= 1;
@@ -1888,10 +1893,24 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                                 }).collect();
                                 h.history.push(json!({"role":"user","id":input["id"],"text":input["text"],"photos":files}));
                             }
-                            ("202 Accepted", json!({"ok":true,"delivered":true}))
+                            if route == "/api/agent/native-control" {
+                                let message_id = format!("worker-message/{}", input["clientRequestId"].as_str().unwrap());
+                                let item_id = format!("worker-item/{}", input["clientRequestId"].as_str().unwrap());
+                                let photos: Vec<_> = input["photos"].as_array().into_iter().flatten().map(|id| {
+                                    let (_, name, mime, bytes) = h.uploads.iter().find(|u| u.0 == id.as_str().unwrap()).unwrap();
+                                    json!({"id":format!("native-{}", id.as_str().unwrap()),"name":name,"mimeType":mime,
+                                        "sizeBytes":bytes.len(),"threadId":input["threadId"],"itemId":item_id})
+                                }).collect();
+                                h.worker_history.push(json!({"type":"user_message", "itemId":item_id,
+                                    "messageId":message_id,"clientRequestId":input["clientRequestId"],"text":input["message"],"photos":photos}));
+                                ("200 OK", json!({"threadId":input["threadId"],"runId":input["runId"],"messageId":message_id,"delivery":"steered"}))
+                            } else {
+                                ("202 Accepted", json!({"ok":true,"delivered":true}))
+                            }
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
+                    "/api/agent" if path.contains("threadId=child") => ("200 OK", json!({"items":h.worker_history})),
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
                 drop(h);
@@ -2035,12 +2054,73 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
         assert_eq!(body["photos"], json!(["photo-4"]));
     }
 
-    // A worker follow-up has no attachment field on the host, so it offers no attach control.
+    // A worker can receive a file-only follow-up. Failed sends block later instructions
+    // until Retry replays that same message and its attachments to the exact original run.
+    rt.state.can_operate = true;
     rt.state.catalog.project_bots[0].workers[0].run.active_run_id = Some("run-1".into());
     rt.update(|s, _| s.open(Page::Worker { project: "project".into(), thread: "child".into() }));
     settle(&mut rt);
-    assert!(find(&rt, "attach-files").is_none());
+    assert!(find(&rt, "attach-files").is_some());
+    rt.state.attach(rt.state.page.clone(), &[extra, notes]);
+    pump(&mut rt, "worker uploads", |s| s.attachments.all_ready(&s.page));
+    fixture.lock().unwrap().fail_sends = 1;
+    assert!(rt.state.send());
+    rt.state.editor = TextEdit::new("Later instruction");
+    assert!(rt.state.send());
+    pump(&mut rt, "failed worker send", |s| s.outbox.first_error(&s.page).is_some());
+    let outbox = rt.state.outbox.entries(&rt.state.page);
+    assert!(outbox[1].is_queued());
+    let first_id = outbox[0].id.clone();
+    assert!(rt.state.retry_entry(Some(&first_id)));
+    pump(&mut rt, "worker retry and queued instruction", |s| !s.outbox.is_sending(&s.page));
+    {
+        let h = fixture.lock().unwrap();
+        let worker: Vec<_> = h.sends.iter().filter(|(route, _)| route == "/api/agent/native-control").map(|(_, body)| body).collect();
+        assert_eq!(worker.len(), 3);
+        assert_eq!(worker[0], worker[1]);
+        assert_eq!(worker[1]["clientRequestId"], first_id);
+        assert_eq!(worker[1]["threadId"], "child");
+        assert_eq!(worker[1]["runId"], "run-1");
+        assert_eq!(worker[1]["message"], "");
+        assert_eq!(worker[1]["photos"], json!(["photo-5", "photo-6"]));
+        assert_eq!(worker[2]["message"], "Later instruction");
+        assert_eq!(h.uploads.len(), 6, "retry reuses the original draft uploads");
+    }
+    rt.state.load();
+    pump(&mut rt, "worker attachment history", |s| !s.outbox.has_entries(&s.page));
+    assert!(find(&rt, &format!("entry/worker-item/{first_id}/file/1")).is_some());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
+    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    rt.update(|s, tx| {
+        s.editor = TextEdit::new("pre-old-post");
+        s.editor.anchor = 4;
+        s.editor.focus = 7;
+        tx.focus("message", false);
+    });
+    rt.frame(0.);
+    let image = rune::clipboard::ClipboardImage::from_rgba(1, 1, &[10, 20, 30, 255]).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("new").with_image(image.clone()));
+    rt.frame(0.);
+    assert_eq!(rt.state.editor.text, "pre-new-post");
+    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
+    let start = Instant::now();
+    while !rt.state.attachments.all_ready(&Page::Main) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        rt.state.attachments.poll(&rt.state.host);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let h = fixture.lock().unwrap();
+    assert_eq!(h.uploads[0].1, "Pasted image.png");
+    assert_eq!(h.uploads[0].3, image.png());
 }
 
 #[test]

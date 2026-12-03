@@ -602,27 +602,54 @@ export class T3ChatClient {
       sizeBytes > MAX_PHOTO_BYTES
     )
       throw new Error("Unsupported image attachment.");
+    return this.readThreadAttachment({ id, name, mimeType, sizeBytes, type: "image" }, environmentId);
+  }
+
+  async readThreadAttachment(
+    attachment: Pick<StoredPhoto, "id" | "name" | "mimeType" | "sizeBytes"> & { type: "image" | "file" },
+    environmentId: string,
+  ) {
+    const { id, name, mimeType, sizeBytes, type } = attachment;
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 ||
+      sizeBytes > (type === "image" ? MAX_PHOTO_BYTES : 50 * 1024 * 1024))
+      throw new Error("This attachment exceeds the download limit.");
     const runtime = this.runtime();
     if (runtime.environmentId !== environmentId)
-      throw new Error("The Tot Chat environment for this image is unavailable.");
+      throw new Error("The Tot Chat environment for this attachment is unavailable.");
     const { relativeUrl } = await this.request("assets.createUrl", {
       resource: {
         _tag: "attachment",
         attachmentId: id,
         fileName: name,
         mimeType,
-        disposition: "inline",
+        disposition: type === "image" ? "inline" : "attachment",
       },
     });
     const url = new URL(relativeUrl, runtime.endpoint);
-    if (url.origin !== runtime.endpoint || !url.pathname.startsWith("/api/assets/"))
-      throw new Error("The Tot Chat image address changed origin.");
+    if (this.runtime().environmentId !== environmentId || url.origin !== runtime.endpoint || !url.pathname.startsWith("/api/assets/"))
+      throw new Error("The Tot Chat attachment address changed origin.");
     const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
-    if (!response.ok || response.headers.get("content-type")?.split(";", 1)[0] !== mimeType)
-      throw new Error("The attached image could not be loaded.");
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length !== sizeBytes) throw new Error("The attached image has an unexpected size.");
-    return { bytes, mimeType };
+    if (!response.ok || !response.body || (type === "image" && response.headers.get("content-type")?.split(";", 1)[0] !== mimeType))
+      throw new Error("The attachment could not be loaded.");
+    const bytes = Buffer.alloc(sizeBytes);
+    let offset = 0;
+    const body = response.body.getReader();
+    try {
+      while (true) {
+        const chunk = await body.read();
+        if (chunk.done) break;
+        if (offset + chunk.value.length > sizeBytes) {
+          await body.cancel();
+          throw new Error("The attachment has an unexpected size.");
+        }
+        bytes.set(chunk.value, offset);
+        offset += chunk.value.length;
+      }
+    } finally {
+      body.releaseLock();
+    }
+    if (offset !== sizeBytes) throw new Error("The attachment has an unexpected size.");
+    return { bytes, mimeType: type === "image" ? mimeType : "application/octet-stream" };
   }
 
   async readVisualAttachment(attachmentId: string, environmentId: string) {
@@ -646,10 +673,18 @@ export class T3ChatClient {
       throw new Error("The published visualization could not be loaded.");
     return response.text();
   }
-  async upload(photo: StoredPhoto, sessionId: string) {
+  async upload(photo: StoredPhoto, sessionId: string, assertCurrent = () => {}) {
+    assertCurrent();
+    const { endpoint, environmentId } = this.runtime();
+    const current = () => {
+      assertCurrent();
+      const runtime = this.runtime();
+      if (runtime.environmentId !== environmentId || runtime.endpoint !== endpoint)
+        throw new Error("The Tot Chat attachment upload environment changed.");
+    };
     const key = `chat-upload:${sessionId}:${photo.id}` as const;
     let saved = this.store.get(key);
-    if (!saved) {
+    if (!saved || (saved.phase !== "uploaded" && saved.expiresAt <= Date.now())) {
       const upload = await this.request(
         "attachments.createUploadUrl",
         {
@@ -660,10 +695,11 @@ export class T3ChatClient {
         } as ChatMethods["attachments.createUploadUrl"]["input"],
         { mutation: true },
       );
-      const url = new URL(upload.relativeUrl, this.runtime().endpoint);
+      current();
+      const url = new URL(upload.relativeUrl, endpoint);
       if (
         !upload.relativeUrl.startsWith("/") ||
-        url.origin !== this.runtime().endpoint ||
+        url.origin !== endpoint ||
         !upload.attachmentId
       )
         throw new Error("The Tot Chat upload address changed origin.");
@@ -676,19 +712,22 @@ export class T3ChatClient {
       this.store.set(key, saved);
     }
     if (saved.phase !== "uploaded") {
+      const bytes = await readFile(resolvePhotoPath(this.store, photo.path));
+      current();
       const auth = this.store.get("chat-t3-auth");
       if (!auth) throw new Error("Authorize the dedicated Tot chat backend.");
-      const response = await fetch(new URL(saved.relativeUrl, this.runtime().endpoint), {
+      const response = await fetch(new URL(saved.relativeUrl, endpoint), {
         method: "POST",
         redirect: "error",
         signal: AbortSignal.timeout(300000),
         headers: { Authorization: `Bearer ${auth.accessToken}`, "content-type": photo.mimeType },
-        body: await readFile(resolvePhotoPath(this.store, photo.path)),
+        body: bytes,
       });
       if (!response.ok)
         throw new Error(
           "The Tot Chat attachment upload was not acknowledged. Its saved upload identity and draft are retained.",
         );
+      current();
       this.store.set(key, { ...saved, phase: "uploaded" });
     }
     return {

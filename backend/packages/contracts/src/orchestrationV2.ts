@@ -3208,6 +3208,7 @@ export const OrchestrationV2ThreadSendInput = Schema.Struct({
   commandId: CommandId,
   messageId: MessageId,
   text: Schema.String,
+  attachments: Schema.optional(Schema.Array(ChatAttachment)),
   mode: Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"]),
   targetRunId: Schema.optional(RunId),
   resumeRunId: Schema.optional(RunId),

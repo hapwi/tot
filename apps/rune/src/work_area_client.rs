@@ -10,7 +10,10 @@ use reqwest::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::time::Duration;
+use std::{io::Read, sync::OnceLock, time::Duration};
+
+#[cfg(test)]
+pub(crate) mod project_fixture;
 
 #[derive(Clone)]
 pub struct WorkAreaClient {
@@ -154,10 +157,25 @@ impl WorkAreaClient {
             .map_err(|_| "The host returned an unreadable workbench response.".into())
     }
 
-    pub(crate) fn artifact_url(&self, id: &str) -> Option<String> {
-        self.url("/api/artifact", &[("id", id)])
-            .ok()
-            .map(|url| url.to_string())
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.request_origin == other.request_origin
+            && self.instance == other.instance
+            && self.token == other.token
+    }
+
+    /// Read protected HTML through the paired connection. Never give a WebView the
+    /// host credentials or hand it an unauthenticated URL to this endpoint.
+    pub(crate) fn artifact_document(&self, id: &str) -> Result<String, String> {
+        let url = self.url("/api/artifact", &[("id", id)])?;
+        let response = self.response(self.client.get(url).header("accept", "text/html"))?;
+        let mime = content_type(&response);
+        if !mime.eq_ignore_ascii_case("text/html") {
+            return Err("The Tot host did not return an HTML artifact.".into());
+        }
+        let bytes = read_limited(response, 12 * 1024 * 1024)
+            .ok_or("The artifact could not be read or is too large to open.")?;
+        String::from_utf8(bytes).map_err(|_| "The Tot host returned unreadable HTML.".into())
     }
 
     pub fn capabilities(&self) -> Result<WorkbenchCapabilities, String> {
@@ -199,23 +217,28 @@ impl WorkAreaClient {
         path: &str,
         target: &str,
     ) -> Result<Vec<u8>, String> {
+        self.content_image(project_id, path, target).map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn content_image(
+        &self,
+        project_id: &str,
+        path: &str,
+        target: &str,
+    ) -> Result<(Vec<u8>, String), String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
         }
         let url = self.url("/api/workbench/content", &query)?;
         let response = self.response(self.client.get(url))?;
-        use std::io::Read;
-        const LIMIT: u64 = 12 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        response
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Could not read file content from the Tot host.")?;
-        if bytes.len() > LIMIT as usize {
-            return Err("This image is too large to preview.".into());
+        let mime = content_type(&response).to_owned();
+        if !mime.starts_with("image/") {
+            return Err("The Tot host did not return an image.".into());
         }
-        Ok(bytes)
+        let bytes = read_limited(response, 12 * 1024 * 1024)
+            .ok_or("This image could not be read or is too large to preview.")?;
+        Ok((bytes, mime))
     }
 
     pub fn changes(
@@ -416,6 +439,67 @@ impl WorkAreaClient {
     }
 }
 
+fn content_type(response: &reqwest::blocking::Response) -> &str {
+    response.headers().get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+fn read_limited(response: reqwest::blocking::Response, limit: u64) -> Option<Vec<u8>> {
+    if response.content_length().is_some_and(|length| length > limit) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+pub(crate) fn github_avatar_url(value: &str) -> Option<Url> {
+    let url = Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && match url.host_str()? {
+            "avatars.githubusercontent.com" | "private-avatars.githubusercontent.com"
+            | "avatars0.githubusercontent.com" | "avatars1.githubusercontent.com"
+            | "avatars2.githubusercontent.com" | "avatars3.githubusercontent.com" => true,
+            "github.com" => url.path().ends_with(".png") || url.path().starts_with("/identicons/"),
+            _ => false,
+        }).then_some(url)
+}
+
+/// Public GitHub media uses its own client. Never send any Tot headers or trust
+/// a host-provided redirect outside GitHub's avatar endpoints.
+pub(crate) fn github_avatar_bytes(url: Url) -> Option<Vec<u8>> {
+    static HTTP: OnceLock<Option<Client>> = OnceLock::new();
+    let http = HTTP.get_or_init(|| {
+        Client::builder()
+            .referer(false)
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() < 4
+                    && github_avatar_url(attempt.url().as_str()).is_some()
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()
+    }).as_ref()?;
+    let response = http.get(github_avatar_url(url.as_str())?).send().ok()?;
+    if !response.status().is_success()
+        || !matches!(content_type(&response), "image/png" | "image/jpeg" | "image/webp" | "image/gif")
+    {
+        return None;
+    }
+    read_limited(response, 512 * 1024)
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchCapabilities {
@@ -497,7 +581,7 @@ pub struct FileEntry {
     pub kind: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileResponse {
     #[serde(default)]
@@ -514,6 +598,8 @@ pub struct FileResponse {
     pub line_count: Option<usize>,
     #[serde(default)]
     pub mime_type: Option<String>,
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

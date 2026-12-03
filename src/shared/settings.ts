@@ -221,6 +221,7 @@ export type StoredPhoto = Omit<Photo, "url"> & {
   attachmentId?: string;
   sessionId?: string;
   providerSessionId?: string;
+  uploadedByDeviceId?: string | null;
 };
 export type ProviderSelection = {
   profileId: string;
@@ -503,6 +504,12 @@ export interface Settings {
   [key: `worker-follow-up:${string}`]: {
     input: string;
     accepted: T3ToolOutput<"t3_thread_send">;
+  };
+  [key: `worker-attachment-intake:${string}`]: {
+    identity: string;
+    threadId: string;
+    environmentId: string;
+    clientRequestId: string;
   };
   [key: `push-run:${string}`]: {
     status: string;

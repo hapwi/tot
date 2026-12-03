@@ -5723,7 +5723,8 @@ type ChatRecord335 = {
   commandId: string;
   messageId: string;
   text: string;
-  mode: "auto" | "queue" | "steer" | "restart";
+  attachments?: Array<ChatRecord125 | ChatRecord126 | ChatRecord127> | null;
+  mode: "auto" | "queue" | "steer" | "restart" | "steer_or_start";
   targetRunId?: string | null;
   resumeRunId?: string | null;
   resumeQueuedRunIds?: Array<string> | null;

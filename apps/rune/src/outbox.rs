@@ -277,6 +277,11 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             let ok = self.apply_result(&page, &id, result, host, wake);
             outcomes.push(DeliveryCompleted { page, id, ok });
         }
+        // History can confirm a timed-out attachment before an explicit retry.
+        let waiting: Vec<_> = self.pages.iter().filter(|(_, queue)| {
+            queue.in_flight.is_none() && queue.entries.iter().any(OutboxEntry::is_queued)
+        }).map(|(page, _)| page.clone()).collect();
+        for page in waiting { self.dispatch_next(&page, host, wake); }
         outcomes
     }
 
@@ -306,8 +311,8 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     }
 
     /// Reconciles `page`'s outbox against the loaded history. Entries are removed ONLY once
-    /// the host's history actually contains them (by exact id, or by text count exceeding
-    /// baseline for sent/confirmed entries), so delayed history or ack never drops a bubble.
+    /// the host's history actually contains them. File messages require an exact id, since
+    /// another file-only message (or the same caption) is not a receipt.
     pub fn reconcile<'a>(
         &mut self,
         page: &P,
@@ -322,10 +327,9 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let mut seen_ids = HashSet::new();
         let mut user_counts: HashMap<&str, usize> = HashMap::new();
         for msg in messages {
-            if let Some(id) = msg.id.as_deref() {
-                seen_ids.insert(id);
-            }
             if msg.role == "user" {
+                seen_ids.extend(msg.id.as_deref());
+                seen_ids.extend(msg.delivery_id.as_deref());
                 *user_counts.entry(msg.text.trim()).or_insert(0) += 1;
             }
         }
@@ -338,6 +342,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 EntryStatus::Sending | EntryStatus::Confirmed
             );
             if sent_or_confirmed
+                && entry.attachments.is_empty()
                 && !matches!(entry.target, DeliveryTarget::Addressed(_))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
             {
@@ -357,10 +362,16 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         if queue.in_flight.is_some() {
             return;
         }
-        let Some(index) = queue.entries.iter().position(OutboxEntry::is_queued) else {
+        let Some(index) = queue.entries.iter().position(|entry| {
+            entry.is_queued() || (entry.is_failed() && !entry.attachments.is_empty()
+                && matches!(entry.target, DeliveryTarget::Worker { .. }))
+        }) else {
             return;
         };
         let entry = &mut queue.entries[index];
+        // An unconfirmed worker attachment must be retried or edited before a later
+        // follow-up overtakes it. The worker may act on those instructions immediately.
+        if entry.is_failed() { return; }
         entry.status = EntryStatus::Sending;
         let id = entry.id.clone();
         let text = entry.text.clone();
@@ -385,7 +396,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                         host.send_with(Some(&channel), &text, &req_id, &photos, reply_id)
                     }
                     DeliveryTarget::Worker { thread, run } => {
-                        host.steer(&thread, &run, &text, &req_id)
+                        host.steer(&thread, &run, &text, &req_id, &photos)
                     }
                 };
                 let _ = answer.send(outcome);

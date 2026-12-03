@@ -899,6 +899,7 @@ function timelineItem(input: {
     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
     runId: input.row.item.runId,
     messageId,
+    ...(message?.attachments.length ? { attachments: message.attachments } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     type: input.row.item.type,

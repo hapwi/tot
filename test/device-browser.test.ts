@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerResponse } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { WebSocket } from "ws";
 import { Store } from "../src/store.ts";
 import { DeviceBrowser } from "../desktop/device-browser.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
@@ -14,6 +15,84 @@ import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
 import { desktopBrowserKey, readBrowserLines } from "../src/shared/browser-transport.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+
+test("Rune uses the scoped device socket for exact tab actions and managed captures, not CDP", async (t) => {
+  const { browsers, runtime } = fixture(t);
+  const auth = { device: { deviceId: "rune-native" } } as WorkClientAccess;
+  const { clientId } = browsers.register({ instanceId: randomUUID(), engine: "rune-webkit" }, auth);
+  const server = createServer();
+  server.on("upgrade", (req, stream, head) => browsers.sockets.upgrade(req, stream, head));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const ticket = browsers.deviceTicket(clientId, auth, () => {});
+  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/desktop-browser/socket`, [
+    "tot-browser-v1", `ticket.${ticket}`,
+  ]);
+  t.after(() => { socket.terminate(); server.close(); });
+  const localTabId = randomUUID();
+  const commands: Record<string, unknown>[] = [];
+  let tabId: string | undefined;
+  let url: string | undefined;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+  socket.on("message", (frame) => {
+    const message = JSON.parse(frame.toString());
+    if (message.type === "open") {
+      tabId = message.tabId;
+      url = message.url;
+      socket.send(JSON.stringify({
+        type: "attached", threadId: "thread", tabId, localTabId, controlledBy: "tot", controlRevision: 0,
+      }));
+    }
+    if (message.type !== "manage-tabs") return;
+    commands.push(message);
+    assert.equal(message.localTabId, localTabId);
+    assert.deepEqual(message.binding, { threadId: "thread", tabId });
+    const respond = (result: unknown) => socket.send(JSON.stringify({
+      type: "managed-tabs", requestId: message.requestId, result,
+    }));
+    if (message.operation === "reveal") {
+      respond({ status: "revealed" });
+    } else if (message.operation === "resize") {
+      respond({ status: "resized", viewport: { width: 390, height: 844 } });
+    } else {
+      if (message.action === "navigate") url = message.input.url;
+      respond({ status: "acted", data: {
+        available: true, tabId, url, tabs: [{ tabId, url }],
+        ...(message.input.includeImage && { image: png }),
+      } });
+    }
+  });
+  await once(socket, "open");
+  const invoke = async () => assert.fail("Rune must not invoke the Chromium runtime");
+  const call = (name: string, args: Record<string, unknown>, owner = "request") =>
+    browsers.call(clientId, "thread", name, args, invoke, owner);
+  try {
+    const opened = await call("preview_open", { url: "https://example.test/first", open: true });
+    assert.equal(opened.structuredContent?.tabId, tabId);
+    assert.deepEqual(commands.map((message) => message.operation), ["reveal", "action"]);
+    await assert.rejects(call("preview_status", { tabId }, "unrelated"), /closed or unavailable/);
+    await assert.rejects(call("preview_evaluate", { tabId, expression: "document.cookie" }), /unavailable/);
+    await assert.rejects(browsers.event(clientId, auth, { type: "closed", threadId: "thread", tabId }),
+      /active device socket/);
+    assert.equal((await call("preview_navigate", { tabId, url: "https://example.test/next" }))
+      .structuredContent?.url, "https://example.test/next");
+    const resized = await call("preview_resize", { tabId, mode: "preset", preset: "iphone-12-pro" });
+    assert.deepEqual(resized.structuredContent?.viewport, { width: 390, height: 844 });
+    const observation = await call("preview_snapshot", { tabId, includeImage: true });
+    assert.ok(observation.content?.some((item) => item.type === "image"));
+    assert.equal(observation.structuredContent?.image, undefined);
+    const saved = await call("preview_snapshot", { tabId, save: true, includeImage: false });
+    const path = saved.structuredContent?.screenshotPath;
+    assert.equal(typeof path, "string");
+    assert.equal(readFileSync(path as string).toString("base64"), png);
+    assert.ok(runtime.frames.every((message) => message.type !== "attached"));
+  } finally {
+    socket.close();
+    await once(socket, "close");
+  }
+});
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-device-browser-"));

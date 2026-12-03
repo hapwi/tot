@@ -2538,22 +2538,25 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     assert.equal(rejectedEdit._tag, "OrchestratorCommandRejectedError");
     assert.equal((yield* claimedFiles).length, beforeRejectedEdit);
     assert.deepEqual(yield* fs.readFile(filePath), new Uint8Array([5, 6, 7, 8]));
-    const send = ThreadMessageIntake.sendToThread({
+    const send = ThreadMessageIntake.sendProjectMessage({
       commandId: CommandId.make("intake-send"),
       projectId,
       threadId: input.threadId,
       messageId: MessageId.make("intake-third"),
-      text: "Third",
+      text: "",
       attachments: [attachment],
       mode: "queue",
-      createdBy: "agent",
-      creationSource: "mcp",
     });
-    yield* send;
-    yield* send;
+    const sent = yield* send;
+    const resent = yield* send;
+    assert.equal(resent.messageId, sent.messageId);
+    assert.equal(resent.runId, sent.runId);
     assert.equal((yield* claimedFiles).length, 4);
     const final = yield* threads.getThreadProjection(input.threadId);
     assert.equal(final.messages.length, 3);
+    const fileOnly = final.messages.find((message) => message.id === sent.messageId);
+    assert.equal(fileOnly?.text, "");
+    assert.equal(fileOnly?.createdBy, "user");
     for (const message of final.messages) {
       const path = resolveAttachmentPath({
         attachmentsDir: config.attachmentsDir,
