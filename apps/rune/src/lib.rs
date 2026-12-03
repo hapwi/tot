@@ -7,6 +7,7 @@ mod decisions;
 mod desktop_surfaces;
 mod host;
 mod icons;
+mod local_startup;
 mod orb;
 mod outbox;
 mod project_pin;
@@ -35,7 +36,7 @@ use std::{
     time::Duration,
 };
 use transcript::Message;
-use workspace_view::view;
+use local_startup::view;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
@@ -80,6 +81,7 @@ struct RecentSend {
 }
 
 struct State {
+    local_startup: Option<local_startup::Startup>,
     host: Host,
     page: Page,
     catalog: Catalog,
@@ -1070,6 +1072,13 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.local_startup.is_some() {
+        if ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
+            tx.quit();
+            return true;
+        }
+        return false;
+    }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
         && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
@@ -1133,6 +1142,22 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if let Some(startup) = &mut s.local_startup {
+        return match startup.take() {
+            Some(Ok(())) => {
+                s.local_startup = None;
+                if let Some(wake) = s.wake.clone() {
+                    setup_workspace(s, wake);
+                }
+                true
+            }
+            Some(Err(error)) => {
+                startup.failed(error);
+                true
+            }
+            None => false,
+        };
+    }
     let mut changed = false;
     if let Some(position) = s.restore_scroll.take() {
         match position {
@@ -1469,6 +1494,39 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(next_wake);
     changed
 }
+fn setup_workspace(s: &mut State, w: rune::Waker) {
+    if s.can_chat {
+        let host = s.host.clone();
+        let (send, visits) = std::sync::mpsc::channel::<String>();
+        s.visit_sender = Some(send);
+        std::thread::spawn(move || {
+            for project in visits {
+                let _ = host.project_opened(&project);
+            }
+        });
+    }
+    s.refresh.set_waker(w.clone());
+    s.history.set_waker(w.clone());
+    s.loading_mark.set_waker(w.clone());
+    s.earlier.set_waker(w.clone());
+    s.surfaces.set_waker(w.clone());
+    s.surfaces.startup_load();
+    s.decisions.set_waker(w.clone());
+    s.decisions.refresh();
+    s.activity.set_waker(w.clone());
+    s.activity.refresh_coordinator_if_idle(&s.host);
+    s.work_area_state.set_waker(w.clone());
+    if s.window_actions.enabled {
+        work_window::update_context(s);
+        s.window_actions.set_waker(w);
+        if let Some(hosting) = s.window_actions.hosting
+            && browser::capability() == browser::Capability::Embedded {
+            s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
+        }
+    }
+    s.refresh_catalog();
+    s.load();
+}
 fn workspace(
     host: Host,
     client: desktop_surfaces::DesktopClient,
@@ -1479,44 +1537,19 @@ fn workspace(
     can_operate: bool,
     desktop_navigation: bool,
     hosting_here: bool,
+    startup: Option<local_startup::Startup>,
 ) -> App<State> {
     let embedded = phone_visible.is_some();
     let spec = AppSpec {
         fonts: APP_FONTS,
         families: APP_FAMILIES,
-        setup: Some(|s: &mut State, w| {
-            if s.can_chat {
-                let host = s.host.clone();
-                let (send, visits) = std::sync::mpsc::channel::<String>();
-                s.visit_sender = Some(send);
-                std::thread::spawn(move || {
-                    for project in visits {
-                        let _ = host.project_opened(&project);
-                    }
-                });
+        setup: Some(|s: &mut State, wake| {
+            s.wake = Some(wake.clone());
+            if let Some(startup) = &mut s.local_startup {
+                startup.start(wake);
+            } else {
+                setup_workspace(s, wake);
             }
-            s.refresh.set_waker(w.clone());
-            s.history.set_waker(w.clone());
-            s.loading_mark.set_waker(w.clone());
-            s.earlier.set_waker(w.clone());
-            s.surfaces.set_waker(w.clone());
-            s.surfaces.startup_load();
-            s.decisions.set_waker(w.clone());
-            s.decisions.refresh();
-            s.activity.set_waker(w.clone());
-            s.activity.refresh_coordinator_if_idle(&s.host);
-            s.work_area_state.set_waker(w.clone());
-            s.wake = Some(w.clone());
-            if s.window_actions.enabled {
-                work_window::update_context(s);
-                s.window_actions.set_waker(w);
-                if let Some(hosting) = s.window_actions.hosting
-                    && browser::capability() == browser::Capability::Embedded {
-                    s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
-                }
-            }
-            s.refresh_catalog();
-            s.load();
         }),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1526,14 +1559,15 @@ fn workspace(
         let visit_storage = if embedded { None } else {
             project_visits::ProjectVisits::for_host(&host.project_visit_identity())
         };
-        let startup = startup_cache::StartupCache::for_host(&host.cache_identity);
+        let cache = startup_cache::StartupCache::for_host(&host.cache_identity);
         let mut state = State::new(host, client, embedded, can_chat);
+        state.local_startup = startup;
         state.phone_visible = phone_visible;
         if let Some(storage) = visit_storage {
             state.visits = storage.read();
             state.visit_storage = Some(storage);
         }
-        if let Some(cache) = startup {
+        if let Some(cache) = cache {
             state.restore_startup_cache(cache);
         }
         state.work_area_state.set_client(work_area_client);
@@ -1550,7 +1584,9 @@ fn workspace(
     .on_focus(|s, focused, tx| { s.window_focused = focused; s.orb.set_focused(focused, tx); tx.request_poll(); })
     .on_visibility(|s, visible, tx| {
         s.window_actions.visible = visible;
-        work_window::update_context(s);
+        if s.local_startup.is_none() {
+            work_window::update_context(s);
+        }
         s.orb.set_visible(visible, tx);
         s.activity.set_visible(visible, tx);
     });
@@ -1560,11 +1596,15 @@ fn workspace(
     #[cfg(target_os = "macos")]
     let app = app
         .menu_item(rune::MenuItem::new("Settings…", |s: &mut State, _| {
-            s.open_surface(desktop_surfaces::DesktopSurface::Settings);
+            if s.local_startup.is_none() {
+                s.open_surface(desktop_surfaces::DesktopSurface::Settings);
+            }
         }).id("tot-settings").key_equivalent("cmd+comma".parse().expect("Settings shortcut")))
         .menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut State, _| {
-            s.leave_for_surface();
-            s.surfaces.open_desktop_updates();
+            if s.local_startup.is_none() {
+                s.leave_for_surface();
+                s.surfaces.open_desktop_updates();
+            }
         }).id("tot-check-updates").after("tot-settings"));
     app.titlebar(workspace_view::desktop_titlebar())
 }
@@ -1579,6 +1619,7 @@ impl State {
         work_area_state.can_stop_work = client.scopes().can_operate;
         work_area_state.can_reconcile_work = client.scopes().can_manage_work;
         Self {
+            local_startup: None,
             orb: orb::OrbController::new(),
             activity: activity::ActivityState::new(),
             last_system_dark: std::cell::Cell::new(true),
@@ -1682,7 +1723,7 @@ pub fn run(connection: Connection) -> Result<(), String> {
         None,
     )?;
     let can_answer = decisions::can_answer_from_scopes(None, !connection.access_token.is_empty());
-    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, true, true, false, false).run();
+    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, true, true, false, false, None).run();
     Ok(())
 }
 
@@ -1754,11 +1795,27 @@ pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
 }
 
 pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(), String> {
+    run_desktop_window(reader, hosting_here, None)
+}
+
+/// Opens the desktop window immediately and connects only after the local host starts.
+pub fn run_desktop_starting_host(
+    reader: impl std::io::Read,
+    start: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+) -> Result<(), String> {
+    run_desktop_window(reader, true, Some(local_startup::Startup::new(start)))
+}
+
+fn run_desktop_window(
+    reader: impl std::io::Read,
+    hosting_here: bool,
+    startup: Option<local_startup::Startup>,
+) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
     let (host, client, work_area_client, can_answer, can_chat, can_operate) = record.host()?;
-    let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here);
+    let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app);
     } else {
@@ -1868,7 +1925,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
         .map(|(host, client, work_area_client, can_answer, can_chat, can_operate)| {
             // Swift retains the coordinator until it destroys this view. Rune calls this on the UIKit thread.
             let visible = Box::new(move || is_visible(context) != 0);
-            workspace(host, client, work_area_client, can_answer, Some(visible), can_chat, can_operate, false, false)
+            workspace(host, client, work_area_client, can_answer, Some(visible), can_chat, can_operate, false, false, None)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())

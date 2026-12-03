@@ -189,23 +189,35 @@ fn startup() -> Result<(), Option<String>> {
 
 fn open(saved: Saved) -> Result<(), String> {
     crate::display::require_window()?;
-    let host_instance = match &saved {
-        Saved::Host { instance_id } => Some(instance_id.clone()),
-        Saved::Paired { .. } => None,
-    };
-    let hosting_here = host_instance.is_some();
-    let mut session = connection::start(saved)?;
-    if let (Some(instance), Some(bundle)) = (host_instance, crate::local_host::bundled_host()) {
-        if let Some(endpoint) = session.record["endpoint"].as_str() {
-            let expected = instance.clone();
-            tot_rune::start_host_update_controller(endpoint.to_owned(), instance, bundle,
-                move |bundle, version| crate::local_host::install_update(bundle, version, &expected));
+    match saved {
+        Saved::Host { instance_id } => {
+            let receipt = crate::local_host::selected_receipt(&instance_id)?;
+            let record = connection::local_record(&receipt).to_string();
+            // The workspace window owns the startup and retry state. It only connects after
+            // the installed host proves its identity, then opens chat without a relaunch.
+            let result = tot_rune::run_desktop_starting_host(record.as_bytes(), move || {
+                let current = crate::local_host::selected_receipt(&instance_id)?;
+                if current.origin != receipt.origin {
+                    return Err("The local Tot host address changed. Reopen Tot to connect.".into());
+                }
+                crate::local_host::ensure_running(&current)?;
+                if let Some(bundle) = crate::local_host::bundled_host() {
+                    let expected = instance_id.clone();
+                    tot_rune::start_host_update_controller(
+                        current.origin, instance_id.clone(), bundle,
+                        move |bundle, version| crate::local_host::install_update(bundle, version, &expected),
+                    );
+                }
+                Ok(())
+            });
+            crate::local_host::shutdown();
+            result
+        }
+        saved @ Saved::Paired { .. } => {
+            let record = connection::paired_record(saved)?.to_string();
+            tot_rune::run_desktop(record.as_bytes(), false)
         }
     }
-    let record = session.record.to_string();
-    let result = tot_rune::run_desktop(record.as_bytes(), hosting_here);
-    session.finish();
-    result
 }
 
 #[cfg(test)]

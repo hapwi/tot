@@ -2493,3 +2493,37 @@ fn team_worker_timer_sits_below_the_title_and_actions() {
         }
     }
 }
+
+#[test]
+fn local_host_startup_retries_and_opens_chat_in_the_same_runtime() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc};
+
+    let mut state = state("http://127.0.0.1:1", false);
+    let calls = AtomicUsize::new(0);
+    state.local_startup = Some(local_startup::Startup::new(move || {
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err("Host not ready".into())
+        } else {
+            Ok(())
+        }
+    }));
+    let (send, wakes) = mpsc::channel();
+    let mut rt = Runtime::new(state, view, (620., 520.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    assert!(find(&rt, "local-host-startup").is_some());
+    assert!(find(&rt, "message").is_none());
+    rt.state.local_startup.as_mut().unwrap().start(Arc::new(move || { let _ = send.send(()); }));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.frame(0.1);
+    assert!(find(&rt, "retry-local-host").is_some());
+    assert!(find(&rt, "message").is_none());
+
+    press(&mut rt, "retry-local-host");
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.frame(0.2);
+    assert!(rt.state.local_startup.is_none());
+    settle(&mut rt);
+    assert!(find(&rt, "local-host-startup").is_none());
+    assert!(find(&rt, "message").is_some());
+}
