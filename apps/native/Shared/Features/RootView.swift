@@ -21,6 +21,7 @@ struct RootView: View {
     @State private var notificationRoutine: NativeNotifications.Route?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
+    @State private var voice = LiveVoice()
 
     var body: some View {
         ZStack(alignment: direction == .leftToRight ? .leading : .trailing) {
@@ -179,6 +180,9 @@ struct RootView: View {
             }
         }
         .onChange(of: sessionID) { _, _ in clearHostNavigation() }
+        #if DEBUG
+        .task { if ProcessInfo.processInfo.environment["TOT_UI_VOICE_FIXTURE"] == "1" { voice.showFixture() } }
+        #endif
     }
 
     /// Whether Rune is this session's root, with Tot chat pushed over it.
@@ -211,10 +215,31 @@ struct RootView: View {
                         .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                 }.sharedBackgroundVisibility(.hidden)
                 // Hide the bar's automatic capsule so the button's own circle is the only glass.
+                if let api = store.api, api.record.canChat, !voice.active {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        LiveVoiceButton { voice.start(api: api) }
+                    }.sharedBackgroundVisibility(.hidden)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     moreMenu(includeNativeChat: false)
                 }.sharedBackgroundVisibility(.hidden)
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let api = store.api {
+                    LiveVoiceBar(voice: voice) { voice.start(api: api) }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                }
+            }
+    }
+
+    /// Voice talks to the main Tot chat. While a call runs, its bar takes the top row.
+    @ViewBuilder private func voiceControl(_ api: BackendClient) -> some View {
+        if voice.active || voice.endedReason != nil {
+            LiveVoiceBar(voice: voice) { voice.start(api: api) }
+        } else if api.record.canChat {
+            LiveVoiceButton { voice.start(api: api) }
+        }
     }
 
     private func runeWorkspace(_ api: BackendClient) -> some View {
@@ -226,14 +251,19 @@ struct RootView: View {
                 runeUnavailable = ObjectIdentifier(api)
             }
             .ignoresSafeArea(.container)
-            moreMenu(includeNativeChat: true)
-                .padding(.top, 8)
-                .padding(.trailing, 14)
+            HStack(alignment: .top, spacing: 8) {
+                voiceControl(api)
+                moreMenu(includeNativeChat: true)
+            }
+            .padding(.top, 8)
+            .padding(.horizontal, 14)
         }
         .toolbar(.hidden, for: .navigationBar)
     }
 
     private func clearHostNavigation() {
+        voice.cancel()
+        voice.endedReason = nil
         chatSession = nil
         channelsOpen = false
         channelThread = nil

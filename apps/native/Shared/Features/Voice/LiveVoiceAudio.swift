@@ -1,0 +1,126 @@
+#if os(iOS)
+import AVFAudio
+import Synchronization
+
+/// The microphone and Tot's voice for a Live Voice call, both 24 kHz mono PCM16. iOS voice
+/// processing cancels Tot's own audio from the microphone, so the caller can talk over Tot.
+final class LiveVoiceAudio: @unchecked Sendable {
+    private struct Shared {
+        var muted = false
+        var send: (@Sendable (Data) -> Void)?
+    }
+
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let playFormat: AVAudioFormat
+    private let shared = Mutex(Shared())
+
+    init() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        do {
+            try session.setActive(true)
+        } catch {
+            throw TotError.message("The microphone is busy. Finish any call or Siri request and try again.")
+        }
+        guard session.isInputAvailable else {
+            throw TotError.message("iOS hasn’t made a microphone available. Try the iPhone microphone or a headset that supports calls.")
+        }
+        let input = engine.inputNode
+        try input.setVoiceProcessingEnabled(true)
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true),
+              let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: format, to: target) else {
+            throw TotError.message("Tot couldn’t prepare the microphone.")
+        }
+        converter.downmix = true
+        self.playFormat = playFormat
+        let capture = Capture(converter: converter, target: target, ratio: 24_000 / format.sampleRate)
+        input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
+            guard let self, let send = self.shared.withLock({ $0.muted ? nil : $0.send }),
+                  let frame = capture.convert(buffer) else { return }
+            send(frame)
+        }
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw TotError.message("The microphone could not start. Try again.")
+        }
+        player.play()
+    }
+
+    /// Microphone frames go to `send` from the audio thread once the call is connected.
+    func connect(_ send: @escaping @Sendable (Data) -> Void) {
+        shared.withLock { $0.send = send }
+    }
+
+    func setMuted(_ muted: Bool) {
+        shared.withLock { $0.muted = muted }
+    }
+
+    func play(_ pcm: Data) {
+        let count = pcm.count / 2
+        guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(count)),
+              let samples = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = AVAudioFrameCount(count)
+        pcm.withUnsafeBytes { raw in
+            for index in 0..<count {
+                samples[index] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
+            }
+        }
+        player.scheduleBuffer(buffer)
+    }
+
+    /// Drops Tot's queued speech, for an interruption.
+    func flush() {
+        player.stop()
+        player.play()
+    }
+
+    func stop() {
+        shared.withLock { $0 = Shared(muted: true, send: nil) }
+        engine.inputNode.removeTap(onBus: 0)
+        player.stop()
+        engine.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+/// Converts microphone buffers to 24 kHz mono PCM16 on the audio thread.
+private final class Capture: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let target: AVAudioFormat
+    private let ratio: Double
+
+    init(converter: AVAudioConverter, target: AVAudioFormat, ratio: Double) {
+        self.converter = converter
+        self.target = target
+        self.ratio = ratio
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        nonisolated(unsafe) let source = buffer
+        nonisolated(unsafe) var supplied = false
+        var error: NSError?
+        converter.convert(to: output, error: &error) { _, status in
+            if supplied {
+                status.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            status.pointee = .haveData
+            return source
+        }
+        guard error == nil, output.frameLength > 0, let samples = output.int16ChannelData else { return nil }
+        return Data(bytes: samples[0], count: Int(output.frameLength) * 2)
+    }
+}
+#endif
