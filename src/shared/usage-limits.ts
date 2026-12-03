@@ -374,33 +374,6 @@ export function collectLimitNotices(snapshot: LimitsSnapshot): readonly LimitNot
   return notices;
 }
 
-export function collectExternalUsageLinks(snapshot: LimitsSnapshot) {
-  const links = new Map<
-    string,
-    {
-      label: string;
-      driver: string;
-      url: string;
-      message: string | undefined;
-      accounts: string[];
-    }
-  >();
-  for (const provider of providersWithLimits(snapshot.providers)) {
-    const limits = parseLimits(provider.usageLimits);
-    if (!limits?.externalUsage || provider.auth.status !== "authenticated") continue;
-    const key = `${provider.driver}:${limits.externalUsage.url}`;
-    const entry = links.get(key) ?? {
-      ...limits.externalUsage,
-      driver: provider.driver,
-      message: limits.unavailable?.message,
-      accounts: [],
-    };
-    entry.accounts.push(provider.displayName ?? provider.instanceId);
-    links.set(key, entry);
-  }
-  return [...links.values()];
-}
-
 export interface LimitPoolMember {
   readonly account: LimitAccount;
   readonly window: LimitWindow;
@@ -816,6 +789,7 @@ export function phoneLimitSnapshot(
       creditId: resetCreditKey(account),
     })),
     notices: collectLimitNotices(snapshot),
-    links: collectExternalUsageLinks(snapshot),
+    // Older clients decode this as a required array.
+    links: [],
   };
 }

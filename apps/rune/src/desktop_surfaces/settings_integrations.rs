@@ -1241,7 +1241,7 @@ pub fn settings_browser_body<S: 'static>(
                             .child(txt("Saved passwords & passkeys", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Sign in directly inside the Work area browser or open external portals in your system browser. Credentials stay on this device.",
+                                    "Sign in inside the Work area browser. Credentials stay on this device.",
                                     META,
                                     c.secondary,
                                 )

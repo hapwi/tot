@@ -50,9 +50,6 @@ struct UsageLimitsView: View {
                         }
                         Section {
                             ForEach(snapshot.notices, id: \.self) { Text("\($0.subject) · \($0.message)").font(.callout) }
-                            ForEach(snapshot.links, id: \.self) { link in
-                                if let url = URL(string: link.url), url.scheme == "https" { Link(link.label, destination: url) }
-                            }
                             if let notice = limits.notice { Text(notice).font(.callout) }
                         }.listRowBackground(theme.card)
                     }.phoneListSurface().refreshable { await limits.load(fresh: true)?.value }

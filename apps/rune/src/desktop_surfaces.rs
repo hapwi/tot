@@ -1476,20 +1476,6 @@ impl DesktopSurfacesState {
         });
     }
 
-    pub(crate) fn record_usage_portal_open(&mut self, result: Result<String, String>) {
-        match result {
-            Ok(url) => {
-                self.last_opened_url = Some(url.clone());
-                self.usage_error = None;
-                self.usage_notice = Some(format!("Opened {url} in your browser."));
-            }
-            Err(err) => {
-                self.usage_error = Some(err);
-                self.usage_notice = None;
-            }
-        }
-    }
-
     pub(crate) fn record_settings_url_open(&mut self, result: Result<String, String>) {
         match result {
             Ok(url) => {

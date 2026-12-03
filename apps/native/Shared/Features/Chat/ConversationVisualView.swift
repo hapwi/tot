@@ -94,7 +94,7 @@ struct ConversationVisualView: View {
             let historical = Date.now.timeIntervalSince(date) >= 600 || reset.map { $0 <= .now } == true
             timestamp(date, label: historical ? "Snapshot from" : "Checked")
         }
-        if usage.pools.isEmpty && usage.notices.isEmpty && usage.links.isEmpty {
+        if usage.pools.isEmpty && usage.notices.isEmpty {
             Text("No reported subscription limits.").font(.tot(.subheadline)).foregroundStyle(.secondary)
         }
         ForEach(usage.pools) { pool in
@@ -120,11 +120,7 @@ struct ConversationVisualView: View {
         ForEach(usage.notices, id: \.self) { notice in
             Text("\(notice.subject) · \(notice.message)").font(.tot(.caption)).foregroundStyle(.secondary)
         }
-        ForEach(usage.links, id: \.self) { link in
-            if let url = URL(string: link.url), url.scheme == "https" {
-                Link(link.label, destination: url).font(.tot(.subheadline)).frame(minHeight: 44)
-            }
-        }
+
     }
 
     @ViewBuilder

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useDirectChat } from "./chat-context";
-import { LimitExtras, PoolSection, UsageDialog } from "@/components/usage";
+import { LimitNotices, PoolSection, UsageDialog } from "@/components/usage";
 import { Button } from "@/components/ui/button";
 import { GaugeIcon } from "@/components/icons";
 import { providerLabel } from "@/lib/provider-label";
@@ -103,7 +103,7 @@ export function UsageLimitsVisual({
       {view.pools.map((pool) => (
         <PoolSection key={pool.driver} pool={pool} now={view.readAt} />
       ))}
-      <LimitExtras links={view.links} notices={view.notices} />
+      <LimitNotices notices={view.notices} />
       {/* Mounted on demand so history does not keep the live limits feed subscribed. */}
       {open ? <UsageDialog open onOpenChange={setOpen} /> : null}
     </section>

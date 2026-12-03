@@ -1,13 +1,12 @@
 //! Native Rune Usage surface.
 //!
-//! Preserves exact full-control scope gating, scoped inline confirmation before
-//! irreversible reset-credit redemption, and system-browser portal URL actions.
+//! Displays full-control account quotas and confirms reset-credit redemption.
 
 use super::DesktopSurfacesState;
 use super::models::{UsageAccount, UsageNotice};
 use super::ui::{
     BADGE, BODY, LABEL, META, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
-    external_url_button, secondary_button, txt, well_box,
+    secondary_button, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use rune::{ El, ScrollSpec, col, el, row};
@@ -116,8 +115,7 @@ pub fn usage_view<S: 'static>(
                 if s.usage_selector_open {
                     let mut providers = BTreeMap::new();
                     for driver in snapshot.accounts.iter().map(|a| &a.provider)
-                        .chain(snapshot.notices.iter().filter_map(|n| n.provider.as_ref()))
-                        .chain(snapshot.links.iter().filter_map(|l| l.driver.as_ref())) {
+                        .chain(snapshot.notices.iter().filter_map(|n| n.provider.as_ref())) {
                         providers.insert(driver.clone(), super::models::provider_driver_label(driver));
                     }
                     let mut picker = col().w_full().padding(12.).gap(6.);
@@ -182,44 +180,6 @@ pub fn usage_view<S: 'static>(
                     );
                 }
 
-                let visible_links: Vec<_> = snapshot.links.iter().enumerate().filter(|(_, l)| l.driver.as_ref().is_none_or(|d| !s.usage_hidden.contains(d))).collect();
-                if !visible_links.is_empty() {
-                    let mut links_col = col().w_full().padding(12.).gap(8.);
-                    for (idx, link) in visible_links {
-                        links_col = links_col.child(
-                            row()
-                                .key(format!("usage-portal-row-{idx}"))
-                                .w_full()
-                                .gap(10.)
-                                .items_center()
-                                .child(
-                                    col()
-                                        .grow(1.)
-                                        .shrink()
-                                        .min_w(0.)
-                                        .gap(2.)
-                                        .child(txt(&link.label, LABEL, c.text))
-                                        .child(txt(&link.url, META, c.muted).shrink().min_w(0.)),
-                                )
-                                .child(external_url_button(
-                                    format!("usage-portal-open-{idx}"),
-                                    "Open",
-                                    &link.url,
-                                    c,
-                                    move |root: &mut S, result| {
-                                        write(root).record_usage_portal_open(result);
-                                    },
-                                )),
-                        );
-                    }
-                    content = content.child(
-                        col()
-                            .w_full()
-                            .gap(6.)
-                            .child(txt("EXTERNAL PORTALS", SECTION_TITLE, c.muted))
-                            .child(card_box(links_col, c, 10.)),
-                    );
-                }
             }
         }
     }

@@ -5,7 +5,7 @@ import Observation
 final class ProviderLimits {
     struct Snapshot: Codable, Sendable {
         let accounts: [Account], notices: [Notice], links: [External]
-        var isEmpty: Bool { accounts.isEmpty && notices.isEmpty && links.isEmpty }
+        var isEmpty: Bool { accounts.isEmpty && notices.isEmpty }
         struct Notice: Codable, Hashable { let subject, message: String }
         struct External: Codable, Hashable { let label, url: String }
     }

@@ -46,7 +46,7 @@ export function visualContent(kind: VisualKind, item: Item) {
           })),
         })),
         notices: view.notices.map(({ subject, message }) => ({ subject, message })),
-        links: view.links.map(({ label, url }) => ({ label, url })),
+        links: [],
       },
     };
   }

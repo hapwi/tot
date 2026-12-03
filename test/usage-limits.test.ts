@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
   formatResetsIn,
   limitsSnapshot,
   paceRemainingPercent,
+  phoneLimitSnapshot,
 } from "../src/shared/usage-limits.ts";
 
 const now = Date.parse("2026-11-17T12:00:00Z");
@@ -259,7 +259,7 @@ test("Claude pools use reported plan capacity and keep past resets out of foreca
   );
 });
 
-test("hub account probe errors and link-only providers retain their provider identity for filtering", () => {
+test("usage keeps account probe notices and omits external portals", () => {
   const snapshot = limitsSnapshot(
     [
       provider("codex", {
@@ -293,5 +293,5 @@ test("hub account probe errors and link-only providers retain their provider ide
   assert.deepEqual(collectLimitNotices(snapshot), [
     { driver: "codex", subject: "Test hub · login@example.test", message: "Account probe failed." },
   ]);
-  assert.equal(collectExternalUsageLinks(snapshot)[0]?.driver, "codex");
+  assert.deepEqual(phoneLimitSnapshot([...snapshot.providers], [...snapshot.sources]).links, []);
 });
