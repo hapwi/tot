@@ -21,7 +21,18 @@ mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
 pub(crate) mod turn_control;
+#[cfg(not(target_os = "ios"))]
 pub(crate) mod voice_strip;
+/// The iPhone app runs Live Voice natively in SwiftUI.
+#[cfg(target_os = "ios")]
+pub(crate) mod voice_strip {
+    use super::{Colors, State};
+    pub(crate) type Call = std::convert::Infallible;
+    pub(super) fn can_start(_: &State) -> bool { false }
+    pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
+    pub(crate) fn poll(_: &mut State) -> bool { false }
+    pub(super) fn view(_: &State, _: &Colors, _: f32) -> Option<rune::El> { None }
+}
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);

@@ -14,6 +14,7 @@ mod project_visits;
 mod startup_cache;
 mod provider_icons;
 mod transcript;
+#[cfg(not(target_os = "ios"))]
 mod voice;
 mod work_area;
 mod work_area_client;
@@ -172,7 +173,7 @@ struct State {
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
-    voice: Option<(voice::VoiceCall, voice::Snapshot)>,
+    voice: Option<workspace_view::voice_strip::Call>,
     /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
     voice_notice: Option<String>,
 }

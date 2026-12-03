@@ -4,6 +4,8 @@ use super::{Colors, LABEL, META, glyph, label};
 use crate::{Page, State, icons, voice::{Phase, VoiceCall}};
 use rune::{Cursor, El, col, el, row};
 
+pub(crate) type Call = (VoiceCall, crate::voice::Snapshot);
+
 /// Voice talks to the main Tot chat, so it starts from there when the draft is empty.
 pub(super) fn can_start(s: &State) -> bool {
     s.page == Page::Main

@@ -2313,6 +2313,7 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
 }
 
+#[cfg(not(target_os = "ios"))]
 #[test]
 fn empty_main_composer_offers_voice_and_a_failed_call_explains_itself_in_the_column() {
     for width in [390., 1280.] {
