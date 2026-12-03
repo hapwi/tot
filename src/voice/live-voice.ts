@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { speechUnits } from "./speakable.ts";
+import { LiveVoiceUsage } from "./usage.ts";
 
 /**
  * Live Voice keeps the call logic on the host. A client streams 24 kHz mono PCM16 frames over a
@@ -17,6 +18,8 @@ const SEGMENT_CHARS = 400;
 const SPOKEN_LIMIT = 900;
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
 const MAX_FRAME = 64 * 1024;
+const realtimeModel = () => process.env.TOT_OPENAI_VOICE_MODEL?.trim() || "gpt-realtime-2.1";
+const readbackReasoningModels = new Set(["gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]);
 const WORKING = new Set([
   "saved",
   "sending",
@@ -100,7 +103,7 @@ type Turn = {
 };
 
 export function openAIVoiceUpstream(key: string, instanceId: string) {
-  const model = process.env.TOT_OPENAI_VOICE_MODEL?.trim() || "gpt-realtime-2.1";
+  const model = realtimeModel();
   return new WebSocket(`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`, {
     headers: {
       Authorization: `Bearer ${key}`,
@@ -152,6 +155,8 @@ export class VoiceCall {
   private awaitingCommit = false;
   private needsInput = false;
   private readonly input = new InputTurns();
+  private readonly usage = new LiveVoiceUsage();
+  private readonly minimalReadbackReasoning = readbackReasoningModels.has(realtimeModel());
   private readonly turns: Turn[] = [];
   private speech: { turn: Turn | null; id: string | null } | null = null;
   private lastSpoken: Turn | null = null;
@@ -290,6 +295,8 @@ export class VoiceCall {
       case "conversation.item.input_audio_transcription.completed":
       case "conversation.item.input_audio_transcription.failed": {
         if (!itemId) break;
+        if (event.type === "conversation.item.input_audio_transcription.completed")
+          this.usage.record("transcription", itemId, event.usage);
         const transcript = typeof event.transcript === "string" ? event.transcript.trim() : "";
         // The item has served its purpose; keep the upstream conversation small.
         this.upstreamSend({ type: "conversation.item.delete", item_id: itemId });
@@ -313,7 +320,8 @@ export class VoiceCall {
           this.play(Buffer.from(event.delta, "base64"));
         break;
       case "response.done": {
-        const response = event.response as { id?: unknown; status?: unknown } | undefined;
+        const response = event.response as { id?: unknown; status?: unknown; usage?: unknown } | undefined;
+        this.usage.record("readback", response?.id, response?.usage);
         if (!this.speech || (this.speech.id && response?.id !== this.speech.id)) break;
         if (response?.status === "failed")
           this.notice = "Tot’s reply is in the chat. Voice playback failed.";
@@ -409,15 +417,17 @@ export class VoiceCall {
         : reply.messages.flatMap((message) => speechUnits(message.text, message.done || !working));
       const fresh = units.slice(turn.spoken);
       if (fresh.length) {
-        if (turn.chars >= SPOKEN_LIMIT) {
-          turn.capped = true;
-          return this.speak(turn, "The rest is in the chat.");
-        }
+        const remaining = SPOKEN_LIMIT - turn.chars;
         let text = "";
         for (const unit of fresh) {
-          if (text && text.length + unit.length > SEGMENT_CHARS) break;
+          const length = text.length + (text ? 1 : 0) + unit.length;
+          if (length > remaining || (text && length > SEGMENT_CHARS)) break;
           text = text ? `${text} ${unit}` : unit;
           turn.spoken++;
+        }
+        if (!text) {
+          turn.capped = true;
+          return this.speak(turn, turn.spoken ? "The rest is in the chat." : "The full reply is in the chat.");
         }
         turn.chars += text.length;
         return this.speak(turn, text);
@@ -430,7 +440,7 @@ export class VoiceCall {
       }
       if (working || reply.messages.some((message) => !message.done)) return;
       this.turns.shift();
-      if (!turn.spoken)
+      if (!turn.spoken && !turn.capped)
         return this.speak(
           null,
           reply.status === "completed" || reply.status === "waiting_for_workers"
@@ -450,6 +460,7 @@ export class VoiceCall {
       response: {
         conversation: "none",
         output_modalities: ["audio"],
+        ...(this.minimalReadbackReasoning ? { reasoning: { effort: "minimal" } } : {}),
         instructions: READ_ALOUD,
         input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }],
       },

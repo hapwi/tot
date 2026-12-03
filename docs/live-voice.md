@@ -41,6 +41,16 @@ Use the saved key unless you need to override it for one run.
 
 The default models are `gpt-realtime-2.1` for the call and `gpt-transcribe` for transcription. `TOT_OPENAI_VOICE_MODEL` and `TOT_OPENAI_VOICE_TRANSCRIBE_MODEL` override them.
 
+## Usage
+
+OpenAI charges the voice API key for the audio committed to `gpt-transcribe` and for each Realtime readback. Readback takes text only, without the microphone audio or prior Realtime turns. An open Realtime connection and silence rejected by voice detection are not billed as readback or committed transcription. A single Realtime session still has a 60-minute provider maximum. [Realtime cost guide](https://developers.openai.com/api/docs/guides/voice-latency-cost?voice-api=realtime), [Realtime sessions](https://developers.openai.com/api/docs/guides/realtime-conversations)
+
+The selected Tot chat provider separately handles each spoken request and its tools. Project bots and workers still use their configured providers. Tot sends a shorter digest of recent outcomes with voice turns and can look up older work when needed. Voice does not change the selected chat model, skip approvals, or add provider quota.
+
+Tot uses minimal reasoning for readback on the supported Realtime 2 models. It uses whole sentences, up to 900 characters of reply prose, then leaves the rest in chat. The first available sentence does not wait for a complete reply. If you want to try a lower-priced voice model, set `TOT_OPENAI_VOICE_MODEL=gpt-realtime-2.1-mini` on a development host. Check its voice and interruption behavior for your setup. Tot does not switch models automatically. [Realtime client events](https://developers.openai.com/api/reference/resources/realtime/client-events), [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+
+On a development host, `TOT_HARNESS_PERFORMANCE=1` records numeric `tot.voice.usage` events when OpenAI reports them. These show committed transcription seconds or tokens and readback input, cached input and output tokens. They omit audio, text, IDs and keys. These events are observations, not a billing statement or a measure of your remaining allowance.
+
 ## Limitations
 
 - Web and PWA clients don't support Live Voice.

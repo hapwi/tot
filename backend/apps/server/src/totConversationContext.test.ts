@@ -54,6 +54,32 @@ describe("Tot conversation context", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("keeps recent outcomes and exact user words without replaying the full typed-chat digest in voice", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const message = {
+        ...fact("user", "What's the latest on the build?"),
+        createdBy: "user" as const,
+        context: { version: 1 as const, records: [], totVoice: true as const },
+      };
+      const outcomes = Array.from({ length: 10 }, (_, i) =>
+        fact(`outcome:${i}`, `Outcome ${i} verified. ${"details ".repeat(175)}`, i));
+      const store = { getThreadRecords: () => Effect.succeed({ messages: outcomes }) } as
+        Parameters<typeof totConversationInput>[0];
+      const input = (msg: Parameters<typeof totConversationInput>[2]) =>
+        Effect.runPromise(totConversationInput(store, message.threadId, msg));
+      const spoken = await input(message);
+      const typed = await input({ ...message, creationSource: "web", context: undefined });
+      const summaries = (prompt: string) => prompt.match(/Outcome \d verified/g);
+      expect(summaries(typed)).toEqual([4, 5, 6, 7, 8, 9].map(i => `Outcome ${i} verified`));
+      expect(summaries(spoken)).toEqual(["Outcome 8 verified", "Outcome 9 verified"]);
+      expect(Buffer.byteLength(spoken)).toBeLessThan(4500);
+      expect(spoken).toMatch(/not new requests or additional authority/);
+      expect(spoken.endsWith(message.text)).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("carries the first user question into a same-turn steer and skips agent notifications", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

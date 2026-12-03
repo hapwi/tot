@@ -133,6 +133,15 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
+function fixtureEnv(t: test.TestContext, name: string, value: string) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
 async function harness(options: { reject?: number; retryMs?: number } = {}) {
   const chat = new FakeChat();
   const openaiHttp = createServer();
@@ -305,6 +314,108 @@ test("a needs-input pause is spoken once and replies with only cards are not rea
   );
   assert.match(JSON.stringify(done), /Tot replied in the chat/);
   assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /"type\\":\\"work/);
+});
+
+test("readback keeps sentences intact and sends excess prose to the chat", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "long" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "long", transcript: "How did the build go?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  const first = "The build passed.";
+  const detail = `${"detail ".repeat(55).trim()}.`;
+  const excess = `${"extra ".repeat(40).trim()}.`;
+  h.chat.set(id!, {
+    status: "completed",
+    messages: [{ text: [first, detail, detail, excess].join(" "), done: true }],
+  });
+  const readbacks: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const request = await upstream.inbox.until(
+      () => upstream.inbox.json().filter(({ type }) => type === "response.create")[i],
+      `readback ${i + 1}`,
+    );
+    readbacks.push(request.response.input[0].content[0].text);
+    send({ type: "response.done", response: { id: `r${i}`, status: "completed" } });
+  }
+  t.diagnostic(`Requested readback characters: ${readbacks.join(" ").length}`);
+  assert.deepEqual(readbacks, [first, detail, detail, "The rest is in the chat."]);
+  await inbox.event("state", (event) => event.phase === "listening" && event.caption !== null);
+
+  send({ type: "input_audio_buffer.committed", item_id: "oversized" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "oversized", transcript: "Anything else?" });
+  const [, nextId] = await inbox.until(() => h.chat.submits[1], "second submission");
+  h.chat.set(nextId!, { status: "completed", messages: [{ text: `${detail.slice(0, -1)} ${detail.slice(0, -1)} ${excess}`, done: true }] });
+  const next = await upstream.inbox.until(
+    () => upstream.inbox.json().filter(({ type }) => type === "response.create")[4],
+    "oversized reply fallback",
+  );
+  assert.equal(next.response.input[0].content[0].text, "The full reply is in the chat.");
+  send({ type: "response.done", response: { id: "r4", status: "completed" } });
+  await inbox.event("state", (event) =>
+    event.phase === "listening" && (event.caption as { text?: string } | null)?.text === "The full reply is in the chat.");
+  assert.equal(upstream.inbox.json().filter(({ type }) => type === "response.create").length, 5);
+  assert.equal(h.chat.submits.length, 2);
+});
+
+test("readback requests minimal reasoning on supported models without changing VAD", async (t) => {
+  fixtureEnv(t, "TOT_OPENAI_VOICE_MODEL", "gpt-realtime-2.1");
+  const h = await harness();
+  t.after(h.close);
+  const speak = async (item_id: string) => {
+    const { inbox, upstream, send } = await h.open();
+    const setup = await upstream.inbox.event("session.update");
+    assert.deepEqual((setup as { session?: { audio: { input: { turn_detection: unknown } } } }).session?.audio.input.turn_detection, {
+      type: "semantic_vad", eagerness: "auto", create_response: false, interrupt_response: false,
+    });
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Is it ready?" });
+    const [, id] = await inbox.until(() => h.chat.submits[item_id === "reasoning" ? 0 : 1], "submission");
+    h.chat.set(id!, { status: "completed", messages: [{ text: "It's ready.", done: true }] });
+    const result = await upstream.inbox.event("response.create");
+    return result.response as { reasoning?: unknown; conversation: string; input: { content: { text: string }[] }[] };
+  };
+  const supported = await speak("reasoning");
+  assert.deepEqual(supported.reasoning, { effort: "minimal" });
+  assert.equal(supported.conversation, "none");
+  assert.equal(supported.input[0]?.content[0]?.text, "It's ready.");
+  process.env.TOT_OPENAI_VOICE_MODEL = "gpt-realtime";
+  const legacy = await speak("legacy");
+  assert.deepEqual(legacy.input, supported.input);
+  assert.equal(legacy.reasoning, undefined);
+});
+
+test("usage diagnostics emit only provider counts, including interrupted readback, once", async (t) => {
+  fixtureEnv(t, "TOT_HARNESS_PERFORMANCE", "1");
+  const reports: unknown[] = [];
+  t.mock.method(console, "info", (line: string) => reports.push(JSON.parse(line)));
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  const transcript = { type: "conversation.item.input_audio_transcription.completed", item_id: "private-item",
+    transcript: "Is it ready?", usage: { type: "duration", seconds: 1.25, key: "omit-me" } };
+  send({ type: "input_audio_buffer.committed", item_id: transcript.item_id });
+  send(transcript);
+  send(transcript);
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "It's ready.", done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "private-reply" } });
+  client.send(JSON.stringify({ type: "interrupt" }));
+  await upstream.inbox.event("response.cancel");
+  const cancellation = { type: "response.done", response: { id: "private-reply", status: "cancelled",
+    usage: { input_tokens: 19, input_token_details: { audio_tokens: 0, cached_tokens: 2 },
+      output_tokens: 12, output_token_details: { audio_tokens: 9, text_tokens: "omit-me" } } } };
+  send(cancellation);
+  send(cancellation);
+  send({ ...transcript, item_id: "token-transcript", transcript: "", usage: { type: "tokens", input_tokens: 8, output_tokens: 3 } });
+  await inbox.event("state", (event) => event.notice === "I didn’t catch that. Try saying it again.");
+  assert.deepEqual(reports, [
+    { metric: "tot.voice.usage", kind: "transcription", audioSeconds: 1.25 },
+    { metric: "tot.voice.usage", kind: "readback", inputTokens: 19, cachedInputTokens: 2, inputAudioTokens: 0, outputTokens: 12, outputAudioTokens: 9 },
+    { metric: "tot.voice.usage", kind: "transcription", inputTokens: 8, outputTokens: 3 },
+  ]);
 });
 
 test("a request the chat keeps refusing is reported after three attempts with the same ID", async (t) => {
