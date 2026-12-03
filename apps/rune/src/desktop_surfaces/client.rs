@@ -146,6 +146,14 @@ impl DesktopClient {
         self.scopes
     }
 
+    pub(super) fn origin_str(&self) -> String {
+        self.origin.origin().ascii_serialization()
+    }
+
+    pub(super) fn instance_id(&self) -> &str {
+        &self.instance
+    }
+
     fn execute<T: serde::de::DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
         let mut request = request
             .header("accept", "application/json")

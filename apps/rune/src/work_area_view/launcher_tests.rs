@@ -15,6 +15,7 @@ pub(crate) struct Fixture {
     pub wa: WorkAreaState,
     pub browser: Browser,
     pub dark: bool,
+    pub marks: std::collections::HashMap<String, Option<rune::Image>>,
 }
 
 pub(crate) const NARROW_BELOW: f32 = 560.;
@@ -38,7 +39,7 @@ pub(crate) fn fixture(projects: usize, dark: bool) -> Fixture {
         })
         .collect();
     wa.context_project_id = (projects > 1).then(|| "p1".into());
-    Fixture { wa, browser: Browser::new(), dark }
+    Fixture { wa, browser: Browser::new(), dark, marks: Default::default() }
 }
 
 pub(crate) fn fixture_view(s: &Fixture, cx: &mut Cx<Fixture>) -> El {
@@ -49,6 +50,7 @@ pub(crate) fn fixture_view(s: &Fixture, cx: &mut Cx<Fixture>) -> El {
         &c,
         narrow,
         false,
+        &s.marks,
         |s| &s.wa,
         |s| &mut s.wa,
         |s| &s.browser,
@@ -98,15 +100,62 @@ fn short_panes_start_at_the_top_and_scroll_to_the_last_project() {
     assert!((y - by).abs() <= 0.5 && h > bh, "content {y}+{h} in body {by}+{bh}");
     let all = rect(&els, "launcher-project-p26");
     assert!(all[1] > by + bh, "last row starts below the fold");
-    for _ in 0..20 {
+    for _ in 0..8 {
         rt.wheel(480., by + bh / 2., -120.);
         rt.frame(1. / 60.);
     }
-    for _ in 0..30 {
+    settle(&mut rt);
+    let well = rect(&rt.elements(), "work-area-launcher-projects");
+    for _ in 0..20 {
+        rt.wheel(480., well[1] + well[3] / 2., -120.);
         rt.frame(1. / 60.);
     }
+    settle(&mut rt);
     let all = rect(&rt.elements(), "launcher-project-p26");
     assert!(all[1] >= by && all[1] + all[3] <= by + bh + 0.5, "last row {all:?} visible in {by}+{bh}");
+}
+
+#[test]
+fn launcher_keeps_search_in_place_while_scrolling_projects() {
+    let mut rt = runtime(27, true, (960., 900.));
+    let els = rt.elements();
+    let search = rect(&els, "launcher-project-search");
+    let well = rect(&els, "work-area-launcher-projects");
+    assert!(well[3] <= super::PROJECT_LIST_MAX_H);
+    for _ in 0..12 {
+        rt.wheel(well[0] + 20., well[1] + well[3] / 2., -120.);
+        rt.frame(1. / 60.);
+    }
+    settle(&mut rt);
+    let els = rt.elements();
+    let last = rect(&els, "launcher-project-p26");
+    assert!(last[1] >= well[1] && last[1] + last[3] <= well[1] + well[3] + 0.5);
+    assert_eq!(rect(&els, "launcher-project-search"), search);
+
+    rt.pointer_down(search[0] + 10., search[1] + search[3] / 2.);
+    rt.pointer_up(search[0] + 10., search[1] + search[3] / 2.);
+    rt.frame(0.);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("project".into()), mods: Default::default() });
+    settle(&mut rt);
+    let els = rt.elements();
+    let well = rect(&els, "work-area-launcher-projects");
+    let first_result = rect(&els, "launcher-project-p12");
+    assert!(first_result[1] >= well[1] && first_result[1] + first_result[3] <= well[1] + well[3]);
+}
+
+#[test]
+fn launcher_displays_cached_project_artwork() {
+    let mut rt = runtime(6, true, (960., 900.));
+    let capture = |rt: &mut Runtime<Fixture>| {
+        rt.capture_subtree_pixels("launcher-project-p0").unwrap().to_rgba().unwrap().2
+    };
+    let initials = capture(&mut rt);
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let image = cache.load(&include_bytes!("../../../../public/favicon.png")[..]);
+    image.wait().unwrap();
+    rt.state.marks.insert("p0".into(), Some(image));
+    settle(&mut rt);
+    assert_ne!(capture(&mut rt), initials);
 }
 
 #[test]

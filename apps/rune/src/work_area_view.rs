@@ -208,6 +208,7 @@ pub fn view<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
     chrome_tabs: bool,
+    project_marks: &std::collections::HashMap<String, Option<rune::Image>>,
     get: fn(&S) -> &WorkAreaState,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
     get_browser: fn(&S) -> &browser::Browser,
@@ -220,7 +221,7 @@ pub fn view<S: 'static>(
         picker_view(wa, picker, c, narrow, get_mut)
     } else {
         match wa.active_tab() {
-            None => launcher_view(wa, c, narrow, get_mut),
+            None => launcher_view(wa, project_marks, c, narrow, get_mut),
             Some(tab) => match &tab.kind {
                 WorkTabKind::Browser => {
                     browser::view(get_browser(state), get_browser_mut, &live_pages(wa), c)

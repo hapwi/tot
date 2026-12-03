@@ -484,17 +484,39 @@ export class TotChatRuntime {
       .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
       .all()
       .map((row) => JSON.parse(String(row.value)) as InputReceipt);
-    if (
-      inputs.some(
-        (input) =>
-          input &&
-          (input.sessionId === session.id ||
-            (controlled &&
-              this.store.get(`chat-session:${input.sessionId}`)?.environmentId ===
-                saved.environmentId)) &&
-          ["preparing", "dispatching", "uncertain"].includes(input.phase),
-      )
-    )
+    const unsettled = inputs.filter(
+      (input) =>
+        input &&
+        (input.sessionId === session.id ||
+          (controlled &&
+            this.store.get(`chat-session:${input.sessionId}`)?.environmentId ===
+              saved.environmentId)) &&
+        ["preparing", "dispatching", "uncertain"].includes(input.phase),
+    );
+    // The old intake is already stopped. A scheduled result with a durable queue command
+    // can keep its unresolved acknowledgement across the upgrade. Any run the command did
+    // create will be in the exact native projection and must pass the usual pause checks.
+    const background = unsettled.length === 1 ? unsettled[0] : undefined;
+    const command = background?.command;
+    const retainScheduledReceipt =
+      controlled &&
+      session.state === "unverified" &&
+      !session.activeRunId &&
+      !session.nativeChildGate &&
+      background &&
+      background.id === session.activeInputId &&
+      background.kind === "tool-result" &&
+      background.sessionId === session.id &&
+      background.routineScope &&
+      background.phase === "uncertain" &&
+      !background.runId &&
+      command?.type === "message.dispatch" &&
+      command.threadId === session.threadId &&
+      command.commandId === background.commandId &&
+      command.messageId === background.messageId &&
+      command.dispatchMode?.type === "queue_after_active" &&
+      !this.store.get(`stop:${background.workId}`);
+    if (unsettled.length && !retainScheduledReceipt)
       throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
     const client = new T3ChatClient(this.store);
     try {
@@ -529,6 +551,12 @@ export class TotChatRuntime {
             return projection;
           }),
         );
+        if (retainScheduledReceipt && projections[0]!.runtimeRequests.some(
+          (request) => request.status === "pending" &&
+            request.kind !== "dynamic_tool_call" &&
+            !(request.kind === "user_input" && request.responseCapability.type === "message"),
+        ))
+          throw new HostUpdateBusyError("Waiting for Tot's pending provider decision before updating.");
         const runs = updatePauseRuns(this.store, projections, config);
         const receipt = {
           phase: "prepared" as const,

@@ -2,10 +2,9 @@
 //!
 //! The Work area browser owns the Linux process setup (`tot_rune::prepare_process`): with an X
 //! display it makes the window an X11 one, including XWayland under a Wayland compositor, so
-//! WebKitGTK can embed in it. Without one the window uses native Wayland, where everything except
-//! the embedded browser works. This module calls that setup exactly once, honours a forced choice
-//! in `TOT_RUNE_WINDOW_BACKEND` (`x11` or `wayland`), and publishes the result there as `x11`,
-//! `wayland` or `native`.
+//! WebKitGTK can embed in it. If X11 is missing or unreachable, the window uses native Wayland
+//! when available. This module calls that setup exactly once, honours a forced choice in
+//! `TOT_RUNE_WINDOW_BACKEND` (`x11` or `wayland`), and publishes the result there.
 pub const BACKEND_VAR: &str = "TOT_RUNE_WINDOW_BACKEND";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,23 +33,42 @@ fn present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
+#[cfg(target_os = "linux")]
+fn x11_reachable() -> bool {
+    let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+        return false;
+    };
+    // SAFETY: called at startup before other threads. Null selects DISPLAY and its Xauthority.
+    // We close the probe immediately and keep no pointers into Xlib.
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return false;
+        }
+        (xlib.XCloseDisplay)(display);
+    }
+    true
+}
+
 /// Must run first in `main`, on the main thread, before any other thread starts.
 pub fn select() -> Result<(), String> {
-    let backend = if cfg!(target_os = "linux") {
+    #[cfg(target_os = "linux")]
+    let backend = {
         let forced = std::env::var(BACKEND_VAR).ok();
+        let x11 = forced.as_deref() != Some("wayland") && present("DISPLAY") && x11_reachable();
         let backend = choose(
             forced.as_deref(),
-            present("DISPLAY"),
+            x11,
             present("WAYLAND_DISPLAY"),
         )?;
-        if backend == Backend::Wayland {
+        if backend != Backend::X11 {
             // SAFETY: single-threaded; keeps the browser setup from switching this window to X11.
             unsafe { std::env::remove_var("DISPLAY") };
         }
         backend
-    } else {
-        Backend::Native
     };
+    #[cfg(not(target_os = "linux"))]
+    let backend = Backend::Native;
     // The browser's process setup: on Linux it selects X11 when an X display remains.
     let _ = tot_rune::prepare_process();
     let published = match backend {
@@ -87,7 +105,7 @@ pub fn require_window() -> Result<(), String> {
         ),
         Backend::Wayland => {
             eprintln!(
-                "tot-rune: No X11 display is available, so the Work area browser cannot be embedded. Everything else works. Enable XWayland to use it."
+                "tot-rune: Using Wayland because X11 was unavailable or Wayland was selected. The embedded Work area browser requires a working X11 or XWayland display."
             );
             Ok(())
         }

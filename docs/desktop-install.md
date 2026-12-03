@@ -68,7 +68,7 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-When Tot finds an update, an **Updates available** icon appears beside Settings at the bottom of the sidebar. Click it to see which computers have updates. To check manually, press **⌘,** on macOS or **Ctrl+,** on Linux and choose **Updates → Check for updates**. Choose the desktop or host to update, or **Update all** when several are available, and confirm the restart. The 0.79.0 Electron client starts the transition using its existing updater.
+When Tot finds an update, an **Updates available** icon appears beside Settings at the bottom of the sidebar. Click it to review the fleet update and confirm the restart. The sidebar shows progress while Tot updates the connected host, waits for it to come back, and updates any eligible linked hosts. The paired desktop that started the update restarts last. To check manually or update a single computer, press **⌘,** on macOS or **Ctrl+,** on Linux and choose **Updates**. The 0.79.0 Electron client starts the transition using its existing updater.
 
 Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
@@ -155,7 +155,7 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 ## Package assets locally
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser runs inside the window on X11 or XWayland. Native Wayland sessions without XWayland can use the rest of the app. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The embedded browser runs on X11 or XWayland. If Tot cannot connect to XWayland, it opens on native Wayland and keeps the rest of the app available. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
 
 Build on the target operating system using the locked Rust and Node dependencies.
 
