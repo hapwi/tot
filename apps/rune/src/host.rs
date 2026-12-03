@@ -1,4 +1,5 @@
 mod history;
+pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
 pub use history::{HistoryCursor, HistoryPage};
@@ -305,6 +306,8 @@ impl Channel {
 #[derive(Deserialize, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    #[serde(default, skip_serializing)]
+    pub ordered_chat_delivery: bool,
     pub latest_reply_id: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -728,7 +731,14 @@ impl Host {
         photos: &[String],
         reply: Option<&str>,
     ) -> Result<(), String> {
-        let (path, body) = match channel {
+        self.send_ordered(channel, text, message_id, photos, reply, false, None)
+    }
+
+    pub(crate) fn send_ordered(
+        &self, channel: Option<&str>, text: &str, message_id: &str, photos: &[String],
+        reply: Option<&str>, ordered: bool, after: Option<&str>,
+    ) -> Result<(), String> {
+        let (path, mut body) = match channel {
             Some(id) if !photos.is_empty() => (
                 "/api/project-chat/photo-message",
                 json!({"id":id,"messageId":message_id,"text":text,"photos":photos}),
@@ -746,6 +756,10 @@ impl Host {
                 json!({"id":message_id,"text":text}),
             ),
         };
+        if ordered {
+            body["orderedDelivery"] = json!(true);
+            if let Some(after) = after { body["afterMessageId"] = json!(after); }
+        }
         self.deliver_message(path, body, photos, reply, channel.is_some())
     }
     /// Explicitly address someone in the main transcript. Private project chat intentionally
@@ -773,6 +787,10 @@ impl Host {
             .post(self.origin.join(path).unwrap())
             .header("x-tot-request", "1")
             .json(&body);
+        if body["orderedDelivery"] == true {
+            // A cold project may still be accepting a predecessor while our request is in flight.
+            request = request.timeout(Duration::from_secs(120));
+        }
         if !photos.is_empty() {
             // The host hands each file to T3 before it answers, which can outlast 15s.
             request = request.timeout(Duration::from_secs(300));

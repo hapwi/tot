@@ -101,14 +101,16 @@ export function looksUnfinished(reply: string) {
   const offer =
     /\b(?:want me to|should I|shall I|would you like me to|do you want me to)\b[^.?!]*\?\s*$/i;
   const partial =
-    /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:checks?|items?|steps?|sources?|repos(?:itories)?|tasks?)\s+)?(?:still\s+)?remain(?:\s+to\s+\w+)?[.!?]?\s*$|\bstill needs? (?:review|verification|implementation|testing|to be (?:checked|reviewed|verified|implemented|tested))\b|\b(?:is|are|remains?) (?:still )?(?:outstanding|unfinished|unverified)[.!?]?\s*$/i;
+    /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:checks?|items?|steps?|sources?|repos(?:itories)?|tasks?)\s+)?(?:still\s+)?remain(?:\s+to\s+\w+)?[.!?]?\s*$|\bstill needs? (?:review|verification|implementation|testing|to be (?:checked|reviewed|verified|implemented|tested))\b|\b(?:is|are|remains?) (?:still )?(?:outstanding|unverified)[.!?]?\s*$/i;
+  const admitsPartialDelivery = /\b(?:is|are|remains?) (?:still )?(?:unfinished|incomplete|unimplemented)\b/i;
   return (
     promise.test(tail) ||
     notDone.test(text) ||
     remainingWork.test(text) ||
     leftUnfinished.test(tail) ||
     offer.test(tail) ||
-    partial.test(tail)
+    partial.test(tail) || tail.split(/[.!?\n]+/).some((sentence) =>
+      admitsPartialDelivery.test(sentence) && !/\b(?:nothing|none|no (?:part|work|step|task|item|feature))\b/i.test(sentence))
   );
 }
 

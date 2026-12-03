@@ -238,15 +238,7 @@ test("managed workflow is injected automatically, carried by native worker calls
     message: brief.message,
   });
   assert.equal(manager.view().usage.workerCount, 1, "follow-ups do not inflate the worker count");
-  assert.ok(sent[1].arguments.message.startsWith(brief.content));
-  assert.ok(!sent[1].arguments.message.includes("tot-workflow-context"));
-  assert.ok(sent[1].arguments.message.startsWith(brief.content), "changed context stays first");
-  assert.match(sent[1].arguments.message, /Hapstack remains ON at pinned commit/);
-  assert.ok(sent[1].arguments.message.includes(originalPin.commit));
-  assert.ok(
-    !sent[1].arguments.message.includes(originalPin.entryPath),
-    "the full initialization is not repeated",
-  );
+  assert.equal(sent[1].arguments.message, brief.content);
   assert.ok(!sent[1].arguments.message.includes(commit));
   store.set("preferences", { hapstack: false });
   await bridge.call(binding, "t3_thread_send", {
@@ -353,7 +345,7 @@ test("fresh worker configuration and changed pins require full initialization", 
   }
 });
 
-test("retained worker pins remain visible without repeating full setup or adding authority", () => {
+test("accepted worker pins leave follow-up messages unchanged", () => {
   const bundle = {
     version: "0.5.3",
     commit: "a".repeat(40),
@@ -370,22 +362,14 @@ test("retained worker pins remain visible without repeating full setup or adding
   assert.match(initial, /Explicit no-commit instructions/);
   assert.match(initial, /never authorizes pushing/);
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
-  assert.match(follow, /Hapstack remains ON at pinned commit/);
-  assert.match(follow, /Routine commands need no workflow/);
-  assert.match(follow, /scoped local commit or the exact reason/);
-  assert.ok(!follow.includes("tot-workflow-context"));
-  assert.equal(
-    workerWorkflowContext(follow, pin, pin, true),
-    follow,
-    "the compact reminder is idempotent",
-  );
+  assert.equal(follow, "Continue with this correction.");
   assert.equal(
     workerWorkflowContext("Check status.", { enabled: false }, { enabled: false }),
     "Check status.",
   );
-  assert.match(
+  assert.equal(
     workerWorkflowContext("Continue locally.", { enabled: false }, { enabled: false }, true),
-    /scoped local commit or the exact reason/,
+    "Continue locally.",
   );
 });
 

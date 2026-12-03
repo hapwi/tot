@@ -91,8 +91,16 @@ fn options(catalog: &Catalog, query: &str) -> Vec<Choice> {
     choices
 }
 
+fn picker_options(s: &State, query: &str) -> Vec<Choice> {
+    let mut choices = options(&s.catalog, query);
+    if s.embedded {
+        choices.retain(|choice| !matches!(choice, Choice::Create));
+    }
+    choices
+}
+
 fn affordance(s: &State) -> bool {
-    !s.embedded && s.page == Page::Main && s.can_chat
+    s.page == Page::Main && s.can_chat
 }
 
 fn active_token(s: &State) -> Option<Token> {
@@ -167,7 +175,7 @@ pub(crate) fn on_input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Down | Key::Up => {
-            let choices = options(&s.catalog, &token.query);
+            let choices = picker_options(s, &token.query);
             if !choices.is_empty() {
                 let current = selected_index(s, &token, choices.len());
                 let next = if ev.key == Key::Down {
@@ -181,14 +189,14 @@ pub(crate) fn on_input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Key::Tab if !options(&s.catalog, &token.query).is_empty() => submit_picker(s, tx),
+        Key::Tab if !picker_options(s, &token.query).is_empty() => submit_picker(s, tx),
         _ => false,
     }
 }
 
 pub(crate) fn submit_picker(s: &mut State, tx: &mut Tx) -> bool {
     let Some(token) = active_token(s) else { return false; };
-    let choices = options(&s.catalog, &token.query);
+    let choices = picker_options(s, &token.query);
     let index = selected_index(s, &token, choices.len());
     if let Some(choice) = choices.into_iter().nth(index) {
         choose(s, &token, choice, tx);
@@ -223,8 +231,9 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
     // a second copy that fades in over the first.
     let mut stack = col().key("composer-toolbar").w(width).min_w(0.).gap(6.);
     if let Some(token) = token {
-        let choices = options(&s.catalog, &token.query);
-        let h = (choices.len().clamp(1, 6) * 34) as f32;
+        let choices = picker_options(s, &token.query);
+        let row_height = if s.embedded { 44 } else { 32 };
+        let h = (choices.len().clamp(1, if s.embedded { 3 } else { 6 }) * (row_height + 2)) as f32;
         let current = selected_index(s, &token, choices.len());
         let mut list = col().w_full().gap(2.);
         if choices.is_empty() {
@@ -237,14 +246,14 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
             };
             let key = choice.key();
             let token = token.clone();
-            let mut item = row().key(key).w_full().h(32.).px(8.).gap(8.).items_center().radius(6.)
+            let mut item = row().key(key).w_full().h(row_height as f32).px(8.).gap(8.).items_center().radius(6.)
                 .role("button").label(name).focusable(true).cursor(Cursor::Pointer)
                 .hover_fill(c.hover).focus_fill(c.hover)
                 .child(glyph)
                 .child(label(name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
                 .child(label(&shortcut, META, c.muted).max_lines(1))
                 .on_press_tx(move |s: &mut State, tx| {
-                    let next = options(&s.catalog, &token.query).into_iter().find(|next| next.key() == choice.key());
+                    let next = picker_options(s, &token.query).into_iter().find(|next| next.key() == choice.key());
                     if let Some(next) = next { choose(s, &token, next, tx); }
                 });
             if i == current { item = item.fill(c.active); }

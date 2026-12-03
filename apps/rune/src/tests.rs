@@ -1210,7 +1210,7 @@ fn worker_header_wraps_its_title_beside_a_reserved_team_control() {
 }
 
 #[test]
-fn in_flight_columns_line_up_with_timers_before_the_state() {
+fn in_flight_worker_rows_align_with_the_project_and_keep_timers_inside() {
     for width in [390., 480., 720., 1180.] {
         let s = timed(state("http://127.0.0.1:1", false));
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
@@ -1293,18 +1293,16 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
 #[test]
 fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without_losing_bubbles() {
     use std::io::Read;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::mpsc;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let (seen_tx, seen_rx) = mpsc::channel::<(String, String)>();
+    let (seen_tx, seen_rx) = mpsc::channel::<Value>();
     let (gate_tx, gate_rx) = mpsc::channel::<()>();
-    let gate_rx = Arc::new(Mutex::new(gate_rx));
-    let gate_for_server = gate_rx.clone();
 
     let server = thread::spawn(move || {
-        let mut posts = 0usize;
-        while posts < 2 {
+        let mut held = Vec::new();
+        while held.len() < 2 {
             let (mut conn, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
             let mut first = String::new();
@@ -1324,22 +1322,8 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
             reader.read_exact(&mut body).unwrap();
             if first.starts_with("POST /api/message ") {
                 let payload: Value = serde_json::from_slice(&body).unwrap();
-                seen_tx
-                    .send((
-                        payload["id"].as_str().unwrap().to_owned(),
-                        payload["text"].as_str().unwrap().to_owned(),
-                    ))
-                    .unwrap();
-                // Hold the response until the test releases this delayed host gate.
-                gate_for_server.lock().unwrap().recv().unwrap();
-                posts += 1;
-                let reply = r#"{"ok":true}"#;
-                write!(
-                    conn,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                    reply.len()
-                )
-                .unwrap();
+                seen_tx.send(payload).unwrap();
+                held.push(conn);
             } else {
                 // Delayed/stale history returns empty so we also verify no bubbles are dropped.
                 let reply = r#"{"messages":[]}"#;
@@ -1351,9 +1335,14 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
                 .unwrap();
             }
         }
+        for mut conn in held {
+            gate_rx.recv().unwrap();
+            conn.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        }
     });
 
-    let s = state(&endpoint, false);
+    let mut s = state(&endpoint, false);
+    s.catalog.ordered_chat_delivery = true;
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(|s, ev, tx| {
         if ev.key == Key::Pause {
@@ -1383,12 +1372,13 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     let id1 = rt.state.outbox.entries(&Page::Main)[0].id.clone();
     assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_some(), "activity starts before the host replies");
-    let (got_id1, got_text1) = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!((got_id1, got_text1), (id1.clone(), "First via Enter".to_owned()));
+    let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(first["id"], id1);
+    assert_eq!(first["orderedDelivery"], true);
+    assert!(first.get("afterMessageId").is_none());
 
-    // 2. While first is STILL in flight, send second message via clicking Send button.
-    rt.state.editor = TextEdit::new("Second via Click");
-    rt.invalidate();
+    // Type straight into the cleared editor while the first receipt is held.
+    rt.key(KeyEvent { key: Key::Text("Second via Click".into()), mods: Default::default() });
     rt.frame(0.);
     press(&mut rt, "send-button");
     assert_eq!(rt.state.editor.text, "");
@@ -1398,7 +1388,15 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     let r2 = find(&rt, &format!("outgoing/{id2}")).unwrap();
     assert!(r1[1] < r2[1], "FIFO visual order broken: {r1:?} vs {r2:?}");
 
-    // 3. Release first delayed response; second dispatches immediately in strict FIFO order.
+    let second = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(second["id"], id2);
+    assert_eq!(second["text"], "Second via Click");
+    assert_eq!(second["afterMessageId"], id1);
+    settle(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("Next draft".into()), mods: Default::default() });
+    rt.frame(0.);
+    assert_eq!(rt.state.editor.text, "Next draft", "focus was {:?}", rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key));
+
     gate_tx.send(()).unwrap();
     let start = Instant::now();
     while rt.state.outbox.entries(&Page::Main)[0].is_sending() {
@@ -1407,8 +1405,6 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
         rt.frame(1. / 60.);
         thread::sleep(Duration::from_millis(5));
     }
-    let (got_id2, got_text2) = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!((got_id2, got_text2), (id2.clone(), "Second via Click".to_owned()));
 
     // Delayed/empty history arrives after M1 acked and while M2 is in flight: NO bubble lost!
     rt.state.messages = vec![];
@@ -2309,6 +2305,35 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.messages[0].streaming = false;
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["main"], "reply");
+    s.read_receipts.clear();
+    s.embedded = true;
+    s.phone_visible = Some(Box::new(|| false));
+    assert!(!s.mark_visible_reply_read(), "a Swift sheet covers the conversation");
+    s.phone_visible = Some(Box::new(|| true));
+    assert!(s.mark_visible_reply_read());
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());
+}
+
+#[test]
+fn team_worker_timer_sits_below_the_title_and_actions() {
+    for width in [390., 900., 1180.] {
+        let mut s = timed(state("http://127.0.0.1:1", false));
+        s.page = Page::Project("project".into());
+        s.show_team = true;
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let card = find(&rt, "team/child").unwrap();
+        let title = find(&rt, "team-title/child").unwrap();
+        let time = find(&rt, "elapsed/child").unwrap();
+        assert!(time[1] >= title[1] + title[3], "{width}: timer overlaps title");
+        assert!((card[0] + card[2] - time[0] - time[2] - 10.).abs() <= 2., "{width}: {card:?} {time:?}");
+        if let Some(delete) = find(&rt, "team-delete/child") {
+            assert!(time[1] >= delete[1] + delete[3]);
+            press(&mut rt, "team-delete/child");
+            settle(&mut rt);
+            assert!(find(&rt, "team-delete-cancel/child").is_some());
+            assert_eq!(rt.state.page, Page::Project("project".into()));
+        }
+    }
 }

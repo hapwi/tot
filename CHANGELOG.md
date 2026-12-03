@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Send consecutive text messages to Tot and project bots without waiting for each HTTP response. Compatible hosts accept them in order and notify Rune when replies change. The composer keeps keyboard focus after Enter or Send.
+- Bring the model picker, saved prompts, project and persona addressing, and unread receipts to Rune on iPhone. Worker cards in Team and In flight put the timer in the lower right, with room for the title and actions above.
+- Project bots assign approved feature and PR work immediately, ask about unresolved decisions while the worker proceeds, and steer the same worker with the answer. Follow-ups carry the correction alone when the worker already has the current Hapstack instructions.
+
 ## 1.1.0 - 2026-12-03
 
 GitHub published release `467566463` as Latest stable from `e23c2639b35d31cdefa27c9ac7c08b9f7b355659` with twelve verified assets. [Tot 1.1.0](https://github.com/hapwi/tot/releases/tag/v1.1.0)

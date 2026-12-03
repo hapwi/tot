@@ -41,7 +41,7 @@ pub(crate) fn toggle(s: &mut State) {
 }
 
 pub(crate) fn save(s: &mut State) {
-    if s.embedded || !s.can_chat || s.stash.write.is_pending() { return; }
+    if !s.can_chat || s.stash.write.is_pending() { return; }
     let page = s.page.clone();
     let prompt = s.editor.text.clone();
     let items = s.attachments.entries(&page);
@@ -249,7 +249,7 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
     .w_full()
     .shrink()
     .min_h(0.);
-    let mut panel = col().key("saved-prompts").label("Saved prompts").w(420f32.min(window.0 - 16.).max(1.)).max_h(320.)
+    let mut panel = col().key("saved-prompts").label("Saved prompts").w(420f32.min(window.0 - 16.).max(1.)).max_h((window.1 - 140.).clamp(80., 320.))
         .child(header)
         .child(col().w_full().shrink().min_h(0.).px(8.).pb(8.).child(inset_entries));
     if let Some(note) = &s.stash.note {

@@ -1206,6 +1206,10 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "steer_or_start");
   assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
+  const decision = "Keep the PR open and apply the agreed credit rule.";
+  const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
+  assert.ok(!steered.result.isError);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {

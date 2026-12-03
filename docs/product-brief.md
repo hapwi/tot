@@ -66,7 +66,7 @@ Group active work by project. Give the task title its own line, with state and t
 
 ### One user and a team of agents
 
-The workspace belongs to one user. Tot, project bots and workers share its project channels. The project and its conversation persist as workers come and go. The project bot handles small changes directly, keeps related follow-ups with their owner, and starts another worker when a separate outcome can advance in parallel. A waiting dependency belongs on the existing task. The user can explicitly choose who works on what.
+The workspace belongs to one user. Tot, project bots and workers share its project channels. The project and its conversation persist as workers come and go. The project bot answers project questions directly, assigns approved implementation and PR work to a worker, and steers that owner for related follow-ups. It starts another worker when a separate outcome can advance in parallel. A request to leave a PR open holds the merge while implementation continues. A waiting dependency belongs on the existing task. The user can explicitly choose who works on what.
 
 The sidebar gives each project one channel and shows current tasks, owners and states across projects. Opening a task leads to its worker thread. When a worker finishes, the project bot brings the result back to the channel and the task leaves the active list.
 

@@ -24,7 +24,7 @@ fn digest(value: &str) -> String {
 impl StartupCache {
     pub(crate) fn for_host(identity: &str) -> Option<Self> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        let root = if cfg!(target_os = "macos") {
+        let root = if cfg!(any(target_os = "macos", target_os = "ios")) {
             home.join("Library/Caches/tot-rune")
         } else {
             std::env::var_os("XDG_CACHE_HOME")
