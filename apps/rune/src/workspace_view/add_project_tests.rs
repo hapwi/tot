@@ -119,7 +119,7 @@ fn without_a_host_on_this_computer_it_says_what_is_available() {
     rt.state.add_project = a;
     rt.invalidate();
     settle(&mut rt);
-    assert!(find(&rt, "add-project-local-unavailable").is_some());
+    assert!(find(&rt, "add-project-local-unavailable").is_none(), "no helper line about the missing local host");
     assert!(find(&rt, "add-project-place-local").is_none());
     press(&mut rt, "add-project-close");
     assert!(!rt.state.add_project.open, "Close dismisses the popover");

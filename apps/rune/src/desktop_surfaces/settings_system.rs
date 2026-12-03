@@ -125,9 +125,9 @@ pub fn settings_host_devices_body<S: 'static>(
                 card = card.child(
                     txt(
                         if remote_ready {
-                            "No paired devices. Pair your Mac or iPhone on your tailnet."
+                            "No paired devices."
                         } else {
-                            "No paired devices. Turn on Tailscale HTTPS above, then pair your Mac or iPhone."
+                            "No paired devices."
                         },
                         META,
                         c.secondary,
@@ -440,7 +440,7 @@ pub fn settings_host_devices_body<S: 'static>(
             let mut links_card = col().w_full().padding(12.).gap(10.);
             if links.hosts.is_empty() {
                 links_card = links_card.child(txt(
-                    "No linked Tot hosts. Link another Tot to view its projects and answer questions here.",
+                    "No linked Tot hosts.",
                     META,
                     c.secondary,
                 ).w_full().wrap());
@@ -634,7 +634,7 @@ fn host_network_card<S: 'static>(
             } else if net_enabled {
                 "Connecting Tot to your tailnet…".to_owned()
             } else {
-                "Give Tot its own private address. No Tailscale installation is needed on this host."
+                "A private address for Tot."
                     .to_owned()
             }
         }
@@ -655,7 +655,7 @@ fn host_network_card<S: 'static>(
                     "Install Tailscale and sign in on this host to pair devices.".into()
                 })
             } else {
-                "Private HTTPS for your other Tailscale devices. Signing in to Tailscale alone does not expose Tot."
+                "Private HTTPS for your Tailscale devices."
                     .to_owned()
             }
         }
@@ -761,7 +761,7 @@ fn host_network_card<S: 'static>(
                         )
                         .child(
                             txt(
-                                "Appears as a separate device on your tailnet (port 443). Changing the address requires pairing devices again.",
+                                "Changing it requires pairing devices again.",
                                 META,
                                 c.muted,
                             )
@@ -854,7 +854,7 @@ fn own_device_pairing_panel<S: 'static>(
                 .child(txt("Turn on Tailscale HTTPS first", LABEL, c.text))
                 .child(
                     txt(
-                        "Pairing links work only over your tailnet. Once it’s on, pair your own Mac or iPhone with a one-time QR code or link.",
+                        "Pair a Mac or iPhone with a one-time QR code or link.",
                         META,
                         c.secondary,
                     )
@@ -959,7 +959,7 @@ fn own_device_pairing_panel<S: 'static>(
                 ))
                 .child(
                     txt(
-                        "Leave blank for the Tot Mac/iPhone app or a browser opening this host.",
+                        "Optional.",
                         META,
                         c.muted,
                     )
@@ -1583,7 +1583,7 @@ pub fn settings_updates_body<S: 'static>(
             let enabled = policy.enabled;
             let inst_id = policy.instance_id.clone();
             let desc = policy.reason.as_deref().unwrap_or(
-                "Automatically resume active threads after the hosting computer finishes an update.",
+                "Resume active threads after an update.",
             );
             body = body.child(
                 col()

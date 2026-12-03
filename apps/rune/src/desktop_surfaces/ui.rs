@@ -370,7 +370,7 @@ pub fn input_field<S: 'static>(
         text_input(edit, BODY).single_line()
             .key(key.into())
             .w_full()
-            .py(8.)
+            .py(9.)
             .color(c.text)
             .label(aria_label)
             .placeholder(placeholder, c.muted)

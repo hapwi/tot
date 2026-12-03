@@ -1192,11 +1192,11 @@ fn panel_header(c: &Colors) -> El {
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
-fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str, detail: &str) -> El {
-    col().w_full().items_center().justify_center().px(14.).py(16.).gap(6.)
+/// An icon and a short title; empty states carry no explanatory second line.
+fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str) -> El {
+    col().w_full().items_center().justify_center().px(14.).py(16.).gap(8.)
         .child(well(el().size(32., 32.).center().child(glyph(icon, 16., c.secondary)), c, 10.))
-        .child(label(title, LABEL, c.text))
-        .child(label(detail, META, c.secondary).max_w(320.).wrap())
+        .child(label(title, LABEL, c.secondary))
 }
 
 fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
@@ -1374,8 +1374,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         );
     } else if groups == 0 && !has_decisions {
         let title = if !s.catalog_loaded && s.refresh.is_pending() { "Checking activity…" } else { "No work in flight" };
-        list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title,
-            "Project workers appear here while they’re active or waiting for you."));
+        list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
     let page = col()
@@ -1695,7 +1694,6 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             c,
             &icons::IN_FLIGHT,
             "No workers yet",
-            "Workers appear here when this project's bot starts work. Ask in the project chat to begin.",
         )));
     }
     panel_frame(pane.child(list), c)
@@ -2455,11 +2453,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history.is_pending()) {
-        let hint = if in_worker {
-            "No messages in this worker thread yet."
-        } else {
-            "Start a conversation here."
-        };
         transcript = transcript.child(
             col()
                 .w(column)
@@ -2467,8 +2460,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(8.)
                 .items_center()
                 .child(mark(s, project, 36., &c))
-                .child(label(title, TITLE, c.text))
-                .child(label(hint, META, c.muted)),
+                .child(label(title, TITLE, c.text)),
         );
     }
 

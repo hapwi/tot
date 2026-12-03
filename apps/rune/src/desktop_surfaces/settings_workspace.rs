@@ -87,7 +87,7 @@ pub fn settings_projects_body<S: 'static>(
             let mut picker = col().w_full().padding(12.).gap(8.)
                 .child(input_field("group-name", &s.group_name, "Group name", "e.g. Storefront and API", c,
                     move |root: &mut S| &mut write(root).group_name))
-                .child(txt("Choose repositories for one worker. Each checkout starts from its local commit.", META, c.secondary));
+                .child(txt("Repositories for one worker.", META, c.secondary));
             let mut choices = col().w_full().max_h(220.).scroll(rune::ScrollSpec { stick_bottom: false });
             for project in snapshot.projects.iter().filter(|p| !p.id.starts_with("tot-group:")) {
                 let id = project.id.clone();
@@ -215,7 +215,7 @@ pub fn settings_projects_body<S: 'static>(
                     .child(txt("Project folders from T3 Code", LABEL, c.text).grow(1.))
                     .child(badge_pill(import_state, c.pill, c.secondary)),
             )
-            .child(txt("Import repository names and folders from T3 Code on the hosting computer. Conversations stay in T3 Code.", META, c.secondary).wrap())
+            .child(txt("Import repositories from T3 Code.", META, c.secondary).wrap())
             .child(
                 row()
                     .w_full()
@@ -715,7 +715,7 @@ pub fn settings_routines_body<S: 'static>(
     };
     if snapshot.owner.as_deref() != Some("tot") && snapshot.owner.is_some() {
         body = body.child(banner(
-            "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
+            "Update the Tot host to use routines.",
             true,
             c,
         ));
@@ -725,13 +725,7 @@ pub fn settings_routines_body<S: 'static>(
             col()
                 .w_full()
                 .padding(16.)
-                .gap(4.)
-                .child(txt("No routines yet", LABEL, c.text))
-                .child(txt(
-                    "Ask Tot in chat to schedule one-time reminders or recurring briefings.",
-                    META,
-                    c.secondary,
-                ).wrap()),
+                .child(txt("No routines yet", LABEL, c.secondary)),
             c,
             12.,
         ));
@@ -939,7 +933,7 @@ pub fn settings_hapstack_body<S: 'static>(
                             )),
                     )
                     .child(txt(
-                        "Pinned engineering workflows for project workers. Ordinary chat doesn’t run a workflow.",
+                        "Engineering workflows for project workers.",
                         META,
                         c.secondary,
                     ).w_full().wrap()),

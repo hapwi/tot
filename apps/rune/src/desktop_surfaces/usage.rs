@@ -316,7 +316,7 @@ pub fn usage_view<S: 'static>(
                             .gap(4.)
                             .child(txt("No provider accounts with usage limits", LABEL, c.text))
                             .child(txt(
-                                "Connect or sign in to a supported provider on your Tot host to inspect live quotas.",
+                                "Connect a provider to see its limits.",
                                 META,
                                 c.secondary,
                             )),

@@ -784,15 +784,10 @@ fn picker_view<S: 'static>(
                 })
                 .collect();
             if agents.is_empty() {
-                let (headline, hint) = if wa.catalog_agents.is_empty() {
-                    ("No project workers yet", "Workers Tot starts for your projects appear here with their status.")
-                } else {
-                    ("No matching workers", "Try a project name, title or status.")
-                };
+                let headline = if wa.catalog_agents.is_empty() { "No project workers yet" } else { "No matching workers" };
                 list = list.child(
-                    col().key("pick-agent-empty").w_full().padding(16.).gap(4.)
-                        .child(txt(headline, LABEL, c.text).wrap().w_full())
-                        .child(txt(hint, META, c.muted).wrap().w_full()),
+                    col().key("pick-agent-empty").w_full().padding(16.)
+                        .child(txt(headline, LABEL, c.secondary).wrap().w_full()),
                 );
             } else {
                 list = list.child(

@@ -255,7 +255,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, right: 
             rows = rows.child(row);
         }
         if running == 0 && menu.error.is_none() {
-            rows = rows.child(empty_state(c, &ICON_TERMINAL, "No active terminals", "Terminals started by project workers appear here."));
+            rows = rows.child(empty_state(c, &ICON_TERMINAL, "No active terminals"));
         }
     } else if menu.error.is_none() {
         rows = rows.child(

@@ -109,7 +109,7 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
                 }));
         }
         if data.items.is_empty() {
-            list = list.child(empty_state(c, &ICON_CHANGES, "No local changes", "Edits in your project folders will appear here."));
+            list = list.child(empty_state(c, &ICON_CHANGES, "No local changes"));
         }
         let skipped = data.unavailable.len() + data.non_git.len();
         if skipped > 0 {

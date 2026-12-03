@@ -593,7 +593,7 @@ fn provider_add_card<S: 'static>(
                         .child(txt("Add a provider", LABEL, c.text))
                         .child(
                             txt(
-                                "Another instance of a supported provider, such as a second account home.",
+                                "A second account for a supported provider.",
                                 META,
                                 c.secondary,
                             )
@@ -1036,7 +1036,7 @@ pub fn settings_apps_body<S: 'static>(
         }
         AppsSubTab::DirectConnections => {
             body = body.child(txt(
-                "Connect an HTTPS MCP service directly to Tot and choose which conversations can use it.",
+                "Connect an HTTPS MCP service.",
                 META,
                 c.secondary,
             ));
@@ -1290,7 +1290,7 @@ pub fn settings_browser_body<S: 'static>(
                             .child(txt("Tot on this device", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Every Tot browser tab on this computer shares one sign-in profile. Other computers keep their own.",
+                                    "Tabs on this computer share one sign-in profile.",
                                     META,
                                     c.secondary,
                                 )
@@ -1306,7 +1306,7 @@ pub fn settings_browser_body<S: 'static>(
                             .child(txt("Saved passwords & passkeys", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Sign in inside the Work area browser. Credentials stay on this device.",
+                                    "Stored on this device.",
                                     META,
                                     c.secondary,
                                 )
@@ -1319,30 +1319,6 @@ pub fn settings_browser_body<S: 'static>(
             )),
     );
 
-    body = body.child(
-        col()
-            .w_full()
-            .gap(8.)
-            .child(txt("COOKIE IMPORT", SECTION_TITLE, c.muted))
-            .child(card_box(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(6.)
-                    .child(txt("Native cookie import not yet bridged", LABEL, c.text))
-                    .child(
-                        txt(
-                            "Importing cookies from Chrome, Brave, Firefox, or Safari currently relies on the Electron desktop bridge and is not yet wired to native Rune WebKit. Sign in directly in Tot’s browser tabs instead.",
-                            META,
-                            c.secondary,
-                        )
-                        .w_full()
-                        .wrap(),
-                    ),
-                c,
-                10.,
-            )),
-    );
 
     body
 }
