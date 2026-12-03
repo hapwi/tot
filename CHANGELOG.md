@@ -4,6 +4,7 @@
 
 Candidate: 1.2.0
 
+- Every project bot in In flight has the same raised header above its workers.
 - The model picker shows your choice immediately. Stars have their own buttons, and you can add or remove several favorites while they save.
 
 - Main chat, direct project chats and addressed Rune messages now identify their sending window in the message request. A cold or renewing desktop window can send without a separate registration round trip on compatible hosts.
