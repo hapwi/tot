@@ -1471,6 +1471,22 @@ fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
         assert!((slot[2] - 16.).abs() <= 0.5, "slot width drift {slot:?}");
     }
 
+    // Pinned idle project puts its pin in the rightmost slot; while working, the spinner replaces it.
+    rt.update(|s, _| {
+        if let Some(p) = s.catalog.project_bots.iter_mut().find(|p| p.id == "idle") {
+            p.pinned = true;
+        }
+        if let Some(p) = s.catalog.project_bots.iter_mut().find(|p| p.id == "run") {
+            p.pinned = true;
+        }
+    });
+    settle(&mut rt);
+    let pin_rect = find(&rt, "sidebar-pin/idle").expect("idle pinned project shows pin");
+    let status_rect = find(&rt, "sidebar-status/idle").expect("idle pinned project keeps rightmost slot");
+    assert!((pin_rect[0] - status_rect[0]).abs() <= 0.5, "pin sits inside rightmost slot");
+    assert!(find(&rt, "sidebar-pin/run").is_none(), "working spinner replaces pin while active");
+    assert!(find(&rt, "sidebar-status/run").is_some(), "working spinner occupies rightmost slot");
+
     // Active running project thread shows the accessible working shimmer row.
     let indicator = rt
         .elements()

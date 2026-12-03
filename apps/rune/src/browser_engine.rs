@@ -97,8 +97,8 @@ pub(crate) enum Cmd {
     VideoPictureInPicture { id: TabId },
     PrepareFloatVideo { id: TabId },
     ClearFloatVideo { id: TabId },
-    /// Physical bounds and cutouts (Mini Chat and menu) relative to the child.
-    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 2] },
+    /// Physical bounds and cutouts (Mini Chat, browser menu, and floating composer popovers) relative to the child.
+    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 3] },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, live: Arc<AtomicBool> },
     DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
@@ -258,11 +258,19 @@ impl Engine {
     }
 }
 
+/// Modern desktop Safari User-Agent so sites (like Google, X, and YouTube) serve their full
+/// modern web experience instead of falling back to legacy/basic HTML for bare WKWebView/WebKitGTK.
+#[cfg(target_os = "macos")]
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15";
+#[cfg(target_os = "linux")]
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15";
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out: &Outbox,
     popup: impl Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse + 'static,
 ) -> wry::WebViewBuilder<'a> {
     let (load, title, nav) = (out.clone(), out.clone(), out.clone());
+    let base = base.with_user_agent(BROWSER_USER_AGENT);
     let base = if let Some(url) = url { base.with_url(url) } else { base };
     #[cfg(target_os = "linux")]
     let base = base.with_download_started_handler(|_, path| linux_actions::download_destination(path));
@@ -528,7 +536,7 @@ mod imp {
 
     // The X11 child paints above the Rune panel. Shape its own window so the panel
     // is visible around the corners and pointer hits there fall through as well.
-    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 2]) {
+    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 3]) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
         let Ok(display) = window.display().downcast::<gdkx11::X11Display>() else { return };
@@ -548,7 +556,7 @@ mod imp {
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
             let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
-            for (hole, radius) in cuts.into_iter().zip([16, 11]) {
+            for (hole, radius) in cuts.into_iter().zip([16, 11, 12]) {
                 if let Some(hole) = hole {
                     let mut inner = rounded_bands(hole, radius * scale);
                     let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
@@ -984,13 +992,14 @@ mod imp {
         let web = view.webview();
         web.setWantsLayer(true);
         if let Some(layer) = web.layer() {
-            use objc2_quartz_core::CACornerMask as Corners;
-            let bottom = if web.isFlipped() {
+            use objc2_quartz_core::{CACornerMask as Corners, kCACornerCurveContinuous};
+            let bottom = if layer.isGeometryFlipped() {
                 Corners::LayerMinXMaxYCorner | Corners::LayerMaxXMaxYCorner
             } else {
                 Corners::LayerMinXMinYCorner | Corners::LayerMaxXMinYCorner
             };
             layer.setMaskedCorners(bottom);
+            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
             layer.setCornerRadius(f64::from(super::VIEWPORT_RADIUS));
             layer.setMasksToBounds(true);
         }

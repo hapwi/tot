@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Unlock lead model, option, and access settings on idle Tot Chat sessions instead of locking on historical work rows, and speed up message dispatch and startup polling on long conversations.
+- Present a modern desktop browser User-Agent in the embedded Work area browser, inset the web viewport inside the panel frame with continuous bottom corners, hide the native web view behind full-window modals (including image previews), and cut out floating composer popovers in Mini Chat.
+- Lift floating composer popovers off the thread surface and place Saved prompts entries inside a recessed inset well.
+- Stop inserting boilerplate URL text into the composer when attaching browser annotations or screenshots, and render draft image attachments as compact rounded thumbnail tiles with a corner remove control.
+- Place project pins in the rightmost sidebar slot and let active status spinners take over that slot while a project is running.
+- Add drag-and-drop and keyboard reordering handles to the Usage provider selector and apply that order to provider cards and notices on the Usage page.
+
 ## 0.84.1 - 2026-12-03
 
 GitHub published release `467324921` as Latest stable from `cb8fce570d270653db87b7561dc946907fa9b1ed` with twelve verified assets. [Tot 0.84.1](https://github.com/hapwi/tot/releases/tag/v0.84.1)

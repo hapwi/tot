@@ -191,7 +191,7 @@ struct PendingAnnotation {
     context: String,
 }
 
-type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 2]);
+type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 3]);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
@@ -228,6 +228,8 @@ pub struct Browser {
     notice: Option<String>,
     /// Window-point rect of Rune UI floating over the page (Mini Chat).
     occluder: Cell<Option<[f32; 4]>>,
+    /// Window-point rect of a floating composer popover (model picker or saved prompts).
+    popover_rect: Cell<Option<[f32; 4]>>,
     device: device::Device,
 }
 
@@ -334,6 +336,7 @@ impl Browser {
             viewport_height: TextEdit::new(""),
             notice: None,
             occluder: Cell::new(None),
+            popover_rect: Cell::new(None),
             device: device::Device::default(),
         }
     }
@@ -461,6 +464,10 @@ impl Browser {
     pub fn occlude(&self, rect: Option<[f32; 4]>) {
         self.occluder.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
     }
+    /// Floating composer popover rect (model picker / saved prompts) in window points.
+    pub fn popover(&self, rect: Option<[f32; 4]>) {
+        self.popover_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
+    }
     pub(crate) fn occluder(&self) -> Option<[f32; 4]> {
         self.occluder.get()
     }
@@ -568,9 +575,13 @@ impl Browser {
                 let s = self.scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
-                    (rect, [cutout(rect, self.occluder.get(), s), cutout(rect, menu, s)])
+                    (rect, [
+                        cutout(rect, self.occluder.get(), s),
+                        cutout(rect, menu, s),
+                        cutout(rect, self.popover_rect.get(), s),
+                    ])
                 } else {
-                    (uncovered(rect, self.occluder.get()), [None; 2])
+                    (uncovered(rect, self.occluder.get()), [None; 3])
                 };
                 let [x, y, w, h] = rect;
                 (w >= 1. && h >= 1.).then(|| {
@@ -595,7 +606,7 @@ impl Browser {
         self.shown = target;
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 2] },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 3] },
         })
     }
 
@@ -1002,6 +1013,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         .py(6.)
         .gap(4.)
         .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(history)
         .child(tool(
             "browser-reload",
@@ -1059,7 +1071,9 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
                 .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
-            _ => viewport,
+            // Inset 1pt from the panel's left, right, and bottom edges so the native web view sits
+            // inside the Work area's rounded 1pt border instead of painting over it.
+            _ => col().w_full().grow(1.).min_h(0.).pl(1.).pr(1.).pb(1.).child(viewport),
         };
         col().w_full().grow(1.).min_h(0.).on_layout(move |s: &mut S, rect| get(s).panel_rect = Some(rect)).child(body)
     };
@@ -1107,7 +1121,7 @@ mod tests {
         browser.new_tab(HOME);
         browser.new_tab("https://example.com");
         let web = browser.tab().unwrap().id;
-        let visible = Some((web, [2, 8, 640, 480], [None; 2]));
+        let visible = Some((web, [2, 8, 640, 480], [None; 3]));
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
