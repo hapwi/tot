@@ -12,7 +12,7 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "For questions about worker activity, use view: activity. It reads native worker status across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
+    "For questions about worker activity, use view: activity. It reads native worker status across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Worker completions arrive automatically. If a worker hits a usage limit, ask whether to resume at the reset or continue on another available model. Wait for the user to choose, then use tot_worker_control on the same worker and run.",
   inputSchema: { type: "object", properties: { view: { enum: ["activity"] } }, additionalProperties: false },
 };
 
@@ -288,7 +288,7 @@ export function projectBotBinding(
   const latest = projection.messages.findLast(
     (message) =>
       message.role === "user" &&
-      message.runId === origin.id &&
+      (message.runId === runId || message.runId === origin.id) &&
       !message.delegatedCompletion &&
       actingFor(store, { ...target, messageId: message.id }),
   );

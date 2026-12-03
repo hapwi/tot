@@ -12,7 +12,7 @@ import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
+import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 
 /** A new targeted cleanup may dispose of the exact previously paused owner. */
@@ -56,7 +56,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. When an assigned worker hits a usage limit, use wait-for-reset to continue the same authorized work with the same provider at its verified reset. This needs no scheduling request or new approval. If there is no reset, offer a provider switch and wait for the user to choose. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers the active worker without queueing. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers the active worker without queueing. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -305,8 +305,7 @@ export async function controlProjectWorker(
     const failedMs = Date.parse(run.completedAt ?? run.requestedAt);
     if (!resetAt || !Number.isFinite(failedMs) || !(resetMs > failedMs))
       return { ...view, status: "reset-unavailable" as const };
-    if (recovery?.autoResume === false)
-      return { ...view, status: "recovery-disabled" as const };
+
     if (recovery?.resetAt !== resetAt || recovery?.autoResume !== true) {
       current();
       await chat.command({
@@ -368,7 +367,7 @@ export async function controlProjectWorker(
   if (
     !replay &&
     (run.status === "queued" ||
-      (action === "follow-up" && !active && !paused && queue.length && !queue.some((item) => item.held)))
+      ((action === "follow-up" || action === "set-model") && !active && !paused && queue.length && !queue.some((item) => item.held)))
   )
     throw new Error("The worker already has queued work. Read its state again after that work starts.");
   if (projection.runtimeRequests.some((request) => request.status === "pending"))
@@ -408,8 +407,10 @@ export async function controlProjectWorker(
     (requestedModel.instanceId !== originalSelection.instanceId ||
       requestedModel.model !== originalSelection.model ||
       JSON.stringify(requestedModel.options) !== JSON.stringify(originalSelection.options));
+  const limitedSwitch = failure?.class === "usage_limit" && Boolean(requestedModel) &&
+    (action === "set-model" || action === "follow-up");
   const modelOnlyHandoff = action === "set-model" && changesActiveModel && !effortHandoff;
-  if (action === "set-model" && !effortHandoff && !modelOnlyHandoff) {
+  if (action === "set-model" && !effortHandoff && !modelOnlyHandoff && !limitedSwitch) {
     if (!requestedModel) throw new Error("Choose an available worker model.");
     current();
     await chat.command({
@@ -471,14 +472,16 @@ export async function controlProjectWorker(
     };
   }
 
-  if (action === "resume" && (!paused || !interrupted))
+  const limitedResume = action === "resume" && failure?.class === "usage_limit";
+  if (limitedResume && (stop || queue.length)) throw new Error("This worker has stopped or queued work.");
+  if (action === "resume" && !limitedResume && (!paused || !interrupted))
     throw new Error("Wait for the exact paused run before resuming.");
-  if ((action === "follow-up" || modelOnlyHandoff) && !replay && !effortHandoff &&
+  if ((action === "follow-up" || modelOnlyHandoff || limitedSwitch) && !replay && !effortHandoff &&
       (stop || interrupted || queue.some((item) => item.held)))
     throw new Error(
       "This worker is paused, stopped or has held messages. Resolve that before sending a follow-up.",
     );
-  const message = modelOnlyHandoff
+  const message = modelOnlyHandoff || (limitedSwitch && action === "set-model") || (limitedResume && !input.message)
     ? "Continue the current assignment in this checkout. Carry over the progress and constraints and finish the remaining work."
     : typeof input.message === "string" ? input.message.trim() : "";
   if (
@@ -568,10 +571,10 @@ export async function controlProjectWorker(
     throw new Error("Steering keeps the active model. Use a handoff to apply the new selection now.");
   const handoff = modelOnlyHandoff ||
     (action === "follow-up" && !effortHandoff &&
-      (deliveryMode === "restart" || changesActiveModel));
+      ((!limitedSwitch && deliveryMode === "restart") || changesActiveModel));
   if (handoff && (!requestedModel || (!active && !replay)))
     throw new Error("Choose a new model or effort for the exact active worker run.");
-  const resumeWorker = action === "resume" || effortHandoff;
+  const resumeWorker = action === "resume" || effortHandoff || limitedSwitch;
   const mode = handoff ? "restart" : resumeWorker ? "auto" : photoIds !== undefined ? "steer" : "steer_or_start";
   const attachments: NonNullable<ChatMessage["attachments"]> = [];
   if (photoIds !== undefined) {
@@ -609,7 +612,7 @@ export async function controlProjectWorker(
       commandId,
       messageId: commandId,
       text:
-        resumeWorker
+        resumeWorker && !limitedSwitch && !limitedResume
           ? [
               "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.",
               message,

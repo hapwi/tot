@@ -1469,7 +1469,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
     activeRefusalMs: activeMs, fixtureTotalMs: performance.now() - startedAt, nativeCalls: calls }));
 });
 
-test("Tot arms a native worker's verified provider reset without a scheduling request", async (t) => {
+test("a worker completion asks for a choice and an explicit reset choice arms the same worker", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -1532,13 +1532,43 @@ test("Tot arms a native worker's verified provider reset without a scheduling re
   });
   const input = { action: "wait-for-reset", threadId, runId: run.id };
   const first = await f.invoke("tot_worker_control", input, { threadId: botId, runtimeProviderSessionId: "bot-session" });
-  assert.equal(JSON.parse(first.result.content[0].text).status, "waiting-for-reset");
+  assert.equal(first.result.isError, true);
+  assert.equal(commands.length, 0);
+  const bot = f.projections.get(botId)!;
+  const direct = nativeMessage("direct-choice", {
+    threadId: botId, runId: "bot-wake", createdBy: "user", creationSource: "server",
+    text: "resume at reset",
+  });
+  bot.messages.push(direct);
+  bindActingFor(f.store, { environmentId: "native", threadId: botId, messageId: direct.id,
+    projectId: "project", originId: "phone-choice", route: "persona", dispatch: "accepted" });
+  f.store.set(`persona-request-kind:${botId}:${direct.id}`, "user");
+  f.store.set(`project-conversation:${direct.id}`, true);
+  const invoke = (args: Record<string, unknown>) => f.invoke("tot_worker_control", args,
+    { threadId: botId, runtimeProviderSessionId: "bot-session" });
+  const confirmed = await invoke({ ...input, evidence: direct.text });
+  assert.equal(JSON.parse(confirmed.result.content[0].text).status, "waiting-for-reset");
   assert.equal((await controlProjectWorker(f.chat, input)).status, "waiting-for-reset");
   assert.equal(commands.length, 1);
   assert.equal(commands[0]?.type, "thread.metadata.update");
   assert.deepEqual(worker.thread.limitRecovery, { runId: run.id, resetAt, autoResume: true });
-  worker.thread.limitRecovery.autoResume = false;
-  assert.equal((await controlProjectWorker(f.chat, input)).status, "recovery-disabled");
+  // Choosing another model starts a continuation bound to the failed run itself.
+  const modelSelection = { instanceId: "codex", model: "gpt-6.2-sol", options: [] };
+  t.mock.method(f.chat, "composerCatalog", () => ({providers: [{providerInstanceId: "codex",
+    canRunChildTask: true, models: [{id: modelSelection.model}]}]}) as never);
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: any[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, args: any) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, args as never);
+    sends.push(args);
+    return {threadId, runId: "continued", messageId: args.messageId, delivery: "started"};
+  });
+  direct.text = "use 6.2 sol";
+  const switched = await invoke({action: "set-model", threadId, runId: run.id, modelSelection, evidence: direct.text});
+  assert.notEqual(switched.result.isError, true, switched.result.content[0].text);
+  assert.equal(sends.length, 1);
+  assert.deepEqual([sends[0].threadId, sends[0].resumeRunId, sends[0].modelSelection.model],
+    [threadId, run.id, modelSelection.model]);
   worker.runs.push(nativeRun("held-follow-up", threadId, "queued", { queueHeld: true }));
   await assert.rejects(controlProjectWorker(f.chat, input), /on hold/);
   assert.equal(commands.length, 1);
@@ -3796,6 +3826,8 @@ test("public conversation facts exclude private threads and partial facts", (t) 
 test("public conversation facts backfill after upgrade and retry without dispatching work", async (t) => {
   const f = fixture(t);
   let reads = 0;
+  const addressed = nativeMessage("original-outbox-id", {creationSource: "server",
+    createdAt: "2026-10-19T00:00:00Z", text: 'Hello\n\n<tot-act-as>{"invoke":"fantasy"}</tot-act-as>'});
   const persona = nativeMessage("act-as-reply:existing", {
     threadId: "thread",
     runId: null,
@@ -3811,11 +3843,12 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     );
     reads++;
     if (reads === 1) throw new Error("Temporary read failure");
-    return nativeProjection({ messages: [persona] });
+    return nativeProjection({ messages: [addressed, persona] });
   });
   await assert.rejects(f.chat.syncPublicFacts(), /Temporary read failure/);
   await Promise.all([f.chat.syncPublicFacts(), f.chat.syncPublicFacts()]);
   await f.chat.syncPublicFacts();
+  assert.equal(f.store.all("messages", "id=?", addressed.id)[0]?.created_at, addressed.createdAt);
   assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
   assert.equal(
     f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text,

@@ -1214,7 +1214,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const work = input && this.work(input.workId);
       if (!work?.run_id || this.store.get(`report-only:${work.id}`))
         throw new Error("No live conversation owns this worker operation.");
-      if (args.action !== "read" && args.action !== "list" && args.action !== "wait-for-reset")
+      if (args.action !== "read" && args.action !== "list")
         workerControlEvidence(input?.kind === "user" ? work.request : undefined, args.evidence);
       const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
       await authority.verify(projection);
@@ -2542,6 +2542,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   receiveMessage(message: PublicChatMessage) {
     const session = this.requireSession();
     if (message.threadId !== session.threadId || typeof message.text !== "string") return;
+    if (this.mirrorAddressedInput(message, session)) return;
     if (message.role === "user") {
       this.adoptNativeMessage(message);
       const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`),
@@ -3331,6 +3332,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return this.rpc.readVisualAttachment(attachmentId, environmentId);
   }
 
+  private mirrorAddressedInput(message: PublicChatMessage, session: ChatProviderSession) {
+    if (message.threadId !== session.threadId || message.runId || message.streaming ||
+        message.role !== "user" || message.createdBy !== "user" || message.creationSource !== "server" ||
+        !message.text.endsWith("</tot-act-as>")) return false;
+    // Keep the original outbox ID and the host timestamp so the prompt precedes its replies.
+    this.store.statement(
+      "INSERT OR IGNORE INTO messages (id,project_id,role,text,work_id,created_at) VALUES (?,'__workspace__','user',?,NULL,?)",
+    ).run(message.id, message.text, message.createdAt);
+    this.rememberThreadImages(message.id, message, session);
+    return true;
+  }
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
     if (
@@ -3378,7 +3390,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
       this.store.transaction(() => {
         for (const message of projection.messages) {
-          if (message.role === "assistant" && !message.runId) this.mirrorFact(message, session);
+          if (!this.mirrorAddressedInput(message, session) && message.role === "assistant" && !message.runId)
+            this.mirrorFact(message, session);
         }
       });
     })();
@@ -3461,7 +3474,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const armed = projection.thread?.limitRecovery;
       if (armed?.runId === wait.runId && armed.resetAt === resetAt && !armed.autoResume)
         return save({ phase: "held", resetAt });
-      if (armed?.runId !== wait.runId || armed.resetAt !== resetAt)
+      if (armed?.runId !== wait.runId || armed.resetAt !== resetAt) {
+        // Honor the native opt-in. Merely learning the reset time is not consent to resume.
+        const preferences = await this.rpc.request("server.getSettings", {});
+        if (preferences.autoResumeLimitedThreads !== true) return save({ phase: "held", resetAt });
         await this.command({
           type: "thread.metadata.update",
           commandId: `tot-limit:${wait.runId}:${resetAt}`,
@@ -3475,6 +3491,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               !(Date.parse(projection.thread?.snoozedUntil ?? "") > Date.parse(resetAt)),
           },
         });
+      }
       save({ phase: "armed", resetAt });
     } catch (error) {
       const failures = (wait.failures ?? 0) + 1;

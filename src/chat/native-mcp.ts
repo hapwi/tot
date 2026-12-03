@@ -843,17 +843,23 @@ export class NativeMcp {
           projection,
           run.id,
         );
-        if (args.action === "wait-for-reset") {
-          if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
-            throw new Error("The project request is no longer authorized to continue.");
-        } else {
-          const messageId = binding?.messageId ?? run.userMessageId;
-          const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
-          let userText: string | undefined;
-          if (kind === "user" && sourceWorkId) {
+        if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
+          throw new Error("The project request is no longer authorized to continue.");
+        const messageId = binding.messageId ?? run.userMessageId;
+        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
+        let userText: string | undefined;
+        if (kind === "user" && sourceWorkId) {
+          if (this.chat.store.get(`project-conversation:${messageId}`)) {
+            // Direct project sends exist solely in the project thread. Only this bound,
+            // server-recorded human message can authorize a change.
+            userText = projection.messages.find((message) =>
+              message.id === messageId && message.threadId === projection.thread.id &&
+              message.role === "user" && message.createdBy === "user" &&
+              message.creationSource === "server" && !message.delegatedCompletion,
+            )?.text;
+          } else {
             userText = this.chat.work(sourceWorkId)?.request;
             if (userText === undefined) {
-              // Directly addressed messages are recorded in main chat without starting a Tot work row.
               const mainId = this.chat.requireSession().threadId;
               const main = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: mainId });
               assertCurrent();
@@ -864,9 +870,12 @@ export class NativeMcp {
                 )?.text;
             }
           }
-          workerControlEvidence(userText, args.evidence);
-          if (args.action === "pause" && binding) pauseOriginId = binding.originId;
         }
+        if (args.action === "wait-for-reset" && run.userMessageId !== messageId &&
+            !projection.messages.some((m) => m.id === messageId && m.runId === run.id))
+          throw new Error("Ask whether to resume at reset or continue on another model.");
+        workerControlEvidence(userText, args.evidence);
+        if (args.action === "pause") pauseOriginId = binding.originId;
       }
       const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
