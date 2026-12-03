@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Reopen desktop Tot on its existing host even while the previous window is shutting down. If the host needs a retry, start it from the same window without going back to setup.
+Candidate: 1.4.2
+
+- Tot reconnects to this computer when you reopen it, even if the previous window is still shutting down. If it needs another try, you can retry in the same window without going back to setup.
 
 ## 1.4.1 - 2026-12-03
 
