@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.4.1
+## 1.4.1 - 2026-12-03
+
+GitHub published release `468378926` as Latest stable from `4f2094da1dd7bc76e9ffffb06a2b20804cf14ff8` with twelve verified assets. [Tot 1.4.1](https://github.com/hapwi/tot/releases/tag/v1.4.1)
 
 Find personas in one place, see agent screenshots in chat, and keep more room for files and diffs.
 
