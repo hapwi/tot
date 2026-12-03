@@ -115,6 +115,8 @@ pub fn active_thread_working(
             .iter()
             .find(|c| c.id == *id)
             .is_some_and(|c| channel_bot_is_working(c, decisions)),
+        Page::Persona { id, thread } => catalog.personas.iter().find(|p| p.id == *id)
+            .is_some_and(|p| p.thread_status(thread.as_deref()) == Some("Working")),
         Page::Worker { project, thread } => catalog
             .project_bots
             .iter()

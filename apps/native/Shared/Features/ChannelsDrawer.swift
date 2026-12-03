@@ -9,6 +9,7 @@ struct ChannelsDrawer: View {
     let close: () -> Void
     let retry: () -> Void
     let main: () -> Void
+    let inFlight: () -> Void
     let usage: () -> Void
     let settings: () -> Void
     let openChannel: (WorkerReference) -> Void
@@ -49,6 +50,10 @@ struct ChannelsDrawer: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(theme.card, in: .rect(cornerRadius: 12))
             }
+            VStack(alignment: .leading, spacing: 1) {
+                drawerRow("Tot chat", symbol: "bubble.left", id: "tot.channels.main", action: main)
+                drawerRow("In flight", symbol: "bolt.circle", id: "tot.channels.in-flight", action: inFlight)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let channels = store.drawerProjectChannels(folders: folders)
@@ -60,11 +65,11 @@ struct ChannelsDrawer: View {
                             .padding(.vertical, 4)
                         ForEach(channels) { channel in
                             if let thread = channel.thread, !offline {
-                                drawerRow(channel.title, symbol: "folder", id: "tot.channels.project.\(channel.id)") {
-                                    openChannel(thread)
+                                drawerRow(id: "tot.channels.project.\(channel.id)", action: { openChannel(thread) }) {
+                                    projectLabel(channel)
                                 }
                             } else {
-                                Label(channel.title, systemImage: "folder")
+                                projectLabel(channel)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .padding(8)
@@ -82,7 +87,6 @@ struct ChannelsDrawer: View {
             .scrollIndicators(.hidden)
             Divider()
             VStack(alignment: .leading, spacing: 1) {
-                drawerRow("Main chat", symbol: "bubble.left", id: "tot.channels.main", action: main)
                 drawerRow("Usage", symbol: "chart.bar", id: "tot.channels.usage", action: usage)
                 drawerRow("Settings", symbol: "gearshape", id: "tot.channels.settings", action: settings)
             }
@@ -107,8 +111,21 @@ struct ChannelsDrawer: View {
     }
 
     private func drawerRow(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        drawerRow(id: id, action: action) {
             Label(title, systemImage: symbol)
+        }
+    }
+
+    private func projectLabel(_ channel: TotStore.DrawerProjectChannel) -> some View {
+        HStack(spacing: 8) {
+            ProjectIconView(projectId: channel.id, size: 20)
+            Text(channel.title).lineLimit(1)
+        }
+    }
+
+    private func drawerRow<Content: View>(id: String, action: @escaping () -> Void, @ViewBuilder label: () -> Content) -> some View {
+        Button(action: action) {
+            label()
                 .font(.subheadline)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)

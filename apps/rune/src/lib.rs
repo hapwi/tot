@@ -42,6 +42,7 @@ enum Page {
     #[default]
     Main,
     Project(String),
+    Persona { id: String, thread: Option<String> },
     Worker {
         project: String,
         thread: String,
@@ -177,6 +178,9 @@ struct State {
     window_actions: work_window::WindowActions,
 }
 impl State {
+    fn persona(&self, id: &str) -> Option<&host::Persona> {
+        self.catalog.personas.iter().find(|p| p.id == id)
+    }
     fn target(&self) -> History {
         let project = |id: &str| self.catalog.project_bots.iter().find(|c| c.id == id);
         match &self.page {
@@ -186,6 +190,11 @@ impl State {
                     .thread_id
                     .as_ref()
                     .map_or(History::Empty, |t| History::Thread(t.clone(), true)),
+                None => History::Unavailable,
+            },
+            Page::Persona { id, thread } => match self.persona(id) {
+                Some(persona) => thread.as_ref().or(persona.thread_id.as_ref())
+                    .map_or(History::Empty, |thread| History::Thread(thread.clone(), true)),
                 None => History::Unavailable,
             },
             Page::Worker {
@@ -368,6 +377,8 @@ impl State {
                 let channel = self.catalog.project_bots.iter().find(|p| p.id == *id)?;
                 Some((id, channel.latest_reply_id.as_deref()?))
             }
+            Page::Persona { id, thread: None } => Some((id, self.persona(id)?.latest_reply_id.as_deref()?)),
+            Page::Persona { thread: Some(_), .. } => None,
             Page::Worker { .. } => None,
         }
     }
@@ -737,6 +748,7 @@ impl State {
             && match &self.page {
                 Page::Main => true,
                 Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
+                Page::Persona { id, .. } => self.persona(id).is_some(),
                 Page::Worker { .. } => self.steer_target().is_some(),
             }
     }
@@ -781,6 +793,7 @@ impl State {
             Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
                 outbox::DeliveryTarget::Project(id.clone())
             }
+            Page::Persona { id, thread } if self.persona(id).is_some() => outbox::DeliveryTarget::Persona { id: id.clone(), thread: thread.clone() },
             Page::Worker { .. } => {
                 let Some((thread, run)) = worker else {
                     return false;
@@ -795,7 +808,7 @@ impl State {
             Vec::new()
         };
         // A project bot needs words with its files; the iPhone app sends this same line.
-        let text = if text.is_empty() && matches!(target, outbox::DeliveryTarget::Project(_) | outbox::DeliveryTarget::Addressed(_)) {
+        let text = if text.is_empty() && matches!(target, outbox::DeliveryTarget::Project(_) | outbox::DeliveryTarget::Persona { .. } | outbox::DeliveryTarget::Addressed(_)) {
             "Review these attachments.".to_owned()
         } else {
             text
@@ -845,6 +858,7 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
+            Page::Persona { id, .. } => self.persona(id).is_some_and(|persona| persona.attention.is_some()),
             Page::Worker { .. } => false,
         };
         if blocked { return false; }
@@ -864,8 +878,9 @@ impl State {
         } else {
             !self.rail_hidden
         };
+        let persona_working = self.catalog.personas.iter().any(|p| p.status() == Some("Working"));
         if rail_visible
-            && (self.surfaces.sidebar_update_animating()
+            && (persona_working || self.surfaces.sidebar_update_animating()
                 || self
                     .catalog
                     .project_bots
@@ -881,7 +896,7 @@ impl State {
             return false;
         }
         if self.in_flight {
-            return self.catalog.project_bots.iter().any(|c| {
+            return persona_working || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
                     || c.workers
                         .iter()
@@ -921,7 +936,12 @@ impl State {
         let Some(thread) = target.thread_id.as_deref() else {
             return;
         };
-        let page = self.catalog.project_bots.iter().find_map(|c| {
+        let page = self.catalog.personas.iter().find_map(|p| {
+            let root = p.thread_id.as_deref() == Some(thread);
+            (root || p.threads.iter().any(|t| t.thread_id == thread)).then(|| Page::Persona {
+                id: p.id.clone(), thread: (!root).then(|| thread.to_owned()),
+            })
+        }).or_else(|| self.catalog.project_bots.iter().find_map(|c| {
             if c.thread_id.as_deref() == Some(thread) {
                 Some(Page::Project(c.id.clone()))
             } else {
@@ -930,7 +950,7 @@ impl State {
                     thread: thread.to_owned(),
                 })
             }
-        });
+        }));
         if let Some(page) = page {
             self.open(page);
         }
@@ -981,7 +1001,7 @@ impl State {
                 .iter()
                 .find(|c| &c.id == id)
                 .and_then(|c| c.project_id.clone()),
-            Page::Main => None,
+            Page::Main | Page::Persona { .. } => None,
         };
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
@@ -1332,7 +1352,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
             Page::Main => s.activity.refresh_coordinator_if_idle(&s.host),
-            Page::Project(_) | Page::Worker { .. } => {
+            Page::Project(_) | Page::Persona { .. } | Page::Worker { .. } => {
                 if !s.refresh.is_pending() {
                     s.refresh_catalog();
                 }
@@ -1390,7 +1410,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.in_flight || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
-            Page::Main => false,
+            Page::Main | Page::Persona { .. } => false,
         };
         visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
     });

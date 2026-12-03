@@ -5,16 +5,39 @@ struct ThreadsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
 
+    var inFlightOnly = false
+
+    private var workers: [Agent] {
+        inFlightOnly ? store.localWorkers.filter { $0.isExecuting || $0.attention == "approval" || $0.attention == "question" } : store.localWorkers
+    }
+
     var body: some View {
         List {
             if let error = store.localWorkerError { Text(error).foregroundStyle(theme.destructive).listRowBackground(theme.card) }
-            ForEach(store.localWorkers) { agent in
+            if inFlightOnly, let environment = store.personaEnvironment {
+                ForEach(store.personaActivity) { persona in
+                    ForEach(persona.visibleThreads.filter { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }) { thread in
+                        NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(persona.name).font(.tot(.body, weight: .medium))
+                                Text(thread.statusLabel).font(.tot(.footnote)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .listRowBackground(theme.card)
+                    }
+                }
+            }
+            ForEach(workers) { agent in
                 NavigationLink(value: agent.reference) { row(agent) }
             }.listRowBackground(theme.card)
         }.phoneListSurface()
-        .overlay { if store.localWorkers.isEmpty && store.localWorkerError == nil { ContentUnavailableView("No active workers", systemImage: "person.2") } }
+        .overlay {
+            if workers.isEmpty && (!inFlightOnly || store.personaActivity.isEmpty) && store.localWorkerError == nil {
+                ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers", systemImage: "person.2")
+            }
+        }
         .preference(key: FullHeightDetail.self, value: true)
-        .navigationTitle("Workers")
+        .navigationTitle(inFlightOnly ? "In flight" : "Workers")
         .task { await refresh() }
         .refreshable { await refresh() }
         .toolbar {

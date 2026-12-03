@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open saved personas from Channels and follow active personas in In flight. Direct persona chats stay in their own conversation.
+- On iPhone, the fallback Channels drawer shows project icons and opens In flight. The native composer and Liquid Glass controls stay available.
+- A due Claude reset routine checks its previous unconfirmed send against the host before running the next occurrence.
+
 ## 1.3.2 - 2026-12-03
 
 GitHub published release `467828515` as Latest stable from `d22897432e928d5c83449b599908159256a48fa3` with twelve verified assets. [Tot 1.3.2](https://github.com/hapwi/tot/releases/tag/v1.3.2)

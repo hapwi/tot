@@ -117,6 +117,7 @@ export type WebhookDelivery =
 export type RoutineRunner = {
   ready: () => boolean;
   start: (run: RoutineRun) => Promise<void>;
+  reconcileUnconfirmed?: (run: RoutineRun) => Promise<void>;
   inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error" | "outcome">;
 };
 export const isT3RoutineTool = (name: string) => /scheduled_tasks?|^schedule_task$/.test(name);
@@ -1119,7 +1120,16 @@ export class RoutineScheduler {
       for (let routine of this.list()) {
         let run = this.unfinishedRun(routine.id);
         if (run) {
-          run = { ...run, ...this.runnerOf(run).inspect(run) };
+          const runner = this.runnerOf(run);
+          const previous = run;
+          run = { ...run, ...runner.inspect(run) };
+          if (run.status === "unconfirmed" && routine.enabled &&
+              routine.schedule.type === "provider_reset" && routine.nextRunAt &&
+              Date.parse(routine.nextRunAt) <= this.clock() && runner.reconcileUnconfirmed) {
+            await runner.reconcileUnconfirmed(run).catch(() => {});
+            const current = this.storedRun(run.id);
+            run = current?.status === "cancelled" ? current : { ...previous, ...runner.inspect(run) };
+          }
           this.saveRun(run);
           // Like T3, an interval waits a full cadence after the preceding run finishes.
           const current = this.get(routine.id);

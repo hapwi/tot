@@ -115,6 +115,7 @@ impl Target {
                     run: run.active_run_id.as_ref().or(run.run_id.as_ref())?.clone(),
                 })
             }
+            Page::Persona { .. } => None,
             Page::Project(id) => {
                 let channel = s.catalog.project_bots.iter().find(|c| &c.id == id)?;
                 Some(Self::Project { bot: id.clone(), thread: channel.thread_id.clone()?, run: channel.active_run_id.clone()? })
@@ -189,7 +190,7 @@ impl Target {
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
-            Page::Project(_) => false,
+            Page::Persona { .. } | Page::Project(_) => false,
         }
     }
 }
