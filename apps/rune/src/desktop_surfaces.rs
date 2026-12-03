@@ -2980,11 +2980,12 @@ pub fn view<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
+    dock_room: f32,
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow, marks),
-        Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow),
+        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow, marks, dock_room),
+        Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow, dock_room),
         None => el().w_full().grow(1.),
     }
 }

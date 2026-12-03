@@ -169,6 +169,7 @@ pub fn usage_view<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
+    dock_room: f32,
 ) -> El {
     let margin = if narrow { 14. } else { 24. };
     let can_manage = s.client.scopes().can_manage_limits;
@@ -179,6 +180,7 @@ pub fn usage_view<S: 'static>(
         .w_full()
         .min_h(48.)
         .px(16.)
+        .pl(dock_room.max(16.))
         .gap(10.)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
