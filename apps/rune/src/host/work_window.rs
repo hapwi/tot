@@ -2,13 +2,15 @@ use super::{Host, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    sync::Mutex,
+    sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
 /// Kept per workspace window. Cloned Host handles (including the outbox) share its lease.
 #[derive(Default)]
 pub(crate) struct WindowBinding {
+    key: OnceLock<uuid::Uuid>,
+    pub(super) inline_registration: AtomicBool,
     context: Mutex<Option<WindowContext>>,
     registration: Mutex<Option<Registration>>,
 }
@@ -32,6 +34,31 @@ impl Host {
         *self.window.context.lock().unwrap() = Some(context);
     }
 
+    fn registration_body(&self, context: &WindowContext) -> Value {
+        let mut body = json!({
+            "windowKey": self.window.key.get_or_init(uuid::Uuid::new_v4).to_string(),
+            "nativePreview": context.native_preview, "visible": context.visible,
+            "open": context.open, "projectId": context.project,
+        });
+        if let Some(id) = &context.browser_id { body["browserClientId"] = json!(id); }
+        body
+    }
+
+    pub(super) fn bind_chat_window(&self, body: &mut Value) -> Result<(), String> {
+        if self.window.inline_registration.load(Ordering::Relaxed) {
+            if let Some(context) = self.window.context.lock().unwrap().as_ref() {
+                body["chatWindow"] = self.registration_body(context);
+            } else {
+                body["clientBrowser"] = json!("none");
+            }
+        } else if let Some(token) = self.window_token()? {
+            body["clientToken"] = json!(token);
+        } else {
+            body["clientBrowser"] = json!("none");
+        }
+        Ok(())
+    }
+
     /// Serialize renewal off the UI thread. A cold send can register itself without waiting
     /// for the first poll. Reuse the same token across hide, navigation and socket reconnect.
     pub(crate) fn window_token(&self) -> Result<Option<String>, String> {
@@ -45,11 +72,7 @@ impl Host {
         {
             return Ok(Some(last.token.clone()));
         }
-        let mut body = json!({"nativePreview": context.native_preview, "visible": context.visible,
-            "open": context.open, "projectId":context.project});
-        if let Some(id) = &context.browser_id {
-            body["browserClientId"] = json!(id);
-        }
+        let mut body = self.registration_body(&context);
         if let Some(reg) = saved.as_ref() {
             body["clientToken"] = json!(reg.token);
         }

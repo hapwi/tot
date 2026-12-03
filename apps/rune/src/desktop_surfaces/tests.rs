@@ -800,7 +800,7 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
                 r#"{"available":true,"drivers":["codex","claudeAgent"],"providers":[{"instanceId":"codex_work","driver":"codex","name":"Codex Work","enabled":true,"installed":true,"status":"ready","config":{"binaryPath":"/opt/bin/codex","homePath":"/tmp/codex-work","launchArgs":"","customModels":0,"environment":[]}}]}"#.into(),
             );
         }
-        if method == "GET" && path == "/api/state" {
+        if method == "GET" && path.starts_with("/api/state") {
             return (
                 200,
                 r#"{"coordinator":{"backend":"tot-t3"},"work":[],"selection":{"providerId":"codex","providerTitle":"Codex","modelId":"gpt-5","modelTitle":"GPT-5"},"discovery":{"providers":[{"providerInstanceId":"codex","driverKind":"codex","displayName":"Codex","canRunChildTask":true,"models":[{"id":"gpt-5","label":"GPT-5"},{"id":"gpt-5-mini","label":"GPT-5 Mini"}]}]}}"#.into(),

@@ -308,6 +308,8 @@ impl Channel {
 pub struct Catalog {
     #[serde(default, skip_serializing)]
     pub ordered_chat_delivery: bool,
+    #[serde(default, skip_serializing)]
+    pub inline_chat_window: bool,
     pub latest_reply_id: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -682,6 +684,7 @@ impl Host {
     }
     pub fn catalog(&self) -> Result<Catalog, String> {
         let mut catalog: Catalog = self.execute(self.client.get(self.origin.join("/api/act-as").unwrap()))?;
+        self.window.inline_registration.store(catalog.inline_chat_window, std::sync::atomic::Ordering::Relaxed);
         for channel in &mut catalog.project_bots {
             channel.merge_team_runs();
         }
@@ -779,8 +782,7 @@ impl Host {
     fn deliver_message(
         &self, path: &str, mut body: Value, photos: &[String], reply: Option<&str>, confirm: bool,
     ) -> Result<(), String> {
-        if let Some(token) = self.window_token()? { body["clientToken"] = json!(token); }
-        else { body["clientBrowser"] = json!("none"); }
+        self.bind_chat_window(&mut body)?;
         if let Some(reply) = reply { body["replyTo"] = json!(reply); }
         let mut request = self
             .client
@@ -1059,11 +1061,12 @@ mod tests {
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = format!("http://{}", server.local_addr().unwrap());
         let fixture = thread::spawn(move || {
+            let mut window_key = None;
             for (method, path, reply) in [
                 (
                     "GET",
                     "/api/act-as",
-                    r#"{"projectBots":[{"id":"bot-golf","name":"Daily Golf","threadId":"golf","workers":[{"threadId":"ui","title":"Interface","status":"running"}]}]}"#,
+                    r#"{"inlineChatWindow":true,"projectBots":[{"id":"bot-golf","name":"Daily Golf","threadId":"golf","workers":[{"threadId":"ui","title":"Interface","status":"running"}]}]}"#,
                 ),
                 (
                     "GET",
@@ -1076,6 +1079,7 @@ mod tests {
                     r#"{"items":[{"type":"user_message","text":"First","itemId":"project-item","messageId":"project-message","photos":[{"id":"notes","type":"file","name":"Notes.txt","mimeType":"text/plain","sizeBytes":3,"threadId":"golf","itemId":"project-item"}]}],"historyBefore":null}"#,
                 ),
                 ("GET", "/api/agent?threadId=golf&itemId=project-item&attachmentId=notes", "abc"),
+                ("POST", "/api/message", r#"{"status":"sending"}"#),
                 ("POST", "/api/project-chat/message", r#"{"delivered":true}"#),
                 ("POST", "/api/act-as/message", r#"{"delivered":true}"#),
                 ("POST", "/api/act-as/photo-message", r#"{"delivered":true}"#),
@@ -1117,8 +1121,14 @@ mod tests {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     let payload: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(payload["clientBrowser"], "none");
+                    let window = &payload["chatWindow"];
+                    assert_eq!(window["browserClientId"], "my-browser");
+                    let key = window["windowKey"].as_str().unwrap();
+                    assert!(uuid::Uuid::parse_str(key).is_ok());
+                    assert_eq!(window_key.get_or_insert_with(|| key.to_owned()), key);
+                    assert!(payload.get("clientToken").is_none());
                     match path {
+                        "/api/message" => assert_eq!(payload["text"], "Hello Tot"),
                         "/api/project-chat/message" => {
                             assert_eq!(payload["id"], "bot-golf");
                             assert_eq!(payload["text"], "How is the build?");
@@ -1159,6 +1169,10 @@ mod tests {
         assert_eq!(earlier.messages[0].delivery_id.as_deref(), Some("project-message"));
         assert_eq!(host.attachment_bytes(&earlier.messages[0].photos[0]).unwrap(), b"abc");
         assert!(earlier.older.is_none());
+        host.set_window_context(work_window::WindowContext {
+            native_preview: true, visible: true, browser_id: Some("my-browser".into()), ..Default::default()
+        });
+        host.send(None, "Hello Tot", "main-window-send-id").unwrap();
         host.send(
             Some(&channels[0].id),
             "How is the build?",

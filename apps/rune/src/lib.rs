@@ -663,6 +663,7 @@ impl State {
     /// Sends the composer's text immediately: clears the draft, displays the bubble at once,
     /// and dispatches in FIFO order per thread. Returns whether a message was enqueued.
     fn send(&mut self) -> bool {
+        if self.page == Page::Main && self.surfaces.composer_model_switching { return false; }
         let text = self.editor.text.trim().to_owned();
         if self.page == Page::Main && !self.embedded && self.can_chat
             && matches!(text.to_ascii_lowercase().as_str(), "/actas" | "/act-as")

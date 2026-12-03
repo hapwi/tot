@@ -475,6 +475,17 @@ workerGateway.routines = routines;
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
+function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
+  if (input.chatWindow === undefined) return workArea.bindRequest(id, input, access);
+  const window = input.chatWindow;
+  if (!isRecord(window) || typeof window.windowKey !== "string" || window.clientToken !== undefined ||
+      input.clientToken !== undefined || input.clientBrowser !== undefined)
+    throw new Error("Invalid sending window.");
+  if (window.browserClientId !== undefined) desktopBrowsers.client(window.browserClientId, access);
+  const { clientToken } = workArea.register(window, access);
+  workArea.bind(id, clientToken, access);
+}
+
 chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({
   store,
@@ -1547,14 +1558,14 @@ const server = createServer(async (req, res) => {
             if (saved === null) {
               if (store.get(`act-as-delivered:${messageId}`))
                 throw new Error("This message already has a different recipient.");
-              workArea.bindRequest(messageId, input, access);
+              bindChatWindow(messageId, input, access);
               store.set(key, identity);
             }
           });
         } else {
           if (store.get(`project-bot-input:${messageId}`))
             throw new Error("This message already belongs to a project bot.");
-          workArea.bindRequest(messageId, input, access);
+          bindChatWindow(messageId, input, access);
         }
         if (!projectConversation) {
           const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
@@ -2152,7 +2163,8 @@ const server = createServer(async (req, res) => {
           favoriteModels: uniqueFavorites,
           projectBotModel,
         });
-        if (chatProvider.active() && chatProvider.session()?.state === "idle")
+        if (Object.keys(input).some((key) => key !== "favoriteModels") &&
+            chatProvider.active() && chatProvider.session()?.state === "idle")
           await chatProvider.refreshInstructions();
         notify();
         return json(res, 200, { ok: true });
@@ -2439,7 +2451,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/message" || url.pathname === "/api/message/context") {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
-        workArea.bindRequest(message.id, input, access);
+        bindChatWindow(message.id, input, access);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {
@@ -3125,6 +3137,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         serverTimeMs: Date.now(),
         orderedChatDelivery: true,
+        inlineChatWindow: true,
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
