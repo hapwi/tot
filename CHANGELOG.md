@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.4.0
+## 1.4.0 - 2026-12-03
+
+GitHub published release `468337690` as Latest stable from `5277e3dacf5a0bed8b47eb2b3b2f0bf287802a90` with twelve verified assets. [Tot 1.4.0](https://github.com/hapwi/tot/releases/tag/v1.4.0)
 
 - Open saved personas from Channels and follow active personas in In flight. Direct persona chats stay in their own conversation.
 - On iPhone, the fallback Channels drawer shows project icons and opens In flight. The native composer and Liquid Glass controls stay available.
