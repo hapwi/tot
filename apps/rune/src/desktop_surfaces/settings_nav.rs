@@ -92,7 +92,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
         SettingsTab::Projects => &PROJECTS,
         SettingsTab::Personas => &PERSONAS,
         SettingsTab::Routines => &ROUTINES,
-        SettingsTab::Hapstack => &icons::SPARK,
+        SettingsTab::Hapstack => &icons::HAPSTACK,
         SettingsTab::Providers => &PROVIDERS,
         SettingsTab::Apps => &APPS,
         SettingsTab::Browser => &browser::GLOBE,

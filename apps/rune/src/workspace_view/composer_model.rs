@@ -43,9 +43,6 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
     let model = shows_picker(s);
     let mut tools = if model { model_strip(s, c) } else { row().w_full().px(6.) };
     tools = tools.child(super::composer_stash::chip(s, c));
-    if let Some(stop) = super::turn_control::button(s, c) {
-        tools = tools.child(el().grow(1.)).child(stop);
-    }
     if let Some(message) = super::turn_control::error(s) {
         stack = stack.child(text(message.to_owned()).font(META).color(c.waiting).wrap());
     }

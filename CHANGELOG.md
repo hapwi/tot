@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Turn the composer's send button into Stop while a turn runs with an empty draft, and drop the separate "Starting…" stage so a sent message shows Working at once in Tot chat and project chats.
+- Slide the slash-command menu up from the composer's top edge without re-animating the composer, raise the floating mini chat above the browser's start page, and give Hapstack its own layered icon in Settings.
+- Show one Updates card when this computer runs both the desktop and its host, and stop restoring a finished update failure once Tot already runs the version it was installing.
+
 ## 0.84.3 - 2026-12-03
 
 GitHub published release `467411810` as Latest stable from `bab21ecb83e0c547d64f0dc058919b1ec4a86d0f` with twelve verified assets. [Tot 0.84.3](https://github.com/hapwi/tot/releases/tag/v0.84.3)

@@ -798,24 +798,25 @@ pub fn thread_working_row(
     elapsed: Option<&str>,
     working: bool,
 ) -> El {
+    // A sent message is already Tot's turn: one "Working" row from send to reply, with no
+    // separate start-up stage while the host confirms it.
     let copy = match elapsed {
-        _ if !working => "Starting…".to_owned(),
-        Some(time) => format!("Working · {time}"),
-        None => "Working".to_owned(),
+        Some(time) if working => format!("Working · {time}"),
+        _ => "Working".to_owned(),
     };
     let mut word = text(copy.clone()).font(WORKING_TEXT).color(c.secondary);
     if activity.is_animating() {
         word = word.text_gradient(shimmer_gradient(c, activity.shimmer_phase()));
     }
     row()
-        .key(if working { "working-indicator" } else { "starting-indicator" })
+        .key("working-indicator")
         .w(column)
         .h(24.)
         .gap(8.)
         .items_center()
         .role("status")
         .label(copy)
-        .child(working_glyph(activity, 14., 16., if working { "Working" } else { "Starting" }))
+        .child(working_glyph(activity, 14., 16., "Working"))
         .child(word)
 }
 

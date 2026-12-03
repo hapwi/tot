@@ -352,6 +352,38 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     )
 }
 
+/// The composer's send button while a turn runs and the draft is empty: the same 44pt slot and
+/// 30pt face as Send, so stopping never moves the composer.
+pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
+    let target = Target::current(s)?;
+    let busy = s.turn_control.busy(&target);
+    let pending = s.turn_control.pending_on(&target);
+    let help = if pending { "Stop requested" } else { "Stop this turn" };
+    Some(
+        el().size(44., 44.)
+            .key("send-button")
+            .center()
+            .role("button")
+            .focusable(true)
+            .disabled(busy)
+            .label(help)
+            .help(help)
+            .cursor(Cursor::Pointer)
+            .child(
+                el().size(30., 30.)
+                    .center()
+                    .radius(15.)
+                    .fill(if pending { c.pill } else { c.text })
+                    .child(el().size(10., 10.).radius(2.5).fill(if pending { c.muted } else { c.composer })),
+            )
+            .on_press(move |s: &mut State| {
+                if Target::current(s).as_ref() == Some(&target) {
+                    s.turn_control.stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                }
+            }),
+    )
+}
+
 pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
     let detail = s.turn_control.detail(s)?;
     if detail.queue.is_empty() {

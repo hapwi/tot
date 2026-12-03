@@ -1381,7 +1381,7 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 1);
     let id1 = rt.state.outbox.entries(&Page::Main)[0].id.clone();
     assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
-    assert!(find(&rt, "starting-indicator").is_some(), "activity starts before the host replies");
+    assert!(find(&rt, "working-indicator").is_some(), "activity starts before the host replies");
     let (got_id1, got_text1) = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!((got_id1, got_text1), (id1.clone(), "First via Enter".to_owned()));
 
@@ -1807,7 +1807,7 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
 }
 
 #[test]
-fn accepted_message_has_no_delivery_caption_or_premature_work_indicator() {
+fn accepted_message_has_no_delivery_caption_and_shows_working_at_once() {
     let mut s = state("http://127.0.0.1:1", false);
     s.editor = TextEdit::new("Start the review");
     assert!(s.send());
@@ -1820,9 +1820,8 @@ fn accepted_message_has_no_delivery_caption_or_premature_work_indicator() {
     rt.invalidate();
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
-    assert!(find(&rt, "working-indicator").is_none());
-    assert!(find(&rt, "starting-indicator").is_some());
-    // Working shows only once the coordinator's run is confirmed.
+    // The accepted message shows Working at once; there is no separate start-up stage.
+    assert!(find(&rt, "working-indicator").is_some());
     rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
         state: "running".into(),
         ..Default::default()
