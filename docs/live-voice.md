@@ -2,6 +2,8 @@
 
 Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. The Tot host runs each call. It relays audio to the OpenAI Realtime API, sends each spoken request to the chat in order, and reads Tot's reply back. Clients never receive the OpenAI key.
 
+Ask for a quick update or tell Tot what to do. When you ask it to start project work, Tot acknowledges you and sends the request through the project's bot. Tot confirms the handoff once the project bot accepts it, or tells you what's blocking it. Worker results and approvals still use the normal chat and project controls.
+
 ## Use your own OpenAI API key
 
 Live Voice uses your own OpenAI API key (BYOK). The key needs access to the Realtime API.

@@ -233,13 +233,17 @@ struct RootView: View {
             }
     }
 
-    /// Voice talks to the main Tot chat. While a call runs, its bar takes the top row.
     @ViewBuilder private func voiceControl(_ api: BackendClient) -> some View {
         if voice.active || voice.endedReason != nil {
-            LiveVoiceBar(voice: voice) { voice.start(api: api) }
+            LiveVoiceBar(voice: voice) { startMainVoice(api) }
         } else if api.record.canChat {
-            LiveVoiceButton { voice.start(api: api) }
+            LiveVoiceButton { startMainVoice(api) }
         }
+    }
+
+    private func startMainVoice(_ api: BackendClient) {
+        showChat()
+        voice.start(api: api)
     }
 
     private func runeWorkspace(_ api: BackendClient) -> some View {

@@ -13,6 +13,29 @@ const fact = (id: string, text: string, offset = 0) => ({
 }) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
+  it("gives voice guidance only to host-originated messages in main Tot chat", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const main = fact("id", "").threadId;
+      const project = "tot-project-bot:test" as typeof main;
+      const message = { ...fact("id", "Start the title fix"), role: "user" as const,
+        createdBy: "user" as const, context: { version: 1 as const, records: [], totVoice: true as const } };
+      const store = { getThreadRecords: () => Effect.succeed({ messages: [] }) } as
+        Parameters<typeof totConversationInput>[0];
+      const input = await Effect.runPromise(totConversationInput(store, main, message));
+      expect(input).toMatch(/acknowledgment.*then send the request now through tot_act_as/);
+      expect(input).toMatch(/voiceConfirmation only if present/);
+      expect(input.endsWith(message.text)).toBe(true);
+      for (const [threadId, submitted] of [
+        [project, message],
+        [main, { ...message, creationSource: "web" as const }],
+        [main, { ...message, createdBy: "agent" as const }],
+        [main, { ...message, context: undefined }],
+      ] as const)
+        expect(await Effect.runPromise(totConversationInput(store, threadId, submitted))).toBe(message.text);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("adds project coordination only at provider delivery and only for a host dispatch", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

@@ -32,7 +32,7 @@ export function withTotConversationOutcomes(
 export const totConversationInput = Effect.fn("totConversationInput")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
-  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "creationSource">,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource">,
   steering?: Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "createdBy" | "createdAt">,
 ) {
   let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
@@ -62,5 +62,13 @@ ${text}`;
   const records = yield* projections.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 24,
   });
-  return withTotConversationOutcomes(text, records.messages);
+  const input = withTotConversationOutcomes(text, records.messages);
+  if (message.createdBy !== "user" || message.creationSource !== "server" || message.context?.totVoice !== true)
+    return input;
+  return `Live Voice for this message only. Speak naturally in one or two short sentences.
+For an update, lead with what changed or what is blocked.
+For a request to start project work, give a brief acknowledgment in commentary without claiming it has started, then send the request now through tot_act_as to the registered project bot with exact user evidence. Use the normal owner, approval and ordering rules.
+After the tool returns, say its voiceConfirmation only if present. It confirms the bot received the request, not that a worker started or finished. If the handoff is rejected, held or unconfirmed, say what actually blocked it without claiming success. Ask one short question if needed to resolve a blocker. Don't read tool names, IDs or receipts aloud.
+
+${input}`;
 });

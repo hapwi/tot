@@ -121,7 +121,7 @@ pub(super) fn can_start(s: &State) -> bool {
 }
 
 pub(super) fn start(s: &mut State) {
-    if s.voice.is_some() {
+    if !can_start(s) {
         return;
     }
     s.voice_notice = None;
@@ -391,7 +391,9 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
                     row()
                         .w_full()
                         .gap(6.)
-                        .child(control(c, "voice-retry", "Try again", "Try again", None, ControlTone::Well, 32., start).grow(1.))
+                        .children(can_start(s).then(|| {
+                            control(c, "voice-retry", "Try again", "Try again", None, ControlTone::Well, 32., start).grow(1.)
+                        }))
                         .child(control(c, "voice-dismiss", "Dismiss", "Dismiss", None, ControlTone::Well, 32., |s| s.voice_notice = None).grow(1.)),
                 ),
         );

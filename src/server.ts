@@ -34,9 +34,9 @@ import {
   VoiceSockets,
   VOICE_PROTOCOL,
   VOICE_SOCKET_PATH,
-  type VoiceChat,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
+import { mainVoiceChat } from "./voice/main-chat.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -486,26 +486,6 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
 const voiceSockets = new VoiceSockets();
 const voiceKey = new VoiceKey(dataDir);
-const voiceChat: VoiceChat = {
-  submit: (text, id) => engine.submit(text, id),
-  reply(workId) {
-    const work = store.all("work", "id=?", workId)[0];
-    if (!work) return null;
-    const messages = store
-      .all("messages", "work_id=? AND role='assistant'", workId)
-      .sort((a, b) => a.created_at.localeCompare(b.created_at))
-      .map((message) => ({
-        text: message.text,
-        done: store.get<{ streaming?: boolean }>(`message-source:${message.id}`)?.streaming !== true,
-      }));
-    return { status: work.status, messages };
-  },
-  subscribe: (listener) =>
-    store.subscribe((table, key) => {
-      if (table === "messages" || table === "work" || key?.startsWith("message-source:"))
-        listener();
-    }),
-};
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
   if (input.chatWindow === undefined) return workArea.bindRequest(id, input, access);
   const window = input.chatWindow;
@@ -1315,6 +1295,9 @@ const server = createServer(async (req, res) => {
           });
         if (store.get("coordinator-backend") === "paused")
           return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
+        const voiceChat = mainVoiceChat(chatProvider);
+        if (!voiceChat)
+          return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
         const device = access.device;
         const ticket = voiceSockets.ticket((client, closed) => {
           const call = new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {

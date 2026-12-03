@@ -16,6 +16,7 @@ import { previewGuidance } from "./chat/preview-guidance.ts";
 import { CHAT_PRESENTATION_GUIDE } from "../backend/packages/shared/src/totProjectGuidance.ts";
 import { appControlTools, routeSpecialists, routingCapabilities, specialistIndex } from "./chat/specialist-routing.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
+import { isRecord } from "./shared/json.ts";
 import {
   appReferenceGuidance,
   appReferenceSchema,
@@ -549,7 +550,7 @@ export class ActAs {
         this.store.all("work", "id=?", sourceWorkId)[0]?.request.includes(evidence)
           ? evidence
           : undefined;
-      return this.delivery.send(
+      const delivery = this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
         continuationId
@@ -566,6 +567,24 @@ export class ActAs {
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
         },
       );
+      if (
+        persona.projectBot && sourceWorkId && !continuationId &&
+        this.store.get(`chat-draft-context:${sourceWorkId}`)?.totVoice === true
+      )
+        return delivery.then((receipt) => {
+          if (
+            !isRecord(receipt) || receipt.delivered !== true ||
+            typeof receipt.threadId !== "string" || !receipt.threadId ||
+            typeof receipt.messageId !== "string" || !receipt.messageId
+          )
+            return receipt;
+          return {
+            ...receipt,
+            note: "The project bot accepted this handoff. This does not confirm a worker started.",
+            voiceConfirmation: `I handed that to the ${persona.name} project bot. What else do you need?`,
+          };
+        });
+      return delivery;
     }
     if (args.action === "get") return this.detail(args.id);
     if (args.action === "delete") return this.delete(args.id);

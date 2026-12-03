@@ -170,6 +170,7 @@ const failureMessage = (value: unknown) =>
       : "The provider reported a run failure.",
   ).slice(0, 2000);
 const actor = { createdBy: "user", creationSource: "web" } as const;
+const voiceActor = { createdBy: "user", creationSource: "server" } as const;
 const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
 const BUDGET_ARM_ATTEMPTS = 5;
 type WorkerEventReference = {
@@ -621,8 +622,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // Recovery delivers the saved ID once the session has an authoritative turn to target.
     const reconciling = session.nativeChildGate || session.state === "unverified";
     const activeTurn = this.synchronized && session.activeRunId && activeInput;
-    const steering = activeTurn && session.state === "running" && !reconciling;
-    const queueAfterTurn = activeTurn && session.state === "waiting" && !reconciling;
+    // Each spoken input needs its own run so readback can follow the matching reply.
+    const voice = context?.totVoice === true;
+    const steering = activeTurn && session.state === "running" && !reconciling && !voice;
+    const queueAfterTurn = activeTurn && !reconciling &&
+      (session.state === "waiting" || (session.state === "running" && voice));
     if (
       activeTurn &&
       (this.store.get(`stop:${activeInput.workId}`) ||
@@ -773,6 +777,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       )
         throw new Error("The target turn stopped or needs a decision. This message was not sent.");
       this.store.set(`provider-input:${work.id}`, { ...input, phase: "dispatching" });
+      const context = this.store.get(`chat-draft-context:${work.id}`);
       // T3 resolves a completed-target race into a new turn under its thread lock.
       // A new user message with no steer target uses the native serialized queue.
       const receipt = await this.command({
@@ -782,12 +787,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId: work.id,
         text: work.request,
         attachments,
-        ...(this.store.get(`chat-draft-context:${work.id}`)
-          ? { context: this.store.get(`chat-draft-context:${work.id}`)! }
-          : {}),
+        ...(context ? { context } : {}),
         ...(targetRunId ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
         dispatchMode: targetRunId ? { type: "steer_active", targetRunId } : { type: "queue_after_active" },
-        ...actor,
+        ...(context?.totVoice === true ? voiceActor : actor),
       });
       const current = this.store.get(`provider-input:${work.id}`);
       this.store.set(`provider-input:${work.id}`, {
@@ -930,12 +933,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             this.store.get(`stopped-run:${session.activeRunId}`)
           )
             break;
+          const steer = session.state === "running" &&
+            this.store.get(`chat-draft-context:${work.id}`)?.totVoice !== true;
           this.store.set(`chat-intake:${work.id}`, {
-            delivery: session.state === "running" ? "steer" : "pending",
+            delivery: steer ? "steer" : "pending",
             observedRunId: session.activeRunId,
             createdAt: work.created_at,
           });
-          void this.sendSteering(work, session.state === "running" ? session.activeRunId : null).catch(() => {});
+          void this.sendSteering(work, steer ? session.activeRunId : null).catch(() => {});
         } else if (session.state === "idle" && !session.activeInputId && !this.dispatches.size) {
           this.store.set(`chat-intake:${work.id}`, {
             delivery: "start",
@@ -1615,6 +1620,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const personaMessage = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-persona-message",
       ) as { text: string; summary: string } | undefined;
+      const context = this.store.get(`chat-draft-context:${work.id}`);
       const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
@@ -1636,11 +1642,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
                   : work.request,
         attachments,
-        ...(this.store.get(`chat-draft-context:${work.id}`)
-          ? { context: this.store.get(`chat-draft-context:${work.id}`)! }
-          : {}),
+        ...(context ? { context } : {}),
         dispatchMode: { type: "start_immediately" },
-        ...actor,
+        ...(context?.totVoice === true ? voiceActor : actor),
       };
       if (eventBatch)
         Object.assign(command, {

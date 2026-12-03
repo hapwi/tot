@@ -315,7 +315,7 @@ test("a request the chat keeps refusing is reported after three attempts with th
   send({ type: "input_audio_buffer.committed", item_id: "a" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Ship it" });
   const speech = await upstream.inbox.event("response.create");
-  assert.match(JSON.stringify(speech), /couldn’t take that request/);
+  assert.match(JSON.stringify(speech), /Tot Chat is reconnecting/);
   await inbox.event("state", (event) => event.notice === "Tot Chat is reconnecting.");
   assert.equal(h.chat.submits.length, 3);
   assert.equal(new Set(h.chat.submits.map(([, id]) => id)).size, 1);

@@ -2359,6 +2359,20 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
     let send = elements.iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     assert_eq!(send.label.as_deref(), Some("Send message"));
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
+
+    for page in [Page::Project("project".into()), Page::Worker {
+        project: "project".into(), thread: "worker".into(),
+    }] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page;
+        s.voice_notice = Some("Allow microphone access for Tot.".into());
+        let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
+        assert!(elements.iter().all(|e|
+            e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
