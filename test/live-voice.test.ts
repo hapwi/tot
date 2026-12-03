@@ -1,0 +1,402 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash, randomBytes } from "node:crypto";
+import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
+import type { Store } from "../src/store.ts";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import WebSocket, { WebSocketServer, type RawData } from "ws";
+import { speechUnits } from "../src/voice/speakable.ts";
+import {
+  InputTurns,
+  VoiceCall,
+  VoiceSockets,
+  VOICE_PROTOCOL,
+  VOICE_SOCKET_PATH,
+  type VoiceReply,
+} from "../src/voice/live-voice.ts";
+
+test("speech units skip code, cards, tables, links and tag blocks", () => {
+  const reply = [
+    "## Summary",
+    "The build **passed**. See [the PR](https://github.com/o/r/pull/1) for details.",
+    "```tot-result",
+    '{"type":"facts","title":"Secret tool output"}',
+    "```",
+    "| a | b |",
+    "|---|---|",
+    "<tot-facts>",
+    "internal memory note",
+    "</tot-facts>",
+    '{"tool":"raw"}',
+    "- Ran `npm test` at https://example.com/log",
+    "1. Next step is review",
+  ].join("\n");
+  assert.deepEqual(speechUnits(reply, true), [
+    "Summary",
+    "The build passed.",
+    "See the PR for details.",
+    "Ran npm test at",
+    "Next step is review",
+  ]);
+});
+
+test("speech units only release text that streaming can no longer change", () => {
+  assert.deepEqual(speechUnits("First one. Second", false), ["First one."]);
+  assert.deepEqual(speechUnits("First one. Second one.\nThird", false), [
+    "First one.",
+    "Second one.",
+  ]);
+  assert.deepEqual(speechUnits("Intro.\n```\nconst secret = 1;\n", false), ["Intro."]);
+  assert.deepEqual(speechUnits("Intro.\n<details>\nhidden. text.\n", false), ["Intro."]);
+});
+
+test("input turns release transcripts in commit order exactly once", () => {
+  const turns = new InputTurns();
+  turns.commit("a");
+  turns.commit("b");
+  turns.commit("a");
+  assert.deepEqual(turns.finish("b", "second"), []);
+  assert.deepEqual(turns.finish("b", "second again"), []);
+  assert.equal(turns.unfinished, true);
+  assert.deepEqual(turns.finish("a", " first "), ["first", "second"]);
+  assert.deepEqual(turns.finish("a", "first"), []);
+  assert.equal(turns.unfinished, false);
+  turns.commit("c");
+  assert.deepEqual(turns.finish("c", "  "), []);
+  assert.equal(turns.unfinished, false);
+});
+
+class FakeChat {
+  submits: string[][] = [];
+  failures = 0;
+  private replies = new Map<string, VoiceReply>();
+  private listeners = new Set<() => void>();
+  async submit(text: string, id: string) {
+    this.submits.push([text, id]);
+    if (this.failures-- > 0) throw new Error("Tot Chat is reconnecting.");
+    return { id: `work-${id}` };
+  }
+  reply(workId: string) {
+    return this.replies.get(workId) ?? { status: "running", messages: [] };
+  }
+  set(id: string, reply: VoiceReply) {
+    this.replies.set(`work-${id}`, reply);
+    for (const listener of this.listeners) listener();
+  }
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+}
+
+class Inbox {
+  items: { data: RawData; binary: boolean }[] = [];
+  private waiters: (() => void)[] = [];
+  constructor(socket: WebSocket) {
+    socket.on("message", (data, binary) => {
+      this.items.push({ data, binary });
+      for (const wake of this.waiters.splice(0)) wake();
+    });
+  }
+  json() {
+    return this.items.filter((item) => !item.binary).map((item) => JSON.parse(String(item.data)));
+  }
+  async until<T>(find: () => T | undefined, label: string): Promise<T> {
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      const found = find();
+      if (found !== undefined) return found;
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+      await new Promise<void>((resolve) => {
+        this.waiters.push(resolve);
+        setTimeout(resolve, 50);
+      });
+    }
+  }
+  event(type: string, match: (event: Record<string, unknown>) => boolean = () => true) {
+    return this.until(
+      () => this.json().find((event) => event.type === type && match(event)),
+      type,
+    );
+  }
+}
+
+async function listen(server: Server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return (server.address() as AddressInfo).port;
+}
+
+async function harness(options: { reject?: number; retryMs?: number } = {}) {
+  const chat = new FakeChat();
+  const openaiHttp = createServer();
+  const openai = new WebSocketServer({
+    server: openaiHttp,
+    verifyClient: (_info, done) => (options.reject ? done(false, options.reject) : done(true)),
+  });
+  const upstreams: { socket: WebSocket; inbox: Inbox }[] = [];
+  openai.on("connection", (socket) => upstreams.push({ socket, inbox: new Inbox(socket) }));
+  const openaiPort = await listen(openaiHttp);
+  const sockets = new VoiceSockets();
+  const calls: VoiceCall[] = [];
+  const host = createServer();
+  host.on("upgrade", (req, socket, head) => sockets.upgrade(req, socket, head));
+  const hostPort = await listen(host);
+  const ticket = () =>
+    sockets.ticket((client, closed) => {
+      const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
+        retryMs: options.retryMs ?? 5,
+        finishMs: 400,
+        onClose: closed,
+      });
+      calls.push(call);
+      return call;
+    });
+  const connect = (credential: string, protocols = [VOICE_PROTOCOL, `ticket.${credential}`]) =>
+    new WebSocket(`ws://127.0.0.1:${hostPort}${VOICE_SOCKET_PATH}`, protocols);
+  async function open() {
+    const count = upstreams.length;
+    const client = connect(ticket());
+    const inbox = new Inbox(client);
+    await once(client, "open");
+    const upstream = await inbox.until(() => upstreams[count], "upstream connection");
+    await upstream.inbox.event("session.update");
+    upstream.socket.send(JSON.stringify({ type: "session.updated" }));
+    await inbox.event("state", (event) => event.phase === "listening");
+    const send = (event: object) => upstream.socket.send(JSON.stringify(event));
+    return { client, inbox, upstream, send };
+  }
+  const close = async () => {
+    sockets.closeAll("test over");
+    for (const socket of openai.clients) socket.terminate();
+    openai.close();
+    openaiHttp.close();
+    host.close();
+  };
+  return { chat, calls, ticket, connect, open, close };
+}
+
+test("voice sockets require a fresh single-use ticket and the voice protocol", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const rejected = async (socket: WebSocket) => {
+    const [, response] = await once(socket, "unexpected-response");
+    assert.equal(response.statusCode, 401);
+  };
+  await rejected(h.connect("x".repeat(43)));
+  const credential = h.ticket();
+  await rejected(h.connect(credential, ["tot-browser-v1", `ticket.${credential}`]));
+  // A rejected attempt consumes the ticket, so it cannot be replayed with the right protocol.
+  await rejected(h.connect(credential));
+  const fresh = h.ticket();
+  const client = h.connect(fresh);
+  await once(client, "open");
+  assert.equal(client.protocol, VOICE_PROTOCOL);
+  await rejected(h.connect(fresh));
+  client.close();
+});
+
+test("a call submits spoken turns in order exactly once and streams the reply back", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+
+  client.send(Buffer.alloc(960), { binary: true });
+  const append = await upstream.inbox.event("input_audio_buffer.append");
+  assert.equal(Buffer.from(String(append.audio), "base64").length, 960);
+
+  h.chat.failures = 1;
+  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "input_audio_buffer.committed", item_id: "a" });
+  send({ type: "input_audio_buffer.committed", item_id: "b" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "and run the tests" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "and run the tests" });
+  send({ type: "input_audio_buffer.speech_stopped" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Check the build" });
+  await inbox.until(() => (h.chat.submits.length >= 3 ? true : undefined), "submissions");
+  await h.calls[0]!.delivered;
+  const [first, retry, second] = h.chat.submits;
+  assert.equal(h.chat.submits.length, 3);
+  assert.equal(first![0], "Check the build");
+  assert.deepEqual(retry, first, "a retry reuses the same message ID");
+  assert.equal(second![0], "and run the tests");
+  assert.notEqual(second![1], first![1]);
+  await inbox.event("state", (event) => event.phase === "thinking");
+
+  const a = first![1]!;
+  h.chat.set(a, { status: "running", messages: [{ text: "The build passed. Two tests were", done: false }] });
+  const firstSpeech = await upstream.inbox.event("response.create");
+  assert.equal(
+    (firstSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text,
+    "The build passed.",
+  );
+  send({ type: "response.created", response: { id: "r1" } });
+  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(4800).toString("base64") });
+  send({ type: "response.output_audio.delta", response_id: "stale", delta: Buffer.alloc(2).toString("base64") });
+  const audio = await inbox.until(() => inbox.items.find((item) => item.binary), "reply audio");
+  assert.equal((audio.data as Buffer).length, 4800);
+  await inbox.event("state", (event) => event.phase === "speaking");
+
+  h.chat.set(a, {
+    status: "completed",
+    messages: [
+      {
+        text: 'The build passed. Two tests were flaky.\n```tot-result\n{"type":"facts","title":"internal"}\n```\nDetails are in the thread.',
+        done: true,
+      },
+    ],
+  });
+  send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  const secondSpeech = await upstream.inbox.until(
+    () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
+    "second speech",
+  );
+  assert.equal(
+    (secondSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text,
+    "Two tests were flaky. Details are in the thread.",
+  );
+  assert.equal(
+    upstream.inbox.json().filter((event) => event.type === "response.create").length,
+    2,
+    "the second turn waits until the first reply finishes",
+  );
+
+  // Barge-in cancels speech, flushes client playback and skips the rest of that reply.
+  send({ type: "response.created", response: { id: "r2" } });
+  send({ type: "input_audio_buffer.speech_started" });
+  await upstream.inbox.event("response.cancel");
+  await inbox.event("flush");
+  await inbox.event("state", (event) => event.phase === "hearing");
+  assert.equal(h.chat.submits.length, 3);
+  assert.ok(
+    upstream.inbox.json().some((event) => event.type === "conversation.item.delete" && event.item_id === "a"),
+  );
+});
+
+test("a needs-input pause is spoken once and replies with only cards are not read aloud", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "a" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Deploy it" });
+  await inbox.until(() => h.chat.submits[0], "submission");
+  const id = h.chat.submits[0]![1]!;
+  h.chat.set(id, { status: "waiting", messages: [] });
+  const ask = await upstream.inbox.event("response.create");
+  assert.match(JSON.stringify(ask), /needs your input/);
+  await inbox.event("state", (event) => event.phase === "speaking");
+  send({ type: "response.created", response: { id: "r1" } });
+  send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  await inbox.event("state", (event) => event.phase === "needs-input");
+  h.chat.set(id, { status: "waiting", messages: [] });
+  h.chat.set(id, {
+    status: "completed",
+    messages: [{ text: '```tot-result\n{"type":"work"}\n```', done: true }],
+  });
+  const done = await upstream.inbox.until(
+    () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
+    "fallback speech",
+  );
+  assert.match(JSON.stringify(done), /Tot replied in the chat/);
+  assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /"type\\":\\"work/);
+});
+
+test("ending a call waits for a pending transcript, then closes both sockets", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.speech_started" });
+  client.send(JSON.stringify({ type: "end" }));
+  await upstream.inbox.event("input_audio_buffer.commit");
+  await inbox.event("state", (event) => event.phase === "closing");
+  send({ type: "input_audio_buffer.committed", item_id: "late" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "late", transcript: "One more thing" });
+  const ended = await inbox.event("ended");
+  assert.equal(ended.reason, null);
+  await once(client, "close");
+  await once(upstream.socket, "close");
+  await h.calls[0]!.delivered;
+  assert.deepEqual(h.chat.submits.map(([text]) => text), ["One more thing"]);
+});
+
+test("a dropped client or OpenAI connection cleans up the other side", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const first = await h.open();
+  first.client.terminate();
+  await once(first.upstream.socket, "close");
+
+  const second = await h.open();
+  second.upstream.socket.close();
+  const ended = await second.inbox.event("ended");
+  assert.match(String(ended.reason), /lost its connection to OpenAI/);
+  await once(second.client, "close");
+});
+
+test("an OpenAI key without voice access ends the call with a clear reason", async (t) => {
+  const h = await harness({ reject: 401 });
+  t.after(h.close);
+  const client = h.connect(h.ticket());
+  const inbox = new Inbox(client);
+  const ended = await inbox.event("ended");
+  assert.match(String(ended.reason), /OpenAI key can’t use voice/);
+  await once(client, "close");
+});
+
+test("starting voice needs a paired device with chat access, and revoking it ends the call", async () => {
+  const token = randomBytes(32).toString("base64url");
+  const device = {
+    deviceId: "phone-one",
+    instanceId: "host-one",
+    endpoint: "https://tot.test",
+    origin: "https://tot.test",
+    label: "Phone",
+    deviceLabel: "Phone",
+    scopes: PAIRING_SCOPES,
+    createdAt: Date.now(),
+    expiresAt: null,
+    revokedAt: null as number | null,
+    tokenHash: createHash("sha256").update(token).digest("hex"),
+  };
+  const values = new Map<string, unknown>([
+    ["pairing:instanceId", "host-one"],
+    ["pairing:devices", [device]],
+  ]);
+  const store = {
+    get: (key: string, fallback = null) => values.get(key) ?? fallback,
+    set: (key: string, value: unknown) => values.set(key, value),
+  } as unknown as Store;
+  const pairing = new Pairing(store, {
+    endpoint: "https://tot.test",
+    localOrigins: new Set(["http://127.0.0.1:4317"]),
+  });
+  pairing.requireRemoteDevices = true;
+  const res = { setHeader() {} } as unknown as ServerResponse<IncomingMessage> & {
+    req: IncomingMessage;
+  };
+  const url = new URL("/api/voice/call", "https://tot.test");
+  const request = (authorization?: string) =>
+    ({
+      method: "POST",
+      headers: {
+        host: "tot.test",
+        origin: "https://tot.test",
+        "x-tot-instance": "host-one",
+        "x-tot-request": "1",
+        ...(authorization ? { authorization } : {}),
+      },
+    }) as unknown as IncomingMessage;
+  await assert.rejects(pairing.guard(request(), res, url), /expired or was revoked/);
+  const access = await pairing.guard(request(`Bearer ${token}`), res, url);
+  assert.equal(access!.device!.deviceId, "phone-one");
+  device.scopes = ["read"];
+  await assert.rejects(pairing.guard(request(`Bearer ${token}`), res, url), /not been approved/);
+
+  let ended = 0;
+  pairing.stream(access!.device, { end: () => ended++, once: () => {} });
+  pairing.revoke("phone-one");
+  assert.equal(ended, 1);
+  pairing.close();
+});

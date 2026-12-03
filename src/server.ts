@@ -28,6 +28,14 @@ import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
+import {
+  openAIVoiceUpstream,
+  VoiceCall,
+  VoiceSockets,
+  VOICE_PROTOCOL,
+  VOICE_SOCKET_PATH,
+  type VoiceChat,
+} from "./voice/live-voice.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -472,6 +480,27 @@ workerGateway.routines = routines;
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
+const voiceSockets = new VoiceSockets();
+const voiceChat: VoiceChat = {
+  submit: (text, id) => engine.submit(text, id),
+  reply(workId) {
+    const work = store.all("work", "id=?", workId)[0];
+    if (!work) return null;
+    const messages = store
+      .all("messages", "work_id=? AND role='assistant'", workId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((message) => ({
+        text: message.text,
+        done: store.get<{ streaming?: boolean }>(`message-source:${message.id}`)?.streaming !== true,
+      }));
+    return { status: work.status, messages };
+  },
+  subscribe: (listener) =>
+    store.subscribe((table, key) => {
+      if (table === "messages" || table === "work" || key?.startsWith("message-source:"))
+        listener();
+    }),
+};
 chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({
   store,
@@ -1252,6 +1281,29 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
+      if (url.pathname === "/api/voice/call") {
+        res.setHeader("Cache-Control", "no-store");
+        const key = process.env.TOT_OPENAI_VOICE_API_KEY?.trim();
+        if (!key)
+          return json(res, 503, {
+            error: "Voice isn’t set up on this Tot host. Set TOT_OPENAI_VOICE_API_KEY and restart Tot.",
+          });
+        if (store.get("coordinator-backend") === "paused")
+          return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
+        const device = access.device;
+        const ticket = voiceSockets.ticket((client, closed) => {
+          const call = new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
+            onClose: closed,
+          });
+          if (device)
+            pairing.stream(device, {
+              end: () => call.end("This device’s access to Tot changed. Pair again to use voice."),
+              once: (_event, callback) => client.once("close", callback),
+            });
+          return call;
+        });
+        return json(res, 201, { ticket, path: VOICE_SOCKET_PATH, protocol: VOICE_PROTOCOL });
+      }
       if (url.pathname === "/api/browser-sign-in/answer") {
         res.setHeader("Cache-Control", "no-store");
         const assertAccess = () => {
@@ -3370,6 +3422,11 @@ const server = createServer(async (req, res) => {
 });
 server.on("upgrade", (req, socket, head) => {
   const path = new URL(req.url ?? "/", origin).pathname;
+  if (path === VOICE_SOCKET_PATH) {
+    if (!req.headers.host || !allowedHosts.has(req.headers.host)) return socket.destroy();
+    voiceSockets.upgrade(req, socket, head);
+    return;
+  }
   if (path === "/api/desktop-browser/socket" || path === "/chat/browser-runtime/socket") {
     if (
       !req.headers.host ||
@@ -3646,6 +3703,7 @@ function close() {
   provider.close();
   pairing.close();
   desktopBrowsers.close();
+  voiceSockets.closeAll("Tot is restarting. Start voice again in a moment.");
   clearInterval(heartbeat);
   clearInterval(recovery);
   clearInterval(hapstackRefresh);
