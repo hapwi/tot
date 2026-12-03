@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.84.0
+## 0.84.0 - 2026-12-03
+
+GitHub published release `467287750` as Latest stable from `b95884b7e685015b1a25e33ff826b1f96bcab8a0` with twelve verified assets. [Tot 0.84.0](https://github.com/hapwi/tot/releases/tag/v0.84.0)
 
 - Group registered Git repositories in Projects settings so one worker can edit related repositories together. Each worker gets its own checkout of every member.
 - Conversation switches retain recent threads, in-progress reads and reading positions. Project chat reads the latest messages directly and shows activity as a send begins.
