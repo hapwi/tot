@@ -881,6 +881,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
+    readonly projectSnapshot?: { readonly projectId: ProjectId; readonly leadThreadId: ThreadId };
     readonly afterSequence?: number;
     readonly requestCompletionMarker?: boolean;
   }) {
@@ -1049,6 +1050,21 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       Stream.concat(completionMarker, liveFrom(afterSequence));
 
     const stream = yield* Effect.gen(function* () {
+      if (input.projectSnapshot) {
+        const { projectId, leadThreadId } = input.projectSnapshot;
+        const threads = yield* threadManagement.listProjectThreads({ projectId, includeSubagents: true });
+        const lead = threads.some(thread => thread.id === leadThreadId)
+          ? null
+          : yield* threadManagement.getThreadShell(leadThreadId);
+        const snapshot: OrchestrationV2ShellSnapshot = {
+          schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+          snapshotSequence: yield* applicationEvents.latestApplicationSequence,
+          projects: [],
+          archivedThreads: [],
+          threads: lead ? [...threads, lead] : threads,
+        };
+        return Stream.make({ kind: "snapshot" as const, snapshot });
+      }
       if (input.afterSequence === undefined) {
         const loaded = yield* loadSnapshot();
         return composeShellStreamWithEnrichment({

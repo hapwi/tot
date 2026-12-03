@@ -46,7 +46,7 @@ enum Page {
         thread: String,
     },
 }
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum History {
     Main,
     Thread(String, bool),
@@ -59,6 +59,10 @@ struct CachedHistory {
     messages: Vec<Message>,
     earlier: Vec<Message>,
     cursor: Option<HistoryCursor>,
+    job: Latest<Result<HistoryPage, String>>,
+    loaded: bool,
+    scroll_y: Option<f32>,
+    expanded: HashSet<String>,
 }
 
 enum Artwork {
@@ -88,6 +92,10 @@ struct State {
     earlier: Latest<Result<HistoryPage, String>>,
     recent: VecDeque<CachedHistory>,
     history_prefetch_remaining: usize,
+    history_loaded: bool,
+    scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    restore_scroll: Option<Option<f32>>,
+    send_started: HashMap<Page, (String, std::time::Instant)>,
     worker_title: String,
     editor: TextEdit,
     #[cfg(target_os = "macos")]
@@ -118,6 +126,7 @@ struct State {
     visit_sender: Option<std::sync::mpsc::Sender<String>>,
     pins: project_pin::ProjectPinState,
     changes_menu: workspace_view::changes_menu::ChangesMenu,
+    add_project: workspace_view::add_project::AddProject,
     terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
@@ -209,6 +218,7 @@ impl State {
     /// A refreshed recent window. Once earlier pages are shown, rows merge by id, so the
     /// conversation stays continuous while the recent window slides forward.
     fn recent_loaded(&mut self, page: HistoryPage) {
+        self.history_loaded = true;
         if self.older_messages.is_empty() {
             self.messages = page.messages;
             self.older = page.older;
@@ -250,13 +260,37 @@ impl State {
     fn prefetch_history(&mut self) {
         if self.history_prefetch_remaining > 0
             && self.older.is_some()
-            && self.messages.len() + self.older_messages.len() < 100
+            && self.messages.len() + self.older_messages.len() < 14
             && !self.earlier.is_pending()
         {
             self.history_prefetch_remaining -= 1;
             self.load_earlier();
         }
     }
+    // Warm only the first few sidebar threads, one request at a time. A click
+    // takes ownership of the same job, even if its response hasn't arrived.
+    fn warm_recent_project(&mut self) {
+        if !self.catalog_loaded || self.history.is_pending() || self.earlier.is_pending()
+            || self.outbox.any_in_flight() || self.recent.iter().any(|slot| slot.job.is_pending()) || self.recent.len() >= 48 {
+            return;
+        }
+        let current = self.target();
+        let next = self.catalog.project_bots.iter().filter_map(|p| p.thread_id.as_ref())
+            .take(4).map(|id| History::Thread(id.clone(), true))
+            .find(|target| target != &current && !self.recent.iter().any(|slot| &slot.target == target));
+        let Some(History::Thread(thread, project)) = next else { return };
+        let target = History::Thread(thread.clone(), project);
+        let job = Latest::default();
+        if let Some(wake) = &self.wake { job.set_waker(wake.clone()); }
+        let host = self.host.clone();
+        job.request(thread, move |id| host.history_page(Some(&id), project, None));
+        // Keep prefetched pages behind conversations the reader actually visited.
+        self.recent.push_front(CachedHistory {
+            target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
+            scroll_y: None, expanded: HashSet::new(), job,
+        });
+    }
+
     fn refresh_catalog(&mut self) {
         self.refresh_epoch = self.pins.on_refresh_started();
         let host = self.host.clone();
@@ -272,6 +306,7 @@ impl State {
                 self.order_visited_projects();
                 self.catalog_error = None;
                 if self.target() != previous {
+                    self.history_loaded = false;
                     self.messages.clear();
                     self.forget_earlier();
                     self.load();
@@ -393,6 +428,7 @@ impl State {
         if self.page == page {
             return;
         }
+        let scroll_y = self.away_from_latest.then(|| self.scroll_y.get());
         self.away_from_latest = false;
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
@@ -410,14 +446,18 @@ impl State {
                 .map(|w| w.task_title().to_owned())
                 .unwrap_or_else(|| "Worker".into());
         }
-        if !self.messages.is_empty() || !self.older_messages.is_empty() {
+        if matches!(self.target(), History::Main | History::Thread(..)) {
             self.recent.push_back(CachedHistory {
                 target: self.target(),
                 messages: std::mem::take(&mut self.messages),
                 earlier: std::mem::take(&mut self.older_messages),
                 cursor: self.older.take(),
+                loaded: self.history_loaded,
+                job: std::mem::take(&mut self.history),
+                scroll_y,
+                expanded: std::mem::take(&mut self.expanded_messages),
             });
-            if self.recent.len() > 8 {
+            if self.recent.len() > 48 {
                 self.recent.pop_front();
             }
         }
@@ -433,14 +473,28 @@ impl State {
             .position(|cached| cached.target == target)
             .and_then(|i| self.recent.remove(i));
         self.history_prefetch_remaining = if cached.is_some() { 0 } else { 3 };
+        self.history_loaded = false;
+        self.scroll_y = Default::default();
+        self.restore_scroll = Some(None);
+        self.history_error = None;
         if let Some(cached) = cached {
+            self.history = cached.job;
+            self.restore_scroll = Some(cached.scroll_y);
+            self.away_from_latest = cached.scroll_y.is_some();
+            self.expanded_messages = cached.expanded;
+            self.history_loaded = cached.loaded;
             self.messages = cached.messages;
             self.older_messages = cached.earlier;
             self.older = cached.cursor;
         }
-        self.history_error = None;
+        if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
+        // A project may have finished loading while another tab was in front.
+        // Consume that result before the first frame of this conversation.
+        if let Some(Ok(page)) = self.history.take() {
+            self.recent_loaded(page);
+        }
         self.reconcile();
-        self.load();
+        if !self.history.is_pending() { self.load(); }
     }
     fn steer_target(&self) -> Option<(&str, &str)> {
         let Page::Worker { project, thread } = &self.page else {
@@ -604,7 +658,8 @@ impl State {
             text
         };
         let baseline = self.matching(&text);
-        self.outbox.enqueue_with(
+        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
             text,
@@ -614,6 +669,9 @@ impl State {
             &self.host,
             self.wake.as_ref(),
         );
+        if direct {
+            self.send_started.insert(self.page.clone(), (id, std::time::Instant::now()));
+        }
         self.attachment_note = None;
         true
     }
@@ -629,6 +687,19 @@ impl State {
     fn reconcile(&mut self) {
         self.outbox
             .reconcile(&self.page, self.older_messages.iter().chain(&self.messages));
+    }
+    fn thread_starting(&self) -> bool {
+        let Some((id, at)) = self.send_started.get(&self.page) else { return false };
+        if at.elapsed().as_secs() >= 15 { return false; }
+        let entries = self.outbox.entries(&self.page);
+        if entries.iter().any(|entry| entry.is_sending() && matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))) {
+            return true;
+        }
+        if let Some(entry) = entries.iter().find(|entry| &entry.id == id) {
+            return entry.is_confirmed();
+        }
+        self.messages.last().is_some_and(|m| m.role == "user" &&
+            (m.delivery_id.as_ref() == Some(id) || m.id.as_ref() == Some(id)))
     }
     fn has_visible_working_indicator(&self) -> bool {
         let rail_visible = if self.narrow.get() {
@@ -659,7 +730,7 @@ impl State {
                         .any(|w| activity::run_is_working(&w.thread_id, &w.run, &self.decisions))
             });
         }
-        if activity::active_thread_working(
+        if self.thread_starting() || activity::active_thread_working(
             &self.page,
             &self.catalog,
             &self.decisions,
@@ -785,14 +856,14 @@ impl State {
         } else if self.surfaces.close() {
         } else if self.narrow.get() && self.sidebar {
             self.sidebar = false;
+        } else if self.show_team {
+            self.show_team = false;
         } else if self.work_area {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
         } else if self.in_flight {
             self.in_flight = false;
-        } else if self.show_team {
-            self.show_team = false;
         } else if !self.project_filter.text.is_empty() {
             self.project_filter = TextEdit::new("");
         } else if let Page::Worker { project, .. } = &self.page {
@@ -870,6 +941,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if let Some(position) = s.restore_scroll.take() {
+        match position {
+            Some(y) => tx.scroll_to_y("transcript", y),
+            None => tx.scroll_to_bottom("transcript"),
+        }
+        changed = true;
+    }
+    s.send_started.retain(|_, (_, at)| at.elapsed().as_secs() < 15);
+    if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
+        s.activity.watch_startup(s.page.clone(), now);
+    }
     if let Some(result) = s.refresh.take() {
         s.refreshed(result);
         changed = true;
@@ -912,6 +994,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     changed |= s.changes_menu.poll();
+    changed |= s.add_project.poll();
     changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
     changed |= s.surfaces.poll(now);
     if s.surfaces.take_pending_quit() || desktop_surfaces::hosting::relaunch_requested() {
@@ -920,6 +1003,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.decisions.poll(&s.catalog);
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
+    if s.work_area_state.take_close_request() {
+        s.close_work_area();
+        changed = true;
+    }
+    changed |= s.work_area_state.reveal.poll(s.work_area && !s.embedded, now, tx);
     for project_id in s.work_area_state.take_project_visits() {
         changed |= s.visit_work_area_project(&project_id);
     }
@@ -979,7 +1067,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= work_window::poll(s, now, tx);
-    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && s.work_area && s.work_area_state.is_browser_visible();
+    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && (s.work_area || s.work_area_state.reveal.lingering()) && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
@@ -1038,6 +1126,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let startup_working = s.activity.startup_page().is_some_and(|page| {
         activity::active_thread_working(page, &s.catalog, &s.decisions, s.activity.coordinator_session())
     });
+    if startup_working && let Some(page) = s.activity.startup_page() {
+        s.send_started.remove(page);
+    }
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
             Page::Main => s.activity.refresh_coordinator_if_idle(&s.host),
@@ -1060,6 +1151,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.activity.refresh_coordinator_if_idle(&s.host);
         s.next_read = now + 5.0;
     }
+    s.warm_recent_project();
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.in_flight || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
@@ -1231,6 +1323,10 @@ impl State {
             earlier: Latest::default(),
             recent: VecDeque::new(),
             history_prefetch_remaining: 3,
+            history_loaded: false,
+            scroll_y: Default::default(),
+            restore_scroll: None,
+            send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),
             #[cfg(target_os = "macos")]
@@ -1254,6 +1350,7 @@ impl State {
             visit_sender: None,
             pins: project_pin::ProjectPinState::default(),
             changes_menu: Default::default(),
+            add_project: Default::default(),
             terminals_menu: Default::default(),
             stash: Default::default(),
             turn_control: Default::default(),
@@ -1412,7 +1509,7 @@ pub const APP_FAMILIES: (&str, &str) = ("Inter", "OpenMono");
 pub use appearance::ThemeColors;
 
 /// This device's Tot theme colors, as the workspace resolves them before a host answers: the
-/// device's own appearance choice when it has one, otherwise Tot's default theme.
+/// device override or the most recently confirmed host theme.
 pub fn device_theme_colors(system_dark: bool) -> ThemeColors {
     static STORE: std::sync::OnceLock<appearance::AppearanceStore> = std::sync::OnceLock::new();
     STORE

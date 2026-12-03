@@ -1004,12 +1004,12 @@ mod tests {
                 ),
                 (
                     "GET",
-                    "/api/agent?threadId=golf&window=recent",
+                    "/api/agent?threadId=golf&view=messages&window=recent",
                     r#"{"items":[{"type":"assistant_message","text":"Ready"}],"historyBefore":3}"#,
                 ),
                 (
                     "GET",
-                    "/api/agent?threadId=golf&beforePosition=3",
+                    "/api/agent?threadId=golf&view=messages&beforePosition=3",
                     r#"{"items":[{"type":"user_message","text":"First","itemId":"project-item","messageId":"project-message","photos":[{"id":"notes","type":"file","name":"Notes.txt","mimeType":"text/plain","sizeBytes":3,"threadId":"golf","itemId":"project-item"}]}],"historyBefore":null}"#,
                 ),
                 ("GET", "/api/agent?threadId=golf&itemId=project-item&attachmentId=notes", "abc"),
@@ -1019,12 +1019,12 @@ mod tests {
                 ("POST", "/api/act-as/message", r#"{"accepted":true}"#),
                 (
                     "GET",
-                    "/api/messages?limit=50",
+                    "/api/messages?limit=50&view=native",
                     r#"{"messages":[{"role":"assistant","text":"Main thread"}],"hasOlder":true,"cursor":"a/b"}"#,
                 ),
                 (
                     "GET",
-                    "/api/messages?limit=50&before=a%2Fb",
+                    "/api/messages?limit=50&view=native&before=a%2Fb",
                     r#"{"messages":[{"role":"user","text":"Earlier"}],"hasOlder":false}"#,
                 ),
             ] {

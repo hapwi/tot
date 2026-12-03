@@ -68,6 +68,14 @@ impl DraftAttachment {
             _ => None,
         }
     }
+    /// The draft's own bytes while its upload is in flight or failed, for a local preview.
+    pub fn local_bytes(&self) -> Option<Result<Vec<u8>, String>> {
+        match self.source.as_ref()? {
+            Source::File(path) => Some(std::fs::read(path).map_err(|_| "Couldn’t read this file.".to_owned())),
+            Source::Screenshot { bytes, .. } => Some(Ok(bytes.as_ref().clone())),
+            Source::PreviousUpload(_) => None,
+        }
+    }
     pub fn is_image(&self) -> bool {
         match &self.status {
             DraftStatus::Ready(a) => a.is_image(),

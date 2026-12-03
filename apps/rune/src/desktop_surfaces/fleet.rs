@@ -1,6 +1,6 @@
 use super::{DesktopSurfacesState, DesktopSurface, DesktopClient, SettingsTab, hosting};
-use super::models::HostUpdateView;
-use super::self_update::ClientUpdatePhase;
+use super::models::{HostUpdateView, UpdatesSnapshot};
+use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext};
 use rune::Latest;
 use serde::Deserialize;
 
@@ -40,6 +40,10 @@ impl Plan {
 #[derive(Default)]
 pub(super) struct Fleet {
     pub peers: Vec<Peer>,
+    // Stay busy until the UI thread has applied each answer. A worker can finish
+    // between a frame and a click on the offer drawn in that frame.
+    pub(super) checking_host: bool,
+    pub(super) checking_desktop: bool,
     pub confirm: Option<Plan>,
     applying: Option<Plan>,
     dispatching: bool,
@@ -51,9 +55,25 @@ pub(super) struct Fleet {
     status_read: Latest<Result<HostUpdateView, String>>,
     starts: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
     next: f64,
+    discovery: Latest<Discovery>,
+    discover_at: Option<f64>,
     offline_long: bool,
     pub disconnected_since: Option<f64>,
 }
+
+/// A quiet background read of what can be updated, using the host's cached release check.
+struct Discovery {
+    updates: Result<UpdatesSnapshot, String>,
+    desktop: Option<Result<Option<ClientUpdateOffer>, String>>,
+}
+
+/// How often updates are looked for away from Settings › Updates. The host caches its own
+/// release check, so this only reads what it already knows.
+const DISCOVERY_EVERY: f64 = 30. * 60.;
+const DISCOVERY_FIRST: f64 = 8.;
+
+pub(super) const PLAN_CHANGED: &str = "Available updates changed. Check again.";
+pub(super) const CHECK_FAILED: &str = "Couldn’t check for desktop updates. Showing the last result.";
 
 pub(crate) fn disconnected(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -64,7 +84,60 @@ impl DesktopSurfacesState {
     pub(super) fn set_fleet_waker(&mut self, wake: rune::Waker) {
         self.fleet.peers_read.set_waker(wake.clone());
         self.fleet.status_read.set_waker(wake.clone());
+        self.fleet.discovery.set_waker(wake.clone());
         self.fleet.starts.set_waker(wake);
+    }
+
+    /// Desktop or authorized host updates are ready to apply. Settings › Updates owns the
+    /// details; the sidebar only points there.
+    pub(crate) fn update_available(&self) -> bool {
+        let desktop = matches!(self.client_update_phase, ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. })
+            && self.scopes().can_read;
+        desktop || !self.update_plan().hosts.is_empty()
+    }
+
+    /// Settings › Updates, freshly checked.
+    pub(crate) fn open_updates(&mut self) {
+        self.settings_tab = SettingsTab::Updates;
+        self.open(DesktopSurface::Settings);
+    }
+
+    fn discover_updates(&mut self) {
+        if self.fleet.discovery.is_pending() || self.update_check_pending() || self.fleet_busy() {
+            return;
+        }
+        let desktop = !matches!(self.client_update_env.platform, self_update::TargetPlatform::Unsupported(_))
+            && matches!(self.client_update_phase,
+            ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Error { context: ErrorContext::Check, .. });
+        let version = desktop.then(|| self.client_update_env.app_version.clone());
+        let client = self.client.clone();
+        self.fleet.discovery.request((), move |_| Discovery {
+            updates: client.fetch_updates(),
+            desktop: version.map(|v| self_update::check_client_update(&client, &v, false)),
+        });
+        self.read_peers();
+    }
+
+    fn apply_discovery(&mut self, found: Discovery) {
+        if self.update_check_pending() {
+            return;
+        }
+        if let Ok(data) = found.updates {
+            self.updates_data = Some(data);
+        }
+        // Only a settled phase takes a background answer; a check, download or install the
+        // user started keeps its own state, and background failures stay quiet.
+        let settled = matches!(self.client_update_phase,
+            ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Error { context: ErrorContext::Check, .. });
+        match found.desktop {
+            Some(Ok(Some(offer))) if settled => {
+                self.client_update_phase = ClientUpdatePhase::Available { offer, checked_at_ms: self_update::now_ms() };
+            }
+            Some(Ok(None)) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
+                self.client_update_phase = ClientUpdatePhase::Current { checked_at_ms: self_update::now_ms() };
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn update_plan(&self) -> Plan {
@@ -97,11 +170,12 @@ impl DesktopSurfacesState {
     pub(super) fn fleet_busy(&self) -> bool { self.fleet.applying.is_some() }
 
     pub(super) fn confirm_plan(&mut self) {
+        if self.update_check_pending() { return; }
         let Some(plan) = self.fleet.confirm.take() else { return };
         let current = self.update_plan();
         if self.fleet_busy() || plan.count() == 0 || !plan.hosts.iter().all(|t| current.hosts.contains(t))
             || (plan.desktop.is_some() && plan.desktop != current.desktop) {
-            self.fleet.feedback = Some("Available updates changed. Check again.".into());
+            self.fleet.feedback = Some(PLAN_CHANGED.into());
             return;
         }
         self.fleet.feedback = None;
@@ -128,10 +202,36 @@ impl DesktopSurfacesState {
         }
     }
 
+    /// A check the user can see is still running: the host read or this desktop's release check.
+    pub(crate) fn update_check_pending(&self) -> bool {
+        self.fleet.checking_host || self.fleet.checking_desktop
+    }
+
+    /// This desktop has a confirmed answer worth keeping on screen while it is checked again.
+    pub(super) fn client_update_has_result(&self) -> bool {
+        matches!(self.client_update_phase,
+            ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. }
+            | ClientUpdatePhase::Error { retained_offer: Some(_), .. } | ClientUpdatePhase::Error { retained_staged: Some(_), .. })
+    }
+
+    /// Settings › Updates › Check for updates. The last confirmed results stay in place until
+    /// fresh ones land, so the page, its cards and the sidebar indicator never blink.
     pub(super) fn refresh_update_page(&mut self) {
+        if self.update_check_pending() {
+            return;
+        }
+        // The manual check supersedes a background read, whose older answer must not land after it.
+        self.fleet.discovery.cancel();
         self.request_updates_load();
         self.request_client_update_check();
         self.read_peers();
+    }
+
+    /// A fresh desktop check answered; a failure note from an earlier attempt no longer applies.
+    pub(super) fn clear_check_feedback(&mut self) {
+        if self.fleet.feedback.as_deref().is_some_and(|f| f == CHECK_FAILED || f == PLAN_CHANGED) {
+            self.fleet.feedback = None;
+        }
     }
 
     pub(super) fn poll_fleet(&mut self, now: f64) -> bool {
@@ -209,6 +309,20 @@ impl DesktopSurfacesState {
             } else if !matches!(self.client_update_phase, ClientUpdatePhase::Downloading { .. }) {
                 self.fleet.applying = None;
                 changed = true;
+            }
+        }
+        if let Some(found) = self.fleet.discovery.take() {
+            self.apply_discovery(found);
+            changed = true;
+        }
+        if self.scopes().can_read {
+            let on_page = self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Updates;
+            let due = *self.fleet.discover_at.get_or_insert(now + DISCOVERY_FIRST);
+            if on_page {
+                self.fleet.discover_at = Some(now + DISCOVERY_EVERY);
+            } else if now >= due {
+                self.fleet.discover_at = Some(now + DISCOVERY_EVERY);
+                self.discover_updates();
             }
         }
         if self.scopes().can_read && now >= self.fleet.next {

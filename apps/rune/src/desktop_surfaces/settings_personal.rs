@@ -4,10 +4,11 @@ use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, input_field,
-    preference_row, primary_button, secondary_button, toggle_pill, txt, well_box,
+    preference_row, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
+    well_box,
 };
 use crate::appearance::{AppearanceMode, ThemeColors, bundled_themes};
-use rune::{Cursor, El, col, el, row, text_input};
+use rune::{El, col, el, row, text_input};
 
 // ---------------------------------------------------------------------------
 // Appearance
@@ -22,24 +23,26 @@ pub fn settings_appearance_body<S: 'static>(
     let can_write_host = s.client.scopes().can_write_settings;
     let effective = s.appearance.effective();
 
-    let mut target_row = row().w_full().gap(8.).items_center();
-    target_row = target_row
-        .child(secondary_button(
-            "appearance-target-host".into(),
-            "Host & synced",
-            s.appearance_target == AppearanceTarget::Host && !s.appearance.has_device_override(),
-            !can_write_host,
-            c,
-            move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Host),
-        ))
-        .child(secondary_button(
-            "appearance-target-device".into(),
-            "This device only",
-            s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override(),
-            false,
-            c,
-            move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Device),
-        ));
+    let device = s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override();
+    let mut target_row = row().w_full().gap(8.).items_center().child(
+        segment_track("appearance-target", c)
+            .child(segment(
+                "appearance-target-host".into(),
+                "Host & synced",
+                !device,
+                !can_write_host,
+                c,
+                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Host),
+            ))
+            .child(segment(
+                "appearance-target-device".into(),
+                "This device only",
+                device,
+                false,
+                c,
+                move |root: &mut S| write(root).set_appearance_target(AppearanceTarget::Device),
+            )),
+    );
     if s.appearance.has_device_override() {
         target_row = target_row.child(secondary_button(
             "appearance-reset-device".into(),
@@ -77,25 +80,20 @@ pub fn settings_appearance_body<S: 'static>(
             )),
     );
 
-    let mut modes = row().w_full().gap(8.);
+    let mut modes = segment_track("appearance-mode", c).w_full();
     for mode in AppearanceMode::ALL {
-        let selected = effective.mode == mode;
         modes = modes.child(
-            super::ui::inset_control(row().key(format!("appearance-mode-{}", mode.as_wire()))
-                .grow(1.).h(36.).px(12.).items_center().justify_center()
-                .radius(9.).continuous_corners(), selected, false, c)
-                .role("button")
-                .label(format!("{} mode", mode.label()))
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .child(txt(
-                    mode.label(),
-                    LABEL,
-                    if selected { c.text } else { c.secondary },
-                ))
-                .on_press(move |root: &mut S| {
-                    write(root).apply_appearance_change(Some(mode), None, None);
-                }),
+            segment(
+                format!("appearance-mode-{}", mode.as_wire()),
+                mode.label(),
+                effective.mode == mode,
+                false,
+                c,
+                move |root: &mut S| write(root).apply_appearance_change(Some(mode), None, None),
+            )
+            .grow(1.)
+            .h(32.)
+            .label(format!("{} mode", mode.label())),
         );
     }
 
@@ -155,36 +153,40 @@ pub fn settings_appearance_body<S: 'static>(
                     .shrink()
                     .min_w(0.),
                 )
-                .child(secondary_button(
-                    format!("theme-both-{}", theme.id),
-                    "Both",
-                    both_selected,
-                    false,
-                    c,
-                    move |root: &mut S| {
-                        write(root).apply_appearance_change(None, Some(&id_both), Some(&id_both));
-                    },
-                ))
-                .child(secondary_button(
-                    format!("theme-light-{}", theme.id),
-                    "Light",
-                    light_selected,
-                    false,
-                    c,
-                    move |root: &mut S| {
-                        write(root).apply_appearance_change(None, Some(&id_light), None);
-                    },
-                ))
-                .child(secondary_button(
-                    format!("theme-dark-{}", theme.id),
-                    "Dark",
-                    dark_selected,
-                    false,
-                    c,
-                    move |root: &mut S| {
-                        write(root).apply_appearance_change(None, None, Some(&id_dark));
-                    },
-                )),
+                .child(
+                    segment_track(format!("theme-palettes-{}", theme.id), c)
+                        .label(format!("{} palettes", theme.label))
+                        .child(segment(
+                            format!("theme-both-{}", theme.id),
+                            "Both",
+                            both_selected,
+                            false,
+                            c,
+                            move |root: &mut S| {
+                                write(root).apply_appearance_change(None, Some(&id_both), Some(&id_both));
+                            },
+                        ))
+                        .child(segment(
+                            format!("theme-light-{}", theme.id),
+                            "Light",
+                            light_selected && !both_selected,
+                            false,
+                            c,
+                            move |root: &mut S| {
+                                write(root).apply_appearance_change(None, Some(&id_light), None);
+                            },
+                        ))
+                        .child(segment(
+                            format!("theme-dark-{}", theme.id),
+                            "Dark",
+                            dark_selected && !both_selected,
+                            false,
+                            c,
+                            move |root: &mut S| {
+                                write(root).apply_appearance_change(None, None, Some(&id_dark));
+                            },
+                        )),
+                ),
             c,
             10.,
         );

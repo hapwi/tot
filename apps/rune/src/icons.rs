@@ -185,3 +185,36 @@ pub const ANNOTATE: Icon = Icon {
     name: "annotate", view: 16.,
     body: r#"<path d="m3 10 7.6-7.6 3 3L6 13l-3.8.8zM9.5 3.5l3 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
 };
+
+/// Sidebar badge for an available desktop or host update.
+pub const UPDATE: Icon = Icon {
+    name: "update",
+    view: 16.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.9"/><path d="M8 5v5.2M5.8 8.2 8 10.4l2.2-2.2"/></g>"#,
+};
+
+/// Model favorites: outline when off, filled when on.
+pub const STAR: Icon = Icon {
+    name: "star",
+    view: 16.,
+    body: r#"<path d="M8 2.4l1.7 3.5 3.8.5-2.8 2.6.7 3.8L8 11l-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+pub const STAR_FILLED: Icon = Icon {
+    name: "star-filled",
+    view: 16.,
+    body: r#"<path d="M8 2.4l1.7 3.5 3.8.5-2.8 2.6.7 3.8L8 11l-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+
+/// The current choice in a picker list.
+pub const CHECK: Icon = Icon {
+    name: "check",
+    view: 16.,
+    body: r#"<path d="M3.8 8.4l2.7 2.7 5.7-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// "All" in a picker's section rail.
+pub const GRID: Icon = Icon {
+    name: "grid",
+    view: 16.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.8" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="9" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="2.8" y="9" width="4.2" height="4.2" rx="1"/><rect x="9" y="9" width="4.2" height="4.2" rx="1"/></g>"#,
+};

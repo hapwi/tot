@@ -1579,3 +1579,155 @@ fn mac_developer_id_team_identity_and_provenance() {
     assert!(requirement.contains("identifier \"com.hapwi.tot\""));
     assert!(requirement.contains("certificate leaf[subject.OU] = \"ABCDE12345\""));
 }
+
+// ---------------------------------------------------------------------------
+// 9. Check for updates keeps the confirmed page steady while a slow check runs
+// ---------------------------------------------------------------------------
+
+/// Everything a viewer would see change: position, size, text, opacity, scroll and focus.
+fn update_page_frame(rt: &Runtime<HarnessState>, skip_band: [f32; 2], focus: bool) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter(|el| !(el.rect[1] >= skip_band[0] && el.rect[1] + el.rect[3] <= skip_band[1]))
+        .map(|el| format!("{} {:?} {:?} {:?} {:.2} {:?} {}", el.path, el.key, el.rect, el.text, el.opacity, el.scrolled, focus && el.focused))
+        .collect()
+}
+
+fn settle_frames(rt: &mut Runtime<HarnessState>) {
+    for _ in 0..600 {
+        rt.frame(1. / 60.);
+        if !rt.elements().iter().any(|el| el.moving) {
+            return;
+        }
+    }
+    panic!("layout never settled");
+}
+
+#[test]
+fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slow_srv = slow.clone();
+    let (origin, requests) = spawn_http_server(move |req| {
+        let inst = ("x-tot-instance".into(), "inst-42".into());
+        let json_ct = ("Content-Type".into(), "application/json".into());
+        let body = if req.path.starts_with("/api/desktop-updates?") {
+            if slow_srv.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(500));
+            }
+            json!({
+                "available": true,
+                "version": "0.81.0",
+                "releaseUrl": "https://github.com/hapwi/tot/releases/tag/v0.81.0",
+                "notes": "## 0.81.0\n- Faster native Rune startup\n- Verified self-update flow\n"
+            })
+        } else if req.path == "/api/host-app-update" {
+            json!({ "instanceId": "inst-42", "backendVersion": "0.80.0", "available": true })
+        } else if req.path == "/api/host-app-update-policy" {
+            json!({ "instanceId": "inst-42", "available": true, "enabled": false })
+        } else if req.path == "/api/linked-host-updates" {
+            json!([])
+        } else {
+            return (404, "Not Found", vec![json_ct, inst], b"{}".to_vec());
+        };
+        (200, "OK", vec![json_ct, inst], body.to_string().into_bytes())
+    });
+    let scratch = ScratchDir::new("steady-check");
+    let env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::LinuxX64,
+        target: InstallTarget::ManualOnly,
+        work_dir: scratch.path().join("work"),
+        manual_reason: None,
+        verification_summary: "test".into(),
+        test_cdn_origin: None,
+        test_relaunch_cmd: None,
+    };
+    let client = DesktopClient::new(&origin, "inst-42", "", None, None).unwrap();
+    let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
+    let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, env);
+    surfaces.open(DesktopSurface::Settings);
+    surfaces.select_settings_tab(SettingsTab::Updates);
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+        },
+        (1100., 420.),
+        Env::new(false, 1.),
+    );
+    pump_until(&mut rt, |s| {
+        matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Available { .. })
+            && s.surfaces.updates_data.is_some()
+            && !s.surfaces.update_check_pending()
+    });
+    click_key(&mut rt, "client-updates-notes");
+    assert!(rt.state.surfaces.fleet.notes_open);
+    let scroller = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("settings-scroll")).unwrap().rect;
+    let card_top = |rt: &Runtime<HarnessState>| rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-card")).unwrap().rect[1];
+    let unscrolled = card_top(&rt);
+    rt.pointer_move(scroller[0] + 40., scroller[1] + 40.);
+    rt.wheel(scroller[0] + 40., scroller[1] + 40., -60.);
+    settle_frames(&mut rt);
+    assert!(card_top(&rt) < unscrolled, "the page is scrolled before checking");
+    let offer_of = |s: &HarnessState| match &s.surfaces.client_update_phase {
+        ClientUpdatePhase::Available { offer, .. } => Some(offer.clone()),
+        _ => None,
+    };
+    let offer = offer_of(&rt.state);
+    assert!(offer.is_some());
+    let plan_before = rt.state.surfaces.update_plan();
+    let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).unwrap().rect;
+    let band = [button[1] - 1., button[1] + button[3] + 1.];
+    let before = update_page_frame(&rt, band, true);
+    let before_unfocused = update_page_frame(&rt, band, false);
+
+    slow.store(true, Ordering::SeqCst);
+    let desktop_checks = |r: &Arc<Mutex<Vec<RecordedReq>>>| {
+        r.lock().unwrap().iter().filter(|q| q.path.starts_with("/api/desktop-updates?") && q.path.contains("refresh=1")).count()
+    };
+    let checks_before = desktop_checks(&requests);
+    click_key(&mut rt, "client-updates-check");
+    assert!(rt.state.surfaces.update_check_pending(), "the check is running");
+    let mut pending_frames = 0;
+    let start = Instant::now();
+    while rt.state.surfaces.update_check_pending() {
+        assert!(start.elapsed() < Duration::from_secs(10), "check never finished");
+        // A second click and a press on the cached Download stay inert while checking.
+        if pending_frames == 2 {
+            click_key(&mut rt, "client-updates-check");
+            click_key(&mut rt, "client-updates-download");
+            for key in ["updates-all", "updates-start-host"] {
+                if has_key(&rt, key) { click_key(&mut rt, key); }
+            }
+        }
+        rt.update(|s, _| { s.surfaces.poll(start.elapsed().as_secs_f64()); });
+        rt.frame(1. / 60.);
+        assert_eq!(offer_of(&rt.state), offer, "the confirmed offer stays during the check");
+        assert!(rt.state.surfaces.update_available(), "the sidebar indicator stays during the check");
+        assert!(rt.state.surfaces.fleet.notes_open && has_key(&rt, "client-updates-notes"));
+        assert!(rt.state.surfaces.update_plan() == plan_before, "the update plan stays during the check");
+        let check = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).unwrap();
+        assert_eq!(check.rect, button, "the check button stays in place");
+        let label = if rt.state.surfaces.update_check_pending() { "Checking…" } else { "Check for updates" };
+        assert_eq!(check.label.as_deref(), Some(label), "the button shows local progress");
+        assert!(rt.state.surfaces.fleet.confirm.is_none(), "cached host offers stay inert while checking");
+        // Focus stays put until the test's own presses on the inert buttons move it.
+        if pending_frames < 2 {
+            assert_eq!(update_page_frame(&rt, band, true), before, "frame {pending_frames} changed while checking");
+        } else {
+            assert_eq!(update_page_frame(&rt, band, false), before_unfocused, "frame {pending_frames} changed while checking");
+        }
+        pending_frames += 1;
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(pending_frames > 5, "the delayed mock kept the check running across frames");
+    rt.update(|s, _| { s.surfaces.poll(start.elapsed().as_secs_f64()); });
+    settle_frames(&mut rt);
+    assert_eq!(desktop_checks(&requests) - checks_before, 1, "one fresh check per click while pending");
+    assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Available { .. }));
+    assert_eq!(update_page_frame(&rt, band, false), before_unfocused, "the settled page matches the confirmed one");
+    let text = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).and_then(|el| el.label);
+    assert_eq!(text.as_deref(), Some("Check for updates"));
+}

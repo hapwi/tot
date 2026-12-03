@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
+import { createRepositoryGroup, repositoryGroupRoot } from "../backend/packages/shared/src/repositoryGroup.ts";
 import { safeIcon } from "./project-icons.ts";
 import { resolveProjectScripts } from "../backend/packages/shared/src/projectScripts.ts";
 import { T3, validateEndpoint } from "./t3.ts";
@@ -497,6 +498,24 @@ export class TotProjects {
     };
   }
 
+  async group(title: string, projectIds: unknown) {
+    if (this.client.connection()?.owner !== "tot") throw new Error("Tot project execution is not ready.");
+    if (!title.trim() || title.trim().length > 160) throw new Error("Choose a group name of up to 160 characters.");
+    if (!Array.isArray(projectIds) || projectIds.length < 2 || projectIds.length > 32)
+      throw new Error("Select between 2 and 32 repositories.");
+    const runtime = this.rpc.runtime();
+    if (!runtime.environmentId) throw new Error("The hosting environment is unavailable.");
+    const available = settingsProjects(await this.rpc.projectSnapshot(), runtime);
+    const selected = projectIds.map(id => {
+      const project = available.find(p => p.id === id && !p.deletedAt);
+      if (!project?.workspaceRoot || repositoryGroupRoot(runtime.baseDir, project.workspaceRoot))
+        throw new Error("Choose registered repositories on this host.");
+      return project;
+    });
+    const group = await createRepositoryGroup(runtime.baseDir, runtime.environmentId, selected);
+    return this.add({ ...group, title });
+  }
+
   async add(input: { workspaceRoot: string; title?: string; projectId?: string }) {
     if (this.client.connection()?.owner !== "tot")
       throw new Error("Tot project execution is not ready yet.");
@@ -535,7 +554,9 @@ export class TotProjects {
     // A deleted id stays reserved in the backend, so a re-added folder takes the next derived id.
     // Each id is deterministic, so a retried add converges on the same registration.
     for (let generation = 0; generation < 64; generation++) {
-      const projectId = `tot-project:${hash(generation ? `${workspaceRoot}\0${generation}` : workspaceRoot).slice(0, 32)}`;
+      const projectId = input.projectId?.startsWith("tot-group:")
+        ? `${input.projectId}:r${generation + 1}`
+        : `tot-project:${hash(generation ? `${workspaceRoot}\0${generation}` : workspaceRoot).slice(0, 32)}`;
       if (tombstones.has(projectId) || projects.some((project) => project.id === projectId))
         continue;
       try {

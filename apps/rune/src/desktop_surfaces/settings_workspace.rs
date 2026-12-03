@@ -4,7 +4,8 @@ use super::DesktopSurfacesState;
 use super::models::HapstackKind;
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, danger_button,
-    external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
+    external_url_button, input_field, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
+    well_box,
 };
 use crate::appearance::ThemeColors;
 use rune::{El, col, el, row, text_input};
@@ -34,6 +35,11 @@ pub fn settings_projects_body<S: 'static>(
     body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
         .child(primary_button("projects-browse", "Choose project folder…", !can_manage || busy, c,
             move |root: &mut S| write(root).browse_project_folder(String::new())))
+        .child(secondary_button("projects-group".into(), "Group repositories…", s.group_members.is_some(), !can_manage || busy, c,
+            move |root: &mut S| {
+                let state = write(root);
+                state.group_members = state.group_members.is_none().then(Default::default);
+            }))
         .child(secondary_button("projects-refresh".into(), "Refresh", false, busy, c,
             move |root: &mut S| write(root).request_projects_load())));
     if let Some(dir) = &s.project_folders {
@@ -77,6 +83,28 @@ pub fn settings_projects_body<S: 'static>(
             body = body.child(banner(err, true, c));
         }
 
+        if let Some(selected) = &s.group_members {
+            let mut picker = col().w_full().padding(12.).gap(8.)
+                .child(input_field("group-name", &s.group_name, "Group name", "e.g. Storefront and API", c,
+                    move |root: &mut S| &mut write(root).group_name))
+                .child(txt("Choose repositories for one worker. Each checkout starts from its local commit.", META, c.secondary));
+            let mut choices = col().w_full().max_h(220.).scroll(rune::ScrollSpec { stick_bottom: false });
+            for project in snapshot.projects.iter().filter(|p| !p.id.starts_with("tot-group:")) {
+                let id = project.id.clone();
+                let checked = selected.contains(&id);
+                choices = choices.child(row().w_full().px(8.).py(4.).gap(8.).items_center()
+                    .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 22., c))
+                    .child(txt(&project.title, BODY, c.text).grow(1.).min_w(0.).truncate())
+                    .child(toggle_pill(format!("group-repo-{id}"), &project.title, checked, !can_manage || busy, c,
+                        move |root: &mut S| if let Some(set) = &mut write(root).group_members {
+                            if !set.remove(&id) { set.insert(id.clone()); }
+                        })));
+            }
+            picker = picker.child(well_box(choices, c, 8.)).child(primary_button("create-group", "Create group",
+                !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
+                move |root: &mut S| write(root).submit_group()));
+            body = body.child(card_box(picker, c, 10.));
+        }
         // Project list
         let mut list = col().w_full().gap(8.);
         if snapshot.projects.is_empty() {
@@ -94,8 +122,9 @@ pub fn settings_projects_body<S: 'static>(
                 let open = s.project_detail.as_ref() == Some(&id);
                 let mut item = col().w_full().min_w(0.)
                     .child(row().key(format!("project-row-{id}")).role("button").label(&project.title).expanded(open)
-                        .focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover)
-                        .w_full().min_h(48.).px(12.).py(6.).gap(10.).items_center()
+                        .focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover).focus_fill(c.hover)
+                        .radius(8.).continuous_corners()
+                        .w_full().min_h(48.).px(10.).py(6.).gap(10.).items_center()
                         .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 24., c))
                         .child(col().grow(1.).min_w(0.).gap(2.)
                             .child(txt(&project.title, LABEL, c.text).truncate())
@@ -153,9 +182,12 @@ pub fn settings_projects_body<S: 'static>(
                         item = item.child(well_box(review, c, 8.));
                     }
                 }
-                list = list.child(item.border_sides([0.,0.,1.,0.], c.edge_soft));
+                // Rows round their hover like the sidebar's, inset from the card's corners;
+                // an open project keeps its settings in one quiet rounded group.
+                let item = if open { item.radius(9.).continuous_corners().fill(c.well_hover.alpha(0.35)).pb(4.) } else { item };
+                list = list.child(item);
             }
-            list = card_box(list.gap(0.), c, 10.);
+            list = card_box(list.gap(2.).padding(4.), c, 12.);
         }
 
         // T3 Code import source section
@@ -274,16 +306,16 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
                 let s = write(root);
                 s.project_preferences(id.clone(), Some(serde_json::json!({"kind":"identity","title":s.profile_title.text,"icon":s.profile_icon.text})));
             })));
-    let mut checkout = row().w_full().flex_wrap().gap(5.).items_center();
+    let mut checkout = segment_track("project-checkout", c).label("Default checkout");
     for (key, name) in [("inherit","Inherit"), ("local","Checkout"), ("worktree","Worktree")] {
         let id = p.project_id.clone();
-        checkout = checkout.child(secondary_button(format!("project-checkout-{key}"), name, p.checkout == key, busy, c,
+        checkout = checkout.child(segment(format!("project-checkout-{key}"), name, p.checkout == key, busy, c,
             move |root| write(root).project_preferences(id.clone(), Some(serde_json::json!({"kind":"checkout","value":key})))));
     }
-    let mut pull = row().w_full().flex_wrap().gap(5.).items_center();
+    let mut pull = segment_track("project-pull", c).label("Automatically pull the default branch");
     for (value, name) in [(None,"Inherit"), (Some(true),"On"), (Some(false),"Off")] {
         let id = p.project_id.clone();
-        pull = pull.child(secondary_button(format!("project-pull-{name}"), name, p.pull == value, busy, c,
+        pull = pull.child(segment(format!("project-pull-{name}"), name, p.pull == value, busy, c,
             move |root| write(root).project_preferences(id.clone(), Some(serde_json::json!({"kind":"pull","value":value})))));
     }
     let mut actions = col().w_full().gap(6.);
@@ -304,10 +336,11 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
             .child(secondary_button("project-action-add".into(),"Add action",false,busy || s.action_name.text.trim().is_empty() || s.action_command.text.trim().is_empty(),c,
                 move |root| { let s = write(root); s.project_preferences(add.clone(), Some(serde_json::json!({"kind":"addAction","name":s.action_name.text,"command":s.action_command.text}))); }))
             .child(secondary_button("project-actions-inherit".into(),"Use host actions",false,busy,c,move |root| write(root).project_preferences(inherit.clone(),Some(serde_json::json!({"kind":"inheritActions"}))))));
-    col().w_full().padding(12.).gap(8.).child(identity)
-        .child(txt("Default checkout", LABEL,c.text)).child(checkout)
-        .child(txt("Automatically pull the default branch",LABEL,c.text)).child(pull)
-        .child(txt("Project actions",LABEL,c.text)).child(actions)
+    let section = |title: &str, control: El| col().w_full().gap(6.).items_start().child(txt(title, LABEL, c.text)).child(control);
+    col().w_full().px(12.).pt(4.).pb(12.).gap(16.).child(identity)
+        .child(section("Default checkout", checkout))
+        .child(section("Automatically pull the default branch", pull))
+        .child(section("Project actions", actions))
 }
 
 pub(super) fn remove_dialog<S: 'static>(s: &DesktopSurfacesState, insp: &super::models::ProjectInspection,
@@ -355,10 +388,76 @@ pub fn settings_personas_body<S: 'static>(
         ));
     }
 
+    let editing = s.persona_edit_previous_id.clone();
+    let custom: Vec<_> = s
+        .personas_data
+        .iter()
+        .flat_map(|snapshot| snapshot.personas.iter())
+        .filter(|p| !p.project_bot.unwrap_or(false))
+        .collect();
+    // The form shows on request, while editing, or when there is nothing to list yet.
+    let form_open = s.persona_form_open || editing.is_some() || custom.is_empty();
+
+    let mut header = row()
+        .w_full()
+        .gap(8.)
+        .items_center()
+        .child(txt("Saved personas", SECTION_TITLE, c.text).grow(1.))
+        .child(secondary_button(
+            "personas-refresh".into(),
+            if busy { "Loading…" } else { "Refresh" },
+            false,
+            busy,
+            c,
+            move |root: &mut S| write(root).request_personas_load(),
+        ));
+    if !form_open {
+        header = header.child(primary_button("persona-new", "New persona", !can_write || busy, c,
+            move |root: &mut S| {
+                let state = write(root);
+                state.reset_persona_form();
+                state.persona_form_open = true;
+            }));
+    }
+    body = body.child(header);
+
+    let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
+    if editing.is_none() && let Some(form) = form.clone() {
+        body = body.child(form);
+    }
+
+    if s.personas_data.is_some() {
+        if !custom.is_empty() {
+            let mut list = col().w_full().gap(8.);
+            for persona in custom {
+                if editing.as_deref() == Some(persona.id.as_str()) {
+                    if let Some(form) = form.clone() {
+                        list = list.child(form);
+                    }
+                    continue;
+                }
+                list = list.child(persona_card(s, write, persona, c, narrow, busy, can_write));
+            }
+            body = body.child(list);
+        }
+    } else if busy {
+        body = body.child(txt("Loading personas…", BODY, c.secondary));
+    }
+
+    body
+}
+
+fn persona_form<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    narrow: bool,
+    busy: bool,
+    can_write: bool,
+) -> El {
     let editing = s.persona_edit_previous_id.is_some();
-    let editing_label = if editing { "Edit persona" } else { "New persona" };
     let labelled = |label: &str, field: El| {
-        col().gap(5.).min_w(0.).child(txt(label, LABEL, c.text)).child(field.min_h(32.))
+        col().gap(6.).min_w(0.).child(txt(label, LABEL, c.text)).child(field.min_h(34.))
     };
     let name = labelled("Display name", input_field(
         "persona-name-input", &s.persona_name, "Persona name", "Inbox triage", c,
@@ -369,26 +468,29 @@ pub fn settings_personas_body<S: 'static>(
         move |root: &mut S| &mut write(root).persona_id,
     ));
     let fields = if narrow {
-        col().w_full().gap(10.).child(name).child(command)
+        col().w_full().gap(12.).child(name).child(command)
     } else {
         row().w_full().gap(12.).child(name.grow(1.)).child(command.grow(1.))
     };
-    let form = card_box(
+    card_box(
         col()
             .key("persona-editor")
             .w_full()
-            .padding(14.)
-            .gap(10.)
+            .padding(16.)
+            .gap(14.)
+            .child(col().gap(2.)
+                .child(txt(if editing { "Edit persona" } else { "New persona" }, LABEL, c.text).key("persona-editor-title"))
+                .child(txt("Call it in chat by typing / and its command.", META, c.secondary).w_full().wrap()))
             .child(fields)
             .child(labelled("Description", well_box(text_input(&s.persona_description, BODY)
                 .key("persona-desc-input").w_full().min_h(38.).px(10.).py(8.)
                 .color(c.text).label("Short description")
-                .placeholder("What should people use this persona for?", c.secondary)
+                .placeholder("What should people use this persona for?", c.muted)
                 .on_edit(move |root: &mut S| &mut write(root).persona_description), c, 8.).w_full()))
             .child(labelled("Instructions", well_box(text_input(&s.persona_instructions, BODY)
-                .key("persona-instructions-input").w_full().min_h(96.).px(10.).py(8.)
+                .key("persona-instructions-input").w_full().min_h(120.).px(10.).py(8.)
                 .color(c.text).label("Persona instructions")
-                .placeholder("Describe its role, goals, and how it should respond…", c.secondary)
+                .placeholder("Describe its role, goals, and how it should respond…", c.muted)
                 .on_edit(move |root: &mut S| &mut write(root).persona_instructions), c, 8.).w_full()))
             .child(
                 row()
@@ -397,7 +499,7 @@ pub fn settings_personas_body<S: 'static>(
                     .justify_end()
                     .child(secondary_button(
                         "persona-form-reset".into(),
-                        if editing { "Cancel edit" } else { "Clear" },
+                        "Cancel",
                         false,
                         busy,
                         c,
@@ -405,7 +507,7 @@ pub fn settings_personas_body<S: 'static>(
                     ))
                     .child(primary_button(
                         "persona-form-save",
-                        if editing { "Update persona" } else { "Create persona" },
+                        if editing { "Save changes" } else { "Create persona" },
                         !can_write
                             || busy
                             || s.persona_name.text.trim().is_empty()
@@ -415,138 +517,165 @@ pub fn settings_personas_body<S: 'static>(
                     )),
             ),
         c,
-        10.,
-    );
+        12.,
+    )
+}
 
-    body = body.child(
-        col()
-            .w_full()
-            .gap(8.)
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .child(txt(editing_label, LABEL, c.text).key("persona-editor-title"))
-                    .child(el().grow(1.))
-                    .child(secondary_button(
-                        "personas-refresh".into(),
-                        if busy { "Loading…" } else { "Refresh" },
-                        false,
-                        busy,
-                        c,
-                        move |root: &mut S| write(root).request_personas_load(),
-                    )),
-            )
-            .child(txt("Choose a command you can type after / in chat.", META, c.secondary).w_full().wrap())
-            .child(form),
-    );
-
-    if let Some(snapshot) = &s.personas_data {
-        let mut list = col().w_full().gap(8.);
-        let custom: Vec<_> = snapshot
-            .personas
-            .iter()
-            .filter(|p| !p.project_bot.unwrap_or(false))
-            .collect();
-        if custom.is_empty() {
-            list = list.child(card_box(
-                col()
-                    .w_full()
-                    .padding(14.)
-                    .child(txt("No custom personas saved yet.", META, c.secondary)),
-                c,
-                10.,
-            ));
-        } else {
-            for persona in custom {
-                let pid = persona.id.clone();
-                let confirming = s.persona_confirm_delete_id.as_deref() == Some(pid.as_str());
-                let p_edit = (*persona).clone();
-                let pid_del = pid.clone();
-                let mut card = col()
-                    .key(format!("persona-row-{}", persona.id))
-                    .w_full()
-                    .padding(12.)
-                    .gap(8.)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.)
-                            .items_center()
-                            .child(
-                                col()
-                                    .grow(1.)
-                                    .shrink()
-                                    .min_w(0.)
-                                    .gap(2.)
-                                    .child(
-                                        row()
-                                            .gap(6.)
-                                            .items_center()
-                                            .child(txt(&persona.name, LABEL, c.text))
-                                            .child(badge_pill(
-                                                &format!("/{}", persona.id),
-                                                c.pill,
-                                                c.secondary,
-                                            )),
-                                    )
-                                    .child(txt(&persona.description, META, c.secondary).w_full().wrap()),
-                            )
-                            .child(secondary_button(
-                                format!("persona-edit-{}", persona.id),
-                                "Edit",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| write(root).load_persona_for_edit(p_edit.clone()),
-                            ))
-                            .child(secondary_button(
-                                format!("persona-delete-{}", persona.id),
-                                "Delete",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).persona_confirm_delete_id = Some(pid_del.clone());
-                                },
-                            )),
-                    );
-
-                if confirming {
-                    let pid_go = persona.id.clone();
-                    card = card.child(confirm_bar(
-                        &format!("persona-delete-confirm-{}", persona.id),
-                        &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
-                        "Delete",
-                        "Cancel",
-                        true,
-                        busy,
-                        c,
-                        move |root: &mut S| write(root).persona_confirm_delete_id = None,
-                        move |root: &mut S| write(root).confirm_delete_persona(pid_go.clone()),
-                    ));
-                }
-
-                list = list.child(card_box(card, c, 10.));
-            }
-        }
-        body = body.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .child(txt("Saved personas", SECTION_TITLE, c.text))
-                .child(list),
-        );
-    } else if busy {
-        body = body.child(txt("Loading personas…", BODY, c.secondary));
+fn persona_card<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    persona: &super::models::PersonaEntry,
+    c: &ThemeColors,
+    narrow: bool,
+    busy: bool,
+    can_write: bool,
+) -> El {
+    let confirming = s.persona_confirm_delete_id.as_deref() == Some(persona.id.as_str());
+    let p_edit = persona.clone();
+    let pid_del = persona.id.clone();
+    let initial = persona.name.chars().find(|ch| ch.is_alphanumeric()).map_or("?".into(), |ch| ch.to_uppercase().collect::<String>());
+    let mark = el().size(32., 32.).radius(9.).continuous_corners().fill(c.pill).center()
+        .child(txt(&initial, LABEL, c.secondary));
+    let title = row().gap(8.).items_center().min_w(0.)
+        .child(txt(&persona.name, LABEL, c.text).max_lines(1).shrink().min_w(0.))
+        .child(txt(&format!("/{}", persona.id), META, c.muted).max_lines(1));
+    let mut details = col().grow(1.).shrink().min_w(0.).gap(3.).child(title);
+    if !persona.description.trim().is_empty() {
+        details = details.child(txt(&persona.description, META, c.secondary).w_full().wrap().max_lines(2));
     }
-
-    body
+    let actions = row().gap(6.).items_center()
+        .child(secondary_button(
+            format!("persona-edit-{}", persona.id), "Edit", false, !can_write || busy, c,
+            move |root: &mut S| write(root).load_persona_for_edit(p_edit.clone()),
+        ))
+        .child(secondary_button(
+            format!("persona-delete-{}", persona.id), "Delete", confirming, !can_write || busy, c,
+            move |root: &mut S| write(root).persona_confirm_delete_id = Some(pid_del.clone()),
+        ));
+    let head = if narrow {
+        col().w_full().gap(10.)
+            .child(row().w_full().gap(12.).items_start().child(mark).child(details))
+            .child(actions)
+    } else {
+        row().w_full().gap(12.).items_start().child(mark).child(details).child(actions)
+    };
+    let mut card = col().key(format!("persona-row-{}", persona.id)).w_full().padding(14.).gap(10.).child(head);
+    if confirming {
+        let pid_go = persona.id.clone();
+        card = card.child(confirm_bar(
+            &format!("persona-delete-confirm-{}", persona.id),
+            &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
+            "Delete",
+            "Cancel",
+            true,
+            busy,
+            c,
+            move |root: &mut S| write(root).persona_confirm_delete_id = None,
+            move |root: &mut S| write(root).confirm_delete_persona(pid_go.clone()),
+        ));
+    }
+    card_box(card, c, 12.)
 }
 
 // ---------------------------------------------------------------------------
 // Routines
 // ---------------------------------------------------------------------------
+
+/// Seconds since the Unix epoch for an RFC 3339 UTC timestamp (`2026-12-03T16:00:00.000Z`).
+fn utc_seconds(stamp: &str) -> Option<i64> {
+    let (date, time) = stamp.trim().split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let time = time.strip_suffix('Z').unwrap_or(time);
+    let time = time.split(['+']).next()?;
+    let mut t = time.split(':');
+    let (h, min) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let sec = t.next().and_then(|v| v.split('.').next()).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + h * 3_600 + min * 60 + sec)
+}
+
+/// "in 3 h", "in 2 days", "5 min ago": short and free of time zones.
+fn relative(stamp: &str, now: i64) -> Option<String> {
+    let delta = utc_seconds(stamp)? - now;
+    let ahead = delta >= 0;
+    let secs = delta.abs();
+    let span = if secs < 60 {
+        return Some(if ahead { "in under a minute".into() } else { "just now".into() });
+    } else if secs < 3_600 {
+        format!("{} min", secs / 60)
+    } else if secs < 86_400 * 2 {
+        let hours = (secs + 1_800) / 3_600;
+        format!("{hours} h")
+    } else {
+        format!("{} days", (secs + 43_200) / 86_400)
+    };
+    Some(if ahead { format!("in {span}") } else { format!("{span} ago") })
+}
+
+fn clock(time: &str) -> String {
+    let Some((h, m)) = time.split_once(':') else { return time.to_owned() };
+    let Ok(h) = h.parse::<u32>() else { return time.to_owned() };
+    let (h12, suffix) = match h { 0 => (12, "AM"), 1..=11 => (h, "AM"), 12 => (12, "PM"), _ => (h - 12, "PM") };
+    format!("{h12}:{m} {suffix}")
+}
+
+/// The routine's schedule in words, from the host's structured schedule.
+fn schedule_summary(schedule: Option<&serde_json::Value>) -> Option<String> {
+    let schedule = schedule?;
+    let kind = schedule.get("type")?.as_str()?;
+    Some(match kind {
+        "once" => "Once".into(),
+        "interval" => {
+            let ms = schedule.get("everyMs")?.as_u64()?;
+            let mins = ms / 60_000;
+            match mins {
+                0 => "Every minute".into(),
+                m if m % 1_440 == 0 => if m == 1_440 { "Every day".into() } else { format!("Every {} days", m / 1_440) },
+                m if m % 60 == 0 => if m == 60 { "Every hour".into() } else { format!("Every {} hours", m / 60) },
+                m => format!("Every {m} min"),
+            }
+        }
+        "fixed_time" => {
+            let at = clock(schedule.get("timeOfDay")?.as_str()?);
+            let days: Vec<u64> = schedule.get("weekdays").and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(serde_json::Value::as_u64).collect()).unwrap_or_default();
+            const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            let when = match days.as_slice() {
+                [] => "Daily".to_owned(),
+                [1, 2, 3, 4, 5] => "Weekdays".to_owned(),
+                [0, 6] => "Weekends".to_owned(),
+                d if d.len() == 7 => "Daily".to_owned(),
+                [one] => format!("{}s", NAMES.get(*one as usize).copied().unwrap_or("?")),
+                d => d.iter().filter_map(|i| NAMES.get(*i as usize).copied()).collect::<Vec<_>>().join(", "),
+            };
+            format!("{when} at {at}")
+        }
+        "event" => {
+            let event = schedule.get("event").and_then(|v| v.as_str()).unwrap_or("event");
+            format!("On {}", event.replace(['-', '_'], " "))
+        }
+        "provider_reset" => "After a usage reset".into(),
+        _ => return None,
+    })
+}
+
+fn run_outcome(status: &str) -> Option<(&'static str, bool)> {
+    Some(match status {
+        "succeeded" => ("Last run succeeded", false),
+        "failed" => ("Last run failed", true),
+        "cancelled" => ("Last run cancelled", false),
+        "skipped" => ("Last run skipped", false),
+        "running" | "pending" => ("Running now", false),
+        "unconfirmed" => ("Last run unconfirmed", true),
+        _ => return None,
+    })
+}
 
 pub fn settings_routines_body<S: 'static>(
     s: &DesktopSurfacesState,
@@ -558,6 +687,9 @@ pub fn settings_routines_body<S: 'static>(
     let can_write = s.client.scopes().can_write_settings;
     let can_edit = s.client.scopes().can_manage_limits;
     let busy = s.routines_load.is_pending() || s.mutation.is_pending();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
 
     body = body.child(
         row()
@@ -575,172 +707,195 @@ pub fn settings_routines_body<S: 'static>(
             )),
     );
 
-    if let Some(snapshot) = &s.routines_data {
-        if snapshot.owner.as_deref() != Some("tot") && snapshot.owner.is_some() {
-            body = body.child(banner(
-                "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
-                true,
-                c,
-            ));
+    let Some(snapshot) = &s.routines_data else {
+        if busy {
+            body = body.child(txt("Loading routines…", BODY, c.secondary));
         }
-
-        if snapshot.routines.is_empty() {
-            body = body.child(card_box(
-                col()
-                    .w_full()
-                    .padding(14.)
-                    .gap(4.)
-                    .child(txt("No routines yet", LABEL, c.text))
-                    .child(txt(
-                        "Ask Tot in chat to schedule one-time reminders or recurring briefings.",
-                        META,
-                        c.secondary,
-                    )),
-                c,
-                10.,
-            ));
-        } else {
-            let mut list = col().w_full().gap(8.);
-            for routine in &snapshot.routines {
-                let rid = routine.id.clone();
-                let is_paused = routine.status == "paused";
-                let is_editing = s.routine_editing_id.as_deref() == Some(rid.as_str());
-                let is_confirming_del = s.routine_confirm_delete_id.as_deref() == Some(rid.as_str());
-
-                let owner_label = routine
-                    .act_as
-                    .as_deref()
-                    .map(|a| format!("/{a}"))
-                    .or_else(|| routine.project_id.clone())
-                    .unwrap_or_else(|| "Tot".into());
-
-                let rid_toggle = rid.clone();
-                let rid_del = rid.clone();
-                let r_edit = routine.clone();
-
-                let details = col().gap(3.).min_w(0.)
-                    .child(txt(&routine.title, LABEL, c.text).wrap())
-                    .child(row().gap(6.).flex_wrap().items_center()
-                        .child(badge_pill(&owner_label, c.pill, c.secondary))
-                        .child(badge_pill(
-                            &routine.status,
-                            if is_paused { c.paused_bg } else { c.working_bg },
-                            if is_paused { c.paused } else { c.working },
-                        )))
-                    .child(txt(&routine.prompt, META, c.secondary).w_full().wrap());
-                let actions = row().gap(6.).flex_wrap().items_center()
-                    .child(secondary_button(
-                        format!("routine-toggle-{}", routine.id),
-                        if is_paused { "Resume" } else { "Pause" },
-                        false, !can_write || busy, c,
-                        move |root: &mut S| write(root).run_routine_action(
-                            rid_toggle.clone(), if is_paused { "resume" } else { "pause" },
-                        ),
-                    ))
-                    .child(secondary_button(
-                        format!("routine-edit-{}", routine.id),
-                        "Edit", is_editing, !can_edit || busy, c,
-                        move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
-                    ))
-                    .child(secondary_button(
-                        format!("routine-delete-{}", routine.id),
-                        "Delete", false, !can_write || busy, c,
-                        move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
-                    ));
-                let head = if narrow {
-                    col().w_full().gap(10.).child(details.w_full()).child(actions)
-                } else {
-                    row().w_full().gap(12.).items_center().child(details.grow(1.)).child(actions)
-                };
-                let mut card = col().key(format!("routine-row-{}", routine.id))
-                    .w_full().padding(14.).gap(8.).child(head);
-
-                let mut meta = Vec::new();
-                if let Some(last) = &routine.last_run_status {
-                    meta.push(format!("Last run: {last}"));
-                }
-                if let Some(next) = &routine.next_run_at {
-                    meta.push(format!("Next: {next}"));
-                }
-                if !meta.is_empty() {
-                    card = card.child(txt(&meta.join(" · "), META, c.muted));
-                }
-
-                if is_editing {
-                    let rid_save = routine.id.clone();
-                    card = card.child(well_box(
-                        col()
-                            .w_full()
-                            .padding(10.)
-                            .gap(8.)
-                            .child(input_field(
-                                format!("routine-edit-title-{}", routine.id),
-                                &s.routine_edit_title,
-                                "Routine title",
-                                "Title",
-                                c,
-                                move |root: &mut S| &mut write(root).routine_edit_title,
-                            ))
-                            .child(input_field(
-                                format!("routine-edit-prompt-{}", routine.id),
-                                &s.routine_edit_prompt,
-                                "Routine prompt",
-                                "Prompt",
-                                c,
-                                move |root: &mut S| &mut write(root).routine_edit_prompt,
-                            ))
-                            .child(
-                                row()
-                                    .w_full()
-                                    .gap(8.)
-                                    .justify_end()
-                                    .child(secondary_button(
-                                        format!("routine-edit-cancel-{}", routine.id),
-                                        "Cancel",
-                                        false,
-                                        busy,
-                                        c,
-                                        move |root: &mut S| write(root).routine_editing_id = None,
-                                    ))
-                                    .child(primary_button(
-                                        format!("routine-edit-save-{}", routine.id),
-                                        "Save",
-                                        !can_edit || busy,
-                                        c,
-                                        move |root: &mut S| {
-                                            write(root).save_routine_edit(rid_save.clone());
-                                        },
-                                    )),
-                            ),
-                        c,
-                        8.,
-                    ));
-                }
-
-                if is_confirming_del {
-                    let rid_go = routine.id.clone();
-                    card = card.child(confirm_bar(
-                        &format!("routine-delete-confirm-{}", routine.id),
-                        &format!("Delete routine \"{}\"? This cannot be undone.", routine.title),
-                        "Delete",
-                        "Cancel",
-                        true,
-                        busy,
-                        c,
-                        move |root: &mut S| write(root).routine_confirm_delete_id = None,
-                        move |root: &mut S| write(root).run_routine_action(rid_go.clone(), "delete"),
-                    ));
-                }
-
-                list = list.child(card_box(card, c, 10.));
-            }
-            body = body.child(list);
-        }
-    } else if busy {
-        body = body.child(txt("Loading routines…", BODY, c.secondary));
+        return body;
+    };
+    if snapshot.owner.as_deref() != Some("tot") && snapshot.owner.is_some() {
+        body = body.child(banner(
+            "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
+            true,
+            c,
+        ));
+    }
+    if snapshot.routines.is_empty() {
+        return body.child(card_box(
+            col()
+                .w_full()
+                .padding(16.)
+                .gap(4.)
+                .child(txt("No routines yet", LABEL, c.text))
+                .child(txt(
+                    "Ask Tot in chat to schedule one-time reminders or recurring briefings.",
+                    META,
+                    c.secondary,
+                ).wrap()),
+            c,
+            12.,
+        ));
     }
 
-    body
+    let mut list = col().w_full().gap(8.);
+    for routine in &snapshot.routines {
+        let rid = routine.id.clone();
+        let is_paused = routine.enabled == Some(false) || routine.status == "paused";
+        let is_editing = s.routine_editing_id.as_deref() == Some(rid.as_str());
+        let is_confirming_del = s.routine_confirm_delete_id.as_deref() == Some(rid.as_str());
+
+        let owner = routine
+            .act_as
+            .as_deref()
+            .map(|a| format!("/{a}"))
+            .or_else(|| routine.project_id.clone())
+            .unwrap_or_else(|| "Tot".into());
+
+        let rid_toggle = rid.clone();
+        let rid_del = rid.clone();
+        let r_edit = routine.clone();
+
+        let (dot, state) = if is_paused { (c.paused, "Paused") } else { (c.working, "Active") };
+        let status = row().gap(5.).items_center()
+            .child(el().size(6., 6.).radius(3.).fill(dot))
+            .child(txt(state, META, c.secondary));
+        let title = row().w_full().gap(10.).items_center()
+            .child(txt(&routine.title, LABEL, c.text).max_lines(1).shrink().min_w(0.))
+            .child(status);
+
+        // One quiet line of facts: schedule, owner, next run, last outcome.
+        let mut facts = row().w_full().flex_wrap().gap(6.).items_center();
+        let mut parts: Vec<(String, Option<String>, bool)> = Vec::new();
+        if let Some(when) = schedule_summary(routine.schedule.as_ref()) {
+            parts.push((when, routine.time_zone.clone(), false));
+        }
+        parts.push((owner, None, false));
+        if !is_paused && let Some(next) = routine.next_run_at.as_deref() {
+            if let Some(when) = relative(next, now) {
+                parts.push((format!("Next {when}"), Some(next.to_owned()), false));
+            }
+        } else if !is_paused && routine.next_run_at.is_none() {
+            parts.push(("Next run pending".into(), None, false));
+        }
+        if let Some((outcome, warn)) = routine.last_run_status.as_deref().and_then(run_outcome) {
+            let ago = routine.last_run_at.as_deref().and_then(|at| relative(at, now));
+            let text = ago.map_or_else(|| outcome.to_owned(), |ago| format!("{outcome} {ago}"));
+            parts.push((text, routine.last_run_at.clone(), warn));
+        }
+        for (i, (part, help, warn)) in parts.into_iter().enumerate() {
+            if i > 0 {
+                facts = facts.child(txt("·", META, c.muted));
+            }
+            let mut node = txt(&part, META, if warn { c.waiting } else { c.muted }).max_lines(1);
+            if let Some(help) = help {
+                node = node.help(help);
+            }
+            facts = facts.child(node);
+        }
+
+        let mut details = col().grow(1.).shrink().min_w(0.).gap(4.).child(title).child(facts);
+        if !is_editing && !routine.prompt.trim().is_empty() {
+            details = details.child(
+                txt(&routine.prompt, META, c.secondary).w_full().wrap().max_lines(2).mt(2.).help(routine.prompt.clone()),
+            );
+        }
+
+        let actions = row().gap(6.).items_center()
+            .child(secondary_button(
+                format!("routine-toggle-{}", routine.id),
+                if is_paused { "Resume" } else { "Pause" },
+                false, !can_write || busy, c,
+                move |root: &mut S| write(root).run_routine_action(
+                    rid_toggle.clone(), if is_paused { "resume" } else { "pause" },
+                ),
+            ))
+            .child(secondary_button(
+                format!("routine-edit-{}", routine.id),
+                "Edit", is_editing, !can_edit || busy || is_editing, c,
+                move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
+            ))
+            .child(secondary_button(
+                format!("routine-delete-{}", routine.id),
+                "Delete", is_confirming_del, !can_write || busy, c,
+                move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
+            ));
+        let head = if narrow {
+            col().w_full().gap(12.).child(details.w_full()).child(actions)
+        } else {
+            row().w_full().gap(16.).items_start().child(details).child(actions)
+        };
+        let mut card = col().key(format!("routine-row-{}", routine.id))
+            .w_full().padding(16.).gap(12.).child(head);
+
+        if is_editing {
+            let rid_save = routine.id.clone();
+            let field = |label: &str, input: El| col().w_full().gap(6.).child(txt(label, LABEL, c.text)).child(input);
+            card = card.child(
+                col()
+                    .w_full()
+                    .gap(12.)
+                    .pt(12.)
+                    .border_sides([1., 0., 0., 0.], c.edge_soft)
+                    .child(field("Title", input_field(
+                        format!("routine-edit-title-{}", routine.id),
+                        &s.routine_edit_title,
+                        "Routine title",
+                        "Title",
+                        c,
+                        move |root: &mut S| &mut write(root).routine_edit_title,
+                    )))
+                    .child(field("Prompt", well_box(text_input(&s.routine_edit_prompt, BODY)
+                        .key(format!("routine-edit-prompt-{}", routine.id))
+                        .w_full().min_h(120.).px(10.).py(8.)
+                        .color(c.text).label("Routine prompt")
+                        .placeholder("What should Tot do each time?", c.muted)
+                        .on_edit(move |root: &mut S| &mut write(root).routine_edit_prompt), c, 8.).w_full()))
+                    .child(txt("Change the schedule by asking Tot in chat.", META, c.muted).wrap())
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.)
+                            .justify_end()
+                            .child(secondary_button(
+                                format!("routine-edit-cancel-{}", routine.id),
+                                "Cancel",
+                                false,
+                                busy,
+                                c,
+                                move |root: &mut S| write(root).routine_editing_id = None,
+                            ))
+                            .child(primary_button(
+                                format!("routine-edit-save-{}", routine.id),
+                                "Save changes",
+                                !can_edit || busy || s.routine_edit_title.text.trim().is_empty()
+                                    || s.routine_edit_prompt.text.trim().is_empty(),
+                                c,
+                                move |root: &mut S| {
+                                    write(root).save_routine_edit(rid_save.clone());
+                                },
+                            )),
+                    ),
+            );
+        }
+
+        if is_confirming_del {
+            let rid_go = routine.id.clone();
+            card = card.child(confirm_bar(
+                &format!("routine-delete-confirm-{}", routine.id),
+                &format!("Delete routine \"{}\"? This cannot be undone.", routine.title),
+                "Delete",
+                "Cancel",
+                true,
+                busy,
+                c,
+                move |root: &mut S| write(root).routine_confirm_delete_id = None,
+                move |root: &mut S| write(root).run_routine_action(rid_go.clone(), "delete"),
+            ));
+        }
+
+        list = list.child(card_box(card, c, 12.));
+    }
+    body.child(list)
 }
 
 // ---------------------------------------------------------------------------
@@ -845,13 +1000,13 @@ pub fn settings_hapstack_body<S: 'static>(
     body = body.child(card_box(header_card, c, 10.));
 
     if let Some(contents) = s.hapstack.as_ref().and_then(|h| h.contents.as_ref()) {
-        let mut kind_row = row().w_full().gap(6.).items_center();
+        let mut kind_row = segment_track("hapstack-kind", c).label("In this bundle");
         for (kind, label, key) in [
             (HapstackKind::Skills, "Skills", "hapstack-kind-skills"),
             (HapstackKind::Playbooks, "Playbooks", "hapstack-kind-playbooks"),
             (HapstackKind::Principles, "Principles", "hapstack-kind-principles"),
         ] {
-            kind_row = kind_row.child(secondary_button(
+            kind_row = kind_row.child(segment(
                 key.into(),
                 label,
                 s.hapstack_kind == kind,

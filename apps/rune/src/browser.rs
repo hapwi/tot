@@ -202,6 +202,9 @@ pub struct Browser {
     engine: Option<Engine>,
     generation: u64,
     rect: Option<[f32; 4]>,
+    /// Where each frame draws the viewport, through the Work area's slide and resize springs.
+    /// The native page follows it, so it moves with Rune's chrome instead of jumping ahead.
+    drawn: rune::Live<[f32; 4]>,
     panel_rect: Option<[f32; 4]>,
     scale: f32,
     shown: Option<Presentation>,
@@ -308,6 +311,7 @@ impl Browser {
             engine: None,
             generation: 0,
             rect: None,
+            drawn: rune::Live::new([0.; 4]),
             panel_rect: None,
             scale: 1.,
             shown: None,
@@ -475,6 +479,11 @@ impl Browser {
     pub fn take_workspace_shortcut(&mut self) -> Option<KeyEvent> {
         self.pending_workspace_shortcut.take()
     }
+    /// The rect the native page is placed at next: where the viewport was last drawn.
+    #[cfg(test)]
+    pub(crate) fn native_rect(&self) -> [f32; 4] {
+        self.drawn.get()
+    }
     /// Element `[x, y, w, h]` in window points where the active page shows.
     pub fn layout(&mut self, rect: [f32; 4], scale: f32) {
         self.rect = Some(rect);
@@ -553,7 +562,8 @@ impl Browser {
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
             self.find(false);
         }
-        let target = match (visible, self.rect, self.tab()) {
+        let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
+        let target = match (visible, drawn.or(self.rect), self.tab()) {
             (true, Some(rect), Some(t)) if !t.blank() && !t.floating && t.error.is_none() => {
                 let s = self.scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -572,6 +582,8 @@ impl Browser {
         };
         if let Some(command) = self.presentation_change(target) {
             self.send(command);
+            // A spring is moving the viewport: look again next frame, until it comes to rest.
+            if target.is_some() && let Some(wake) = wake { wake(); }
         }
         changed
     }
@@ -1034,6 +1046,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             .w_full()
             .grow(1.)
             .min_h(0.)
+            .drawn_rect_into(&b.drawn)
             .on_layout_tx(move |s: &mut S, rect, tx| {
                 get(s).layout(rect, tx.scale());
             });
@@ -1147,6 +1160,18 @@ mod tests {
         for url in ["file:///etc/passwd", "javascript:alert(1)", "tot://host", "data:text/html,x"] {
             assert!(!allowed(url), "{url}");
         }
+    }
+
+    #[test]
+    fn an_annotation_capture_follows_in_page_routing_but_never_another_site() {
+        use crate::browser_engine::same_capture_origin;
+        assert!(same_capture_origin("http://localhost:5173/settings?tab=2", "http://localhost:5173/"));
+        assert!(same_capture_origin("https://example.com/a#b", "https://example.com/c"));
+        assert!(!same_capture_origin("https://example.org/", "https://example.com/"));
+        assert!(!same_capture_origin("http://localhost:3000/", "http://localhost:5173/"));
+        assert!(!same_capture_origin("http://example.com/", "https://example.com/"));
+        assert!(!same_capture_origin("data:text/html,a", "data:text/html,b"));
+        assert!(same_capture_origin("about:blank", "about:blank"));
     }
 
     #[test]

@@ -62,6 +62,9 @@ impl ChangesScope {
     }
 }
 
+/// The launcher's project search field, focused by Open project and its P shortcut.
+pub const LAUNCHER_SEARCH_KEY: &str = "launcher-project-search";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerKind {
     Project,
@@ -334,6 +337,8 @@ pub struct WorkAreaState {
     pub active: Option<usize>,
     pub picker: Option<PickerKind>,
     pub picker_filter: TextEdit,
+    /// The launcher's in-place project search.
+    pub launcher_filter: TextEdit,
     pub capabilities: Option<WorkbenchCapabilities>,
     pub capabilities_error: Option<String>,
     pub host_projects: Vec<HostProject>,
@@ -349,10 +354,13 @@ pub struct WorkAreaState {
     pending_open_url: Option<String>,
     project_visits: Vec<String>,
     pending_simulator_capture: Option<Vec<u8>>,
+    /// The header's Close action; the app closes the Work area and keeps its tabs as they are.
+    close_requested: bool,
     /// The floating main chat over the Work area.
     pub mini_chat: MiniChat,
     /// Beside the conversation on wide windows; expanded fills the panel with the mini chat over it.
     pub bench: Bench,
+    pub reveal: Reveal,
 
     capabilities_job: Latest<Result<WorkbenchCapabilities, String>>,
     projects_job: Latest<Result<ProjectsResponse, String>>,
@@ -389,6 +397,43 @@ impl Default for MiniChat {
     /// Shown whenever the Work area fills the panel, until hidden (as the web composer overlay).
     fn default() -> Self {
         Self { open: true, minimized: false, position: None, drag_origin: [0.; 2] }
+    }
+}
+
+/// Opening and closing slide the Work area in from the window's right edge on the sidebar's
+/// spring. Rune fades whatever it unmounts, so the panel keeps its content for a moment after
+/// each toggle (the slide out, and the conversation under an overlay's slide in), then drops it.
+#[derive(Debug, Default)]
+pub struct Reveal {
+    open: bool,
+    /// Frame time of the last toggle while its motion may still be running.
+    toggled_at: Option<f64>,
+}
+
+impl Reveal {
+    /// Seconds; longer than the spring takes to come to rest.
+    pub const LINGER: f64 = 0.65;
+
+    /// Within a toggle's motion: both sides of it stay mounted.
+    pub fn lingering(&self) -> bool {
+        self.toggled_at.is_some()
+    }
+    /// Notes a toggle in the frame it happens (the app's poll runs before that commit) and
+    /// drops the far side once the motion has ended. True when what the view mounts changed.
+    pub fn poll(&mut self, open: bool, now: f64, tx: &mut rune::Tx) -> bool {
+        if open != self.open {
+            self.open = open;
+            self.toggled_at = Some(now);
+            tx.wake_after(std::time::Duration::from_secs_f64(Self::LINGER));
+            return true;
+        }
+        let Some(at) = self.toggled_at else { return false };
+        if now - at >= Self::LINGER {
+            self.toggled_at = None;
+            return true;
+        }
+        tx.wake_after(std::time::Duration::from_secs_f64(Self::LINGER - (now - at)));
+        false
     }
 }
 
@@ -633,6 +678,7 @@ impl WorkAreaState {
             active: None,
             picker: None,
             picker_filter: TextEdit::new(""),
+            launcher_filter: TextEdit::new(""),
             capabilities: None,
             capabilities_error: None,
             host_projects: vec![],
@@ -648,8 +694,10 @@ impl WorkAreaState {
             pending_open_url: None,
             project_visits: Vec::new(),
             pending_simulator_capture: None,
+            close_requested: false,
             mini_chat: MiniChat::default(),
             bench: Bench::default(),
+            reveal: Reveal::default(),
             capabilities_job: Latest::default(),
             projects_job: Latest::default(),
             agent_history_job: Latest::default(),
@@ -898,6 +946,14 @@ impl WorkAreaState {
     pub fn open_browser(&mut self) {
         self.show_browser();
         self.pending_open_url = Some(crate::browser::HOME.into());
+    }
+
+    /// Asks the app to close the Work area. Tabs, pages and drafts stay for the next open.
+    pub fn request_close(&mut self) {
+        self.close_requested = true;
+    }
+    pub fn take_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_requested)
     }
 
     pub fn take_project_visits(&mut self) -> Vec<String> {
@@ -1500,7 +1556,7 @@ impl WorkAreaState {
     }
 
     /// Handles keyboard shortcuts when Work area is open and the embedded Browser is NOT visible.
-    pub fn on_key(&mut self, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.is_command('t') && !ev.mods.shift && !ev.mods.alt {
             self.open_browser();
             return true;
@@ -1526,7 +1582,7 @@ impl WorkAreaState {
                         if projects.len() == 1 {
                             self.open_project(&projects[0].id, &projects[0].title);
                         } else {
-                            self.open_picker(PickerKind::Project);
+                            tx.focus(LAUNCHER_SEARCH_KEY, true);
                         }
                         return true;
                     }

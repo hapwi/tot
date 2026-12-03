@@ -5411,6 +5411,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         limit: 2,
       });
       assert.deepEqual(forwardPage.items, targetAfterRollback.visibleTurnItems.slice(0, 2));
+      const recent = yield* projectionStore.getTimelinePage(targetThreadId, { view: "activity", recent: true, limit: 2 });
+      assert.deepEqual(recent.items, targetAfterRollback.visibleTurnItems.slice(-2));
+      const before = yield* projectionStore.getTimelinePage(targetThreadId, {
+        view: "activity", recent: true, beforePosition: recent.items[0]!.position, limit: 2,
+      });
+      assert.deepEqual(before.items, targetAfterRollback.visibleTurnItems.slice(-4, -2));
       assert.equal(forwardPage.totalItems, targetAfterRollback.visibleTurnItems.length);
       assert.isTrue(forwardPage.hasMore);
       const followingPage = yield* projectionStore.getTimelinePage(targetThreadId, {

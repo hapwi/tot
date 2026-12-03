@@ -117,17 +117,17 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
             s.attach(page, paths);
         });
     if let Some(refs) = s.references.get(&s.page) && !refs.is_empty() {
-        let mut chips = row().w_full().flex_wrap().gap(6.).role("list").label("Project references");
+        let mut chips = row().w_full().px(DRAFT_INSET).flex_wrap().gap(6.).role("list").label("Project references");
         for (index, reference) in refs.iter().enumerate() {
             let short = reference.split('`').nth(1).and_then(|p| p.rsplit('/').next()).unwrap_or(reference);
             let page = s.page.clone();
-            chips = chips.child(row().max_w(width.min(280.)).min_w(0.).items_center().px(8.).h(30.).gap(6.)
-                .radius(7.).fill(c.well).border(1., c.edge).help(reference.clone())
+            chips = chips.child(draft_frame(format!("reference/{index}"), c).max_w((width - 2. * DRAFT_INSET).clamp(1., 280.)).h(34.).pl(10.)
+                .help(reference.clone())
                 .child(icon(&FILE, 14.).color(c.secondary))
                 .child(text(short.to_owned()).font(NAME).color(c.text).shrink().min_w(0.).truncate())
-                .child(el().size(22., 24.).center().key(format!("remove-reference-{index}"))
+                .child(el().size(26., 26.).center().radius(7.).key(format!("remove-reference-{index}"))
                     .label(format!("Remove reference {short}")).role("button").focusable(true)
-                    .hover_fill(c.hover).cursor(Cursor::Pointer).child(icon(&REMOVE, 12.).color(c.secondary))
+                    .hover_fill(c.well_hover).cursor(Cursor::Pointer).child(icon(&REMOVE, 12.).color(c.secondary))
                     .on_press(move |s: &mut State| {
                         if let Some(refs) = s.references.get_mut(&page) && index < refs.len() { refs.remove(index); }
                     })));
@@ -138,12 +138,13 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         let mut chips = row()
             .key("draft-attachments")
             .w(width)
+            .px(DRAFT_INSET)
             .gap(6.)
             .flex_wrap()
             .role("list")
             .label("Draft attachments");
         for item in entries {
-            chips = chips.child(draft_chip(s, item, c));
+            chips = chips.child(draft_chip(s, item, c, (width - 2. * DRAFT_INSET).clamp(1., 300.)));
         }
         stack = stack.child(chips);
     }
@@ -199,8 +200,41 @@ fn names(name: &str, detail: String, detail_color: rune::Color, c: &Colors) -> E
         .child(text(detail).font(META).color(detail_color).max_lines(1))
 }
 
-/// One draft file: its name, upload state, Retry after a failed upload, and Remove.
-fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors) -> El {
+/// Draft cards sit in from the composer's edge, in line with its inner controls.
+const DRAFT_INSET: f32 = 10.;
+
+/// A draft card's recessed surface (sent cards keep [`chip_frame`]).
+fn draft_frame(key: String, c: &Colors) -> El {
+    row()
+        .key(key)
+        .min_w(0.)
+        .pr(4.)
+        .gap(8.)
+        .items_center()
+        .radius(10.)
+        .continuous_corners()
+        .fill(c.well)
+        .border_gradient(1., c.well_top, c.well_rim)
+}
+
+fn small_button(key: String, name: String, c: &Colors) -> El {
+    el().key(key)
+        .size(26., 26.)
+        .center()
+        .radius(7.)
+        .continuous_corners()
+        .hover_fill(c.well_hover)
+        .focus_fill(c.well_hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(name.clone())
+        .help(name)
+        .focusable(true)
+}
+
+/// One draft file: a preview button (thumbnail, name, upload state), Retry after a failed
+/// upload, and a separate Remove.
+fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
     let (detail, color) = match &item.status {
         DraftStatus::Uploading => match size_label(item.size) {
             size if size.is_empty() => ("Uploading…".to_owned(), c.muted),
@@ -209,30 +243,53 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors) -> El {
         DraftStatus::Ready(a) => (size_label(a.size_bytes), c.muted),
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };
-    let mut chip = chip_frame(format!("draft-attachment/{}", item.id), c)
-        .role("listitem")
-        .label(format!("{}, {}", item.name, if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" }))
+    let thumb = match &item.status {
+        DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
+            .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+        _ => None,
+    }
+    .unwrap_or_else(|| el().size(32., 32.).radius(7.).continuous_corners().fill(c.pill).center().child(kind_icon(item.is_image(), c)));
+    let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
+    let open_id = item.id.clone();
+    let open = row()
+        .key(format!("draft-open/{}", item.id))
+        .shrink()
+        .min_w(0.)
+        .padding(4.)
+        .gap(8.)
+        .items_center()
+        .radius(8.)
+        .continuous_corners()
+        .hover_fill(c.well_hover)
+        .focus_fill(c.well_hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .focusable(true)
+        .label(format!("Preview {}, {state}", item.name))
         .help(match item.error() {
             Some(error) => format!("{} — {error}", item.name),
-            None => item.name.clone(),
+            None => format!("Preview {}", item.name),
         })
-        .child(match &item.status {
-            DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
-                .map(|im| el().size(25.,25.).clip_rounded(4.).pixels_fit(im.pixels(),rune::SurfaceFit::Fill))
-                .unwrap_or_else(|| kind_icon(item.is_image(), c)),
-            _ => kind_icon(item.is_image(), c),
-        })
-        .child(names(&item.name, detail, color, c));
+        .child(thumb)
+        .child(names(&item.name, detail, color, c).pr(2.))
+        .on_press(move |s: &mut State| super::chat_media::open_draft(s, &open_id));
+    let mut chip = draft_frame(format!("draft-attachment/{}", item.id), c)
+        .max_w(max_w)
+        .pl(2.)
+        .gap(2.)
+        .role("listitem")
+        .label(format!("{}, {state}", item.name))
+        .child(open);
     if item.error().is_some() {
         let id = item.id.clone();
         chip = chip.child(
             row()
                 .key(format!("retry-attachment/{}", item.id))
-                .h(24.)
-                .px(6.)
+                .h(26.)
+                .px(8.)
                 .items_center()
-                .radius(6.)
-                .hover_fill(c.hover)
+                .radius(7.)
+                .hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label(format!("Retry uploading {}", item.name))
@@ -246,15 +303,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors) -> El {
     }
     let id = item.id.clone();
     chip.child(
-        el().size(24., 24.)
-            .key(format!("remove-attachment/{}", item.id))
-            .center()
-            .radius(6.)
-            .hover_fill(c.hover)
-            .cursor(Cursor::Pointer)
-            .role("button")
-            .label(format!("Remove {}", item.name))
-            .focusable(true)
+        small_button(format!("remove-attachment/{}", item.id), format!("Remove {}", item.name), c)
             .child(icon(&REMOVE, 12.).color(c.secondary))
             .on_press(move |s: &mut State| {
                 let page = s.page.clone();
@@ -264,6 +313,57 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors) -> El {
                 }
             }),
     )
+}
+
+/// The open draft preview: the image fitted to the window, or an honest summary for other
+/// files. Escape, the close button or a press outside closes it; the draft stays attached.
+pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
+    let v = s.media.viewer.as_ref()?;
+    let max_w = (window.0 - 64.).max(160.);
+    let max_h = (window.1 - 140.).max(120.);
+    let detail = size_label(v.size);
+    let header = row().w_full().h(44.).pl(14.).pr(6.).gap(10.).items_center()
+        .child(kind_icon(v.image, c))
+        .child(col().grow(1.).shrink().min_w(0.)
+            .child(text(v.name.clone()).font(NAME).color(c.text).max_lines(1))
+            .child(text(detail).font(META).color(c.muted).max_lines(1)))
+        .child(small_button("draft-preview-close".into(), "Close preview".into(), c)
+            .child(icon(&REMOVE, 12.).color(c.secondary))
+            .on_press_tx(|s: &mut State, tx| {
+                super::chat_media::close_viewer(s);
+                tx.focus_when_shown("message", false);
+            }));
+    let body = match (&v.picture, &v.error) {
+        (Some(image), _) => {
+            let [w, h] = image.size().unwrap_or([1, 1]);
+            let scale = (max_w / w.max(1) as f32).min(max_h / h.max(1) as f32).min(1.);
+            el().key("draft-preview-image")
+                .size((w as f32 * scale).max(1.), (h as f32 * scale).max(1.))
+                .radius(8.).clip_rounded(8.)
+                .label(format!("{} preview", v.name)).role("img")
+                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+        }
+        (None, Some(error)) => text(error.clone()).font(NAME).color(c.secondary).padding(24.).wrap(),
+        (None, None) if v.image => text("Loading preview…").font(NAME).color(c.secondary).padding(24.).role("status"),
+        (None, None) => col().w(320f32.min(max_w)).padding(20.).gap(6.).items_center()
+            .child(el().size(44., 44.).radius(10.).fill(c.pill).center().child(icon(&FILE, 20.).color(c.secondary)))
+            .child(text("No preview for this file type").font(NAME).color(c.text))
+            .child(text("It will be sent as an attachment.").font(META).color(c.muted)),
+    };
+    let card = col().key("draft-preview").role("dialog").label(format!("Preview {}", v.name))
+        .max_w(max_w + 16.).min_w(280f32.min(max_w)).items_center()
+        .fill(c.panel).radius(14.).continuous_corners().clip_rounded(14.)
+        .border_gradient(1., c.edge_top, c.edge)
+        .child(header.border_sides([0., 0., 1., 0.], c.edge_soft))
+        .child(el().padding(8.).child(body))
+        .modal_tx(true, |s: &mut State, tx| {
+            super::chat_media::close_viewer(s);
+            tx.focus_when_shown("message", false);
+        })
+        .transition(rune::Transition::scale(0.97).combined(rune::Transition::opacity()));
+    Some(el().key("draft-preview-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.)).center()
+        .fill(rune::Color { r: 0., g: 0., b: 0., a: if c.dark { 0.55 } else { 0.32 } })
+        .child(card))
 }
 
 /// A sent message's files, read-only, keyed under its own entry.
@@ -298,4 +398,88 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
         chips = chips.child(tile);
     }
     chips
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::view;
+    use crate::{Page, State, tests::{find, press, settle, state}};
+    use rune::{Env, Key, KeyEvent, Runtime};
+    use std::time::{Duration, Instant};
+
+    fn wait_for_picture(rt: &mut Runtime<State>) {
+        let start = Instant::now();
+        while rt.state.media.viewer.as_ref().is_some_and(|v| v.image && v.picture.is_none() && v.error.is_none()) {
+            assert!(start.elapsed() < Duration::from_secs(5), "preview never decoded");
+            super::super::chat_media::poll(&mut rt.state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        rt.invalidate();
+        settle(rt);
+    }
+
+    #[test]
+    fn draft_images_open_larger_before_send_and_close_without_losing_the_draft() {
+        // An unreachable host: the paste never uploads, so the preview reads the local bytes.
+        let mut s = state("http://127.0.0.1:1", false);
+        s.next_read = f64::MAX;
+        let host = s.host.clone();
+        let png = include_bytes!("../provider-antigravity.png").to_vec();
+        assert!(s.attachments.add_png(Page::Main, "Pasted image.png", png, &host, None).is_none());
+        let notes = std::env::temp_dir().join(format!("tot-draft-preview-{}.txt", std::process::id()));
+        std::fs::write(&notes, "notes").unwrap();
+        assert!(s.attachments.add(Page::Main, &[notes.clone()], &host, None).is_none());
+        let ids: Vec<String> = s.attachments.entries(&Page::Main).iter().map(|i| i.id.clone()).collect();
+        let (image, file) = (ids[0].clone(), ids[1].clone());
+        let mut rt = Runtime::new(s, view, (900., 640.), Env::new(true, 1.));
+        settle(&mut rt);
+
+        // Cards sit inside the composer's edge, and wrap within its width.
+        let composer = find(&rt, "composer").unwrap();
+        for id in &ids {
+            let card = find(&rt, &format!("draft-attachment/{id}")).unwrap();
+            assert!(card[0] >= composer[0] + 8., "draft card is inset from the composer edge");
+            assert!(card[0] + card[2] <= composer[0] + composer[2] - 8.);
+        }
+
+        // Pointer: the thumbnail opens a window-sized preview; Escape closes it.
+        press(&mut rt, &format!("draft-open/{image}"));
+        wait_for_picture(&mut rt);
+        let shown = find(&rt, "draft-preview-image").expect("the pasted image shows larger");
+        assert!(shown[2] <= 900. - 64. && shown[3] <= 640. - 140.);
+        assert!(find(&rt, &format!("remove-attachment/{image}")).is_some());
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        settle(&mut rt);
+        assert!(rt.state.media.viewer.is_none());
+        assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2, "closing keeps the draft");
+
+        // Keyboard: focus the card's preview button and press Space; the close button closes.
+        let key = format!("draft-open/{image}");
+        rt.update(move |_, tx| tx.focus(&key, true));
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Default::default() });
+        rt.frame(0.);
+        assert!(rt.state.media.viewer.is_some(), "Space on the card opens its preview");
+        wait_for_picture(&mut rt);
+        assert!(find(&rt, "draft-preview-image").is_some());
+        press(&mut rt, "draft-preview-close");
+        settle(&mut rt);
+        assert!(rt.state.media.viewer.is_none());
+
+        // Other files say plainly that there is no preview.
+        press(&mut rt, &format!("draft-open/{file}"));
+        settle(&mut rt);
+        let viewer = rt.state.media.viewer.as_ref().expect("file summary opens");
+        assert!(!viewer.image && viewer.picture.is_none());
+        assert!(find(&rt, "draft-preview-image").is_none());
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        settle(&mut rt);
+
+        // Remove stays its own action.
+        press(&mut rt, &format!("remove-attachment/{image}"));
+        settle(&mut rt);
+        assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
+        assert!(rt.state.media.viewer.is_none());
+        let _ = std::fs::remove_file(notes);
+    }
 }

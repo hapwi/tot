@@ -319,31 +319,116 @@ fn bar(c: &ThemeColors) -> El {
     row().w_full().min_h(34.).px(8.).py(3.).gap(4.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
+/// A tool sheet under the toolbar: rows of inset tracks and lifted controls that wrap when narrow.
+fn sheet(key: &str, c: &ThemeColors) -> El {
+    col().key(key).w_full().px(8.).pt(6.).pb(8.).gap(6.).border_sides([0., 0., 1., 0.], c.edge_soft)
+}
+
+fn sheet_row() -> El {
+    row().w_full().gap(6.).items_center().flex_wrap()
+}
+
+/// A raised control resting on the toolbar, as the sidebar marks a lifted row.
+fn lifted(node: El, enabled: bool, c: &ThemeColors) -> El {
+    let shadow = if c.dark { 0.45 } else { 0.08 };
+    let node = node.radius(8.).continuous_corners().fill(c.card).border_gradient(1., c.edge_top, c.edge);
+    if enabled { node.shadow(1., 2., c.shadow.alpha(shadow)).hover_fill(c.well_hover).focus_fill(c.well_hover) } else { node }
+}
+
+fn lifted_button<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    let node = row().key(key).h(28.).px(10.).items_center().justify_center().role("button").label(label)
+        .child(text(label).font(FIELD).color(if enabled { c.text } else { c.muted.alpha(0.6) }).single_line());
+    let node = lifted(node, enabled, c).disabled(!enabled);
+    if enabled { node.cursor(Cursor::Pointer).focusable(true).on_press_tx(action) } else { node }
+}
+
+fn lifted_icon<S: 'static>(key: &str, label: &str, glyph: &'static Icon, c: &ThemeColors, action: impl Fn(&mut S) + 'static) -> El {
+    lifted(el().key(key).size(28., 28.).center().role("button").label(label).help(label)
+        .cursor(Cursor::Pointer).focusable(true).on_press(action)
+        .child(icon(glyph, 14.).color(c.secondary)), true, c)
+}
+
+/// The accent action of a sheet (Attach, Save).
+fn primary<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    let node = row().key(key).h(28.).px(12.).items_center().justify_center().radius(8.).continuous_corners()
+        .role("button").label(label).disabled(!enabled)
+        .fill(if enabled { c.action } else { c.pill })
+        .border_gradient(1., if enabled { c.action_top } else { c.edge_soft }, if enabled { c.action } else { c.edge })
+        .child(text(label).font(ROW).color(if enabled { c.on_action } else { c.muted }).single_line());
+    if enabled { node.cursor(Cursor::Pointer).focusable(true).on_press_tx(action) } else { node }
+}
+
+/// An inset, editable single-line field.
+fn inset_field(input: El, c: &ThemeColors) -> El {
+    crate::desktop_surfaces::ui::well_box(row().h(30.).px(10.).items_center().grow(1.).shrink().min_w(140.).child(input), c, 8.)
+}
+
+/// One recessed track holding mutually exclusive tools; the chosen one is lifted in it.
+fn tool_track<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let shadow = if c.dark { 0.45 } else { 0.08 };
+    row().key("annotation-tools").role("radiogroup").label("Annotation tool").gap(2.).padding(2.).items_center()
+        .radius(10.).continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
+        .children([(AnnotationMode::Element, "Element"), (AnnotationMode::Region, "Region"), (AnnotationMode::Draw, "Draw")].map(|(mode, label)| {
+            let selected = b.annotation_mode == mode;
+            let node = row().key(&format!("annotate-{label}")).h(26.).px(11.).items_center().justify_center()
+                .radius(7.).continuous_corners().role("radio").label(label).checked(selected).focusable(true)
+                .child(text(label).font(FIELD).color(if selected { c.text } else { c.secondary }).single_line())
+                .on_press(move |s: &mut S| get(s).annotation_tool(mode));
+            if selected {
+                node.fill(c.active).border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(shadow))
+            } else {
+                node.cursor(Cursor::Pointer).hover_fill(c.well_hover).focus_fill(c.well_hover)
+            }
+        }))
+}
+
+fn annotation_hint(mode: AnnotationMode) -> &'static str {
+    match mode {
+        AnnotationMode::Region => "Drag on the page to outline an area.",
+        AnnotationMode::Draw => "Draw freely on the page.",
+        _ => "Click an element on the page to mark it.",
+    }
+}
+
 pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let close = super::tool("browser-panel-close", "Close", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel());
     if b.panel == Some(Panel::Annotate) {
-        let tools = [
-            (AnnotationMode::Element, "Element"), (AnnotationMode::Region, "Region"), (AnnotationMode::Draw, "Draw")
-        ];
-        return col().child(bar(c)
-            .children(tools.into_iter().map(|(mode, label)| {
-                button(&format!("annotate-{label}"), label, true, c, move |s: &mut S, _| get(s).annotation_tool(mode))
-                    .fill(if b.annotation_mode == mode { c.active } else { c.card })
-            }))
-            .child(button("annotation-clear", "Clear", true, c, move |s: &mut S, _| get(s).annotation_tool(AnnotationMode::Clear)))
-            .child(el().grow(1.).min_w(0.))
-            .child(close))
-            .child(bar(c).child(text_input(&b.annotation_comment, FIELD).single_line().key(ANNOTATION_KEY)
-                .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
-                .placeholder("Add a comment (optional)", c.muted)
-                .on_edit(move |s: &mut S| &mut get(s).annotation_comment)))
-            .child(bar(c)
-                .child(button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
-                .child(button("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
-                    b.annotation_target.is_some() && b.annotation_pending.is_none(), c,
-                    move |s: &mut S, _| get(s).attach_annotation()))
-                .children(b.annotation_address().map(|address| text(&address).font(META).color(c.muted)
-                    .grow(1.).min_w(0.).single_line())));
+        let attachable = b.annotation_target.is_some() && b.annotation_pending.is_none();
+        let attach_help = b.annotation_address().unwrap_or_default();
+        return sheet("browser-annotate-sheet", c)
+            .child(sheet_row()
+                .child(tool_track(b, get, c))
+                .child(lifted_button("annotation-clear", "Clear marks", true, c, move |s: &mut S, _| get(s).annotation_tool(AnnotationMode::Clear)))
+                .child(text(annotation_hint(b.annotation_mode)).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
+                .child(lifted_icon("annotation-dismiss", "Done annotating", &CLOSE, c, move |s: &mut S| get(s).dismiss_panel())))
+            .child(sheet_row()
+                .child(inset_field(text_input(&b.annotation_comment, FIELD).single_line().key(ANNOTATION_KEY)
+                    .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
+                    .placeholder("Add a comment for the draft (optional)", c.muted)
+                    .on_edit(move |s: &mut S| &mut get(s).annotation_comment)
+                    .on_submit(move |s: &mut S, _| get(s).attach_annotation()), c))
+                .child(lifted_button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
+                .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
+                    attachable, c, move |s: &mut S, _| get(s).attach_annotation()).help(&attach_help)));
+    }
+    if b.panel == Some(Panel::Favorite) {
+        let existing = b.current_page().filter(|page| b.library.favorites.iter().any(|p| p.url == page.url));
+        let host = b.current_page().map(|page| host_of(&page.url).to_owned()).unwrap_or_default();
+        return sheet("browser-favorite-sheet", c)
+            .child(row().w_full().gap(6.).items_center()
+                .child(icon(if existing.is_some() { &STAR_FILLED } else { &STAR }, 14.).color(c.secondary))
+                .child(text(if existing.is_some() { "Edit favorite" } else { "Add favorite" }).font(ROW).color(c.text).single_line())
+                .child(text(&host).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
+                .child(lifted_icon("browser-favorite-dismiss", "Cancel", &CLOSE, c, move |s: &mut S| get(s).dismiss_panel())))
+            .child(sheet_row()
+                .child(inset_field(text_input(&b.favorite_name, FIELD).single_line().key(FAVORITE_KEY).grow(1.).min_w(0.).color(c.text)
+                    .label("Favorite name").placeholder("Favorite name", c.muted).on_edit(move |s: &mut S| &mut get(s).favorite_name)
+                    .on_submit(move |s: &mut S, _| get(s).save_favorite()), c))
+                .children(existing.map(|page| lifted_button("browser-favorite-remove", "Remove", true, c, move |s: &mut S, _| {
+                    get(s).remove_favorite(&page.url);
+                    get(s).dismiss_panel();
+                })))
+                .child(primary("browser-favorite-save", "Save", true, c, move |s: &mut S, _| get(s).save_favorite())));
     }
     if b.panel == Some(Panel::Viewport) {
         return bar(c).child(text("Preview size").font(HEADING).color(c.muted))
@@ -357,25 +442,12 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
             .child(button("browser-viewport-apply", "Apply", true, c, move |s: &mut S, _| get(s).save_custom_viewport()))
             .child(el().grow(1.).min_w(0.)).child(close);
     }
-    if b.panel == Some(Panel::Find) {
-        bar(c).child(text_input(&b.find_text, FIELD).single_line().key(FIND_KEY).grow(1.).min_w(0.).color(c.text)
-            .label("Find in page").placeholder("Find in page", c.muted).on_edit(move |s: &mut S| &mut get(s).find_text)
-            .on_submit(move |s: &mut S, _| get(s).find(false)))
-            .child(button("browser-find-prev", "Previous", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(true)))
-            .child(button("browser-find-next", "Next", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(false)))
-            .child(close)
-    } else {
-        let existing = b.current_page().filter(|page| b.library.favorites.iter().any(|p| p.url == page.url));
-        bar(c).child(text_input(&b.favorite_name, FIELD).single_line().key(FAVORITE_KEY).grow(1.).min_w(0.).color(c.text)
-            .label("Favorite name").placeholder("Favorite name", c.muted).on_edit(move |s: &mut S| &mut get(s).favorite_name)
-            .on_submit(move |s: &mut S, _| get(s).save_favorite()))
-            .child(button("browser-favorite-save", "Save favorite", true, c, move |s: &mut S, _| get(s).save_favorite()))
-            .children(existing.map(|page| button("browser-favorite-remove", "Remove", true, c, move |s: &mut S, _| {
-                get(s).remove_favorite(&page.url);
-                get(s).dismiss_panel();
-            })))
-            .child(close)
-    }
+    bar(c).child(text_input(&b.find_text, FIELD).single_line().key(FIND_KEY).grow(1.).min_w(0.).color(c.text)
+        .label("Find in page").placeholder("Find in page", c.muted).on_edit(move |s: &mut S| &mut get(s).find_text)
+        .on_submit(move |s: &mut S, _| get(s).find(false)))
+        .child(button("browser-find-prev", "Previous", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(true)))
+        .child(button("browser-find-next", "Next", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(false)))
+        .child(close)
 }
 
 pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {

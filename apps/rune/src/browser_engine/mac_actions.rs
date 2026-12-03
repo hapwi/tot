@@ -80,7 +80,7 @@ pub(super) fn screenshot(web: &WKWebView, out: &Outbox, annotation: Option<(u64,
         unsafe { view.URL() }.and_then(|url| url.absoluteString()).map(|url| url.to_string())
     }
     if let Some((request, url)) = &annotation {
-        if current_url(web).as_ref() != Some(url) {
+        if !current_url(web).is_some_and(|current| super::same_capture_origin(&current, url)) {
             return out.post(Event::AnnotationImage { request: *request, bytes: Err("The page changed before capture.".into()) });
         }
     }
@@ -109,7 +109,7 @@ pub(super) fn screenshot(web: &WKWebView, out: &Outbox, annotation: Option<(u64,
             return;
         };
         if let Some((request, url)) = &annotation {
-            if source.load().and_then(|view| current_url(&view)).as_ref() != Some(url) {
+            if !source.load().and_then(|view| current_url(&view)).is_some_and(|current| super::same_capture_origin(&current, url)) {
                 return fail("The page changed during capture.".into());
             }
             return out.post(Event::AnnotationImage { request: *request, bytes: Ok(png.to_vec()) });

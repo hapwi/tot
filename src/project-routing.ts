@@ -985,6 +985,7 @@ export class ProjectRouter {
       const localRootRequired =
         localProject &&
         !reusedCheckout &&
+        !projectId.startsWith("tot-group:") &&
         !(await canIsolateProject(workspaceRoot, requestedWorkspace));
       if (reusedCheckout) input.workspaceStrategy = reusedCheckout;
       input.workspaceStrategy ??= { type: "root" };
@@ -1182,7 +1183,7 @@ export class ProjectRouter {
         // New work never waits for another writer: it starts now in its own worktree.
         if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested) || !launch)
           throw error;
-        if (t3.connection()?.owner === "tot" && !(await canIsolateProject(workspaceRoot)))
+        if (t3.connection()?.owner === "tot" && !projectId.startsWith("tot-group:") && !(await canIsolateProject(workspaceRoot)))
           throw error;
         const isolated = isolatedWorkspace(workId);
         await reserve(isolated);

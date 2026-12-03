@@ -756,7 +756,8 @@ export class PersonaThreads {
         previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
       let workerContext = "";
       if (persona.projectBot) {
-        const shell = await this.main.rpc.shellSnapshot();
+        if (!projectId) throw new Error("This project bot has no project.");
+        const shell = await this.main.rpc.shellSnapshot({ projectId, leadThreadId: session.threadId });
         const thread = shell.threads.find((candidate) => candidate.id === threadId);
         const lead = shell.threads.find((candidate) => candidate.id === session.threadId);
         if (

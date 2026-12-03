@@ -10,6 +10,8 @@ pub const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
 pub const BODY: TextStyle = TextStyle::new(13., 400.).lh(18.);
 pub const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 pub const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
+/// A chosen segment or button's label: the same size as [`META`], heavier.
+pub const META_ON: TextStyle = TextStyle::new(12., 600.).lh(16.);
 
 pub fn txt(value: &str, font: TextStyle, color: Color) -> El {
     text(value.to_owned()).font(font).color(color)
@@ -137,18 +139,70 @@ pub fn danger_button<S: 'static>(
         .on_press(on_press)
 }
 
+/// The neutral raised surface the sidebar's selected rows and Settings gear use: a lit card
+/// lifted out of its well by its edge and a soft shadow, never a colored outline.
+pub fn lifted(node: El, c: &ThemeColors) -> El {
+    if c.dark {
+        node.fill(c.active).border_gradient(1., c.edge_top, c.edge).shadow(1., 3., c.shadow.alpha(0.5))
+    } else {
+        node.fill(c.active).border_gradient(1., c.edge_soft, c.edge).shadow(1., 3., c.shadow.alpha(0.12))
+    }
+}
+
+/// The keyboard-only focus ring for neutral controls: visible, but not an accent color.
+pub fn neutral_focus(node: El, c: &ThemeColors) -> El {
+    node.focus_ring(1.5, 1., c.secondary)
+}
+
+/// A neutral control: recessed in a well until chosen, then [`lifted`] like the sidebar gear.
 pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeColors) -> El {
+    let node = neutral_focus(node, c);
     if disabled {
         return node.fill(c.card).border(1., c.edge_soft);
     }
     if selected {
-        return node.fill(c.active).border(1., c.accent).hover_fill(c.active)
-            .focus_fill(c.active);
+        return lifted(node, c).hover_fill(c.active).focus_fill(c.active);
     }
     node.fill(c.well)
         .border_gradient(1., c.well_top, c.well_rim)
         .hover_fill(c.well_hover)
         .focus_fill(c.well_hover)
+}
+
+/// An inset track holding a few mutually exclusive [`segment`]s, as Appearance and the
+/// sidebar draw their choices: one recessed well with the chosen segment raised in it.
+pub fn segment_track(key: impl Into<String>, c: &ThemeColors) -> El {
+    row().key(key.into()).role("radiogroup").self_start().gap(2.).padding(3.).items_center()
+        .fill(c.well)
+        .radius(10.)
+        .continuous_corners()
+        .border_gradient(1., c.well_top, c.well_rim)
+}
+
+/// One choice in a [`segment_track`]: flat until chosen, then a raised card in the track.
+pub fn segment<S: 'static>(
+    key: String,
+    label_text: &str,
+    selected: bool,
+    disabled: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let node = row().key(key).h(28.).px(12.).items_center().justify_center()
+        .radius(7.).continuous_corners()
+        .role("radio").label(label_text).checked(selected)
+        .focusable(true).disabled(disabled)
+        .cursor(if disabled || selected { Cursor::Default } else { Cursor::Pointer })
+        .child(txt(label_text, if selected { META_ON } else { META }, if disabled { c.muted } else if selected { c.text } else { c.secondary }))
+        .on_press(on_press);
+    let node = neutral_focus(node, c);
+    if selected {
+        lifted(node, c)
+    } else if disabled {
+        node
+    } else {
+        node.hover_fill(c.well_hover).focus_fill(c.well_hover)
+    }
 }
 
 pub fn secondary_button<S: 'static>(
@@ -171,7 +225,7 @@ pub fn secondary_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, META, fg))
+        .child(txt(label_text, if selected { META_ON } else { META }, fg))
         .on_press(on_press)
 }
 
@@ -360,4 +414,25 @@ pub fn confirm_bar<S: 'static>(
         8.,
     )
     .w_full()
+}
+
+/// A provider's brand mark, resolved by driver kind so a renamed instance keeps its logo.
+/// Single-colour marks follow the text colour; Claude and the multicolour Antigravity mark keep
+/// their own colours in light and dark themes. `None` when Tot has no mark for the driver.
+pub fn provider_brand_mark(driver_kind: &str, size: f32, c: &ThemeColors) -> Option<El> {
+    let lower = driver_kind.trim().to_ascii_lowercase();
+    let key = match lower.as_str() {
+        "claude" | "claudeagent" => "claudeAgent",
+        other => other,
+    };
+    if key == "antigravity" {
+        thread_local! {
+            static MARK: Option<rune::Pixels> = rune::image::png_rgba_bytes(include_bytes!("../provider-antigravity.png"))
+                .map(|(w, h, rgba)| rune::Pixels::from_rgba(w, h, rgba));
+        }
+        return MARK.with(|mark| mark.as_ref().map(|m| el().size(size, size).pixels_fit(m, rune::SurfaceFit::Fit)));
+    }
+    let (mark, tinted) = crate::provider_icons::mark(key)?;
+    let node = rune::icon(mark, size);
+    Some(if tinted { node.color(c.text) } else { node })
 }

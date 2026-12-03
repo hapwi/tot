@@ -73,6 +73,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   };
   const mainSession = { id: "session", threadId: "thread", environmentId: "host", activeRunId: null as string | null };
   const shellWorkers: object[] = [];
+  const shellRequests: { projectId: string; leadThreadId: string }[] = [];
   const main = {
     store,
     session: () => mainSession,
@@ -96,9 +97,12 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       followThroughs.push({ runId: input.runId, sourceWorkId: input.sourceWorkId });
     } },
     rpc: {
-      shellSnapshot: async () => ({
-        threads: [...[...projectThreads.values()].map((thread) => ({ ...nativeThread(thread.id), ...thread })), ...shellWorkers],
-      }),
+      shellSnapshot: async (scope: { projectId: string; leadThreadId: string }) => {
+        shellRequests.push(scope);
+        return {
+          threads: [...[...projectThreads.values()].map((thread) => ({ ...nativeThread(thread.id), ...thread })), ...shellWorkers],
+        };
+      },
       request: async (_: string, { threadId }: { threadId?: string }) => {
         projectionReads++;
         return {
@@ -174,6 +178,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     childResults,
     mainSession,
     shellWorkers,
+    shellRequests,
     projectThreads,
     projectionReads: () => projectionReads,
     changeLeadModel: (model: string) => {
@@ -210,6 +215,7 @@ test("project bot delivery stays in one project across retries, restart, and mod
     participants: [f.actAs.get("reviewer")],
   });
   assert.match(first.threadId!, /^tot-project-bot:/);
+  assert.deepEqual(f.shellRequests[0], { projectId: "calendar", leadThreadId: "thread" });
   assert.equal(f.messages[0]?.text, "Update the calendar.");
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);

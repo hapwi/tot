@@ -559,7 +559,7 @@ export class T3ChatClient {
   async projectSnapshot(): Promise<ShellProjects> {
     return (await this.shellSnapshot()).projects;
   }
-  async shellSnapshot() {
+  async shellSnapshot(projectSnapshot?: { projectId: string; leadThreadId: string }) {
     // A short-lived public shell stream, not a poll of messages or private storage.
     const client = new T3ChatClient(this.store);
     try {
@@ -571,7 +571,7 @@ export class T3ChatClient {
         void client
           .request(
             "orchestration.subscribeShell",
-            {},
+            projectSnapshot ? { projectSnapshot } : {},
             {
               onItem: (item) => {
                 if (item.kind === "snapshot") {

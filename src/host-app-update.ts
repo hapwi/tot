@@ -86,6 +86,9 @@ export class HostAppUpdates {
         reject(409, "Another Tot update is already in progress.");
       return this.view();
     }
+    if (!latest && state.request?.phase === "completed" && state.request.version === requested &&
+        state.controller?.version === requested && this.version === requested && this.completionReady())
+      return this.view();
     if (!this.view().available)
       reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
     const offered = await this.latest();

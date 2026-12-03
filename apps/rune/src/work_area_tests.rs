@@ -946,7 +946,11 @@ fn browser_pages_share_the_single_work_area_strip() {
         // A tool tab hides the browser; a page pill brings it back on that page.
         click(&mut rt, &project_key);
         assert!(!rt.state.wa.is_browser_visible());
-        click(&mut rt, &second);
+        // The narrow strip scrolls; Close in the header leaves this pill's leading part on screen.
+        let [x, y, _, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(second.as_str())).unwrap().rect;
+        rt.pointer_down(x + 12., y + h / 2.);
+        rt.pointer_up(x + 12., y + h / 2.);
+        rt.frame(0.);
         assert!(rt.state.wa.is_browser_visible());
         assert_eq!(rt.state.browser.pages().1, 1);
 
@@ -1243,4 +1247,135 @@ fn narrower_windows_show_one_view_at_a_time() {
     settle_app(&mut rt);
     assert!(on(&rt, "work-area-page") && !on(&rt, "mini-chat") && !on(&rt, "conversation-pane"));
     assert!(!on(&rt, "work-area-mini-chat-toggle"));
+}
+
+#[test]
+fn closing_the_work_area_keeps_its_tabs_and_asks_once() {
+    let mut wa = make_state("http://127.0.0.1:9");
+    wa.open_browser();
+    let tabs = wa.tabs.len();
+    assert!(!wa.take_close_request());
+    wa.request_close();
+    assert!(wa.take_close_request());
+    assert!(!wa.take_close_request());
+    assert_eq!(wa.tabs.len(), tabs);
+}
+
+/// Only the Work area's reveal, so these frames show its motion without host traffic.
+fn reveal_poll(s: &mut crate::State, now: f64, tx: &mut Tx) -> bool {
+    s.work_area_state.reveal.poll(s.work_area, now, tx)
+}
+
+/// `[x, w, opacity]` of `key` this frame, if mounted.
+fn track(rt: &Runtime<crate::State>, key: &str) -> Option<[f32; 3]> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+        .map(|e| [e.rect[0], e.rect[2], e.opacity * e.layer_opacity])
+}
+
+fn frames(rt: &mut Runtime<crate::State>, n: usize, label: &str) -> Vec<([f32; 3], Option<[f32; 3]>)> {
+    (0..n).map(|i| {
+        rt.frame(1. / 60.);
+        let panel = track(rt, "work-area-page").expect("the Work area panel stays mounted");
+        let chat = track(rt, "conversation-pane");
+        eprintln!("{label} #{i:02} panel x={:7.1} w={:6.1} a={:.2} | chat {:?}", panel[0], panel[1], panel[2], chat.map(|[x, w, a]| (x.round(), w.round(), a)));
+        (panel, chat)
+    }).collect()
+}
+
+#[test]
+fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
+    // Split: the panel enters from past the right edge, at full opacity, while the conversation
+    // narrows on the same spring.
+    let mut rt = app(1400.);
+    rt.poll = Some(reveal_poll);
+    settle_app(&mut rt);
+    let closed = track(&rt, "work-area-page").unwrap();
+    assert!(closed[0] >= 1400., "closed panel waits past the right edge: {closed:?}");
+    let full = track(&rt, "conversation-pane").unwrap()[1];
+    rt.key(chord('e', false));
+    let open = frames(&mut rt, 24, "split open");
+    let xs: Vec<f32> = open.iter().map(|(p, _)| p[0]).collect();
+    assert!(xs[1] > xs[23] + 100. && xs.windows(2).all(|w| w[1] <= w[0] + 0.5), "slides left monotonically: {xs:?}");
+    assert!(open.iter().all(|(p, _)| p[2] > 0.99), "no fade");
+    let widths: Vec<f32> = open.iter().map(|(_, c)| c.unwrap()[1]).collect();
+    assert!(widths[1] < full && widths[1] > widths[23] + 20., "conversation resizes with it: {widths:?}");
+    settle_app(&mut rt);
+    let rest = track(&rt, "work-area-page").unwrap();
+    let chat = track(&rt, "conversation-pane").unwrap();
+    assert!((chat[0] + chat[1] + 12. - rest[0]).abs() < 13., "the panel meets the conversation: {chat:?} {rest:?}");
+
+    // Rapid reversal: close part way into an open; the panel turns back from where it is.
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    rt.key(chord('e', false));
+    let first = frames(&mut rt, 6, "reverse open");
+    rt.key(chord('e', false));
+    let back = frames(&mut rt, 24, "reverse close");
+    let turn = first.last().unwrap().0[0];
+    assert!((back[0].0[0] - turn).abs() < 40., "no jump at the reversal: {turn} → {}", back[0].0[0]);
+    assert!(back.iter().all(|(p, _)| p[2] > 0.99));
+    assert!(back[23].0[0] > turn + 100.);
+    settle_app(&mut rt);
+    assert!(track(&rt, "work-area-page").unwrap()[0] >= 1400.);
+    assert!((track(&rt, "conversation-pane").unwrap()[1] - full).abs() < 1.);
+
+    // Expanded: the panel covers the conversation, which stays under it only while it slides.
+    rt.state.work_area_state.bench.expanded = true;
+    rt.key(chord('e', false));
+    let over = frames(&mut rt, 20, "expanded open");
+    assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[0] < 300.)),
+        "the conversation stays in place under the sliding panel");
+    settle_app(&mut rt);
+    assert!(on(&rt, "mini-chat"), "then it moves into the mini chat");
+    rt.key(chord('e', false));
+    let out = frames(&mut rt, 20, "expanded close");
+    assert!(out[19].0[0] > out[1].0[0] + 100. && out.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[2] > 0.99)),
+        "the conversation the panel uncovers is already there");
+
+    // Reduced motion lands at once, without a fade.
+    let mut rt = app(1400.);
+    rt.poll = Some(reveal_poll);
+    rt.set_system_reduced_motion(true);
+    settle_app(&mut rt);
+    rt.key(chord('e', false));
+    let snap = frames(&mut rt, 3, "reduced open");
+    assert!((snap[0].0[0] - snap[2].0[0]).abs() < 0.5 && snap[0].0[0] < 1400. && snap[0].0[2] > 0.99, "{snap:?}");
+
+    // Narrow: one view at a time, sliding over the conversation the same way.
+    let mut rt = app(600.);
+    rt.poll = Some(reveal_poll);
+    settle_app(&mut rt);
+    rt.key(chord('e', false));
+    let narrow = frames(&mut rt, 20, "narrow open");
+    assert!(narrow[1].0[0] > narrow[19].0[0] + 100. && narrow.iter().all(|(p, c)| p[2] > 0.99 && c.is_some()));
+    settle_app(&mut rt);
+    assert!(track(&rt, "conversation-pane").is_none());
+}
+
+#[test]
+fn a_loaded_page_follows_the_sliding_work_area_frame_by_frame() {
+    let mut rt = app(1400.);
+    rt.poll = Some(reveal_poll);
+    rt.state.browser.new_tab("https://example.com/");
+    rt.state.work_area_state.show_browser();
+    settle_app(&mut rt);
+    rt.key(chord('e', false));
+    let mut xs = Vec::new();
+    for i in 0..24 {
+        rt.frame(1. / 60.);
+        let drawn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("browser-viewport")).expect("viewport").rect;
+        let native = rt.state.browser.native_rect();
+        eprintln!("page open #{i:02} viewport x={:7.1} native x={:7.1} w={:6.1}", drawn[0], native[0], native[2]);
+        // The native page is placed where Rune drew the viewport this frame (one frame behind at most).
+        assert!((native[0] - drawn[0]).abs() < 0.5 && (native[2] - drawn[2]).abs() < 0.5, "{native:?} vs {drawn:?}");
+        xs.push(native[0]);
+    }
+    assert!(xs[1] > xs[23] + 100., "the page slides in with its panel: {xs:?}");
+    rt.key(chord('e', false));
+    let mut out = Vec::new();
+    for _ in 0..24 {
+        rt.frame(1. / 60.);
+        out.push(rt.state.browser.native_rect()[0]);
+    }
+    assert!(out[23] > out[0] + 100., "and slides out with it before it parks: {out:?}");
 }

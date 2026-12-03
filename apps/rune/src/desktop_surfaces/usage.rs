@@ -121,8 +121,12 @@ pub fn usage_view<S: 'static>(
                     let mut picker = col().w_full().padding(12.).gap(6.);
                     for (driver, name) in providers {
                         let visible = !s.usage_hidden.contains(&driver);
-                        picker = picker.child(row().w_full().items_center()
-                            .child(txt(&name, LABEL, c.text).grow(1.))
+                        let mut line = row().w_full().min_h(32.).gap(10.).items_center();
+                        if let Some(mark) = super::ui::provider_brand_mark(&driver, 16., c) {
+                            line = line.child(mark);
+                        }
+                        picker = picker.child(line
+                            .child(txt(&name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
                             .child(super::ui::toggle_pill(format!("usage-provider-{driver}"),
                                 &format!("Show {name}"), visible, false, c, move |root: &mut S| {
                                     write(root).toggle_usage_provider(&driver);
@@ -212,9 +216,8 @@ fn usage_account_card<S: 'static>(
     busy: bool,
 ) -> El {
     let mut header = row().w_full().gap(9.).items_center();
-    if let Some((mark, tinted)) = crate::provider_icons::mark(&account.provider) {
-        let mark = rune::icon(mark, 18.);
-        header = header.child(if tinted { mark.color(c.text) } else { mark });
+    if let Some(mark) = super::ui::provider_brand_mark(&account.provider, 18., c) {
+        header = header.child(mark);
     }
     let mut identity = col().min_w(0.).grow(1.).gap(2.)
         .child(txt(&account.label, PAGE_TITLE, c.text).w_full().wrap());

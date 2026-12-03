@@ -1,5 +1,5 @@
 //! Shared saved prompts. Only consume an entry after restoring its complete draft.
-use super::{Colors, label, META, NAV_ITEM, well};
+use super::{Colors, label, META, NAV_ITEM};
 use crate::{Page, State, attachments::DraftStatus, host::{Host, stash::Prompt}, transcript::Attachment};
 use rune::{Cursor, El, Latest, ScrollSpec, TextEdit, col, row};
 use std::sync::Arc;
@@ -142,39 +142,51 @@ fn button(key: &str, name: &str, c: &Colors) -> El {
         .hover_fill(c.hover).focus_fill(c.hover)
 }
 
-pub(super) fn chip(c: &Colors) -> El {
-    button("composer-stash", "Saved prompts", c)
+pub(super) fn chip(s: &State, c: &Colors) -> El {
+    let open = s.stash.open;
+    let chip = button("composer-stash", "Saved prompts", c)
         .help(if cfg!(target_os = "macos") { "Saved prompts · ⌘S to save draft" } else { "Saved prompts · Ctrl+S to save draft" })
-        .child(rune::icon(&crate::icons::ARCHIVE, 15.).color(c.secondary)).on_press(toggle)
+        .child(rune::icon(&crate::icons::ARCHIVE, 15.).color(if open { c.text } else { c.secondary }))
+        .on_press(toggle);
+    if open { chip.fill(c.active) } else { chip }
 }
 
-pub(super) fn panel(s: &State, c: &Colors) -> El {
+/// Saved prompts float above the composer, as the model picker does.
+pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let busy = s.stash.write.is_pending();
-    let mut list = col().w_full().shrink().min_h(0.).scroll(ScrollSpec {stick_bottom:false});
+    let mut list = col().w_full().gap(1.).padding(6.);
     for entry in &s.stash.entries {
         let id = entry.id.clone();
         let prompt = Arc::clone(entry);
         let count = entry.file_count();
         let name = if entry.prompt.trim().is_empty() { format!("{count} attachments") }
             else { entry.prompt.split_whitespace().collect::<Vec<_>>().join(" ") };
-        list = list.child(row().w_full().items_center()
-            .child(button(&format!("stash-restore/{id}"), &name, c).grow(1.).shrink().min_w(0.).disabled(busy)
-                .child(label(&name,NAV_ITEM,c.text).shrink().min_w(0.).max_lines(1))
-                .on_press(move |s| restore(s, Arc::clone(&prompt))))
-            .child(button(&format!("stash-remove/{id}"), "Delete saved prompt", c).disabled(busy)
+        let mut item = button(&format!("stash-restore/{id}"), &name, c).grow(1.).shrink().min_w(0.).min_h(30.).disabled(busy)
+            .child(label(&name, NAV_ITEM, c.text).shrink().grow(1.).min_w(0.).max_lines(1));
+        if count > 0 && !entry.prompt.trim().is_empty() {
+            item = item.child(label(&format!("{count} file{}", if count == 1 { "" } else { "s" }), META, c.muted));
+        }
+        list = list.child(row().w_full().gap(2.).items_center()
+            .child(item.on_press(move |s| restore(s, Arc::clone(&prompt))))
+            .child(button(&format!("stash-remove/{id}"), "Delete saved prompt", c).disabled(busy).w(28.).justify_center().px(0.)
                 .child(rune::icon(&crate::icons::CLEAR, 11.).color(c.muted))
                 .on_press(move |s| remove(s, id.clone()))));
     }
     if s.stash.entries.is_empty() && s.stash.note.is_none() {
         list = list.child(label(if s.stash.read.is_pending() { "Loading saved prompts…" }
-            else { "No saved prompts" }, META,c.secondary).padding(8.));
+            else { "No saved prompts yet. Save a draft to keep it here." }, META, c.secondary).wrap().padding(8.));
     }
-    let mut panel = col().key("saved-prompts").w_full().max_h(225.).padding(6.).gap(4.)
-        .child(row().w_full().items_center()
-            .child(label("Saved prompts",NAV_ITEM,c.text).px(8.).grow(1.))
-            .child(button("stash-save","Save draft",c).disabled(busy || (s.editor.text.trim().is_empty() && s.attachments.entries(&s.page).is_empty()))
-                .child(label("Save draft",META,c.text)).on_press(save)))
-        .child(list);
-    if let Some(note) = &s.stash.note { panel = panel.child(label(note,META,c.secondary).wrap().px(8.)); }
-    well(panel,c,10.)
+    let empty_draft = s.editor.text.trim().is_empty() && s.attachments.entries(&s.page).is_empty();
+    let header = row().w_full().h(40.).pl(14.).pr(6.).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(label("Saved prompts", NAV_ITEM, c.text).grow(1.))
+        .child(button("stash-save", "Save draft", c).disabled(busy || empty_draft)
+            .child(label("Save draft", META, if busy || empty_draft { c.muted } else { c.text })).on_press(save));
+    let mut panel = col().key("saved-prompts").label("Saved prompts").w(420f32.min(window.0 - 16.).max(1.)).max_h(300.)
+        .child(header)
+        .child(col().w_full().shrink().min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list));
+    if let Some(note) = &s.stash.note {
+        panel = panel.child(label(note, META, c.secondary).wrap().px(14.).py(8.).border_sides([1., 0., 0., 0.], c.edge_soft));
+    }
+    super::composer_model::floating(panel, c, 12.)
 }

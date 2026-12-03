@@ -2191,6 +2191,12 @@ fn verify_executable_file(path: &Path, missing: &str) -> Result<(), String> {
 /// in one step (the path never goes missing), starts it through the normal launcher, and restores
 /// the previous image if the new one exits with an error within the health window.
 pub const UPDATE_HELPER_SCRIPT: &str = r#"#!/bin/sh
+if [ "${TOT_UPDATE_SCOPE_HANDSHAKE:-}" = 1 ]; then
+  printf 'ready\n' || exit 1
+  IFS= read -r answer && [ "$answer" = apply ] || exit 1
+  unset TOT_UPDATE_SCOPE_HANDSHAKE
+  exec </dev/null >/dev/null
+fi
 pid=$1; target=$2; staged=$3; stagedir=$4; backup=$5; result=$6; mode=$7; version=$8; shift 8
 note() { printf '%s\n' "$1" > "$result"; }
 waited=0
@@ -2404,7 +2410,23 @@ pub fn start_update_helper(
     } else {
         "file"
     };
-    let mut cmd = Command::new("/bin/sh");
+    // A new POSIX session still belongs to its parent's systemd service. When
+    // MainPID exits, systemd terminates that cgroup, including any swap helper.
+    #[cfg(target_os = "linux")]
+    let supervised = env.test_relaunch_cmd.is_none() && fs::read_to_string("/proc/self/cgroup")
+        .is_ok_and(|groups| groups.lines().any(|line| line.rsplit('/').next().is_some_and(|unit| {
+            unit.ends_with(".service") && !unit.starts_with("user@")
+        })));
+    #[cfg(not(target_os = "linux"))]
+    let supervised = false;
+    let mut cmd = if supervised {
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--scope", "--quiet", "--", "/bin/sh"])
+            .env("TOT_UPDATE_SCOPE_HANDSHAKE", "1");
+        c
+    } else {
+        Command::new("/bin/sh")
+    };
     cmd.arg(&script_path)
         .arg(pid.to_string())
         .arg(&target_path)
@@ -2432,6 +2454,28 @@ pub fn start_update_helper(
                 Ok(())
             });
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    if supervised {
+        use std::io::{BufRead, BufReader};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let error = |_| "The Linux session manager could not keep the host running during relaunch. The current app is still open.".to_owned();
+        let (mut parent, child) = UnixStream::pair().map_err(error)?;
+        parent.set_read_timeout(Some(std::time::Duration::from_secs(10))).map_err(error)?;
+        cmd.stdin(Stdio::from(OwnedFd::from(child.try_clone().map_err(error)?)))
+            .stdout(Stdio::from(OwnedFd::from(child)));
+        let mut helper = cmd.spawn().map_err(error)?;
+        drop(cmd);
+        let mut reply = String::new();
+        BufReader::new(&parent).read_line(&mut reply).map_err(error)?;
+        if reply.trim() != "ready" {
+            let _ = helper.wait();
+            return Err("The Linux session manager could not start the independent updater.".into());
+        }
+        parent.write_all(b"apply\n").map_err(error)?;
+        return Ok(());
     }
 
     cmd.spawn()

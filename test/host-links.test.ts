@@ -169,6 +169,16 @@ test("host updates verify the selected instance and require a control grant to i
   identity = "another";
   await assert.rejects(links.hostUpdate(id), /verify/);
   assert.deepEqual(requests, ["GET", "POST", "GET"]);
+  identity = instanceId;
+  let statusReads = 0;
+  t.mock.method(links, "fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") throw new TypeError("connection reset");
+    if (++statusReads === 1) return new Response(null, { status: 503 });
+    return Response.json({ instanceId, backendVersion: "0.82.0", request: { version: "0.83.0", phase: "installing" } },
+      { headers: { "x-tot-instance": identity } });
+  });
+  assert.deepEqual((await links.hostUpdate(id, { instanceId, version: "0.83.0" })).request,
+    { version: "0.83.0", phase: "installing" });
   const reader = (await peer(t, "read")).links;
   const read = reader.view().hosts[0]!;
   await assert.rejects(reader.hostUpdate(read.id, {instanceId: read.instanceId, version: "0.83.0"}), /permissions/);

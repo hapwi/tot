@@ -1953,6 +1953,12 @@ const server = createServer(async (req, res) => {
         }
         return json(res, 200, { ok: true });
       }
+      if (url.pathname === "/api/projects/group") {
+        if (!deviceControls) return json(res, 403, { error: "Grouping repositories requires control access." });
+        const result = await projects.group(strings(input, ["title"]).title, input.projectIds);
+        notify(["discovery", "agents"]);
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/projects/add") {
         if (!deviceControls)
           return json(res, 403, { error: "Adding a project requires control access." });
@@ -2862,7 +2868,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/cards/sleeper-avatars")
       return json(res, 200, await sleeperAvatars(url.searchParams.get("league") ?? ""));
     if (url.pathname === "/api/messages") {
-      await chatProvider.syncPublicFacts();
+      if (url.searchParams.get("view") === "native") void chatProvider.syncPublicFacts().catch(() => {});
+      else await chatProvider.syncPublicFacts();
       return json(
         res,
         200,
@@ -3219,9 +3226,9 @@ const server = createServer(async (req, res) => {
               textOffset: nonnegative("textOffset"),
             }
           : url.searchParams.get("window") === "recent"
-            ? { recent: true }
+            ? { recent: true, messagesOnly: url.searchParams.get("view") === "messages" }
             : url.searchParams.has("beforePosition")
-              ? { beforePosition: nonnegative("beforePosition") }
+              ? { beforePosition: nonnegative("beforePosition"), messagesOnly: url.searchParams.get("view") === "messages" }
               : url.searchParams.has("afterPosition")
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},

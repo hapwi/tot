@@ -107,6 +107,11 @@ const ICON_RESTORE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M13.2 6.5H9.5V2.8M9.5 6.5L13.7 2.3M2.8 9.5H6.5V13.2M6.5 9.5L2.3 13.7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+const ICON_CLOSE: Icon = Icon {
+    name: "wa-close",
+    view: 16.0,
+    body: r#"<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
 const ICON_REFRESH: Icon = Icon {
     name: "wa-refresh",
     view: 16.0,
@@ -349,7 +354,7 @@ fn header_action<S: 'static>(
     pressed: Option<bool>,
     size: f32,
     c: &ThemeColors,
-    press: impl Fn(&mut S) + 'static,
+    press: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
     let on = pressed == Some(true);
     let mut b = el()
@@ -365,7 +370,7 @@ fn header_action<S: 'static>(
         .focusable(true)
         .no_window_drag()
         .focus_ring(1., 0., c.secondary)
-        .on_press(press)
+        .on_press_tx(press)
         .child(icon(glyph, 15.).color(if on { c.text } else { c.secondary }));
     if let Some(p) = pressed {
         b = b.expanded(p);
@@ -506,7 +511,7 @@ fn top_tab_bar<S: 'static>(
     };
     let mut actions = row().key("work-area-actions").gap(2.).items_center();
     actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project, Agent tabs, or Simulator".into(),
-        &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S| get_mut(s).show_launcher()));
+        &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S, _| get_mut(s).show_launcher()));
     // Shown while the Work area fills the panel, as the web header's message toggle.
     if !narrow && wa.bench.overlay() {
         let open = wa.mini_chat.open;
@@ -520,7 +525,7 @@ fn top_tab_bar<S: 'static>(
             Some(open),
             height,
             c,
-            move |s: &mut S| get_mut(s).mini_chat.toggle(),
+            move |s: &mut S, _| get_mut(s).mini_chat.toggle(),
         ));
     }
     if wa.bench.wide.get() {
@@ -536,11 +541,23 @@ fn top_tab_bar<S: 'static>(
             None,
             height,
             c,
-            move |s: &mut S| {
+            move |s: &mut S, _| {
                 get_mut(s).bench.toggle_expanded();
             },
         ));
     }
+    // Always available, split or expanded: the sidebar row and the shortcut also toggle it.
+    let shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
+    actions = actions.child(header_action(
+        "work-area-close",
+        "Close work area",
+        format!("Close work area ({shortcut})"),
+        &ICON_CLOSE,
+        None,
+        height,
+        c,
+        move |s: &mut S, _| get_mut(s).request_close(),
+    ));
     bar.child(actions)
 }
 

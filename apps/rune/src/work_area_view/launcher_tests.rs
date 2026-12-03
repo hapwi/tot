@@ -1,7 +1,7 @@
 //! Launcher geometry: centred in wide panes, scrolling from the top in short or narrow ones,
-//! one shared glyph/label/trailing column for actions and projects.
+//! one shared glyph/label/trailing column for actions and projects, and the in-place search.
 
-use super::{COLUMN_W, GUTTER, NARROW_GUTTER, QUICK_PROJECTS};
+use super::{COLUMN_W, GUTTER, NARROW_GUTTER};
 use crate::{
     appearance::ThemeColors,
     browser::Browser,
@@ -9,7 +9,7 @@ use crate::{
     work_area::WorkAreaState,
     work_area_client::{HostProject, WorkAreaClient},
 };
-use rune::{Cx, El, Env, Runtime, col, runtime::ElementInfo};
+use rune::{Cx, El, Env, Runtime, TextEdit, col, runtime::ElementInfo};
 
 pub(crate) struct Fixture {
     pub wa: WorkAreaState,
@@ -75,7 +75,7 @@ fn rects(els: &[ElementInfo], prefix: &str) -> Vec<[f32; 4]> {
 #[test]
 fn launcher_centres_in_wide_panes_with_equal_gutters() {
     for dark in [true, false] {
-        for (size, projects) in [((960., 720.), 27), ((1400., 900.), 3), ((960., 720.), 0)] {
+        for (size, projects) in [((960., 720.), 6), ((1400., 900.), 3), ((960., 720.), 0)] {
             let rt = runtime(projects, dark, size);
             let els = rt.elements();
             let [bx, by, bw, bh] = rect(&els, "work-area-body");
@@ -96,7 +96,7 @@ fn short_panes_start_at_the_top_and_scroll_to_the_last_project() {
     let [_, by, _, bh] = rect(&els, "work-area-body");
     let [_, y, _, h] = rect(&els, "work-area-launcher");
     assert!((y - by).abs() <= 0.5 && h > bh, "content {y}+{h} in body {by}+{bh}");
-    let all = rect(&els, "launcher-all-projects");
+    let all = rect(&els, "launcher-project-p26");
     assert!(all[1] > by + bh, "last row starts below the fold");
     for _ in 0..20 {
         rt.wheel(480., by + bh / 2., -120.);
@@ -105,7 +105,7 @@ fn short_panes_start_at_the_top_and_scroll_to_the_last_project() {
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    let all = rect(&rt.elements(), "launcher-all-projects");
+    let all = rect(&rt.elements(), "launcher-project-p26");
     assert!(all[1] >= by && all[1] + all[3] <= by + bh + 0.5, "last row {all:?} visible in {by}+{bh}");
 }
 
@@ -135,12 +135,11 @@ fn actions_and_projects_share_glyph_and_trailing_columns() {
         .filter(|e| {
             e.key.as_deref().is_some_and(|k| {
                 ["launcher-project", "launcher-browser", "launcher-agent", "launcher-simulator"].contains(&k)
-                    || k.starts_with("launcher-quick-project-")
-                    || k == "launcher-all-projects"
+                    || is_project_row(k)
             })
         })
         .collect();
-    assert_eq!(rows.len(), 4 + QUICK_PROJECTS + 1, "six quick projects then All projects");
+    assert_eq!(rows.len(), 4 + 27, "every project is listed in place");
     let x0 = rows[0].rect[0];
     let w0 = rows[0].rect[2];
     for r in &rows {
@@ -149,4 +148,45 @@ fn actions_and_projects_share_glyph_and_trailing_columns() {
     }
     let wells = [rect(&els, "work-area-launcher-actions"), rect(&els, "work-area-launcher-projects")];
     assert_eq!((wells[0][0], wells[0][2]), (wells[1][0], wells[1][2]));
+}
+
+fn is_project_row(key: &str) -> bool {
+    key.strip_prefix("launcher-project-").is_some_and(|id| id.starts_with('p'))
+}
+
+fn project_rows(rt: &Runtime<Fixture>) -> Vec<String> {
+    let mut rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key.filter(|k| is_project_row(k)).map(|k| (e.rect[1], k)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, k)| k).collect()
+}
+
+fn settle(rt: &mut Runtime<Fixture>) {
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+}
+
+#[test]
+fn search_filters_the_full_list_in_place_keeping_recent_order() {
+    let mut rt = runtime(27, true, (960., 900.));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launcher-project-search")));
+    let all = project_rows(&rt);
+    assert_eq!(all.len(), 27);
+    assert_eq!(all[0], "launcher-project-p0", "most recent first");
+
+    rt.state.wa.launcher_filter = TextEdit::new("MA");
+    settle(&mut rt);
+    // "Mail Bridge" and "Matt-0003", in the catalog order.
+    assert_eq!(project_rows(&rt), ["launcher-project-p8", "launcher-project-p9"]);
+    assert!(rt.state.wa.picker.is_none(), "no separate picker");
+
+    rt.state.wa.launcher_filter = TextEdit::new("zzz");
+    settle(&mut rt);
+    assert!(project_rows(&rt).is_empty());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launcher-projects-empty")));
 }

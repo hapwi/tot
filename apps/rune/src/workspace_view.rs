@@ -1,3 +1,4 @@
+pub(crate) mod add_project;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
 use super::{Page, State};
@@ -697,8 +698,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if !s.embedded {
         let open = s.work_area;
         let mut work = utility("work-area", "Work area", c)
-            .on_press(|s: &mut State| s.open_work_area())
-            .help(if cfg!(target_os = "macos") { "Work area (⌘E)" } else { "Work area (Ctrl+E)" })
+            .on_press(|s: &mut State| {
+                // A toggle, like ⌘E. Other sidebar rows leave the Work area open beside them.
+                if s.work_area {
+                    s.sidebar = false;
+                    s.close_work_area();
+                } else {
+                    s.open_work_area();
+                }
+            })
+            .expanded(open)
+            .help(if cfg!(target_os = "macos") {
+                if open { "Close work area (⌘E)" } else { "Open work area (⌘E)" }
+            } else if open { "Close work area (Ctrl+E)" } else { "Open work area (Ctrl+E)" })
             .min_h(row_h)
             .child(rail_mark(glyph(
                 &icons::WORK_AREA,
@@ -726,6 +738,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         projects_header =
             projects_header.child(label(&total_projects.to_string(), META, c.muted.alpha(0.7)));
     }
+    projects_header = projects_header.child(add_project::button(s, c));
     nav = nav.child(projects_header);
 
     let mut search_bar = row()
@@ -857,6 +870,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         let slot_key = format!("sidebar-status/{}", p.id);
         if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
             item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
+        } else {
+            item = item.child(el().key(slot_key).size(16., 16.));
         }
         projects = projects.child(item);
         visible += 1;
@@ -907,6 +922,20 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
     if usage {
         usage_row = rail_selected(usage_row, c);
     }
+    let update = s.surfaces.update_available().then(|| {
+        utility("sidebar-update", "Updates available", c)
+            .help("Updates available")
+            .size(hit, hit)
+            .px(0.)
+            .justify_center()
+            .cursor(Cursor::Pointer)
+            .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
+            .on_press(|s: &mut State| {
+                s.leave_for_surface();
+                s.surfaces.open_updates();
+            })
+            .child(glyph(&icons::UPDATE, 16., c.action))
+    });
     let gear = utility("settings", "Settings", c)
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
     let gear = if settings { rail_selected(gear.radius(9.), c) } else { well(gear, c, 9.).hover_fill(c.well_hover) };
@@ -918,6 +947,7 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
         .mt(8.)
         .mb(4.)
         .child(usage_row)
+        .children(update)
         .child(
             gear.size(hit, hit)
                 .px(0.)
@@ -1263,8 +1293,23 @@ fn open_channels(c: &Colors) -> El {
     )
 }
 
-fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -> El {
-    let mut pane = col().key("project-team").w(width).h_full();
+#[cfg(test)]
+#[path = "workspace_view/team_tests.rs"]
+mod team_tests;
+
+/// The project roster. `dismiss` adds a Close control for the roster shown in place of the
+/// conversation (narrow windows, beside the Work area); the wide split keeps it permanently.
+fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, dismiss: bool) -> El {
+    let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
+    if dismiss {
+        pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
+            if ev.key != Key::Escape || ev.mods.cmd || ev.mods.shift || ev.mods.alt || ev.mods.ctrl {
+                return false;
+            }
+            s.show_team = false;
+            true
+        });
+    }
     if compact {
         pane = pane.child(row().w_full().px(4.).child(open_channels(c)));
     }
@@ -1276,6 +1321,25 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
     let mut header = panel_header(c).child(label("Project team", TITLE, c.text));
     if active_count > 0 {
         header = header.child(label(&active_count.to_string(), META, c.muted));
+    }
+    if dismiss {
+        let size = if compact { 44. } else { 28. };
+        header = header.child(el().grow(1.)).child(
+            el().key("close-team")
+                .size(size, size)
+                .center()
+                .radius(8.)
+                .continuous_corners()
+                .hover_fill(c.hover)
+                .focus_fill(c.hover)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label("Close project team")
+                .help("Close · Esc")
+                .focusable(true)
+                .on_press(|s: &mut State| s.show_team = false)
+                .child(glyph(&icons::CLEAR, 12., c.secondary)),
+        );
     }
     pane = pane.child(header);
     let row_h = if compact { 52. } else { 44. };
@@ -1395,6 +1459,14 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
         }
         list = list.child(group);
     }
+    if p.workers.is_empty() {
+        list = list.child(el().key("team-empty").pt(12.).child(empty_state(
+            c,
+            &icons::IN_FLIGHT,
+            "No workers yet",
+            "Workers appear here when this project's bot starts work. Ask in the project chat to begin.",
+        )));
+    }
     panel_frame(pane.child(list), c)
 }
 
@@ -1446,7 +1518,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_split = s.work_area && bench.split();
     let bench_width = bench.shown_width(bench_row);
     let mini_eligible = s.work_area && !narrow && bench.overlay();
-    let mini = mini_eligible && s.page == Page::Main && s.work_area_state.mini_chat.open;
+    // The conversation stays put under the panel while it slides, then moves into the mini chat.
+    let mini = mini_eligible && s.page == Page::Main && s.work_area_state.mini_chat.open
+        && !s.work_area_state.reveal.lingering();
     let sync_work_area_chat = if mini_eligible { s.page != Page::Main } else { s.work_area_chat_return.is_some() };
     if !mini {
         s.browser.occlude(None);
@@ -1457,6 +1531,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let window_band = !s.embedded;
     let show_work_tabs = window_band && s.work_area && !(narrow && s.sidebar);
     let window_size = cx.window_size();
+    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
+    // The Work area slides in from the right edge on the sidebar's spring while the
+    // conversation resizes beside it (or stays under an overlay until the slide ends).
+    let work_tabs_in_band = window_band;
+    let work_lingering = s.work_area_state.reveal.lingering();
+    let work_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     let frame = |root: El| {
@@ -1477,19 +1557,31 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.terminals_menu.open {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, chrome_right + inset));
         }
+        if s.add_project.open {
+            window = window.child(add_project::overlay(s, &c, narrow));
+        }
+        window = window.children(composer_model::overlays(s, &c, window_size));
+        window = window.children(composer_files::viewer(s, &c, window_size));
+        if s.surfaces.active() == Some(DesktopSurface::Settings) {
+            window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
+        }
         if window_band {
             window = window.children(chrome_band(s, &c, toggle_x, chrome_y));
             let actions_x = width - chrome_right - inset - CHROME_ACTION_W;
             let y = chrome_y + CHROME_LIGHTS_MID_Y;
-            if show_work_tabs {
-                let pane_width = if bench_split { bench_width } else { content_width };
+            // Kept mounted and slid past the window's right edge when closed, as the panel
+            // below it is, so it travels with the panel instead of fading.
+            if work_tabs_in_band {
+                let pane_width = if bench.split() { bench_width } else { content_width };
                 let x = (width - right - inset - pane_width + 4.)
                     .max(toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP);
-                window = window.child(work_area_view::chrome_tab_bar(
+                let shown_x = if show_work_tabs { x } else { x + pane_width + right + 2. * inset + 24. };
+                let tabs = work_area_view::chrome_tab_bar(
                     s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
                     |s| &s.browser, |s| &mut s.browser,
-                ).w((actions_x - x - 8.).max(0.)).absolute(x, y - CHROME_TAB_H / 2.)
-                    .frame_motion(RAIL_MOTION));
+                ).w((actions_x - x - 8.).max(0.)).absolute(shown_x, y - CHROME_TAB_H / 2.)
+                    .instant_entrances().frame_motion(work_motion);
+                window = window.child(if show_work_tabs { tabs } else { tabs.inert() });
             }
             window = window.child(chrome_actions(s, &c).absolute(actions_x, y - CHROME_BUTTON_H / 2.));
         }
@@ -1520,7 +1612,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // Panels beside the rail move and resize on the rail's spring, whichever input (the
     // toggle, ⌘B, ⌘K) showed or hid it.
-    let slot = |pane: El| pane.frame_motion(RAIL_MOTION);
+    let slot = |pane: El| pane.frame_motion(work_motion);
+    // The conversation that a sliding Work area uncovers is already in place, not fading in.
+    let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
     if !narrow {
         // Keep the real rail alive and translate it rather than animating presence. Its
         // width is reserved separately so pane reflow, the rail and its toggle share one
@@ -1538,9 +1632,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if narrow && s.sidebar {
         root = root.child(navigation(s, &c, content_width, true));
     }
-    if narrow && s.sidebar {
-        return frame(root);
-    }
     // The mini chat floats this conversation over the Work area: the same transcript, drafts
     // and composer built below, in a movable frame inside the Work area panel.
     // Wide windows show the Work area beside this conversation until it's expanded (web
@@ -1549,28 +1640,49 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         content_width,
         window_size.1 - content_y - (bottom.max(keyboard) + inset),
     ];
-    let mut work_pane = None;
-    if s.work_area {
-        let pane = crate::work_area::view(
-            s,
-            &c,
-            narrow,
-            show_work_tabs,
-            |s| &s.work_area_state,
-            |s| &mut s.work_area_state,
-            |s| &s.browser,
-            |s| &mut s.browser,
-        );
-        let page = col().key("work-area-page").min_w(0.).h_full().child(pane);
-        let page = if bench_split { page.w(bench_width) } else { page.grow(1.) };
-        if !bench_split && !mini {
-            return frame(root.child(slot(panel_frame(page, &c))));
-        }
-        work_pane = Some(page);
+    // One Work area panel for every layout, pinned to the content's right edge and slid past
+    // the window's edge when closed. It stays mounted, so a reversal mid-slide retargets from
+    // where it is; its content leaves only once the slide out has ended.
+    let work_shown = s.work_area && !(narrow && s.sidebar);
+    let work_layer = |float: Option<El>| -> Option<El> {
+        if s.embedded { return None; }
+        let pane_width = if bench.split() { bench_width } else { content_width };
+        let pane = if s.work_area || work_lingering {
+            crate::work_area::view(
+                s,
+                &c,
+                narrow,
+                work_tabs_in_band,
+                |s| &s.work_area_state,
+                |s| &mut s.work_area_state,
+                |s| &s.browser,
+                |s| &mut s.browser,
+            )
+        } else {
+            el()
+        };
+        let page = col().key("work-area-page").min_w(0.).w_full().h_full().child(pane).children(float);
+        let edge = if work_shown { right + inset } else { -(pane_width + inset + 24.) };
+        let layer = panel_frame(page, &c)
+            .pin(None, Some(0.), Some(edge), Some(0.)).w(pane_width)
+            .instant_entrances().frame_motion(work_motion);
+        Some(if work_shown { layer } else { layer.inert() })
+    };
+    let finish = |root: El, float: Option<El>| frame(root.children(work_layer(float)));
+    // Reserves the split Work area's width so the conversation resizes on the same spring.
+    let work_space = || el().key("work-area-space").w(bench_width).h_full();
+    if narrow && s.sidebar {
+        return finish(root, None);
     }
+    // An expanded or narrow Work area covers the conversation, which stays under it only
+    // while the panel slides.
+    if s.work_area && !bench_split && !mini && !work_lingering {
+        return finish(root, None);
+    }
+    let work_beside = s.work_area && (bench_split || mini);
     let split_handle = || el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(right + inset + bench_width), None)
-            .radius(4.).h(36.).w(inset).center().frame_motion(RAIL_MOTION)
+            .radius(4.).h(36.).w(inset).center().frame_motion(work_motion)
             .role("separator").label("Resize work area")
             .help("Drag to resize · Double-click to center")
             .on_double_press(move |s: &mut State| s.work_area_state.bench.width = (bench_row / 2.).round())
@@ -1595,10 +1707,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .key("desktop-surface"), &c)
         } else { flight_view(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
-        if let Some(page) = work_pane {
-            panels = panels.child(slot(panel_frame(page, &c))).child(split_handle());
+        if bench_split {
+            panels = panels.child(work_space()).child(split_handle());
         }
-        return frame(panels);
+        return finish(panels, None);
     }
 
     let project = match &s.page {
@@ -1607,18 +1719,26 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
-    let split = work_pane.is_none() && !narrow && width >= 1000. && project.is_some();
+    let split = !work_beside && !narrow && width >= 1000. && project.is_some();
     let team_width = if split {
         (width * 0.22).clamp(220., 300.)
     } else {
         0.
     };
     if let Some(p) = project {
-        if !split && work_pane.is_none() && s.show_team {
-            return frame(root.child(slot(project_team(s, p, &c, content_width, narrow))));
+        // Team takes the conversation's place, beside the Work area when it's split there, so
+        // the Work area, its tabs and this conversation's draft stay as they are.
+        if !split && s.show_team {
+            if work_beside {
+                let team = project_team(s, p, &c, bench_row - bench_width, false, true);
+                let root = root.child(slot(team));
+                let root = if bench_split { root.child(work_space()).child(split_handle()) } else { root };
+                return finish(root, None);
+            }
+            return finish(root.child(slot(project_team(s, p, &c, content_width, narrow, true))), None);
         }
         if split {
-            root = root.child(slot(project_team(s, p, &c, team_width, false)));
+            root = root.child(slot(project_team(s, p, &c, team_width, false, false)));
         }
     }
     let in_worker = matches!(s.page, Page::Worker { .. });
@@ -1792,7 +1912,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .role("button")
                 .label("Show project team")
                 .focusable(true)
-                .on_press(|s: &mut State| s.show_team = true)
+                .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                    s.show_team = true;
+                    tx.focus_when_shown("close-team", true);
+                })
                 .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
                 .child(label("Team", NAV, c.text)),
             &c,
@@ -1808,6 +1931,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // spacer (below) gives the last message its room above the composer. The bottom fade only
     // shows while more lies below; at the latest message the last line is fully crisp.
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
+    let scroll_y = s.scroll_y.clone();
     let mut transcript = col()
         .key("transcript")
         .w_full()
@@ -1820,6 +1944,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
+        .on_scroll_offset(move |pos| scroll_y.set(pos.offset[1]))
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
             let changed = s.away_from_latest == at;
@@ -2023,21 +2148,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         &s.decisions,
         s.activity.coordinator_session(),
     );
-    if thread_working {
+    if thread_working || s.thread_starting() {
         let active_elapsed = worker.and_then(|w| elapsed_text(s, w));
         transcript = transcript.child(activity::thread_working_row(
             &s.activity,
             &c,
             column,
             active_elapsed.as_deref(),
+            thread_working,
         ));
         rendered_entries += 1;
     }
 
-    if rendered_entries == 0 && s.history_error.is_none() {
-        let hint = if s.history.is_pending() {
-            "Loading conversation…"
-        } else if in_worker {
+    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history.is_pending()) {
+        let hint = if in_worker {
             "No messages in this worker thread yet."
         } else {
             "Start a conversation here."
@@ -2282,9 +2406,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
-    if let Some([x, y, w, h]) = pip
-        && let Some(page) = work_pane.take()
-    {
+    if let Some([x, y, w, h]) = pip {
         // A sized slot bottom-aligns the card and lets the compact composer take its natural
         // height, including draft attachments, without changing the saved expanded position.
         let mut chat = col()
@@ -2311,13 +2433,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             chat = chat.h(h);
         }
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
-        return frame(root.child(slot(panel_frame(page.child(float), &c))));
+        return finish(root, Some(float));
     }
-    if bench_split && let Some(page) = work_pane {
-        return frame(root.child(slot(panel_frame(body, &c))).child(slot(panel_frame(page, &c))).child(split_handle()));
+    if bench_split {
+        return finish(root.child(chat_slot(panel_frame(body, &c))).child(work_space()).child(split_handle()), None);
     }
 
-    frame(root.child(slot(panel_frame(body, &c))))
+    finish(root.child(chat_slot(panel_frame(body, &c))), None)
 }
 
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
@@ -2454,45 +2576,62 @@ fn outgoing_bubble(
         } else {
             format!("edit-failed/{}", entry.id)
         };
+        // Discrete controls: Retry is a small raised pill, Edit a quiet text button beside it.
         let action = |key: String, name: &'static str, primary: bool| {
-            row()
+            let node = row()
                 .key(key)
-                .h(if narrow { 44. } else { 26. })
-                .px(8.)
+                .h(if narrow { 36. } else { 26. })
+                .px(10.)
                 .items_center()
-                .radius(7.)
+                .radius(8.)
                 .continuous_corners()
-                .hover_fill(c.hover)
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label(name)
                 .focusable(true)
-                .child(label(
-                    name,
-                    LABEL,
-                    if primary { c.action } else { c.secondary },
-                ))
+                .child(label(name, LABEL, if primary { c.text } else { c.secondary }));
+            if primary {
+                node.fill(c.raised).border_gradient(1., c.shine, c.edge).hover_fill(c.hover)
+            } else {
+                node.hover_fill(c.hover)
+            }
         };
         let retry_id = entry.id.clone();
         let edit_id = entry.id.clone();
+        // "Not sent" with Retry / Edit on one line under the bubble, and the host's reason
+        // right-aligned beneath, clamped to two lines. The whole reason stays available as
+        // the tooltip, the accessible label, and by selecting the text.
+        let status = row()
+            .gap(5.)
+            .items_center()
+            .label(format!("Not sent. {error}"))
+            .help(error.to_owned())
+            .child(glyph(&icons::STATUS_FAILED, 13., c.error))
+            .child(label("Not sent", LABEL, c.text));
+        let reason = label(error, META, c.secondary)
+            .key(format!("outgoing/{}/failure", entry.id))
+            .align(rune::Align::End)
+            .max_w(bubble_width.min(440.))
+            .wrap()
+            .max_lines(2)
+            .help(error.to_owned())
+            .selectable(true);
+        let actions = row()
+            .gap(4.)
+            .items_center()
+            .child(action(retry_key, "Retry", true).on_press(move |s: &mut State| {
+                s.retry_entry(Some(&retry_id));
+            }))
+            .child(action(edit_key, "Edit", false).on_press(move |s: &mut State| {
+                s.discard_failed_entry(Some(&edit_id));
+            }));
         item = item.child(
-            row()
+            col()
                 .max_w(bubble_width)
-                .gap(4.)
-                .items_center()
-                .child(glyph(&icons::STATUS_FAILED, 13., c.waiting))
-                .child(
-                    label(error, META, c.waiting)
-                        .shrink()
-                        .min_w(0.)
-                        .wrap_anywhere(),
-                )
-                .child(action(retry_key, "Retry", true).on_press(move |s: &mut State| {
-                    s.retry_entry(Some(&retry_id));
-                }))
-                .child(action(edit_key, "Edit", false).on_press(move |s: &mut State| {
-                    s.discard_failed_entry(Some(&edit_id));
-                })),
+                .gap(2.)
+                .items_end()
+                .child(row().gap(10.).items_center().child(status).child(actions))
+                .child(reason),
         );
     } else if entry.is_queued() {
         item = item.child(label("Queued…", META, c.muted));

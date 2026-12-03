@@ -47,6 +47,7 @@ impl Host {
                 .get(self.origin.join("/api/agent").unwrap())
                 .query(&[("threadId", id)]);
             let request = if let Some(env) = environment { request.query(&[("environmentId", env)]) } else { request };
+            let request = if project { request.query(&[("view", "messages")]) } else { request };
             let window: ThreadWindow = self.execute(match before {
                 None => request.query(&[("window", "recent")]),
                 Some(HistoryCursor::Thread(position)) => {
@@ -69,7 +70,7 @@ impl Host {
             let request = self
                 .client
                 .get(self.origin.join("/api/messages").unwrap())
-                .query(&[("limit", "50")]);
+                .query(&[("limit", "50"), ("view", "native")]);
             let window: MainWindow = self.execute(match before {
                 None => request,
                 Some(HistoryCursor::Main(cursor)) => request.query(&[("before", cursor)]),

@@ -133,3 +133,45 @@ test("startup follow-ups retain a stop on the turn they followed", async (t) => 
   assert.equal(dispatch.mock.callCount(), 0);
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
 });
+
+test("a routine with an uncertain receipt does not block or consume a new user message", async (t) => {
+  const { store, chat, session } = fixture(t);
+  const background = {
+    id: "routine-input", workId: "routine-work", sessionId: session.id, kind: "tool-result",
+    phase: "uncertain", createdAt: session.createdAt, command: {
+      type: "message.dispatch", commandId: "routine-command", threadId: session.threadId,
+      messageId: "routine-message", text: "scheduled", attachments: [],
+      dispatchMode: { type: "queue_after_active" }, createdBy: "agent", creationSource: "server",
+    },
+  } as const;
+  store.set("provider-input:routine-input", background);
+  chat.saveSession({ ...session, activeInputId: background.id, state: "unverified" });
+  const command = t.mock.method(chat, "command", async () => ({ sequence: 3 }));
+  const id = "new-message-while-routine-unconfirmed";
+  await chat.submit("Is this working?", id);
+  await chat.submit("Is this working?", id);
+  assert.equal(command.mock.callCount(), 1);
+  assert.deepEqual(command.mock.calls[0]!.arguments[0], {
+    type: "message.dispatch", commandId: "tot-chat:" + id, threadId: session.threadId,
+    messageId: id, text: "Is this working?", attachments: [], dispatchMode: { type: "queue_after_active" },
+    createdBy: "user", creationSource: "web",
+  });
+  assert.deepEqual(store.get("provider-input:routine-input"), background);
+});
+
+test("a reconnecting host saves new user input and dispatches it only after synchronization", async (t) => {
+  const { chat, store } = fixture(t);
+  chat.synchronized = false;
+  const dispatch = t.mock.method(chat, "send", async () => {});
+  const id = "send-during-reconnection";
+  await chat.submit("Pick this up when connected", id);
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
+  chat.subscription = true;
+  chat.catalogSubscription = true;
+  chat.budgeting = Promise.resolve();
+  chat.synchronized = true;
+  T3ChatCoordinator.prototype.recover.call(chat);
+  assert.equal(dispatch.mock.callCount(), 1);
+  assert.equal(dispatch.mock.calls[0]!.arguments[1]?.id, id);
+});

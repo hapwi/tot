@@ -2,7 +2,16 @@
 
 ## Unreleased
 
+- Group registered Git repositories in Projects settings so one worker can edit related repositories together. Each worker gets its own checkout of every member.
+- Conversation switches retain recent threads, in-progress reads and reading positions. Project chat reads the latest messages directly and shows activity as a send begins.
+- The host saves messages received during a reconnect and can accept new chat when a scheduled notification is awaiting acknowledgement.
+- The desktop remembers the host theme for cold launches. An icon at the bottom of the sidebar opens available updates. Coordinated updates can recover an accepted request after a connection drop, and Linux update helpers survive the old hosting service exiting.
+- Checking for updates keeps the previous results, release notes and scroll position in place while the button shows progress.
+- The composer opens the model picker in a popover. Saved prompts open above the composer, and inset image attachments open a larger preview. A failed message shows its reason beside Retry and Edit.
+- Settings uses the same raised selection style as the sidebar, with refreshed project, persona and routine rows. Appearance confirmations appear at the top center of the window. The Usage provider list shows provider icons.
+- Add a project from the sidebar and choose which computer to browse. The Work area launcher lists every project by recency and filters as you type. Team opens the selected project’s roster alongside Work area.
 - Opening or selecting a new browser tab displays its start screen and parks the previous webpage.
+- Browser annotations recover after interrupted drags and stay aligned when scrolling. The annotation toolbar and favorite editor use inset controls. The Work area slides in and out alongside chat, follows the system’s reduced-motion preference, and keeps its tabs when closed.
 
 ## 0.83.0 - 2026-12-03
 
