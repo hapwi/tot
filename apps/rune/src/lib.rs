@@ -63,6 +63,7 @@ struct CachedHistory {
     earlier: Vec<Message>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, String>>,
+    prefetch_started_at: Option<std::time::Instant>,
     loaded: bool,
     scroll_y: Option<f32>,
     expanded: HashSet<String>,
@@ -246,19 +247,22 @@ impl State {
     }
     /// A refreshed recent window. Once earlier pages are shown, rows merge by id, so the
     /// conversation stays continuous while the recent window slides forward.
-    fn recent_loaded(&mut self, page: HistoryPage) -> bool {
+    fn recent_loaded(&mut self, mut page: HistoryPage) -> bool {
         let mut changed = !self.history_loaded;
         self.history_loaded = true;
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
             if receipt.working {
+                changed |= send.last_receipt.is_none();
                 send.last_receipt = Some(std::time::Instant::now());
             } else {
                 self.send_started.remove(&self.page);
                 changed = true;
             }
         }
+        let mut ids = HashSet::with_capacity(page.messages.len());
+        page.messages.retain(|message| message.id.as_ref().is_none_or(|id| ids.insert(id.clone())));
         if self.older_messages.is_empty() {
             changed |= self.older != page.older || self.messages != page.messages;
             self.messages = page.messages;
@@ -299,7 +303,7 @@ impl State {
         if let Some(first) = self.older_messages.first().or(self.messages.first()) {
             tx.keep_on_screen(workspace_view::entry_key(first, 0));
         }
-        let shown: HashSet<_> = self
+        let mut shown: HashSet<_> = self
             .older_messages
             .iter()
             .chain(&self.messages)
@@ -308,7 +312,7 @@ impl State {
         let mut rows: Vec<_> = page
             .messages
             .into_iter()
-            .filter(|m| m.id.as_ref().is_none_or(|id| !shown.contains(id)))
+            .filter(|m| m.id.as_ref().is_none_or(|id| shown.insert(id.clone())))
             .collect();
         rows.append(&mut self.older_messages);
         self.older_messages = rows;
@@ -347,6 +351,7 @@ impl State {
         self.recent.push_front(CachedHistory {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
             scroll_y: None, expanded: HashSet::new(), job,
+            prefetch_started_at: Some(std::time::Instant::now()),
         });
     }
 
@@ -632,6 +637,7 @@ impl State {
                 cursor: self.older.take(),
                 loaded: self.history_loaded,
                 job: std::mem::take(&mut self.history),
+                prefetch_started_at: None,
                 scroll_y,
                 expanded: std::mem::take(&mut self.expanded_messages),
             });
@@ -650,6 +656,8 @@ impl State {
             .iter()
             .position(|cached| cached.target == target)
             .and_then(|i| self.recent.remove(i));
+        let fresh_prefetch = cached.as_ref().and_then(|slot| slot.prefetch_started_at)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
         self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.scroll_y = Default::default();
@@ -674,7 +682,7 @@ impl State {
             true
         } else { false };
         self.reconcile();
-        if !used_prefetch && !self.history.is_pending() { self.load(); }
+        if !(used_prefetch && fresh_prefetch) && !self.history.is_pending() { self.load(); }
     }
     fn steer_target(&self) -> Option<(&str, &str)> {
         let Page::Worker { project, thread } = &self.page else {
@@ -877,9 +885,12 @@ impl State {
             .count()
     }
     /// Replaces optimistic outbox entries only once the loaded history actually contains them.
-    fn reconcile(&mut self) {
+    fn reconcile(&mut self) -> bool {
+        let before = self.outbox.entries(&self.page).len();
+        if before == 0 { return false; }
         self.outbox
             .reconcile(&self.page, self.older_messages.iter().chain(&self.messages));
+        self.outbox.entries(&self.page).len() != before
     }
     fn thread_starting(&self) -> bool {
         let Some(send) = self.send_started.get(&self.page) else { return false };
@@ -1176,7 +1187,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 s.prefetch_history();
                 let cleared_error = s.history_error.take().is_some();
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
-                if updated { s.reconcile(); }
+                changed |= s.reconcile();
             }
             Err(error) => {
                 changed |= s.history_error.as_deref() != Some(&error);
@@ -1188,6 +1199,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         match result {
             Ok(page) => {
                 s.earlier_loaded(page, tx);
+                s.reconcile();
                 s.prefetch_history();
             }
             Err(error) => s.history_error = Some(format!("Couldn’t load earlier messages. {error}")),

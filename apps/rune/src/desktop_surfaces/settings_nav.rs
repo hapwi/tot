@@ -124,6 +124,7 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                     if query.is_empty() { return; }
                     let mut matches = SettingsTab::ALL.iter().copied().filter(|tab| tab.matches_query(query));
                     if let Some(tab) = matches.next() && matches.next().is_none() {
+                        tx.instant();
                         state.select_settings_tab(tab);
                         tx.scroll_to_y("settings-scroll", 0.);
                     }
@@ -153,6 +154,7 @@ fn directory<S: 'static>(
                 .child(icon(tab_icon(tab), 16.).color(fg))
                 .child(txt(tab.label(), LABEL, fg).truncate().grow(1.).min_w(0.))
                 .on_press_tx(move |root: &mut S, tx| {
+                    tx.instant();
                     write(root).select_settings_tab(tab);
                     tx.scroll_to_y("settings-scroll", 0.);
                 });
@@ -282,7 +284,8 @@ pub fn settings_view<S: 'static>(
             .radius(7.).hover_fill(c.hover).focus_fill(c.hover)
             .child(txt(label, LABEL, c.secondary))
             .child(icon(if show_directory { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13.).color(c.secondary))
-            .on_press(move |root: &mut S| {
+            .on_press_tx(move |root: &mut S, tx| {
+                tx.instant();
                 let state = write(root);
                 state.settings_directory_open = !show_directory;
                 if show_directory { state.settings_search = TextEdit::new(""); }
@@ -339,6 +342,7 @@ mod tests {
                 assert!(find(&rt, dest).is_some(), "{query} at width {width}");
                 assert!(find(&rt, "settings-tab-projects").is_none());
                 press(&mut rt, dest);
+                assert!(!rt.elements().iter().any(|el| el.exiting), "the old page leaves immediately at {width}");
                 settle(&mut rt);
                 let rect = find(&rt, content).unwrap_or_else(|| panic!("{content} missing at width {width}"));
                 assert!(rect[0] >= 0. && rect[0] + rect[2] <= width && rect[1] + rect[3] <= 780.,

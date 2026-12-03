@@ -834,23 +834,23 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.plugins_load.take() {
-            match result {
-                Ok(data) => {
-                    self.plugins_data = Some(data);
-                    self.settings_error = None;
-                }
-                Err(error) => self.settings_error = Some(error),
+            let error = match result {
+                Ok(data) => { self.plugins_data = Some(data); None }
+                Err(error) => Some(error),
+            };
+            if self.apps_subtab == AppsSubTab::ProviderApps {
+                self.set_settings_read_error(SettingsTab::Apps, error);
             }
             changed = true;
         }
 
         if let Some(result) = self.apps_load.take() {
-            match result {
-                Ok(data) => {
-                    self.app_connections_data = Some(data);
-                    self.settings_error = None;
-                }
-                Err(error) => self.settings_error = Some(error),
+            let error = match result {
+                Ok(data) => { self.app_connections_data = Some(data); None }
+                Err(error) => Some(error),
+            };
+            if self.apps_subtab == AppsSubTab::DirectConnections {
+                self.set_settings_read_error(SettingsTab::Apps, error);
             }
             changed = true;
         }
@@ -2369,16 +2369,19 @@ impl DesktopSurfacesState {
     pub(crate) fn open_apps_for_provider(&mut self, instance_id: String) {
         self.apps_provider_id = Some(instance_id);
         self.apps_subtab = AppsSubTab::ProviderApps;
+        self.set_settings_read_error(SettingsTab::Apps, None);
         self.select_settings_tab(SettingsTab::Apps);
     }
 
     pub(crate) fn set_apps_subtab(&mut self, subtab: AppsSubTab) {
         self.apps_subtab = subtab;
+        self.set_settings_read_error(SettingsTab::Apps, None);
         self.request_apps_load();
     }
 
     pub(crate) fn select_apps_provider(&mut self, instance_id: String) {
         self.apps_provider_id = Some(instance_id);
+        self.set_settings_read_error(SettingsTab::Apps, None);
         self.request_plugins_load();
     }
 

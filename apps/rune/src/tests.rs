@@ -1060,6 +1060,29 @@ fn identical_history_polls_do_not_invalidate_the_transcript() {
 }
 
 #[test]
+fn duplicate_host_rows_do_not_grow_retained_history() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.older_messages = vec![reply("older")];
+    let page = || HistoryPage { tracked_send: None, messages: vec![reply("a"), reply("a")], older: None };
+    assert!(s.recent_loaded(page()));
+    assert!(!s.recent_loaded(page()));
+    assert_eq!(s.messages.len(), 1);
+}
+
+#[test]
+fn first_working_receipt_invalidates_an_unchanged_snapshot() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.track_send("sent".into());
+    let page = || HistoryPage {
+        tracked_send: Some(serde_json::from_value(json!({"id":"sent","working":true})).unwrap()),
+        messages: vec![], older: None,
+    };
+    assert!(s.recent_loaded(page()));
+    assert!(!s.recent_loaded(page()));
+}
+
+#[test]
 fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = (10..40).map(|i| reply(&format!("m{i}"))).collect();
