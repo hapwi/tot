@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reopen desktop Tot on its existing host even while the previous window is shutting down. If the host needs a retry, start it from the same window without going back to setup.
+
 ## 1.4.1 - 2026-12-03
 
 GitHub published release `468378926` as Latest stable from `4f2094da1dd7bc76e9ffffb06a2b20804cf14ff8` with twelve verified assets. [Tot 1.4.1](https://github.com/hapwi/tot/releases/tag/v1.4.1)

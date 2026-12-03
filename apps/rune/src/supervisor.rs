@@ -12,6 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,39 +54,70 @@ fn valid_unit(unit: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'))
 }
 
+const SHUTTING_DOWN: &str = "Tot is shutting down.";
+
+#[derive(Debug)]
 pub enum RequestError {
     /// No Tot app or window supervises this host.
     NotRunning,
+    /// A connected app is going away or has stopped answering.
+    Unavailable,
     Refused(String),
 }
 /// Sends one request to whichever supervisor owns `directory`.
 pub fn request(directory: &Path, action: &str, unit: &str) -> Result<(), RequestError> {
+    request_with_timeout(directory, action, unit, Duration::from_secs(60))
+}
+
+pub fn request_with_timeout(
+    directory: &Path,
+    action: &str,
+    unit: &str,
+    timeout: Duration,
+) -> Result<(), RequestError> {
     let mut stream =
-        UnixStream::connect(directory.join(SOCKET)).map_err(|_| RequestError::NotRunning)?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+        UnixStream::connect(directory.join(SOCKET)).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                RequestError::NotRunning
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                RequestError::Refused("Could not access the Tot supervisor socket.".into())
+            }
+            _ => RequestError::Unavailable,
+        })?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
     stream
         .write_all(format!("{}\n", json!({ "action": action, "unit": unit })).as_bytes())
-        .map_err(|_| RequestError::NotRunning)?;
+        .map_err(|_| RequestError::Unavailable)?;
     let mut line = String::new();
-    let bytes = BufReader::new(stream).read_line(&mut line).map_err(|_| {
-        RequestError::Refused("The Tot app did not answer its service request.".into())
-    })?;
-    if bytes == 0 {
-        // The peer supervisor closed the socket before replying (e.g. during an update restart).
-        return Err(RequestError::NotRunning);
-    }
-    let reply: Value = serde_json::from_str(&line).map_err(|_| {
-        RequestError::Refused("The Tot app did not answer its service request.".into())
-    })?;
-    if reply["ok"] == true {
-        Ok(())
-    } else {
-        Err(RequestError::Refused(
-            reply["error"]
-                .as_str()
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .map_err(|_| RequestError::Unavailable)?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| RequestError::Unavailable)?;
+    match (reply["ok"].as_bool(), reply["error"].as_str()) {
+        (Some(true), _) => Ok(()),
+        (Some(false), Some(SHUTTING_DOWN)) => Err(RequestError::Unavailable),
+        (Some(false), reason) => Err(RequestError::Refused(
+            reason
                 .unwrap_or("The Tot app refused its service request.")
                 .to_owned(),
-        ))
+        )),
+        _ => Err(RequestError::Unavailable),
+    }
+}
+
+#[derive(Debug)]
+pub enum ListenError {
+    Owned,
+    Failed(&'static str),
+}
+impl std::fmt::Display for ListenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Owned => "Another Tot app already runs this host.",
+            Self::Failed(error) => error,
+        })
     }
 }
 
@@ -105,50 +137,82 @@ struct Inner {
     directory: PathBuf,
     state: Mutex<State>,
     exited: Condvar,
+    retired: AtomicBool,
 }
 
 pub struct Supervisor {
     inner: Arc<Inner>,
     socket: PathBuf,
+    _lock: fs::File,
 }
 
 impl Supervisor {
     /// Listens on the supervisor socket. Refuses when another supervisor already answers there.
-    pub fn listen(directory: PathBuf) -> Result<Self, String> {
+    pub fn listen(directory: PathBuf) -> Result<Self, ListenError> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder
             .create(&directory)
-            .map_err(|_| "Could not open the Tot supervisor folder.")?;
+            .map_err(|_| ListenError::Failed("Could not open the Tot supervisor folder."))?;
+        // A socket can outlive a crash. Serialize stale-socket recovery so two windows
+        // cannot both remove the socket and claim to supervise the same host.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(directory.join("supervisor.lock"))
+            .map_err(|_| ListenError::Failed("Could not open the Tot supervisor lock."))?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => ListenError::Owned,
+            fs::TryLockError::Error(_) => ListenError::Failed("Could not lock the Tot supervisor."),
+        })?;
         let socket = directory.join(SOCKET);
-        if UnixStream::connect(&socket).is_ok() {
-            return Err("Another Tot app already runs this host.".into());
+        match UnixStream::connect(&socket) {
+            Ok(_) => return Err(ListenError::Owned),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) => {}
+            Err(_) => {
+                return Err(ListenError::Failed(
+                    "Could not access the Tot supervisor socket.",
+                ));
+            }
         }
         let _ = fs::remove_file(&socket);
-        let listener =
-            UnixListener::bind(&socket).map_err(|_| "Could not open the Tot supervisor socket.")?;
+        let listener = UnixListener::bind(&socket)
+            .map_err(|_| ListenError::Failed("Could not open the Tot supervisor socket."))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
-            .map_err(|_| "Could not secure the Tot supervisor socket.")?;
+            .map_err(|_| ListenError::Failed("Could not secure the Tot supervisor socket."))?;
         let inner = Arc::new(Inner {
             directory,
             state: Mutex::default(),
             exited: Condvar::new(),
+            retired: AtomicBool::new(false),
         });
         let serving = Arc::clone(&inner);
         thread::spawn(move || {
             for connection in listener.incoming() {
                 let Ok(connection) = connection else { continue };
-                if serving.state.lock().unwrap().closed {
+                if serving.retired.load(Ordering::Acquire) {
                     break;
                 }
                 let serving = Arc::clone(&serving);
                 thread::spawn(move || serve(&serving, connection));
             }
         });
-        Ok(Self { inner, socket })
+        Ok(Self {
+            inner,
+            socket,
+            _lock: lock,
+        })
     }
 
+    #[cfg(test)]
     pub fn start(&self, unit: &str) -> Result<(), String> {
         start(&self.inner, unit)
     }
@@ -171,7 +235,9 @@ impl Supervisor {
         for unit in rest {
             stop(&self.inner, &unit);
         }
-        // Wake the accept loop so it observes `closed`, then release the socket.
+        // Keep answering with a shutdown response until the child processes have stopped.
+        // Only then release ownership and wake the accept loop so it can exit.
+        self.inner.retired.store(true, Ordering::Release);
         let _ = UnixStream::connect(&self.socket);
         let _ = fs::remove_file(&self.socket);
     }
@@ -184,6 +250,9 @@ fn serve(inner: &Arc<Inner>, connection: UnixStream) {
     for line in BufReader::new(connection).lines() {
         let Ok(line) = line else { return };
         let reply = (|| {
+            if inner.state.lock().unwrap().closed {
+                return Err(SHUTTING_DOWN.to_owned());
+            }
             let request: Value =
                 serde_json::from_str(&line).map_err(|_| "Unknown supervisor action.".to_owned())?;
             let unit = request["unit"]
@@ -216,7 +285,7 @@ fn start(inner: &Arc<Inner>, unit: &str) -> Result<(), String> {
     {
         let mut state = inner.state.lock().unwrap();
         if state.closed {
-            return Err("Tot is shutting down.".into());
+            return Err(SHUTTING_DOWN.into());
         }
         // Cancels any pending restart.
         next_generation(&mut state, unit);
@@ -246,6 +315,14 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec) -> Result<(), String> {
     let log = open_log(&inner.directory, unit)?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
     // UMask=0077 as the systemd units had: everything Tot writes stays private to the user.
+    // Register the child under the same lock close() uses to mark shutdown.
+    let mut state = inner.state.lock().unwrap();
+    if state.closed {
+        return Err(SHUTTING_DOWN.into());
+    }
+    if state.running.contains_key(unit) {
+        return Ok(());
+    }
     let child = Command::new("/bin/sh")
         .arg("-c")
         .arg("umask 077; exec \"$0\" \"$@\"")
@@ -266,19 +343,16 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec) -> Result<(), String> {
         .mode(0o600)
         .open(inner.directory.join(format!("{unit}.pid")))
         .and_then(|mut file| file.write_all(pid.to_string().as_bytes()));
-    let generation = {
-        let mut state = inner.state.lock().unwrap();
-        let generation = *state.generations.entry(unit.to_owned()).or_default();
-        state.running.insert(
-            unit.to_owned(),
-            Entry {
-                pid,
-                stopping: false,
-                started: Instant::now(),
-            },
-        );
-        generation
-    };
+    let generation = *state.generations.entry(unit.to_owned()).or_default();
+    state.running.insert(
+        unit.to_owned(),
+        Entry {
+            pid,
+            stopping: false,
+            started: Instant::now(),
+        },
+    );
+    drop(state);
     let watching = Arc::clone(inner);
     let unit = unit.to_owned();
     thread::spawn(move || watch(watching, unit, spec, child, generation));

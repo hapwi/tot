@@ -41,19 +41,6 @@ struct Stored {
     saved: Saved,
 }
 
-pub struct Session {
-    /// The record passed to the workspace. It holds credentials and stays in process memory.
-    pub record: Value,
-    host: Option<local_host::Running>,
-}
-impl Session {
-    pub fn finish(&mut self) {
-        if let Some(running) = self.host.take() {
-            running.finish();
-        }
-    }
-}
-
 pub fn config_dir() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -437,17 +424,15 @@ fn verify_paired(
     }
 }
 
-/// Verifies the saved selection and returns the workspace record.
-pub fn start(saved: Saved) -> Result<Session, String> {
+/// A host-on-this-computer selection has no device token or scope list: it is the host.
+pub fn local_record(receipt: &local_host::Receipt) -> Value {
+    json!({ "endpoint": receipt.origin, "localInstanceId": receipt.instance_id, "desktopNavigation": false })
+}
+
+/// Re-verifies the paired device and returns its workspace record.
+pub fn paired_record(saved: Saved) -> Result<Value, String> {
     match saved {
-        Saved::Host { instance_id } => {
-            let running = local_host::ensure_running(&instance_id)?;
-            Ok(Session {
-                // A host-on-this-computer selection has no device token or scope list: it is the host.
-                record: json!({ "endpoint": running.origin(), "localInstanceId": instance_id, "desktopNavigation": false }),
-                host: Some(running),
-            })
-        }
+        Saved::Host { .. } => unreachable!("local hosts open through desktop startup"),
         Saved::Paired {
             endpoint,
             instance_id,
@@ -466,16 +451,13 @@ pub fn start(saved: Saved) -> Result<Session, String> {
             if !scopes.iter().any(|s| s == "read") {
                 return Err("Read access is required. Pair this computer again.".into());
             }
-            Ok(Session {
-                record: json!({
+            Ok(json!({
                     "endpoint": endpoint,
                     "instanceId": instance_id,
                     "accessToken": access_token,
                     "scopes": scopes,
                     "desktopNavigation": false,
-                }),
-                host: None,
-            })
+            }))
         }
     }
 }
@@ -546,11 +528,11 @@ mod tests {
             access_token: "t".repeat(43),
             scopes,
         };
-        let session = start(saved(vec!["read".into()])).expect("open the offline workspace");
-        assert_eq!(session.record["endpoint"], endpoint);
-        assert_eq!(session.record["instanceId"], "test-host");
-        assert_eq!(session.record["scopes"], json!(["read"]));
-        assert!(start(saved(vec![])).is_err());
+        let record = paired_record(saved(vec!["read".into()])).expect("open the offline workspace");
+        assert_eq!(record["endpoint"], endpoint);
+        assert_eq!(record["instanceId"], "test-host");
+        assert_eq!(record["scopes"], json!(["read"]));
+        assert!(paired_record(saved(vec![])).is_err());
     }
 
     #[test]
