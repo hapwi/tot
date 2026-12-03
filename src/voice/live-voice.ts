@@ -54,12 +54,14 @@ export type VoiceChat = {
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
 };
-type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number };
+type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number; bargeMs: number };
 const defaultTiming: Timing = {
   connectMs: 15_000,
   finishMs: 5_000,
   idleMs: 120_000,
   retryMs: 750,
+  /** How long a speech interrupt from the app waits for OpenAI to hear the caller. */
+  bargeMs: 2_000,
 };
 
 /** Releases finished transcripts in the order their audio was committed, each exactly once. */
@@ -168,7 +170,7 @@ export class VoiceCall {
   private sent = "";
   private submissions: Promise<void> = Promise.resolve();
   private advanceQueued = false;
-  private readonly timers = new Map<"connect" | "finish" | "idle" | "playback", NodeJS.Timeout>();
+  private readonly timers = new Map<"barge" | "connect" | "finish" | "idle" | "playback", NodeJS.Timeout>();
   private readonly unsubscribe: () => void;
   private readonly timing: Timing;
   /** Settles once every transcript released during the call has been delivered or given up. */
@@ -246,7 +248,13 @@ export class VoiceCall {
     }
     const type = (command as { type?: unknown } | null)?.type;
     if (type === "end") this.finish();
-    else if (type === "interrupt") this.interrupt(false);
+    else if (type === "interrupt") {
+      // The desktop app stops Tot when it hears the caller talk over it. The caller's words
+      // follow, so hold the next reply until OpenAI hears them or the wait runs out.
+      const bySpeech = (command as { by?: unknown }).by === "speech";
+      this.interrupt(bySpeech);
+      if (bySpeech) this.timer("barge", this.timing.bargeMs, () => this.queueAdvance());
+    }
   }
 
   private upstreamEvent(data: RawData) {
@@ -276,6 +284,7 @@ export class VoiceCall {
         this.awaitingCommit = true;
         this.caption = { speaker: "you", text: "" };
         this.notice = null;
+        this.clearTimer("barge");
         this.interrupt(true);
         this.resetIdle();
         break;
@@ -540,7 +549,7 @@ export class VoiceCall {
     });
   }
 
-  private timer(name: "connect" | "finish" | "idle" | "playback", ms: number, run: () => void) {
+  private timer(name: "barge" | "connect" | "finish" | "idle" | "playback", ms: number, run: () => void) {
     this.clearTimer(name);
     const timer = setTimeout(() => {
       this.timers.delete(name);
@@ -550,7 +559,7 @@ export class VoiceCall {
     this.timers.set(name, timer);
   }
 
-  private clearTimer(name: "connect" | "finish" | "idle" | "playback") {
+  private clearTimer(name: "barge" | "connect" | "finish" | "idle" | "playback") {
     clearTimeout(this.timers.get(name));
     this.timers.delete(name);
   }

@@ -54,5 +54,6 @@ On a development host, `TOT_HARNESS_PERFORMANCE=1` records numeric `tot.voice.us
 ## Limitations
 
 - Web and PWA clients don't support Live Voice.
-- On desktop, there is no echo cancellation. The microphone pauses while Tot speaks.
+- To interrupt Tot, start talking. On iPhone, iOS voice processing removes Tot's voice from the microphone, so you can talk over it at any time.
+- Desktop audio has no echo cancellation. While Tot speaks, Rune keeps the microphone from the host and listens locally. If your voice stays about 10 dB louder than Tot's echo for a fifth of a second, Tot stops and the microphone opens, keeping your first words. With headphones or typical laptop speakers this works at a normal speaking voice. On loud external speakers, Tot's echo can mask your voice. Use the stop button that appears beside Mute while Tot speaks, or use headphones.
 - The iPhone app has no settings field for the key. Set the key on the host.

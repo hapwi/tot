@@ -1,8 +1,10 @@
 //! Live Voice with the main Tot chat. The host runs the call: this side only captures the
 //! microphone, plays Tot's audio and shows the host's state. Audio is 24 kHz mono PCM16 both ways.
 //!
-//! Desktop microphones have no echo cancellation here, so the microphone is held while Tot's
-//! audio plays. The Interrupt control stops Tot; with headphones the call behaves the same.
+//! Desktop microphones have no echo cancellation here, so the microphone is held from the host
+//! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
+//! voice that stays clearly louder than Tot's own echo stops Tot and opens the microphone with
+//! the words already said. The Interrupt control stays for speakers loud enough to mask a voice.
 
 use crate::host::Host;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -14,7 +16,7 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -27,6 +29,10 @@ const RATE: u32 = 24_000;
 const FRAME: usize = 960;
 /// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
 const ECHO_TAIL_MS: u64 = 300;
+/// Microphone audio held while Tot speaks, so a barge-in keeps its first words.
+const PREROLL: usize = RATE as usize * 400 / 1000;
+/// After the caller talks over Tot, drop Tot's audio until the host confirms the flush.
+const BARGE_WAIT: Duration = Duration::from_secs(2);
 const METER_INTERVAL: Duration = Duration::from_millis(55);
 pub const METER_BARS: usize = 20;
 
@@ -122,6 +128,85 @@ impl Snapshot {
 struct AudioLevels {
     mic: AtomicU8,
     speaker: AtomicU8,
+    /// RMS of the audio last sent to the speaker, as `f32` bits: the echo reference.
+    far: AtomicU32,
+}
+
+/// How a barge-in moves between the audio threads and the call loop.
+const BARGE_IDLE: u8 = 0;
+/// The microphone heard the caller over Tot; the call loop hasn't acted yet.
+const BARGE_HEARD: u8 = 1;
+/// Tot was stopped locally and the host asked to stop; its audio is dropped until it flushes.
+const BARGE_SENT: u8 = 2;
+
+/// Tells the caller's voice from Tot's echo on a microphone without echo cancellation.
+///
+/// It learns how loud Tot's echo arrives (`coupling`, microphone RMS per unit of speaker RMS)
+/// while the caller is quiet, and reports a barge-in once the microphone stays well above that
+/// echo for [`Self::SUSTAIN_MS`]. A Geigel-style window of recent speaker output covers the
+/// output latency between what was played and what the microphone hears.
+struct BargeIn {
+    coupling: f32,
+    above_ms: f32,
+    far: VecDeque<(f32, f32)>,
+}
+
+impl BargeIn {
+    /// Echo is assumed as loud as Tot until learned, so nothing triggers on the first syllable.
+    const START_COUPLING: f32 = 1.0;
+    /// The caller must be this many times louder than the echo estimate (about 10 dB).
+    const MARGIN: f32 = 3.2;
+    /// Quieter than this is room noise, whatever the echo.
+    const MIN_VOICE: f32 = 0.02;
+    const SUSTAIN_MS: f32 = 200.;
+    /// Speaker output this far back can still be arriving at the microphone.
+    const ECHO_WINDOW_MS: f32 = 300.;
+
+    fn new() -> Self {
+        Self { coupling: Self::START_COUPLING, above_ms: 0., far: VecDeque::new() }
+    }
+
+    fn reset(&mut self) {
+        self.above_ms = 0.;
+        self.far.clear();
+    }
+
+    /// One block of microphone audio (`mic` RMS) lasting `ms`, heard while the speaker's latest
+    /// RMS was `far`. True once the caller is talking over Tot.
+    fn observe(&mut self, mic: f32, far: f32, ms: f32) -> bool {
+        self.far.push_back((far, ms));
+        let mut span = 0.;
+        let mut keep = 0;
+        for &(_, d) in self.far.iter().rev() {
+            if span >= Self::ECHO_WINDOW_MS { break; }
+            span += d;
+            keep += 1;
+        }
+        while self.far.len() > keep { self.far.pop_front(); }
+        let reference = self.far.iter().fold(0.0_f32, |m, &(f, _)| m.max(f));
+        let threshold = (self.coupling * reference * Self::MARGIN).max(Self::MIN_VOICE);
+        if mic > threshold {
+            self.above_ms += ms;
+        } else {
+            // A short dip between syllables doesn't restart the count.
+            self.above_ms = (self.above_ms - ms * 0.5).max(0.);
+            if reference > 0.005 {
+                let ratio = mic / reference;
+                // Fall quickly to a quieter echo, rise slowly so a soft voice can't teach it.
+                self.coupling = if ratio < self.coupling {
+                    ratio.max(self.coupling * 0.97)
+                } else {
+                    self.coupling + (ratio - self.coupling) * 0.05
+                };
+            }
+        }
+        self.above_ms >= Self::SUSTAIN_MS
+    }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() { return 0. }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 fn peak_level(peak: f32) -> u8 {
@@ -232,6 +317,8 @@ struct Audio {
     to_output: Resampler,
     muted: Arc<AtomicBool>,
     levels: Arc<AudioLevels>,
+    barge: Arc<AtomicU8>,
+    last_played: Arc<AtomicU64>,
     failed: Arc<Mutex<Option<String>>>,
 }
 
@@ -262,6 +349,7 @@ impl Audio {
         let last_played = Arc::new(AtomicU64::new(0));
         let playback = Arc::new(Mutex::new(VecDeque::new()));
         let levels = Arc::new(AudioLevels::default());
+        let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let (frames_tx, frames) = channel();
 
         let capture = Capture {
@@ -273,6 +361,10 @@ impl Audio {
             levels: levels.clone(),
             last_played: last_played.clone(),
             clock,
+            rate: input_config.sample_rate(),
+            barge: barge.clone(),
+            detector: BargeIn::new(),
+            preroll: VecDeque::with_capacity(PREROLL),
         };
         let input_stream = match input_config.sample_format() {
             SampleFormat::F32 => build_input::<f32>(&input, input_config.config(), capture, failed.clone()),
@@ -285,7 +377,7 @@ impl Audio {
             channels: output_config.channels().max(1) as usize,
             queue: playback.clone(),
             levels: levels.clone(),
-            last_played,
+            last_played: last_played.clone(),
             clock,
         };
         let output_stream = match output_config.sample_format() {
@@ -306,6 +398,8 @@ impl Audio {
             to_output: Resampler::new(RATE, output_config.sample_rate()),
             muted,
             levels,
+            barge,
+            last_played,
             failed,
         })
     }
@@ -326,6 +420,9 @@ impl Audio {
         if let Ok(mut queue) = self.playback.lock() {
             queue.clear();
         }
+        self.levels.far.store(0, Ordering::Relaxed);
+        // Nothing more is coming out of the speaker, so the microphone opens now.
+        self.last_played.store(0, Ordering::Relaxed);
     }
 }
 
@@ -338,20 +435,48 @@ struct Capture {
     levels: Arc<AudioLevels>,
     last_played: Arc<AtomicU64>,
     clock: Instant,
+    rate: u32,
+    barge: Arc<AtomicU8>,
+    detector: BargeIn,
+    /// The latest microphone audio held back while Tot plays, at 24 kHz.
+    preroll: VecDeque<i16>,
 }
 
 impl Capture {
     fn push(&mut self, mono: &[f32]) {
-        let since = (self.clock.elapsed().as_millis() as u64).saturating_sub(self.last_played.load(Ordering::Relaxed));
-        if self.muted.load(Ordering::Relaxed) || since < ECHO_TAIL_MS {
+        let last = self.last_played.load(Ordering::Relaxed);
+        let since = (self.clock.elapsed().as_millis() as u64).saturating_sub(last);
+        if self.muted.load(Ordering::Relaxed) {
             self.pending.clear();
+            self.preroll.clear();
+            self.detector.reset();
             return;
+        }
+        let mut out = Vec::with_capacity(mono.len());
+        self.resampler.process(mono, &mut out);
+        let pcm = out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
+        let held = last != 0 && since < ECHO_TAIL_MS && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
+        if held {
+            // Tot is audible: keep the audio back from the host, and listen for the caller.
+            self.pending.clear();
+            self.preroll.extend(pcm);
+            let excess = self.preroll.len().saturating_sub(PREROLL);
+            self.preroll.drain(..excess);
+            let far = f32::from_bits(self.levels.far.load(Ordering::Relaxed));
+            let ms = mono.len() as f32 * 1000. / self.rate.max(1) as f32;
+            if !self.detector.observe(rms(mono), far, ms) {
+                return;
+            }
+            self.detector.reset();
+            self.barge.store(BARGE_HEARD, Ordering::Relaxed);
+            self.pending.extend(self.preroll.drain(..));
+        } else {
+            self.preroll.clear();
+            self.detector.reset();
+            self.pending.extend(pcm);
         }
         let peak = mono.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
         self.levels.mic.fetch_max(peak_level(peak), Ordering::Relaxed);
-        let mut out = Vec::with_capacity(mono.len());
-        self.resampler.process(mono, &mut out);
-        self.pending.extend(out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
         while self.pending.len() >= FRAME {
             let rest = self.pending.split_off(FRAME);
             let frame = std::mem::replace(&mut self.pending, rest);
@@ -392,16 +517,22 @@ where T: SizedSample + FromSample<f32> + Send + 'static {
         let mut queue = play.queue.lock().ok();
         let mut played = false;
         let mut peak = 0.0_f32;
+        let mut energy = 0.0_f32;
+        let mut count = 0usize;
         for frame in data.chunks_mut(play.channels) {
             let value = queue.as_mut().and_then(|q| q.pop_front());
             played |= value.is_some();
             let value = value.unwrap_or(0.0);
             peak = peak.max(value.abs());
+            energy += value * value;
+            count += 1;
             let sample = T::from_sample_(value);
             frame.iter_mut().for_each(|slot| *slot = sample);
         }
+        let far = if count == 0 { 0. } else { (energy / count as f32).sqrt() };
+        play.levels.far.store(far.to_bits(), Ordering::Relaxed);
         if played {
-            play.last_played.store(play.clock.elapsed().as_millis() as u64, Ordering::Relaxed);
+            play.last_played.store((play.clock.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
             play.levels.speaker.fetch_max(peak_level(peak), Ordering::Relaxed);
         }
     }, move |error| {
@@ -509,6 +640,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let (url, ticket) = host.voice_ticket()?;
     let mut socket = connect(&url, &ticket)?;
     let mut ending: Option<Instant> = None;
+    let mut barged_at: Option<Instant> = None;
     let mut next_meter = Instant::now();
     loop {
         loop {
@@ -548,16 +680,32 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             let _ = socket.close(None);
             return Err(reason);
         }
+        if audio.barge.load(Ordering::Relaxed) == BARGE_HEARD && ending.is_none() {
+            // The caller is talking over Tot: stop it here at once, then tell the host.
+            audio.flush();
+            audio.barge.store(BARGE_SENT, Ordering::Relaxed);
+            barged_at = Some(Instant::now());
+            socket.send(Message::text(json!({"type": "interrupt", "by": "speech"}).to_string())).map_err(|_| lost())?;
+        }
+        if barged_at.is_some_and(|at| at.elapsed() > BARGE_WAIT) {
+            barged_at = None;
+            audio.barge.store(BARGE_IDLE, Ordering::Relaxed);
+        }
         for frame in audio.frames.try_iter().take(16) {
             let bytes: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
             socket.send(Message::binary(bytes)).map_err(|_| lost())?;
         }
         match socket.read() {
+            // Tot's audio already in flight when the caller cut in is dropped.
+            Ok(Message::Binary(_)) if barged_at.is_some() => {}
             Ok(Message::Binary(pcm)) => audio.play(&pcm),
             Ok(Message::Text(text)) => {
                 let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
                 if event["type"] == "flush" {
                     audio.flush();
+                    if barged_at.take().is_some() {
+                        audio.barge.store(BARGE_IDLE, Ordering::Relaxed);
+                    }
                     continue;
                 }
                 let ended = state.lock().ok().and_then(|mut snapshot| apply(&mut snapshot, &event, Instant::now()));
@@ -584,6 +732,112 @@ fn lost() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deterministic noise in -1..1.
+    struct Noise(u64);
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 40) as f32 / (1u64 << 24) as f32) * 2. - 1.
+        }
+    }
+
+    /// Tot's speech level for 10 ms block `i`: syllables between 0.05 and 0.3 RMS with pauses.
+    fn tot_level(i: usize) -> f32 {
+        let syllable = (i / 18) % 7;
+        if syllable == 6 { 0.004 } else { 0.05 + 0.25 * ((i * 37 % 11) as f32 / 10.) }
+    }
+
+    /// Runs `seconds` of 10 ms blocks; `echo` couples Tot's level 60 ms late into the microphone
+    /// and `caller(i)` adds the caller's voice. Returns the first block that barged in.
+    fn run_blocks(seconds: f32, echo: f32, caller: impl Fn(usize) -> f32) -> Option<usize> {
+        let mut detector = BargeIn::new();
+        let mut noise = Noise(7);
+        let blocks = (seconds * 100.) as usize;
+        (0..blocks).find(|&i| {
+            let far = tot_level(i);
+            let heard = echo * tot_level(i.saturating_sub(6));
+            let voice = caller(i);
+            let room = 0.004 * noise.next().abs();
+            let mic = (heard * heard + voice * voice + room * room).sqrt();
+            detector.observe(mic, far, 10.)
+        })
+    }
+
+    #[test]
+    fn barge_in_ignores_tot_echo_and_room_noise() {
+        for echo in [0.0, 0.05, 0.15, 0.3] {
+            assert_eq!(run_blocks(8., echo, |_| 0.), None, "echo {echo} alone never interrupts Tot");
+        }
+        assert_eq!(run_blocks(8., 0.0, |_| 0.012), None, "a quiet room never interrupts Tot");
+    }
+
+    #[test]
+    fn barge_in_hears_the_caller_over_tot_within_a_quarter_second() {
+        // Headphones and laptop speakers with typical pickup: the caller starts at 3 s.
+        for (echo, voice) in [(0.0, 0.05), (0.05, 0.12), (0.15, 0.3)] {
+            let at = run_blocks(6., echo, |i| if i >= 300 { voice } else { 0. })
+                .unwrap_or_else(|| panic!("echo {echo}: a {voice} RMS voice was never heard"));
+            assert!((300..=330).contains(&at), "echo {echo}: heard at block {at}");
+        }
+        // A cough or a word under 150 ms doesn't stop Tot.
+        assert_eq!(run_blocks(6., 0.05, |i| if (300..315).contains(&i) { 0.2 } else { 0. }), None);
+    }
+
+    #[test]
+    fn capture_holds_the_microphone_while_tot_plays_and_releases_it_with_the_first_words() {
+        let (frames_tx, frames) = channel();
+        let clock = Instant::now();
+        let last_played = Arc::new(AtomicU64::new(0));
+        let levels = Arc::new(AudioLevels::default());
+        let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
+        let mut capture = Capture {
+            channels: 1,
+            resampler: Resampler::new(RATE, RATE),
+            pending: Vec::new(),
+            frames: frames_tx,
+            muted: Arc::new(AtomicBool::new(false)),
+            levels: levels.clone(),
+            last_played: last_played.clone(),
+            clock,
+            rate: RATE,
+            barge: barge.clone(),
+            detector: BargeIn::new(),
+            preroll: VecDeque::new(),
+        };
+        let block = |level: f32, noise: &mut Noise| -> Vec<f32> {
+            (0..240).map(|_| level * 1.732 * noise.next()).collect()
+        };
+        let mut noise = Noise(3);
+        let playing = |levels: &AudioLevels, last: &AtomicU64| {
+            levels.far.store(0.2_f32.to_bits(), Ordering::Relaxed);
+            last.store((clock.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+        };
+        // Tot speaking, the microphone hearing only its echo: nothing reaches the host.
+        for _ in 0..100 {
+            playing(&levels, &last_played);
+            capture.push(&block(0.02, &mut noise));
+        }
+        assert_eq!(frames.try_iter().count(), 0);
+        assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
+        // The caller talks over Tot.
+        let mut blocks = 0;
+        while barge.load(Ordering::Relaxed) == BARGE_IDLE {
+            playing(&levels, &last_played);
+            capture.push(&block(0.2, &mut noise));
+            blocks += 1;
+            assert!(blocks < 40, "the caller was never heard");
+        }
+        let sent: usize = frames.try_iter().map(|frame| frame.len()).sum();
+        assert!(sent >= PREROLL - FRAME, "the first words go to the host ({sent} samples)");
+        // While the host is asked to stop, the microphone stays open though Tot's tail plays.
+        barge.store(BARGE_SENT, Ordering::Relaxed);
+        playing(&levels, &last_played);
+        for _ in 0..8 {
+            capture.push(&block(0.2, &mut noise));
+        }
+        assert!(frames.try_iter().count() >= 1);
+    }
 
     #[test]
     fn resampler_keeps_duration_across_chunks() {

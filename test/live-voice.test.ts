@@ -142,7 +142,7 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
   });
 }
 
-async function harness(options: { reject?: number; retryMs?: number } = {}) {
+async function harness(options: { reject?: number; retryMs?: number; bargeMs?: number } = {}) {
   const chat = new FakeChat();
   const openaiHttp = createServer();
   const openai = new WebSocketServer({
@@ -162,6 +162,7 @@ async function harness(options: { reject?: number; retryMs?: number } = {}) {
       const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
         retryMs: options.retryMs ?? 5,
         finishMs: 400,
+        ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
         onClose: closed,
       });
       calls.push(call);
@@ -286,6 +287,39 @@ test("a call submits spoken turns in order exactly once and streams the reply ba
   assert.ok(
     upstream.inbox.json().some((event) => event.type === "conversation.item.delete" && event.item_id === "a"),
   );
+});
+
+test("the app's speech interrupt holds the next reply for the caller, then resumes if none is heard", async (t) => {
+  const h = await harness({ bargeMs: 200 });
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  const speeches = () => upstream.inbox.json().filter((event) => event.type === "response.create");
+  for (const [item, words] of [["a", "Status?"], ["b", "And the tests?"]] as const) {
+    send({ type: "input_audio_buffer.committed", item_id: item });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id: item, transcript: words });
+  }
+  await inbox.until(() => h.chat.submits[1], "both submissions");
+  h.chat.set(h.chat.submits[0]![1]!, { status: "completed", messages: [{ text: "All green.", done: true }] });
+  h.chat.set(h.chat.submits[1]![1]!, { status: "completed", messages: [{ text: "Tests pass.", done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "r1" } });
+
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await upstream.inbox.event("response.cancel");
+  await inbox.event("flush");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(speeches().length, 1, "the next reply waits for the caller's words");
+  const second = await upstream.inbox.until(() => speeches()[1], "reply after the barge wait");
+  assert.match(JSON.stringify(second), /Tests pass/);
+
+  // When OpenAI hears the caller, the hold gives way to the caller's turn.
+  send({ type: "response.created", response: { id: "r2" } });
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await inbox.until(() => inbox.json().filter((event) => event.type === "flush")[1], "second flush");
+  send({ type: "input_audio_buffer.speech_started" });
+  await inbox.event("state", (event) => event.phase === "hearing");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(speeches().length, 2, "nothing is spoken while the caller talks");
 });
 
 test("a needs-input pause is spoken once and replies with only cards are not read aloud", async (t) => {

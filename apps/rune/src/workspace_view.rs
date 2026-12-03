@@ -1796,9 +1796,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
         let voice_overlay = if !(rail || narrow && s.sidebar) {
-            voice_strip::overlay(
-                s, &c, window_size, [content_y, right, bottom.max(keyboard), left],
-            )
+            // A narrow window keeps its 44-point Channels button at the top: start below it.
+            let top = content_y + if narrow { 52. } else { 0. };
+            voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
         } else {
             None
         };

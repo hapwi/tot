@@ -1,10 +1,12 @@
 //! Live Voice for the main Tot chat: a microphone in the empty composer starts a call, and an
 //! inset call panel stays docked in the sidebar (or floats as a movable overlay when hidden).
-use super::{Colors, LABEL, META, glyph, label, well};
+use super::{Colors, LABEL, META, glyph, label};
 use crate::{Page, State, icons, voice::{METER_BARS, Phase, Snapshot, VoiceCall}};
-use rune::{Color, Cursor, Drag, El, Icon, Key, TextStyle, col, el, row};
+use rune::{Color, Cursor, Drag, El, Icon, Key, Shadow, TextStyle, col, el, row};
 
-const TIMER: TextStyle = TextStyle::new(11.5, 500.).lh(16.).mono();
+const TIMER: TextStyle = TextStyle::new(12., 500.).lh(16.).mono();
+const CONTROL: TextStyle = TextStyle::new(12.5, 500.).lh(16.);
+const CONTROL_H: f32 = 34.;
 
 pub(crate) type Call = (VoiceCall, Snapshot);
 
@@ -50,8 +52,11 @@ impl OverlayPosition {
 
 #[derive(Clone, Copy)]
 enum ControlTone {
-    Well,
-    Muted,
+    /// A flat neutral button.
+    Plain,
+    /// A toggle that is on (Mute held): pressed into the panel.
+    Held,
+    /// Ends the call.
     Danger,
 }
 
@@ -193,25 +198,33 @@ pub(super) fn start_button(c: &Colors) -> El {
         .on_press(start)
 }
 
+/// A recessed surface: one hairline rim and a soft inner shade, no gradient or bevel.
+fn inset(node: El, c: &Colors, radius: f32) -> El {
+    node.fill(c.well)
+        .radius(radius)
+        .continuous_corners()
+        .border(1., c.well_rim)
+        .box_shadow(Shadow { x: 0., y: 1., blur: 2.5, spread: 0., color: c.well_shade, inset: true })
+}
+
 fn control(
     c: &Colors,
     key: &str,
-    visible: &str,
+    visible: Option<&str>,
     accessible: &str,
     icon: Option<&'static Icon>,
     tone: ControlTone,
-    height: f32,
     press: fn(&mut State),
 ) -> El {
     let fg = match tone {
-        ControlTone::Well => c.text,
-        ControlTone::Muted | ControlTone::Danger => c.error,
+        ControlTone::Plain => c.text,
+        ControlTone::Held => c.error,
+        ControlTone::Danger => c.on_action,
     };
-    let mut inner = row()
+    let mut node = row()
         .key(key)
-        .h(height)
-        .px(9.)
-        .gap(5.)
+        .h(CONTROL_H)
+        .gap(6.)
         .items_center()
         .justify_center()
         .role("button")
@@ -219,25 +232,16 @@ fn control(
         .help(accessible)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .on_press(press);
-    if let Some(shape) = icon {
-        inner = inner.child(glyph(shape, 13., fg));
-    }
-    inner = inner.child(label(visible, META, fg).single_line());
+        .on_press(press)
+        .children(icon.map(|shape| glyph(shape, 14., fg)));
+    node = match visible {
+        Some(text) => node.px(10.).child(label(text, CONTROL, fg).single_line()),
+        None => node.w(CONTROL_H),
+    };
     match tone {
-        ControlTone::Well => well(inner, c, 8.).hover_fill(c.well_hover),
-        ControlTone::Muted => inner
-            .radius(8.)
-            .continuous_corners()
-            .fill(c.waiting_bg)
-            .border(1., c.error.alpha(if c.dark { 0.38 } else { 0.28 }))
-            .hover_fill(c.waiting_bg.mix(c.hover, 0.35)),
-        ControlTone::Danger => inner
-            .radius(8.)
-            .continuous_corners()
-            .fill(c.error.alpha(if c.dark { 0.16 } else { 0.10 }))
-            .border(1., c.error.alpha(if c.dark { 0.32 } else { 0.24 }))
-            .hover_fill(c.error.alpha(if c.dark { 0.26 } else { 0.18 })),
+        ControlTone::Plain => node.radius(9.).continuous_corners().fill(c.pill).hover_fill(c.hover),
+        ControlTone::Held => inset(node, c, 9.).hover_fill(c.well_hover),
+        ControlTone::Danger => node.radius(9.).continuous_corners().fill(c.error).hover_brightness(1.08),
     }
 }
 
@@ -265,24 +269,21 @@ fn end(s: &mut State) {
 }
 
 fn shell(c: &Colors, floating: bool) -> El {
-    let radius = if floating { 12. } else { 11. };
     let node = col()
         .key("voice-strip")
         .role("region")
         .label("Live Voice")
         .w_full()
-        .px(10.)
-        .py(9.)
-        .gap(8.)
-        .radius(radius)
+        .px(12.)
+        .pt(10.)
+        .pb(12.)
+        .gap(10.)
+        .radius(12.)
         .continuous_corners()
         .fill(c.panel)
-        .border_gradient(1., c.edge_top, c.edge);
-    if floating {
-        node.shadow(6., 20., c.shadow)
-    } else {
-        node.shadow(1., 3., c.shadow.alpha(if c.dark { 0.48 } else { 0.12 }))
-    }
+        .border(1., c.edge);
+    // Floating over the conversation, a soft shadow separates it; docked, it sits flat.
+    if floating { node.shadow(4., 18., c.shadow.alpha(0.6)) } else { node }
 }
 
 fn timer(seconds: u64) -> String {
@@ -293,17 +294,18 @@ fn timer(seconds: u64) -> String {
     }
 }
 
-/// One recessed audio-responsive waveform shown only while connected.
-/// Speaker playback takes priority per sample so muting zeroes the mic without hiding Tot.
+/// One inset audio-responsive waveform, shown only while connected. Tot's voice draws in the
+/// accent colour and the caller's in green; muting rests the caller's bars without hiding Tot.
 fn waveform(shown: &Snapshot, c: &Colors) -> El {
-    let idle_fill = c.muted.alpha(if shown.muted { 0.22 } else { 0.34 });
-    let idle_height = if shown.muted { 2. } else { 2.5 };
-    let mut bars = well(row().key("voice-waveform"), c, 8.)
+    let idle_fill = c.muted.alpha(if shown.muted { 0.22 } else { 0.38 });
+    let mut bars = inset(row().key("voice-waveform"), c, 10.)
+        .role("image")
+        .label(if shown.phase == Phase::Speaking { "Tot’s voice" } else { "Your voice" })
         .w_full()
-        .h(32.)
-        .px(10.)
+        .h(40.)
+        .px(12.)
         .items_center()
-        .clip_rounded(8.);
+        .clip_rounded(10.);
     for i in 0..METER_BARS {
         if i > 0 {
             bars = bars.child(el().grow(1.).min_w(2.));
@@ -311,11 +313,11 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
         let mic = shown.mic[i];
         let speaker = shown.speaker[i];
         let (height, fill) = if speaker > mic && speaker > 0 {
-            (3. + f32::from(speaker) * 0.19, c.accent)
+            (3. + f32::from(speaker) * 0.24, c.accent)
         } else if mic > 0 {
-            (3. + f32::from(mic) * 0.19, c.working)
+            (3. + f32::from(mic) * 0.24, c.working)
         } else {
-            (idle_height, idle_fill)
+            (3., idle_fill)
         };
         bars = bars.child(el().w(3.).h(height).radius(1.5).fill(fill));
     }
@@ -329,23 +331,22 @@ pub(super) fn docked(s: &State, c: &Colors) -> Option<El> {
 pub(super) fn overlay(
     s: &State, c: &Colors, (win_width, win_height): (f32, f32), [top, right, bottom, left]: [f32; 4],
 ) -> Option<El> {
-    let width = 240_f32.min((win_width - left - right - 16.).max(0.));
+    let width = 256_f32.min((win_width - left - right - 16.).max(0.));
     let height = match &s.voice {
         Some((_, shown)) => {
             let connected = shown.elapsed_seconds.is_some() && shown.phase != Phase::Closing;
             let base = if shown.phase == Phase::Closing {
-                40.
+                44.
             } else if connected {
-                120.
+                142.
             } else {
-                80.
+                88.
             };
             base
-                + if shown.phase == Phase::Speaking { 38. } else { 0. }
                 + if shown.caption.is_some() { 38. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
         }
-        None => 126.,
+        None => 130.,
     };
     let min = [left + 8., top + 8.];
     let max = [(win_width - right - width - 8.).max(min[0]), (win_height - bottom - height - 8.).max(min[1])];
@@ -376,7 +377,13 @@ fn header(c: &Colors, spec: HeaderSpec, elapsed: Option<u64>, bounds: Option<Ove
         .child(glyph(spec.icon, 14., spec.icon_color))
         .child(title_el);
     if let Some(seconds) = elapsed {
-        bar = bar.child(label(&timer(seconds), TIMER, c.secondary).single_line());
+        bar = bar.child(
+            inset(row().key("voice-timer"), c, 6.)
+                .h(22.)
+                .px(7.)
+                .items_center()
+                .child(label(&timer(seconds), TIMER, c.text).single_line()),
+        );
     }
     if let Some(bounds) = bounds {
         bar = bar
@@ -427,9 +434,9 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
                         .w_full()
                         .gap(6.)
                         .children(can_start(s).then(|| {
-                            control(c, "voice-retry", "Try again", "Try again", None, ControlTone::Well, 32., start).grow(1.)
+                            control(c, "voice-retry", Some("Try again"), "Try again", None, ControlTone::Plain, start).grow(1.)
                         }))
-                        .child(control(c, "voice-dismiss", "Dismiss", "Dismiss", None, ControlTone::Well, 32., |s| s.voice_notice = None).grow(1.)),
+                        .child(control(c, "voice-dismiss", Some("Dismiss"), "Dismiss", None, ControlTone::Plain, |s| s.voice_notice = None).grow(1.)),
                 ),
         );
     };
@@ -459,43 +466,38 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
                 .max_lines(3),
         );
     }
-    if shown.phase == Phase::Speaking {
-        body = body.child(
-            control(
-                c,
-                "voice-interrupt",
-                "Interrupt",
-                "Interrupt",
-                Some(&icons::STATUS_STOPPED),
-                ControlTone::Well,
-                30.,
-                interrupt,
-            )
-            .w_full(),
-        );
-    }
     if !closing {
-        let mut actions = row().w_full().gap(6.).items_center();
+        let mut actions = row().w_full().gap(8.).items_center();
         if connected {
+            // Talking over Tot stops it. The stop button covers speakers loud enough to drown
+            // a voice, since desktop audio has no echo cancellation.
+            if shown.phase == Phase::Speaking {
+                actions = actions.child(control(
+                    c,
+                    "voice-interrupt",
+                    None,
+                    "Interrupt Tot (or start talking)",
+                    Some(&icons::STATUS_STOPPED),
+                    ControlTone::Plain,
+                    interrupt,
+                ));
+            }
             let (mute_label, mute_icon, mute_tone) = if shown.muted {
-                ("Unmute", &icons::MIC_OFF, ControlTone::Muted)
+                ("Unmute", &icons::MIC_OFF, ControlTone::Held)
             } else {
-                ("Mute", &icons::MIC, ControlTone::Well)
+                ("Mute", &icons::MIC, ControlTone::Plain)
             };
             actions = actions.child(
-                control(c, "voice-mute", mute_label, mute_label, Some(mute_icon), mute_tone, 32., toggle_mute)
-                    .grow(1.),
-            );
-            actions = actions.child(
-                control(c, "voice-end", "End", "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, 32., end)
-                    .grow(1.),
-            );
-        } else {
-            actions = actions.child(
-                control(c, "voice-end", "End call", "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, 32., end)
-                    .grow(1.),
+                control(c, "voice-mute", Some(mute_label), mute_label, Some(mute_icon), mute_tone, toggle_mute)
+                    .grow(1.)
+                    .min_w(0.).w(0.),
             );
         }
+        actions = actions.child(
+            control(c, "voice-end", Some("End"), "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, end)
+                .grow(1.)
+                .min_w(0.).w(0.),
+        );
         body = body.child(actions);
     }
     Some(body)

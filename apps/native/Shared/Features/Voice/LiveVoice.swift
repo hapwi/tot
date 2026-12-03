@@ -108,12 +108,6 @@ final class LiveVoice {
         audio?.setMuted(muted)
     }
 
-    /// Stops Tot speaking. The rest of that reply stays in the chat.
-    func interrupt() {
-        audio?.flush()
-        send(["type": "interrupt"])
-    }
-
     /// Ends the call after the host finishes any request the caller had just spoken.
     func end() {
         guard active, phase != .closing else { return }

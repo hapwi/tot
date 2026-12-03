@@ -41,9 +41,6 @@ struct LiveVoiceBar: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if voice.phase == .speaking {
-                    icon("Interrupt", "hand.raised", id: "tot.voice.interrupt") { voice.interrupt() }
-                }
                 if voice.phase != .connecting && voice.phase != .closing {
                     icon(voice.muted ? "Unmute" : "Mute", voice.muted ? "mic.slash.fill" : "mic",
                          id: "tot.voice.mute") { voice.toggleMute() }
