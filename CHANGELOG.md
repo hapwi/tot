@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.2.0
+## 1.2.0 - 2026-12-03
+
+GitHub published release `467673079` as Latest stable from `bfe0e51c6b373149e8e2c8727bd7f054d86aacde` with twelve verified assets. [Tot 1.2.0](https://github.com/hapwi/tot/releases/tag/v1.2.0)
 
 - Direct project chats replace the pending photo or text bubble when the host confirms the message.
 - Addressed messages in Tot chat appear above their project bot replies, including after reopening the conversation.
