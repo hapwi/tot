@@ -2,7 +2,7 @@
 
 use super::{Colors, LABEL, META, glyph, label, recipient_mark};
 use crate::{Page, State, host::Catalog, icons};
-use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row};
+use rune::{Cursor, Curve, Easing, El, Key, KeyEvent, ScrollSpec, Transition, Tx, col, el, row};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,10 +219,9 @@ pub(crate) fn recipient(s: &State) -> Option<&Recipient> {
 pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
     let token = active_token(s).filter(|_| s.editor.focused);
     let to = recipient(s);
-    if token.is_none() && to.is_none() {
-        return composer;
-    }
-    let mut stack = col().w(width).min_w(0.).gap(6.);
+    // One stable parent whether or not the menu is open: re-parenting the composer would mount
+    // a second copy that fades in over the first.
+    let mut stack = col().key("composer-toolbar").w(width).min_w(0.).gap(6.);
     if let Some(token) = token {
         let choices = options(&s.catalog, &token.query);
         let h = (choices.len().clamp(1, 6) * 34) as f32;
@@ -255,6 +254,11 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
             col().key("composer-commands").w_full().padding(4.).radius(10.).continuous_corners()
                 .fill(c.card).border_gradient(1., c.edge_top, c.edge).shadow(3., 12., c.shadow)
                 .role("region").label("Composer commands")
+                // Slides up from the composer's top edge and leaves the same way; the composer
+                // itself never moves or re-animates.
+                .transition(Transition::offset(0., 8.).combined(Transition::opacity()))
+                .transition_motion(Curve::tween(0.16, Easing::EASE_OUT), Curve::tween(0.12, Easing::EASE_IN))
+                .enter_in_instant()
                 .on_mount(|s: &mut State, _| s.refresh_catalog())
                 .child(col().key("composer-commands-scroll").w_full().h(h).scroll(ScrollSpec { stick_bottom: false }).child(list)),
         );

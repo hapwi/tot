@@ -1564,7 +1564,15 @@ pub fn settings_updates_body<S: 'static>(
         }
         card_box(card, c, 10.)
     };
-    body = body.child(render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), plan.hosts.iter().find(|t| t.peer.is_none()), !can_manage).key("updates-host-card"));
+    let host_target = plan.hosts.iter().find(|t| t.peer.is_none());
+    // This desktop runs the host itself: the desktop card above already names this computer and
+    // its version, so a second identical card appears only when the host has its own news.
+    let host_news = s.fleet.host_read_error.is_some()
+        || host_target.is_some()
+        || local.is_some_and(|v| v.updating() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
+    if delegated_local || !local_hosted || host_news {
+        body = body.child(render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), host_target, !can_manage).key("updates-host-card"));
+    }
     if let Some(err) = &s.fleet.peers_error { body = body.child(txt(err, META, c.secondary)); }
     for peer in &s.fleet.peers {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));

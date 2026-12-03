@@ -2662,8 +2662,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .child(
-                    el().size(44., 44.)
+                .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
+                    Some(stop) => stop,
+                    None => el().size(44., 44.)
                         .key("send-button")
                         .center()
                         .role("button")
@@ -2680,7 +2681,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.scroll_to_bottom("transcript");
                             }
                         }),
-                );
+                });
             body = body.child(
                 col()
                     .w_full()
@@ -2712,9 +2713,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .radius(16.)
             .continuous_corners()
             .clip_rounded(16.)
-            .fill(c.panel)
+            // Raised above whatever it floats over: the browser's start page and the work area
+            // both paint the panel colour, so a panel-coloured card would blend into them.
+            .fill(c.raised)
             .border_gradient(1., c.edge_top, c.edge)
-            .shadow(8., 32., c.shadow)
+            .shadow(12., 40., c.shadow)
             .on_background_press(|_: &mut State| {})
             // A native page paints above Rune; it makes room for this frame (see `Browser::occlude`).
             .on_layout(|s: &mut State, rect| {

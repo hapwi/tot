@@ -171,6 +171,13 @@ pub const PIN: Icon = Icon {
 };
 
 /// A four-point spark for the composer's model control.
+/// Hapstack: three stacked layers, one per bundle part (skills, playbooks, principles).
+pub const HAPSTACK: Icon = Icon {
+    name: "hapstack",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"><path d="M8 2.4 13.4 5.2 8 8 2.6 5.2Z"/><path d="M2.6 8.1 8 10.9 13.4 8.1"/><path d="M2.6 10.9 8 13.7 13.4 10.9"/></g>"#,
+};
+
 pub const SPARK: Icon = Icon {
     name: "spark",
     view: 16.0,

@@ -409,6 +409,12 @@ pub(super) fn restore_saved_run(
     }
 
     let mut run = saved.run;
+    // This app already runs a version at or past everything the saved run was installing (it
+    // was updated some other way), so its old outcome, failed or not, no longer applies.
+    if superseded(&run, app_version) {
+        clear_saved_run(work_dir);
+        return (None, None);
+    }
     // Any HTTP dispatch interrupted by app exit must probe first rather than duplicate-POST.
     if let Some(host) = &mut run.connected_host
         && matches!(host.status, StepStatus::Starting)
@@ -474,6 +480,29 @@ pub(super) fn restore_saved_run(
         persist_saved_run(work_dir, &run);
         (Some(run), None)
     }
+}
+
+/// Whether the run has nothing left to do and `app_version` has reached every version it was
+/// installing. A run with steps still pending keeps going after a relaunch.
+fn superseded(run: &FleetRun, app_version: &str) -> bool {
+    let finished = run
+        .connected_host
+        .iter()
+        .chain(&run.peers)
+        .all(|step| step.status.is_done() || step.status.is_failed())
+        && run.desktop.as_ref().is_none_or(|d| d.status.is_done() || d.status.is_failed());
+    if !finished {
+        return false;
+    }
+    let mut versions = run
+        .connected_host
+        .iter()
+        .chain(&run.peers)
+        .map(|step| step.target.version.as_str())
+        .chain(run.desktop.iter().map(|desktop| desktop.version.as_str()))
+        .peekable();
+    versions.peek().is_some()
+        && versions.all(|version| !self_update::is_newer_version(version, app_version))
 }
 
 enum HostEval {
