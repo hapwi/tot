@@ -79,11 +79,45 @@ fn diff_path_and_actions_never_overlap_in_slim_panes() {
         let path = rect(&els, "diff-viewer-path");
         let pane = rect(&els, "diff-viewer-header");
         assert!(path[0] + path[2] <= pane[0] + pane[2] + 0.5, "path inside the header at {width}");
-        for key in ["diff-open-file", "diff-reference", "diff-toggle-wrap", "diff-copy"] {
-            let action = rect(&els, key);
-            assert!(!overlaps(path, action), "{key} clear of the path at {width}: {path:?} {action:?}");
-            assert!(action[0] + action[2] <= pane[0] + pane[2] + 0.5, "{key} reachable at {width}");
-        }
+        assert_icon_toolbar(&els, "changes-controls", "changes-refresh",
+            &["diff-open-file", "diff-reference", "diff-toggle-wrap", "diff-copy"]);
+    }
+}
+
+fn assert_icon_toolbar(els: &[ElementInfo], header: &str, refresh: &str, actions: &[&str]) {
+    let pane = rect(els, header);
+    let refresh = rect(els, refresh);
+    let midline = refresh[1] + refresh[3] / 2.;
+    assert!(pane[0] + pane[2] - refresh[0] - refresh[2] <= 11.);
+    let mut end = pane[0];
+    for key in actions {
+        let [x, y, w, h] = rect(els, key);
+        assert!(x >= end - 0.5 && x + w <= refresh[0] + 0.5, "{key} overlaps a neighbor");
+        assert!((y + h / 2. - midline).abs() <= 0.5 && w <= 26., "{key} off toolbar line");
+        end = x + w;
+    }
+}
+
+#[test]
+fn file_toolbar_keeps_the_filename_clear_of_all_actions() {
+    for (narrow, width) in [(true, 340.), (false, 760.), (false, 1100.)] {
+        let mut wa = state(1);
+        let Some(WorkTabKind::Project(p)) = wa.tabs.last_mut().map(|t| &mut t.kind) else { panic!("project tab") };
+        let path = format!("{LONG}.md");
+        p.view = ProjectSubView::Files;
+        p.selected_file = Some(path.clone());
+        p.render_markdown = false;
+        p.file_loading = false;
+        p.file_content = Some(crate::work_area_client::FileResponse {
+            path, kind: "text".into(), text: Some("# File preview".into()), ..Default::default()
+        });
+        let rt = runtime(wa, narrow, (width, 720.));
+        let els = rt.elements();
+        let path = rect(&els, "file-viewer-path");
+        let actions = rect(&els, "file-viewer-actions");
+        assert!(path[2] >= 30. && !overlaps(path, actions), "{width}: {path:?} {actions:?}");
+        assert_icon_toolbar(&els, "file-viewer-header", "file-viewer-refresh",
+            &["file-toggle-md", "file-toggle-wrap", "file-open-new-tab", "file-reference", "file-copy"]);
     }
 }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Open all saved personas from a single sidebar destination, with direct chat and In flight still available. Chat headers have balanced padding in narrow desktop windows.
+- Expanding the Work area keeps mini chat closed until opened explicitly. In flight keeps worker rows flat under raised project headers.
+- Project bots can use the request’s Tot browser directly. Agents use web search first when available and turn to the browser when needed or requested.
+- Agent-posted screenshots load inline from their original chat message. Files and Changes use compact icon toolbars with readable filenames.
+
 ## 1.4.0 - 2026-12-03
 
 GitHub published release `468337690` as Latest stable from `5277e3dacf5a0bed8b47eb2b3b2f0bf287802a90` with twelve verified assets. [Tot 1.4.0](https://github.com/hapwi/tot/releases/tag/v1.4.0)

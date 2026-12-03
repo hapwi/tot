@@ -222,6 +222,9 @@ fn persona_row(
     } else {
         row = row.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
     }
+    if !in_flight {
+        row = row.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
+    }
     if selected || in_flight { rail_selected(row, c) } else { row }
 }
 
@@ -627,8 +630,7 @@ fn worker_button(
         project: project.id.clone(),
         thread: worker.thread_id.clone(),
     };
-    let selected = page == s.page;
-    let mut node = col()
+    col()
         .key(format!("worker/{}", worker.thread_id))
         .w_full()
         .min_h(if narrow { 56. } else { 50. })
@@ -640,15 +642,11 @@ fn worker_button(
         .role("button")
         .label(description.join(" · "))
         .focusable(true)
-        .hover_fill(if selected { c.active } else { c.well_hover })
+        .hover_fill(c.well_hover)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| s.open(page.clone()))
         .child(label(&title, LABEL, c.text).w_full().max_lines(2))
-        .child(worker_footer(s, worker, status, role.as_deref().filter(|_| !narrow), c));
-    if selected {
-        node = selected_fill(node, c);
-    }
-    node
+        .child(worker_footer(s, worker, status, role.as_deref().filter(|_| !narrow), c))
 }
 
 const RAIL_ROW_PAD: f32 = 10.;
@@ -662,7 +660,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 pub(crate) fn conversation_shown(s: &State) -> bool {
-    !s.in_flight && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
+    !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -765,10 +763,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .focusable(true)
         .on_press(|s: &mut State| {
             s.surfaces.close();
-            s.show_companion_pane();
+            s.leave_for_surface();
             s.in_flight = true;
-            s.show_team = false;
-            s.sidebar = false;
         })
         .child(
             rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
@@ -790,7 +786,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     primary = primary.child(flight);
     if !s.embedded {
         let open = s.work_area;
-        let mut work = utility("work-area", "Work area", c)
+        let work = utility("work-area", "Work area", c)
             .on_press(|s: &mut State| {
                 // A toggle, like ⌘E. Other sidebar rows leave the Work area open beside them.
                 if s.work_area {
@@ -811,21 +807,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 if open { c.text } else { c.secondary },
             )))
             .child(label("Work area", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }));
-        if open {
-            work = rail_selected(work, c);
-        }
         primary = primary.child(work);
     }
-    nav = nav.child(primary);
-
-    if !s.catalog.personas.is_empty() {
-        nav = nav.child(label("Personas", SECTION, c.muted).px(8.).pt(14.).pb(6.));
-        let list = list_well(col().key("persona-group"), c, 11.)
-            .w_full().max_h(row_h * 3.5).shrink().min_h(0.)
-            .gap(2.).padding(RAIL_WELL_PAD).clip_rounded(11.)
-            .scroll(ScrollSpec { stick_bottom: false });
-        nav = nav.child(list.children(s.catalog.personas.iter().map(|p| persona_row(s, p, c, row_h, false, None))));
+    let foreground = if s.show_personas { c.text } else { c.secondary };
+    let mut personas = utility("open-personas", "Personas", c)
+        .min_h(row_h)
+        .on_press(State::open_personas)
+        .child(rail_mark(glyph(&icons::PERSONAS, 17., foreground)))
+        .child(label("Personas", if s.show_personas { NAV } else { NAV_ITEM }, foreground).grow(1.));
+    if s.catalog.personas.iter().any(|p| unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c).is_some()) {
+        personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
+            .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
+    nav = nav.child(primary.child(if s.show_personas { rail_selected(personas, c) } else { personas }));
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -1271,6 +1265,30 @@ fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str) -> El {
     col().w_full().items_center().justify_center().px(14.).py(16.).gap(8.)
         .child(well(el().size(32., 32.).center().child(glyph(icon, 16., c.secondary)), c, 10.))
         .child(label(title, LABEL, c.secondary))
+}
+
+fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
+    let side = if narrow { 12. } else { 24. };
+    let mut header = col().w_full().px(side).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    if s.embedded {
+        header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
+    }
+    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
+        .child(label("Personas", LABEL, c.text))
+        .child(label(&s.catalog.personas.len().to_string(), META, c.muted)));
+    let body = if s.catalog.personas.is_empty() {
+        empty_state(c, &icons::PERSONAS, "No saved personas yet")
+    } else {
+        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
+            .children(s.catalog.personas.iter().map(|p| persona_row(s, p, c, 48., false, None)))
+    };
+    panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+        .child(header)
+        .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
+            .items_center().px(side).pt(12.).pb(24.)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(body)), c)
 }
 
 fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
@@ -1985,13 +2003,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 true
             })
             .child(el().size(2., 28.).radius(1.).fill(c.edge));
-    if s.surfaces.is_open() || s.in_flight {
+    if s.surfaces.is_open() || s.in_flight || s.show_personas {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let left_pane = if s.surfaces.is_open() {
             let compact = narrow || left_width < 680.;
             panel_frame(desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks)
                 .key("desktop-surface"), &c)
-        } else { flight_view(s, &c, narrow) };
+        } else if s.show_personas { persona_directory(s, &c, narrow) } else { flight_view(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space()).child(split_handle());
@@ -2058,8 +2076,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut header_col = col()
         .w(column)
-        .pt(if narrow { 2. } else { 9. })
-        .pb(if narrow { 10. } else { 9. })
+        .pt(if s.embedded { 2. } else if narrow { 8. } else { 9. })
+        .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded {
@@ -2107,7 +2125,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             activity::status_slot(&s.activity, st, 16., 24., &c).label(st.to_owned()),
         );
     } else if let Some(p) = persona {
-        heading = heading.child(persona_mark(s, p, 24., &c));
+        heading = heading.child(persona_mark(s, p, 24., &c).key("conversation-persona-mark"));
     } else {
         heading = heading.child(mark(s, project, 24., &c));
     }
@@ -2275,6 +2293,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     let header = col()
+        .key("conversation-header")
         .w_full()
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
@@ -2440,7 +2459,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
             }
         } else {
-            let content = result_cards::markdown(body, &prose, &c, s, &entry);
+            let content = result_cards::markdown(body, &prose, &c, s, &entry, message);
             if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
                 let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                 if let Some(id) = sender_id {

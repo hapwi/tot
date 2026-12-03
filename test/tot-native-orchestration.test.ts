@@ -579,7 +579,7 @@ test("private setup children register projects without a browser session, retain
   assert.equal(f.nativeCalls.length, 2);
 });
 
-test("project leads delegate screenshot capture and their workers can attach the requested image", async (t) => {
+test("project bots and workers can use the request browser and workers can attach screenshots", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -621,8 +621,24 @@ test("project leads delegate screenshot capture and their workers can attach the
   );
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   const listed = await f.invoke(undefined, {}, claims);
-  assert.ok(!listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_screenshot"));
-  assert.equal((await f.invoke("tot_browser_screenshot", { tabId: "preview" }, claims)).result.isError, true);
+  for (const name of ["tot_browser_open", "tot_browser_snapshot", "tot_browser_screenshot"])
+    assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === name), name);
+  const open = () => f.invoke("tot_browser_open", { url: "https://example.com" }, claims);
+  assert.match((await open()).result.content[0].text, /device binding/);
+  f.store.set("work-client:input", { browserClientId: "request-desktop" });
+  const routed: unknown[][] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (client: string, owner: string, tool: string, input: unknown) => {
+      routed.push([client, owner, tool, input]);
+      return { structuredContent: { tabId: "bot-tab" }, content: [] };
+    },
+  } as never;
+  assert.equal((await open()).result.structuredContent?.tabId, "bot-tab");
+  assert.deepEqual(routed, [["request-desktop", threadId, "preview_open", { url: "https://example.com" }]]);
+  f.store.set("stop:input", true);
+  assert.equal((await open()).result.isError, true);
+  f.store.set("stop:input", null);
+  assert.equal(routed.length, 1);
   const workerId = "calendar-worker";
   const workerRun = "calendar-worker-run";
   bindActingFor(f.store, {
