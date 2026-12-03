@@ -11,6 +11,7 @@ mod orb;
 mod outbox;
 mod project_pin;
 mod project_visits;
+mod startup_cache;
 mod provider_icons;
 mod transcript;
 mod work_area;
@@ -84,6 +85,9 @@ struct State {
     marks: HashMap<String, Option<rune::Image>>,
     persona_marks: HashMap<String, (Option<String>, Option<rune::Image>)>,
     loading_mark: Latest<(Artwork, Option<rune::Image>)>,
+    startup_cache: Option<startup_cache::StartupCache>,
+    /// Project icons fetched from the host this session; cached ones still refresh once.
+    fresh_marks: HashSet<String>,
     messages: Vec<Message>,
     /// Pages loaded with Load earlier, oldest first, shown before `messages`.
     older_messages: Vec<Message>,
@@ -297,7 +301,40 @@ impl State {
     fn refresh_catalog(&mut self) {
         self.refresh_epoch = self.pins.on_refresh_started();
         let host = self.host.clone();
-        self.refresh.request((), move |_| host.catalog());
+        let cache = self.startup_cache.clone();
+        self.refresh.request((), move |_| {
+            let catalog = host.catalog()?;
+            if let Some(cache) = cache
+                && let Ok(text) = serde_json::to_string(&catalog)
+            {
+                cache.write_catalog(&text);
+            }
+            Ok(catalog)
+        });
+    }
+
+    /// Paints the last catalog and icons this host served before it answers again, so a cold
+    /// start shows the whole sidebar at once. `catalog_loaded` stays false until the live one.
+    fn restore_startup_cache(&mut self, cache: startup_cache::StartupCache) {
+        if let Some(catalog) = cache.read_catalog().and_then(|text| serde_json::from_str::<Catalog>(&text).ok()) {
+            self.catalog = catalog;
+            self.order_visited_projects();
+        }
+        let projects: Vec<String> = self.catalog.project_bots.iter()
+            .filter_map(|channel| channel.project_id.clone()).collect();
+        for id in projects {
+            if let Some((data, mime)) = cache.read_icon("project", &id, "") {
+                self.marks.insert(id, host::decode_mark(data, &mime));
+            }
+        }
+        let personas: Vec<(String, Option<String>)> = self.catalog.personas.iter()
+            .map(|p| (p.id.clone(), p.updated_at.clone())).collect();
+        for (id, version) in personas {
+            if let Some((data, mime)) = cache.read_icon("persona", &id, version.as_deref().unwrap_or_default()) {
+                self.persona_marks.insert(id, (version, host::decode_mark(data, &mime)));
+            }
+        }
+        self.startup_cache = Some(cache);
     }
     fn refreshed(&mut self, result: Result<Catalog, String>) {
         match result {
@@ -334,21 +371,34 @@ impl State {
             .map(|p| Artwork::Persona(p.id.clone(), p.updated_at.clone()))
             .or_else(|| self.catalog.project_bots.iter()
             .filter_map(|channel| channel.project_id.as_ref())
-            .find(|id| !self.marks.contains_key(*id)).map(|id| Artwork::Project(id.clone())));
+            .find(|id| !self.fresh_marks.contains(*id)).map(|id| Artwork::Project(id.clone())));
         if let Some(owner) = next {
             let host = self.host.clone();
+            let cache = self.startup_cache.clone();
             self.loading_mark.request(owner, move |owner| {
-                let image = match &owner {
-                    Artwork::Project(id) => host.project_mark(id),
-                    Artwork::Persona(id, _) => host.persona_mark(id),
+                let (kind, id, version) = match &owner {
+                    Artwork::Project(id) => ("project", id.as_str(), ""),
+                    Artwork::Persona(id, version) => ("persona", id.as_str(), version.as_deref().unwrap_or_default()),
                 };
+                let raw = match host.artwork(matches!(owner, Artwork::Persona(..)), id) {
+                    Ok(Some((data, mime))) => {
+                        if let Some(cache) = &cache { cache.write_icon(kind, id, version, &data, &mime); }
+                        Some((data, mime))
+                    }
+                    Ok(None) => {
+                        if let Some(cache) = &cache { cache.forget_icon(kind, id, version); }
+                        None
+                    }
+                    Err(_) => cache.and_then(|cache| cache.read_icon(kind, id, version)),
+                };
+                let image = raw.and_then(|(data, mime)| host::decode_mark(data, &mime));
                 (owner, image)
             });
         }
     }
     fn cache_mark(&mut self, owner: Artwork, image: Option<rune::Image>) {
         match owner {
-            Artwork::Project(id) => { self.marks.insert(id, image); }
+            Artwork::Project(id) => { self.fresh_marks.insert(id.clone()); self.marks.insert(id, image); }
             Artwork::Persona(id, version) => { self.persona_marks.insert(id, (version, image)); }
         }
     }
@@ -1320,10 +1370,16 @@ fn workspace(
         let visit_storage = if embedded { None } else {
             project_visits::ProjectVisits::for_host(&host.project_visit_identity())
         };
+        let startup = if embedded { None } else {
+            startup_cache::StartupCache::for_host(&host.cache_identity)
+        };
         let mut state = State::new(host, client, embedded, can_chat);
         if let Some(storage) = visit_storage {
             state.visits = storage.read();
             state.visit_storage = Some(storage);
+        }
+        if let Some(cache) = startup {
+            state.restore_startup_cache(cache);
         }
         state.work_area_state.set_client(work_area_client);
         state.decisions.can_answer = can_answer;
@@ -1375,6 +1431,8 @@ impl State {
             marks: HashMap::new(),
             persona_marks: HashMap::new(),
             loading_mark: Latest::default(),
+            startup_cache: None,
+            fresh_marks: HashSet::new(),
             host,
             embedded,
             can_chat,
@@ -1471,6 +1529,8 @@ struct PairedConnection {
     connection: Connection,
     origin: Option<String>,
     scopes: Option<Vec<String>>,
+    #[serde(rename = "localInstanceId")]
+    local_instance_id: Option<String>,
     #[serde(default, rename = "desktopNavigation")]
     desktop_navigation: bool,
 }
@@ -1510,8 +1570,13 @@ impl PairedConnection {
             self.scopes.as_deref(),
             !self.connection.access_token.is_empty(),
         );
+        let is_local = self.connection.access_token.is_empty();
+        let mut host = Host::new(self.connection, self.origin.as_deref())?;
+        if is_local && let Some(instance) = self.local_instance_id {
+            host.cache_identity = format!("local:{instance}");
+        }
         Ok((
-            Host::new(self.connection, self.origin.as_deref())?,
+            host,
             client,
             work_area_client,
             can_answer,

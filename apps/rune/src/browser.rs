@@ -992,6 +992,8 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
 /// in the Work area's single strip; `live` lists detected dev servers for the start page.
 pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
+    #[cfg(target_os = "linux")]
+    crate::browser_engine::set_page_backdrop([c.panel.r, c.panel.g, c.panel.b]);
     let active = b.tab();
     let artifact = active.and_then(|tab| tab.artifact.as_ref());
     let loading = active.is_some_and(|t| t.loading && !t.blank());

@@ -504,7 +504,7 @@ fn project_order_follows_visits_and_newer_host_work() {
 }
 
 #[test]
-fn stopped_worker_row_shows_model_and_frozen_time_with_accessible_status() {
+fn stopped_worker_row_shows_model_and_stopped_status() {
     let mut s = state("http://127.0.0.1:1", false);
     s.catalog = serde_json::from_value(json!({"serverTimeMs":900000, "projectBots":[
         {"id":"g","name":"Golf","workers":[{"threadId":"w","title":"Create course artwork",
@@ -516,8 +516,9 @@ fn stopped_worker_row_shows_model_and_frozen_time_with_accessible_status() {
     rt.frame(0.);
     let entries = rt.elements();
     let words: Vec<_> = entries.iter().filter_map(|e| e.text.as_deref()).collect();
-    assert!(words.contains(&"Opus 5.5") && words.contains(&"1:24"));
-    assert!(!words.contains(&"Stopped") && !words.contains(&"Claude"));
+    // A stopped worker shows its model and "Stopped" in place of a running clock.
+    assert!(words.contains(&"Opus 5.5") && words.contains(&"Stopped"), "{words:?}");
+    assert!(!words.contains(&"1:24") && !words.contains(&"Claude"), "{words:?}");
     let row = entries.iter().find(|e| e.key.as_deref() == Some("team/w")).unwrap();
     assert!(row.label.as_deref().unwrap().contains("Stopped"));
 }
@@ -1237,7 +1238,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
         run.status = "waiting".into();
         run.attention = Some("question".into());
         let request = serde_json::from_value(json!({
-            "key":"q1", "threadId":"child", "projectId":"project", "requestId":"req",
+            "key":"q1", "threadId":"child", "environmentId":"env", "projectId":"project", "requestId":"req",
             "title":"Choose the destination", "status":"pending", "schemaHash":"v1",
             "questions":[{"id":"dest","question":"Where should it go?","options":[]}]
         })).unwrap();

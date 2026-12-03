@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show saved project names and icons while the desktop reconnects, and keep a temporarily offline paired host in the workspace.
+- Use the panel background while a new Linux browser tab waits for its first page.
+- Accept new Tot chat messages during worker reconciliation and lost acknowledgements. Each message keeps its own delivery receipt.
 - Retire Foundry boards, file reservations and publication queues. Project bots coordinate native workers in their assigned checkouts and can open previews from project terminals.
 
 - Simplify empty states to an icon and a short title, drop Settings page subtitles and the obsolete cookie-import note, shorten remaining descriptions, and center text in settings and Add project fields.

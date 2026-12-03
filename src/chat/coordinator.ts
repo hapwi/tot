@@ -614,26 +614,26 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const activeInput = session.activeInputId
       ? this.store.get(`provider-input:${session.activeInputId}`)
       : null;
-    if (session.nativeChildGate)
-      throw new Error("Tot is verifying its project workers. Please retry shortly.");
-    const backgroundUnconfirmed = this.backgroundAwaitingReceipt(session);
-    if (session.state === "unverified" && !backgroundUnconfirmed && session.activeInputId)
-      throw new Error("Tot is checking whether your previous message arrived. Please retry shortly.");
+    const canQueueUnconfirmed = this.canQueueBehindUnconfirmedInput(session);
     if (this.blockingPending().length)
       throw new Error("Answer the pending question or permission request in Tot chat first.");
-    const steering = this.synchronized && session.activeRunId && activeInput;
+    // Save the user's input while the previous receipt or child snapshot is being reconciled.
+    // Recovery delivers the saved ID once the session has an authoritative turn to target.
+    const reconciling = session.nativeChildGate || session.state === "unverified";
+    const activeTurn = this.synchronized && session.activeRunId && activeInput;
+    const steering = activeTurn && session.state === "running" && !reconciling;
+    const queueAfterTurn = activeTurn && session.state === "waiting" && !reconciling;
     if (
-      steering &&
-      (session.state !== "running" ||
-        this.store.get(`stop:${activeInput.workId}`) ||
+      activeTurn &&
+      (this.store.get(`stop:${activeInput.workId}`) ||
         this.store.get(`stopped-run:${session.activeRunId}`))
     )
       throw new Error(
         "The current Tot turn is stopped or cannot accept steering. Your draft is retained.",
       );
-    const starting = !this.synchronized || session.state === "unverified" ||
+    const starting = !this.synchronized || reconciling ||
       session.state === "sending" || this.dispatches.size > 0;
-    const afterWorkId = starting && !backgroundUnconfirmed
+    const afterWorkId = starting && !canQueueUnconfirmed
       ? (activeInput?.workId ??
         this.store
           .all("work", "status='sending' ORDER BY created_at,rowid")
@@ -696,12 +696,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.store.set(`photo:${photo.id}`, { ...photo, claimed: id });
       if (reply) this.store.set(`message-reply:${id}`, reply.messageId);
       this.store.set(`chat-intake:${id}`, {
-        delivery: steering ? "steer" : starting ? "pending" : "start",
+        delivery: steering ? "steer" : starting || queueAfterTurn ? "pending" : "start",
         ...(starting && afterWorkId ? { afterWorkId } : {}),
         createdAt: work.created_at,
       });
     });
-    if (backgroundUnconfirmed && this.synchronized) {
+    if ((canQueueUnconfirmed && this.synchronized) || queueAfterTurn) {
       void this.sendSteering(work, null).catch(() => {});
       return this.work(id);
     }
@@ -714,22 +714,29 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (session.state === "waiting" && !session.activeInputId && !session.activeRunId)
       this.saveSession({ ...session, state: "idle" });
     if (!starting) void this.dispatch(work).catch(() => {});
+    else if (reconciling && this.synchronized) void this.reconcile(session.id).catch(() => {});
     this.notify();
     return this.work(id);
   }
-  // The backend serializes user-initiated messages with a pending background notification.
-  // Keep its original command and receipt untouched if its acknowledgement was lost.
-  private backgroundAwaitingReceipt(session: ChatProviderSession) {
+  // V2 serializes a distinct new message even if the previous dispatch lost its acknowledgement.
+  // Never replay that earlier command or attach the new message to an unconfirmed run.
+  private canQueueBehindUnconfirmedInput(session: ChatProviderSession) {
     if (session.state !== "unverified" || !session.activeInputId || session.activeRunId ||
         session.nativeChildGate || automationPaused(this.store, session)) return false;
     const input = this.store.get(`provider-input:${session.activeInputId}`);
-    return input?.kind === "tool-result" && input.sessionId === session.id &&
-      input.phase === "uncertain" && !input.runId && input.command?.type === "message.dispatch" &&
-      input.command.threadId === session.threadId && input.command.dispatchMode?.type === "queue_after_active" &&
-      !this.store.get(`stop:${input.workId}`);
+    if (!input || input.sessionId !== session.id || input.phase !== "uncertain" ||
+        input.runId || this.store.get(`stop:${input.workId}`)) return false;
+    if (input.kind === "user") {
+      const work = this.work(input.workId);
+      return Boolean(work && this.owns(work) && work.thread_id === session.threadId &&
+        input.messageId === work.id && input.commandId === `tot-chat:${work.id}`);
+    }
+    return input.kind === "tool-result" && input.command?.type === "message.dispatch" &&
+      input.command.threadId === session.threadId && input.command.dispatchMode?.type === "queue_after_active";
   }
   async sendSteering(work: WorkRow, targetRunId: string | null) {
     const session = this.requireSession(),
+      guardRunId = targetRunId ?? session.activeRunId,
       commandId = `tot-chat:${work.id}`;
     const input = {
       backend: "tot-t3",
@@ -757,7 +764,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         attachments.push(await this.rpc.upload(photo, session.id));
       }
       if (
-        (targetRunId && this.store.get(`stopped-run:${targetRunId}`)) ||
+        (guardRunId && this.store.get(`stopped-run:${guardRunId}`)) ||
+        automationPaused(this.store, session) ||
         this.requireSession().id !== session.id ||
         this.store.get(`stop:${work.id}`) ||
         this.blockingPending().length
@@ -864,7 +872,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           "orchestration.subscribeThread",
           {
             threadId: session.threadId,
-            ...(session.state !== "unverified" && { afterSequence: this.store.get(`chat-cursor:${session.id}`, 0) }),
+            ...(session.state !== "unverified" && !session.nativeChildGate && { afterSequence: this.store.get(`chat-cursor:${session.id}`, 0) }),
             requestCompletionMarker: true,
             acceptBoundedSnapshot: true,
             acceptCompactTurnItems: true,
@@ -888,7 +896,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       !automationPaused(this.store, session) &&
       !session.nativeChildGate &&
       !this.blockingPending().length &&
-      (session.state === "running" || session.state === "idle" || this.backgroundAwaitingReceipt(session))
+      (session.state === "running" || session.state === "idle" ||
+        (session.state === "waiting" && session.activeRunId && session.activeInputId) || this.canQueueBehindUnconfirmedInput(session))
     ) {
       const pending = this.store
         .all("work", "status='sending' ORDER BY created_at,rowid")
@@ -909,9 +918,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ["failed", "blocked", "cancelled"].includes(parent?.status ?? ""))
         )
           continue;
-        if (this.backgroundAwaitingReceipt(session)) {
+        if (this.canQueueBehindUnconfirmedInput(session)) {
           void this.sendSteering(work, null).catch(() => {});
-        } else if (session.state === "running" && session.activeRunId && session.activeInputId) {
+        } else if ((session.state === "running" || session.state === "waiting") && session.activeRunId && session.activeInputId) {
           const active = this.store.get(`provider-input:${session.activeInputId}`);
           if (
             !active ||
@@ -920,10 +929,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           )
             break;
           this.store.set(`chat-intake:${work.id}`, {
-            delivery: "steer",
+            delivery: session.state === "running" ? "steer" : "pending",
             createdAt: work.created_at,
           });
-          void this.sendSteering(work, session.activeRunId).catch(() => {});
+          void this.sendSteering(work, session.state === "running" ? session.activeRunId : null).catch(() => {});
         } else if (session.state === "idle" && !session.activeInputId && !this.dispatches.size) {
           this.store.set(`chat-intake:${work.id}`, {
             delivery: "start",
