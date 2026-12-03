@@ -660,6 +660,24 @@ impl Host {
         )?;
         Ok(())
     }
+    /// A single-use ticket and the socket address for one Live Voice call with the main Tot chat.
+    pub(crate) fn voice_ticket(&self) -> Result<(Url, String), String> {
+        #[derive(Deserialize)]
+        struct Reply {
+            ticket: String,
+            path: String,
+        }
+        let reply: Reply = self.execute(
+            self.client.post(self.origin.join("/api/voice/call").unwrap()).header("x-tot-request", "1"),
+        )?;
+        if reply.path != "/api/voice/socket" {
+            return Err("The Tot host returned an invalid voice address.".into());
+        }
+        let mut url = self.origin.join(&reply.path).unwrap();
+        url.set_scheme(if self.origin.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|_| "Invalid voice address.")?;
+        Ok((url, reply.ticket))
+    }
     pub fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<bool, String> {
         if id.trim().is_empty() {
             return Err("Choose a project channel to pin.".into());

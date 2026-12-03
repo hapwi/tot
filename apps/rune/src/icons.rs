@@ -225,3 +225,11 @@ pub const GRID: Icon = Icon {
     view: 16.,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.8" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="9" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="2.8" y="9" width="4.2" height="4.2" rx="1"/><rect x="9" y="9" width="4.2" height="4.2" rx="1"/></g>"#,
 };
+
+/// Microphone for starting Live Voice from the empty composer.
+pub const MIC: Icon = Icon {
+    name: "mic",
+    view: 16.0,
+    body: r#"<rect x="5.6" y="1.9" width="4.8" height="8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<path d="M3.4 7.8a4.6 4.6 0 0 0 9.2 0M8 12.4V14.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};

@@ -21,6 +21,7 @@ mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
 pub(crate) mod turn_control;
+pub(crate) mod voice_strip;
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);
@@ -2589,6 +2590,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
+    if !compact && let Some(strip) = voice_strip::view(s, &c, column) {
+        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(strip));
+    }
+
     if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
         if s.can_chat || s.steer_target().is_some() {
             let sending = s.outbox.is_sending(&s.page);
@@ -2665,6 +2670,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                     Some(stop) => stop,
+                    None if !ready && !sending && voice_strip::can_start(s) => voice_strip::start_button(&c),
                     None => el().size(44., 44.)
                         .key("send-button")
                         .center()

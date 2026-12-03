@@ -2312,3 +2312,34 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());
 }
+
+#[test]
+fn empty_main_composer_offers_voice_and_a_failed_call_explains_itself_in_the_column() {
+    for width in [390., 1280.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Main;
+        s.voice_notice = Some("Allow microphone access for Tot, then start voice again.".into());
+        let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
+        let [x, _, w, _] = find("composer").rect;
+        let [sx, _, sw, _] = find("voice-strip").rect;
+        assert!((sx - x).abs() <= 1. && (sw - w).abs() <= 1., "{width}: strip {sx} {sw}, composer {x} {w}");
+        for (key, label) in [("voice-retry", "Try again"), ("voice-dismiss", "Dismiss")] {
+            let [bx, _, bw, _] = find(key).rect;
+            assert_eq!(find(key).label.as_deref(), Some(label));
+            assert!(bx >= sx && bx + bw <= sx + sw, "{width}: {key} stays inside the strip");
+        }
+    }
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    s.editor = TextEdit::new("Typed instead");
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    let send = elements.iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    assert_eq!(send.label.as_deref(), Some("Send message"));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
+}
