@@ -3,7 +3,8 @@
 use super::DesktopSurfacesState;
 use super::client::AccessScopes;
 use super::models::{
-    AppsSubTab, ProviderRow, ProvidersSnapshot, provider_driver_label, valid_https_url,
+    AppsSubTab, ProviderRow, ProvidersSnapshot, VoiceKeyStatus, provider_driver_label,
+    valid_https_url,
 };
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
@@ -11,7 +12,7 @@ use super::ui::{
 };
 use crate::appearance::ThemeColors;
 use crate::browser::Capability;
-use rune::{El, col, el, row};
+use rune::{El, col, el, row, text_input};
 
 // ---------------------------------------------------------------------------
 // Providers
@@ -29,6 +30,9 @@ pub fn settings_providers_body<S: 'static>(
 
     // 1. Lead model section (matches web Settings -> Providers -> Model)
     body = body.child(lead_model_section(s, write, c, mutating));
+    if let Some(status) = &s.voice_key {
+        body = body.child(voice_key_section(s, status, mutating, write, c));
+    }
 
     body = body.child(
         row()
@@ -97,6 +101,96 @@ pub fn settings_providers_body<S: 'static>(
     }
 
     body
+}
+
+/// The OpenAI API key the host uses for Live Voice. It is typed here, sent once to the host and
+/// stored there; the host only ever reports whether one is set.
+fn voice_key_section<S: 'static>(
+    s: &DesktopSurfacesState,
+    status: &VoiceKeyStatus,
+    busy: bool,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> El {
+    let from_env = status.source.as_deref() == Some("environment");
+    let (badge, detail) = match (status.configured, from_env) {
+        (true, true) => (
+            "From environment",
+            "This Tot host uses TOT_OPENAI_VOICE_API_KEY from its environment. Unset it to use a key saved here.",
+        ),
+        (true, false) => (
+            "Key saved",
+            "Live Voice uses this key on the Tot host. Replace or remove it at any time.",
+        ),
+        _ => (
+            "Not set",
+            "Live Voice sends call audio from the Tot host to OpenAI with your own API key. The key stays on the host.",
+        ),
+    };
+    let can_save = !busy && !s.voice_key_input.text.trim().is_empty();
+    let field = well_box(
+        text_input(&s.voice_key_input, BODY)
+            .single_line()
+            .secure()
+            .key("voice-key-input")
+            .w_full()
+            .py(9.)
+            .color(c.text)
+            .label("OpenAI API key for Live Voice")
+            .placeholder(if status.configured { "Replace key (sk-…)" } else { "OpenAI API key (sk-…)" }, c.muted)
+            .on_edit(move |root: &mut S| &mut write(root).voice_key_input)
+            .on_submit(move |root: &mut S, _tx| write(root).save_voice_key()),
+        c,
+        8.,
+    )
+    .px(10.)
+    .min_h(36.)
+    .grow(1.)
+    .shrink()
+    .min_w(0.);
+    let mut actions = row().w_full().gap(8.).items_center().child(field).child(primary_button(
+        "voice-key-save",
+        "Save",
+        !can_save,
+        c,
+        move |root: &mut S| write(root).save_voice_key(),
+    ));
+    if status.configured && !from_env {
+        actions = actions.child(secondary_button(
+            "voice-key-clear".into(),
+            "Remove",
+            false,
+            busy,
+            c,
+            move |root: &mut S| write(root).clear_voice_key(),
+        ));
+    }
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(10.)
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .items_center()
+                .child(txt("OpenAI API key", LABEL, c.text).grow(1.))
+                .child(badge_pill(
+                    badge,
+                    if status.configured { c.working_bg } else { c.paused_bg },
+                    if status.configured { c.working } else { c.paused },
+                )),
+        )
+        .child(txt(detail, META, c.secondary).w_full().wrap());
+    if !from_env {
+        card = card.child(actions);
+    }
+    col()
+        .key("voice-key-section")
+        .w_full()
+        .gap(8.)
+        .child(txt("LIVE VOICE", SECTION_TITLE, c.muted))
+        .child(card_box(card, c, 10.))
 }
 
 fn divider(c: &ThemeColors) -> El {

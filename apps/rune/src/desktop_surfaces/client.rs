@@ -574,6 +574,18 @@ impl DesktopClient {
         self.post_json("/api/providers/check", &json!({ "automatic": false }))
     }
 
+    /// Reads, saves or clears the host's Live Voice OpenAI key. Responses carry status only.
+    pub fn voice_key(&self, action: &str, key: Option<&str>) -> Result<VoiceKeyStatus, String> {
+        if !self.scopes.can_write_settings {
+            return Err("Managing the voice key requires settings:write access.".into());
+        }
+        let body = match key {
+            Some(key) => json!({ "action": action, "key": key }),
+            None => json!({ "action": action }),
+        };
+        self.post_json("/api/voice/key", &body)
+    }
+
     pub fn set_provider_update_checks(&self, enabled: bool) -> Result<ProvidersSnapshot, String> {
         if !self.scopes.can_write_settings {
             return Err("Changing provider settings requires settings:write access.".into());

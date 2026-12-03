@@ -742,6 +742,14 @@ pub struct ProviderHostInfo {
     pub environment_id: String,
 }
 
+/// Whether the host has an OpenAI API key for Live Voice. The key itself never leaves the host.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct VoiceKeyStatus {
+    pub configured: bool,
+    /// `"environment"` or `"settings"`.
+    pub source: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersSnapshot {

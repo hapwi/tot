@@ -36,6 +36,7 @@ import {
   VOICE_SOCKET_PATH,
   type VoiceChat,
 } from "./voice/live-voice.ts";
+import { VoiceKey } from "./voice/voice-key.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -481,6 +482,7 @@ const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
 const voiceSockets = new VoiceSockets();
+const voiceKey = new VoiceKey(dataDir);
 const voiceChat: VoiceChat = {
   submit: (text, id) => engine.submit(text, id),
   reply(workId) {
@@ -1283,10 +1285,10 @@ const server = createServer(async (req, res) => {
         });
       if (url.pathname === "/api/voice/call") {
         res.setHeader("Cache-Control", "no-store");
-        const key = process.env.TOT_OPENAI_VOICE_API_KEY?.trim();
+        const key = voiceKey.read()?.key;
         if (!key)
           return json(res, 503, {
-            error: "Voice isn’t set up on this Tot host. Set TOT_OPENAI_VOICE_API_KEY and restart Tot.",
+            error: "Voice needs an OpenAI API key. Add one in Tot Settings › Providers › Live Voice on the computer that hosts Tot.",
           });
         if (store.get("coordinator-backend") === "paused")
           return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
@@ -1303,6 +1305,29 @@ const server = createServer(async (req, res) => {
           return call;
         });
         return json(res, 201, { ticket, path: VOICE_SOCKET_PATH, protocol: VOICE_PROTOCOL });
+      }
+      if (url.pathname === "/api/voice/key") {
+        res.setHeader("Cache-Control", "no-store");
+        if (!deviceControls)
+          return json(res, 403, { error: "Changing the voice key requires full control of Tot." });
+        let input: Record<string, unknown>;
+        try {
+          input = await body(req, 4096);
+        } catch {
+          // Never echo a parser error: it can contain the submitted key.
+          return json(res, 400, { error: "The voice key request could not be read." });
+        }
+        if (input.action === "status") return json(res, 200, voiceKey.status());
+        if (input.action === "clear") return json(res, 200, voiceKey.clear());
+        if (input.action !== "save") return json(res, 400, { error: "Choose status, save or clear." });
+        try {
+          return json(res, 200, voiceKey.save(input.key));
+        } catch (error) {
+          const invalid = error instanceof Error && error.message.startsWith("That doesn’t look like");
+          return json(res, invalid ? 400 : 500, {
+            error: invalid ? error.message : "Tot couldn’t save the voice key on this host.",
+          });
+        }
       }
       if (url.pathname === "/api/browser-sign-in/answer") {
         res.setHeader("Cache-Control", "no-store");

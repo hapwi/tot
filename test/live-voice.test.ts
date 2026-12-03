@@ -8,6 +8,10 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { speechUnits } from "../src/voice/speakable.ts";
+import { VoiceKey, VOICE_KEY_ENV } from "../src/voice/voice-key.ts";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   InputTurns,
   VoiceCall,
@@ -407,10 +411,42 @@ test("starting voice needs a paired device with chat access, and revoking it end
   assert.equal(access!.device!.deviceId, "phone-one");
   device.scopes = ["read"];
   await assert.rejects(pairing.guard(request(`Bearer ${token}`), res, url), /not been approved/);
+  device.scopes = ["read", "chat:write"];
+  await pairing.guard(request(`Bearer ${token}`), res, url);
+  await assert.rejects(
+    pairing.guard(request(`Bearer ${token}`), res, new URL("/api/voice/key", "https://tot.test")),
+    /not been approved/,
+  );
 
   let ended = 0;
   pairing.stream(access!.device, { end: () => ended++, once: () => {} });
   pairing.revoke("phone-one");
   assert.equal(ended, 1);
   pairing.close();
+});
+
+test("the voice key stays on the host in an owner-only file and the environment wins", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-voice-key-"));
+  try {
+    const env: NodeJS.ProcessEnv = {};
+    const keys = new VoiceKey(dir, env);
+    assert.deepEqual(keys.status(), { configured: false, source: null });
+    const secret = `sk-test-${randomBytes(24).toString("base64url")}`;
+    assert.throws(() => keys.save("not-a-key"), (error: Error) => !error.message.includes("not-a-key"));
+    assert.throws(() => keys.save(`sk-short`), /start with sk-/);
+    assert.deepEqual(keys.save(`  ${secret}\n`), { configured: true, source: "settings" });
+    assert.equal(statSync(keys.path).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, "voice")).mode & 0o777, 0o700);
+    assert.deepEqual(readdirSync(join(dir, "voice")), ["openai-api-key"]);
+    assert.equal(JSON.stringify(keys.status()).includes(secret), false);
+    // Read for each call: another reader sees the saved key without a restart.
+    assert.equal(new VoiceKey(dir, env).read()?.key, secret);
+    env[VOICE_KEY_ENV] = " sk-from-environment-0000000000 ";
+    assert.deepEqual(keys.read(), { key: "sk-from-environment-0000000000", source: "environment" });
+    delete env[VOICE_KEY_ENV];
+    assert.deepEqual(keys.clear(), { configured: false, source: null });
+    assert.equal(keys.read(), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. The host needs an OpenAI project key in `TOT_OPENAI_VOICE_API_KEY`. On the desktop, the microphone pauses while Tot speaks; use Interrupt to stop it. On iPhone you can talk over Tot, and calls continue with the screen locked.
+- Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. Live Voice uses your own OpenAI API key. Save it in Rune under Settings › Providers › Live Voice on the computer that hosts Tot. The key stays on the host, and saving or removing it takes effect without a restart. `TOT_OPENAI_VOICE_API_KEY` still overrides it. On the desktop, the microphone pauses while Tot speaks; use Interrupt to stop it. On iPhone you can talk over Tot, and calls continue with the screen locked.
 
 ## 1.1.0 - 2026-12-03
 
