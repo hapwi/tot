@@ -83,11 +83,24 @@
             const text = visibleText(input.confirm ? 16_000 : 4_000);
             const tree = elements.map(({role, name, ref}) => `${role} "${name}" [ref=${ref}]`).join("\n");
             const unreadFrames = document.querySelectorAll("iframe").length;
+            const mp4 = 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"';
+            const mediaSupport = globalThis.totMediaSupport ??= {
+                h264Aac: !!document.createElement("video").canPlayType(mp4),
+                h264AacMse: !!globalThis.MediaSource?.isTypeSupported(mp4),
+            };
+            const videos = [];
+            for (const video of document.querySelectorAll("video")) {
+                if (videos.length === 4) break;
+                if (!visible(video) || !inViewport(video)) continue;
+                videos.push({ paused: video.paused, currentTime: video.currentTime,
+                    readyState: video.readyState, error: video.error?.code ?? null });
+            }
             return done({
                 visibleText: text.slice(0, 4000),
                 accessibilityTree: tree,
                 interactiveElements: elements,
                 inspectionScope: "Top-level viewport only, with up to 64 controls and no private fields or frame contents.",
+                media: { ...mediaSupport, videos },
                 sourceLengths: { unreadFrames },
                 layoutViewport: { widthCssPx: innerWidth, heightCssPx: innerHeight,
                     horizontalOverflowCssPx: Math.max(0, document.documentElement.scrollWidth - innerWidth),

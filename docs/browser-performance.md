@@ -46,6 +46,17 @@ not a claim on a particular live Tot tab. Rune keeps its bounded observation and
 protocol. Device selection, tab ownership and the fresh snapshot required after user handback
 still apply.
 
+Rune snapshots include H.264/AAC support for ordinary MP4 and Media Source Extensions, plus
+playback state for up to four visible top-level video elements. They do not read media URLs,
+streams or frames. Compare `currentTime` across observations to check playback. A single
+pause or empty video list does not identify a site or codec failure. The
+[Linux AppImage media check](desktop-install.md#package-assets-locally) tests the reference
+system components separately.
+
+Queued Rune page input is revoked on takeover, tab reassignment or connection loss before
+WebKit receives it. A handback does not revive queued input. This does not cancel navigation
+or an operation already dispatched into WebKit.
+
 Text-only snapshots skip PNG capture/transfer while retaining masking and references. Image/save
 requests retain real captures. Other capture consumers keep their defaults. Invisible desktop
 cursor pacing and optional post-action favicon lookups no longer delay actions. This is a focused

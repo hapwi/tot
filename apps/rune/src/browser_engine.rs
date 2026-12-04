@@ -9,7 +9,7 @@
 //! custom protocol or shared storage; only http(s) and about:blank navigate.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 #[path = "browser_engine/safe_action.rs"]
 pub(crate) mod safe_action;
@@ -27,6 +27,17 @@ mod mac_filter;
 mod mac_overlay;
 
 pub(crate) type TabId = u64;
+
+pub(crate) struct DeviceCommandGuard {
+    pub session: Arc<AtomicBool>,
+    pub binding: Arc<AtomicBool>,
+}
+
+impl DeviceCommandGuard {
+    pub(crate) fn live(&self) -> bool {
+        self.session.load(Ordering::Acquire) && self.binding.load(Ordering::Acquire)
+    }
+}
 
 // Native input callbacks run outside the Rune view and must see a handoff immediately.
 static BOT_INPUT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<TabId>>> =
@@ -116,7 +127,7 @@ pub(crate) enum Cmd {
     /// Physical bounds and cutouts for overlapping Rune controls, relative to the child.
     Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts },
     ParkSize { id: TabId, size: [i32; 2] },
-    DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, live: Arc<AtomicBool> },
+    DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, guard: DeviceCommandGuard },
     DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
     Focus { id: TabId },
     /// Return keyboard focus from web content to the Rune window.
@@ -1097,8 +1108,8 @@ mod imp {
                     });
                 }
             }
-            Cmd::DeviceAction { id, request, action, url, live } => {
-                if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+            Cmd::DeviceAction { id, request, action, url, guard } => {
+                if !guard.live() { return t.out.post(Event::DeviceAction { request, result: None }); }
                 let Some(view) = gtk_view(t, id) else { return t.out.post(Event::DeviceAction { request, result: None }); };
                 let out = t.out.clone();
                 // Use a separate JavaScript world so page scripts cannot replace DOM helpers
@@ -1148,6 +1159,7 @@ mod imp {
                         <button id="protect" onclick="document.querySelector('#secret').focus()">Focus private field</button>
                         <button id="overlay" onclick="document.querySelector('dialog').showModal()">Open overlay</button>
                         <dialog><p>Blocking overlay</p></dialog>
+                        <video controls style="width:120px;height:60px"></video>
                         <script>
                             let submits = 0;
                             form.onsubmit = event => {
@@ -1198,13 +1210,17 @@ mod imp {
         assert!(!is_visible(), "preparing a page must not show the native window");
         let scope = uuid::Uuid::new_v4();
         let mut request = 0;
+        let binding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut act = |kind, input: serde_json::Value| {
             request += 1;
             engine.send(Cmd::DeviceAction {
                 id, request,
                 action: super::safe_action::PageAction::decode(kind, input.as_object().unwrap()).unwrap().in_scope(scope),
                 url: url.clone(),
-                live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                guard: super::DeviceCommandGuard {
+                    session: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    binding: binding.clone(),
+                },
             });
             let deadline = Instant::now() + Duration::from_secs(4);
             loop {
@@ -1220,6 +1236,9 @@ mod imp {
         assert!(page["layoutViewport"]["widthCssPx"].as_u64().unwrap_or_default() > 0);
         assert!(page["visibleText"].as_str().unwrap().contains("Native WebKit fixture"));
         assert!(!page["accessibilityTree"].as_str().unwrap().contains("Private password"));
+        assert!(page["media"]["h264Aac"].is_boolean());
+        assert!(page["media"]["h264AacMse"].is_boolean());
+        assert_eq!(page["media"]["videos"], json!([{"paused":true,"currentTime":0,"readyState":0,"error":null}]));
         let row = page["interactiveElements"].as_array().unwrap().iter()
             .find(|row| row["name"] == "Search" && row["role"] == "textbox").unwrap();
         let search = format!("aria-ref={}", row["ref"].as_str().unwrap());
@@ -1232,6 +1251,9 @@ mod imp {
         assert!(act("type", json!({"selector":"#editor","text":"draft"})).is_some());
         assert!(act("press", json!({"key":"Enter"})).is_some());
         assert_eq!(act("wait_for", json!({"text":"Custom Enter: false"})).unwrap()["matched"], true);
+        binding.store(false, std::sync::atomic::Ordering::Release);
+        assert!(act("type", json!({"selector":"#editor","text":"revoked"})).is_none());
+        binding.store(true, std::sync::atomic::Ordering::Release);
         assert!(act("click", json!({"selector":"#protect"})).is_some());
         assert!(act("press", json!({"key":"Enter"})).is_none());
         assert!(act("click", json!({"selector":"#overlay"})).is_some());
@@ -1649,8 +1671,8 @@ mod imp {
                         });
                     }
                 }
-                Cmd::DeviceAction { id, request, action, url, live } => {
-                    if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                Cmd::DeviceAction { id, request, action, url, guard } => {
+                    if !guard.live() { return self.out.post(Event::DeviceAction { request, result: None }); }
                     use objc2::runtime::AnyObject;
                     use objc2_foundation::{NSError, NSString};
                     use objc2_web_kit::WKContentWorld;

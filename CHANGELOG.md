@@ -5,6 +5,8 @@
 ### Desktop and host
 
 - Browser tools can press Enter on a focused page control in Rune. Unsupported key commands are reported without retrying, and page snapshots say what they leave out.
+- Rune snapshots can distinguish missing H.264/AAC support from whether a visible video is playing. The Linux AppImage can check the system's video components without launching Tot.
+- Taking over a Rune browser tab cancels agent input still waiting to be sent to WebKit. Handing it back does not revive that input.
 
 ### iPhone development build
 
