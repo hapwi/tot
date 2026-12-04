@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openTerminalPreviewRelay } from "../src/chat/terminal-preview-relay.ts";
 import { once } from "node:events";
 import { AgentTerminals } from "../src/chat/agent-terminals.ts";
@@ -209,6 +213,57 @@ test("a private proxy with a self-signed upstream lists only a working project p
   status = 200;
   assert.deepEqual(await service.pages(), []);
   assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("a registered project's own dev server is listed at its direct tailnet address without a route", {
+  skip: process.platform !== "linux" && process.platform !== "darwin",
+}, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tot-live-page-project-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // A dev server started from the project's own shell, listening on every interface like Next.
+  const child = spawn(
+    process.execPath,
+    ["-e", "const s=require('node:http').createServer((q,r)=>r.end('ok'));s.listen(0,'0.0.0.0',()=>console.log(s.address().port))"],
+    { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  t.after(() => child.kill());
+  const [line] = (await once(child.stdout!, "data")) as [Buffer];
+  const port = Number(String(line).trim());
+  const host = "workstation.example.ts.net";
+  // Configured routes elsewhere neither cover this port nor stop direct discovery.
+  let routes = previewRoutes(host, {
+    TCP: { 8443: { HTTPS: true } },
+    Web: { [`${host}:8443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3999" } } } },
+  }, "100.64.0.7");
+  const url = `http://${host}:${port}/`;
+  const fetch = t.mock.method(globalThis, "fetch", (target: URL) =>
+    Promise.resolve(String(target) === url
+      ? new Response("<title>2026 NFL Pick&#x27;em Pool</title>", { headers: { "content-type": "text/html" } })
+      : new Response(null, { status: 404 })));
+  let projectRoot = root;
+  let servers = [{ url: `http://localhost:${port}`, pid: child.pid, terminal: null }];
+  const service = new AgentTerminals({
+    request: async (method: string, _input: unknown, { onItem }: { onItem: (data: unknown) => void }) =>
+      onItem(method === "subscribeTerminalMetadata" ? { type: "snapshot", terminals: [] } : { servers }),
+    shellSnapshot: async () => ({
+      projects: [{ id: "nfl", title: "NFL Pick'em", workspaceRoot: projectRoot }],
+      threads: [],
+    }),
+  } as unknown as T3ChatClient, { previewRoutes: async () => routes });
+
+  assert.deepEqual(await service.pages(), [{ name: "2026 NFL Pick'em Pool", url, projectId: "nfl" }]);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: args }) => String(args[0])), [url]);
+
+  // An unregistered directory, Tot's own process, or a port Tailscale serves stays unlisted.
+  projectRoot = "/unrelated-project";
+  assert.deepEqual(await service.pages(), []);
+  projectRoot = root;
+  servers = [{ url: `http://localhost:${port}`, pid: process.pid, terminal: null }];
+  assert.deepEqual(await service.pages(), []);
+  servers = [{ url: `http://localhost:${port}`, pid: child.pid, terminal: null }];
+  routes = { ...routes, ports: new Set([...routes.ports, String(port)]) };
+  assert.deepEqual(await service.pages(), []);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test("the terminal menu inventory follows one native lifecycle stream", async () => {

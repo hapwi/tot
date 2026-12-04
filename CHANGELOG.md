@@ -22,6 +22,11 @@
 - The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
 - Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
 - Agent access to simulators is a separate switch that stays off until you turn it on.
+- A New tab picks up dev servers that start while it's open, and updates Live pages every couple of seconds while it's on screen. A project tab updates its dev links less often. Updates stop when neither is visible, and a single failed check keeps the last list.
+- Live pages include a registered project's dev server that you started in your own terminal, when it already answers on your tailnet address. Tot doesn't relay it or change Tailscale settings.
+- On Mac, the Browser opens plain-HTTP pages such as tailnet dev servers instead of showing a blank page. The App Transport Security exception covers browser pages only.
+- On Mac, a page that can't load shows the reason and a Try again button instead of a blank page.
+- The “Take control to navigate this tab” notice goes away when you take control, Tot releases the page, or you switch tabs.
 
 ## 1.7.0 - 2026-12-04
 

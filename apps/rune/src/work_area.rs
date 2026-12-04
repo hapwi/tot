@@ -743,6 +743,12 @@ impl WorkAreaState {
             && matches!(self.active_tab().map(|t| &t.kind), Some(WorkTabKind::Browser))
     }
 
+    /// A project tab, whose header lists its dev links, is on screen.
+    pub fn is_project_visible(&self) -> bool {
+        self.picker.is_none()
+            && matches!(self.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(_)))
+    }
+
     pub fn active_tab(&self) -> Option<&WorkTab> {
         self.active.and_then(|i| self.tabs.get(i))
     }

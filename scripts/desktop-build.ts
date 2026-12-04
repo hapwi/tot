@@ -44,6 +44,9 @@ const MACHO_MAGICS = new Set([
 const plistValue = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+// The Browser's WKWebViews load what the user opens, like Safari, including plain-HTTP dev
+// previews on tailnet names. The exception covers web content only; other app networking keeps
+// App Transport Security.
 export function macInfoPlist(version: string, displayName = "Tot") {
   const entries: [string, string][] = [
     ["CFBundleDevelopmentRegion", "en"],
@@ -74,6 +77,11 @@ ${body}
 \t<true/>
 \t<key>NSSupportsAutomaticGraphicsSwitching</key>
 \t<true/>
+\t<key>NSAppTransportSecurity</key>
+\t<dict>
+\t\t<key>NSAllowsArbitraryLoadsInWebContent</key>
+\t\t<true/>
+\t</dict>
 </dict>
 </plist>
 `;
