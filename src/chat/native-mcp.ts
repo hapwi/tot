@@ -579,7 +579,7 @@ export class NativeMcp {
       )?.id;
     const inputId = messageId ?? run?.userMessageId;
     const personaInput = inputId
-      ? this.chat.store.get<{ sourceWorkId?: string; route?: BrowserRoute }>(
+      ? this.chat.store.get<{ sourceWorkId?: string; route?: BrowserRoute; routineBrowserClientId?: string }>(
           `persona-browser-input:${projection.thread.id}:${inputId}`,
         )
       : undefined;
@@ -592,6 +592,9 @@ export class NativeMcp {
           })
         : null;
     if (messageBound?.stopped) return { binding: "unresolved" };
+    if (personaInput?.routineBrowserClientId &&
+        this.chat.store.get(`persona-request-kind:${projection.thread.id}:${inputId}`) === "routine")
+      return { binding: "device", clientId: personaInput.routineBrowserClientId };
     const personaSource = personaInput?.sourceWorkId ?? messageBound?.originId;
     if (personaSource) {
       const source = personaSource;
@@ -643,7 +646,12 @@ export class NativeMcp {
     return { binding: "background", sourceWorkId: projection.thread.id, hostOnly: true };
   }
   /** Each queued persona input retains its own requesting device, including late client links. */
-  bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string) {
+  bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string, routineBrowserClientId?: string) {
+    const inputKey = `persona-browser-input:${threadId}:${messageId}`;
+    if (routineBrowserClientId) {
+      this.chat.store.set(inputKey, { sourceWorkId, routineBrowserClientId });
+      return;
+    }
     const source =
       sourceWorkId ?? this.chat.store.get<string>(`persona-browser-source:${threadId}`);
     if (sourceWorkId) this.chat.store.set(`persona-browser-source:${threadId}`, sourceWorkId);
@@ -655,7 +663,7 @@ export class NativeMcp {
               this.chat.store.get(`persona-browser-route-source:${threadId}:${source}`),
             ) ?? current)
           : current;
-      this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, {
+      this.chat.store.set(inputKey, {
         sourceWorkId: source,
         route,
       });

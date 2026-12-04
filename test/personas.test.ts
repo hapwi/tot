@@ -1003,13 +1003,14 @@ test("persona routines use independent persistent threads without relaunching du
     actAs = new ActAs(directory, store);
   actAs.save(persona);
   const commands: Record<string, unknown>[] = [];
+  const browserBindings: unknown[][] = [];
   const main = {
     store,
     requireSession: () => ({ projectId: "scratch", selection: {} }),
     active: () => true,
     session: () => ({}),
     modelSelection: () => ({ instanceId: "provider", model: "model" }),
-    nativeMcp: { bindPersonaBrowser() {} },
+    nativeMcp: { bindPersonaBrowser(...args: unknown[]) { browserBindings.push(args); } },
     rpc: { request: async () => ({ runs: [], turnItems: [] }) },
     command: async (command: Record<string, unknown>) => {
       commands.push(command);
@@ -1024,6 +1025,8 @@ test("persona routines use independent persistent threads without relaunching du
   const run = {
     id: "occurrence-one",
     routineId: "daily-review",
+    sourceWorkId: "original-scheduling-input",
+    browserClientId: "linux-rune",
     actAs: "fantasy",
     title: "Review",
     scheduledFor: "2026-11-11T16:00:00Z",
@@ -1041,6 +1044,11 @@ test("persona routines use independent persistent threads without relaunching du
   assert.notEqual(dispatches[0].threadId, dispatches[1].threadId);
   assert.equal(dispatches[0].threadId, dispatches[2].threadId);
   assert.equal(commands.filter((command) => command.type === "thread.create").length, 2);
+  assert.deepEqual(browserBindings.map((args) => args.slice(2)), [
+    ["original-scheduling-input", "linux-rune"],
+    [undefined, undefined],
+    ["original-scheduling-input", "linux-rune"],
+  ]);
 });
 
 test("persona routines keep their receipt after restart and cannot start if cancelled during thread preparation", async (t) => {
