@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The attachment and send controls stay in the bottom corners as the composer grows.
+
 - Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
 
 ## 1.6.0 - 2026-12-04

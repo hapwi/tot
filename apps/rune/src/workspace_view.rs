@@ -2772,7 +2772,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
                 .shadow(4., 16., c.shadow)
-                .children(attach)
+                .children(attach.map(El::self_end))
                 .child(
                     rune::auto_grow(text_input(&s.editor, BODY)
                         .w_full()
@@ -2831,7 +2831,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.scroll_to_bottom("transcript");
                             }
                         }),
-                });
+                }.self_end());
             body = body.child(
                 col()
                     .w_full()

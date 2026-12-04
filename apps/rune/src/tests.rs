@@ -2636,11 +2636,19 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (860., 700.), Env::new(true, 1.));
     settle(&mut rt);
     let single = find(&rt, "composer").unwrap();
+    let controls_bottom = |rt: &Runtime<State>, [_, y, _, h]: [f32; 4]| {
+        for key in ["attach-files", "send-button"] {
+            let [_, by, _, bh] = find(rt, key).unwrap();
+            assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+        }
+    };
+    controls_bottom(&rt, single);
     press(&mut rt, "message");
     let words = "The second line must stay inside the composer. ".repeat(4);
     rt.key(KeyEvent { key: Key::Text(words.clone()), mods: Default::default() });
     settle(&mut rt);
     assert!(find(&rt, "composer").unwrap()[3] >= single[3] + 20.);
+    controls_bottom(&rt, find(&rt, "composer").unwrap());
     rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
     rt.frame(0.);
     assert!(rt.state.editor.text.ends_with('\n'));
@@ -2657,6 +2665,7 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     settle(&mut rt);
     let [_, cy, _, ch] = find(&rt, "composer").unwrap();
     let [_, vy, _, vh] = find(&rt, "composer-text-viewport").unwrap();
+    controls_bottom(&rt, [0., cy, 0., ch]);
     assert!(vh <= 7. * 22.5 + 1. && vy >= cy && vy + vh <= cy + ch);
 }
 
