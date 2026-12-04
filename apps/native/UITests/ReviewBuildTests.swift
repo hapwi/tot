@@ -99,6 +99,11 @@ final class ReviewBuildTests: XCTestCase {
             if index == 0 {
                 let projects = app.scrollViews["tot.channels.projects"]
                 XCTAssertTrue(projects.waitForExistence(timeout: 6))
+                let project = projects.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.channels.project.'")).firstMatch
+                if project.isHittable {
+                    XCTAssertTrue(app.staticTexts["tot.channels.project-count"].isHittable,
+                                  "The project count is part of the same sidebar as its rows")
+                }
                 capture("channels-projects-at-top")
                 projects.swipeUp()
                 XCTAssertTrue(close.isHittable, "Scrolling projects does not move the Channels header")
