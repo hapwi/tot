@@ -3352,22 +3352,21 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
-      const data = await readThreadWindow(
-        client,
-        threadId,
-        url.searchParams.has("itemId")
-          ? {
-              itemId: itemId ?? undefined,
-              textOffset: nonnegative("textOffset"),
-            }
-          : url.searchParams.get("window") === "recent"
-            ? { recent: true, messagesOnly: url.searchParams.get("view") === "messages" }
-            : url.searchParams.has("beforePosition")
-              ? { beforePosition: nonnegative("beforePosition"), messagesOnly: url.searchParams.get("view") === "messages" }
-              : url.searchParams.has("afterPosition")
-                ? { afterPosition: nonnegative("afterPosition") }
-                : {},
-      ).catch((error: unknown) => {
+      const projectConversation = client.connection()?.owner === "tot" &&
+        actAs.threadOwner(threadId)?.projectBot === true &&
+        (url.searchParams.get("view") === "messages" || attachmentId !== null);
+      const window = url.searchParams.has("itemId")
+        ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
+        : url.searchParams.get("window") === "recent"
+          ? { recent: true }
+          : url.searchParams.has("beforePosition")
+            ? { beforePosition: nonnegative("beforePosition") }
+            : url.searchParams.has("afterPosition")
+              ? { afterPosition: nonnegative("afterPosition") }
+              : {};
+      const data = await readThreadWindow(client, threadId, {
+        ...window, projectConversation, messagesOnly: url.searchParams.get("view") === "messages",
+      }).catch((error: unknown) => {
         if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
         return null;
       });
@@ -3406,6 +3405,7 @@ const server = createServer(async (req, res) => {
       if (nativeEnvironment) {
         const threadOwner = actAs.threadOwner(threadId);
         const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
+        const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
         data.items = data.items.map((item) => {
           const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
           const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
@@ -3422,6 +3422,9 @@ const server = createServer(async (req, res) => {
               photos: item.attachments.map((file) => ({ ...file, threadId, itemId: item.itemId })),
             } : {}),
             ...(clientRequestId ? { clientRequestId } : {}),
+            ...(projectConversation && item.type === "user_message" && item.status === "pending"
+              ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
+              : {}),
             ...(senderLabel ? { senderLabel } : {}),
           };
         });

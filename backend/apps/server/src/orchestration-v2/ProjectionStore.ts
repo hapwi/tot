@@ -1,3 +1,4 @@
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { applyThreadPullRequestLinkUpdate } from "@t3tools/shared/threadPullRequests";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
@@ -373,7 +374,7 @@ export interface ProjectionTimelinePageOptions {
   readonly beforePosition?: number;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
-  readonly view?: "messages" | "activity";
+  readonly view?: "messages" | "activity" | "project-conversation";
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
@@ -5438,10 +5439,92 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    // This view follows when messages became visible, not the order of provider runs.
+    // A queued input has a durable message but does not get a provider item until it starts.
+    const readProjectConversation = (
+      threadId: ThreadId,
+      options: ProjectionTimelinePageOptions,
+    ) =>
+      Effect.gen(function* () {
+        const [messages, turnItems] = yield* Effect.all([
+          sql<{ message_id: string; run_status: OrchestrationV2Run["status"] | null; queued_input: number }>`
+            SELECT m.message_id, r.status AS run_status,
+              CASE WHEN r.status = 'queued' AND m.role = 'user'
+                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input
+            FROM orchestration_v2_projection_messages m
+            LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+            WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+            ORDER BY m.created_at, m.message_id`,
+          sql<{ message_id: string; turn_item_id: string; input_intent: string | null }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id,
+              CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId}
+              AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
+            ORDER BY ordinal, turn_item_id`,
+        ]);
+        const itemsByMessage = new Map(turnItems.map((item) => [item.message_id, item]));
+        const index = messages.flatMap((message) => {
+          const item = itemsByMessage.get(message.message_id);
+          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn"))
+            return [{ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) }];
+          return message.queued_input === 1 ? [{
+            message_id: message.message_id,
+            id: deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) }),
+          }] : [];
+        });
+        const matching = index.map((row, position) => ({ ...row, position }))
+          .filter((row) => options.itemId !== undefined
+            ? row.id === options.itemId
+            : row.position > (options.afterPosition ?? -1) &&
+              (options.beforePosition === undefined || row.position < options.beforePosition));
+        const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
+        const sources = yield* encodeTimelineSources(page.map((row) => ({ threadId, id: row.id })));
+        const itemPayloads = yield* sql<{ turn_item_id: string; payload_json: string }>`
+          SELECT i.turn_item_id, i.payload_json
+          FROM json_each(${sources}) wanted JOIN orchestration_v2_projection_turn_items i
+            ON i.turn_item_id = json_extract(wanted.value, '$.id') AND i.thread_id = ${threadId}`;
+        const byId = new Map(itemPayloads.map((row) => [row.turn_item_id, row.payload_json]));
+        const items = yield* Effect.forEach(page, (row) =>
+          Effect.gen(function* () {
+            const payload = byId.get(row.id);
+            const item = payload === undefined
+              ? yield* queuedProjectConversationItem(threadId, row)
+              : yield* decodeTurnItemPayload(payload);
+            return { position: row.position, sourceItemId: row.id, sourceThreadId: threadId,
+              visibility: payload === undefined ? "synthetic" as const : "local" as const, item };
+          }),
+        );
+        return { items, totalItems: index.length, hasMore: matching.length > page.length };
+      });
+
+    const queuedProjectConversationItem = (
+      threadId: ThreadId,
+      row: { id: TurnItemId; message_id: string; position: number },
+    ) =>
+      Effect.gen(function* () {
+        const [stored] = yield* sql<PayloadRow>`SELECT payload_json
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${threadId} AND message_id = ${row.message_id}`;
+        if (!stored) return yield* new ProjectionStoreReadError({ threadId });
+        const message = yield* decodeMessagePayload(stored.payload_json);
+        return {
+          id: row.id, threadId, runId: message.runId, nodeId: message.nodeId,
+          providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+          ordinal: row.position + 1, status: "pending", title: null,
+          startedAt: message.createdAt, completedAt: null, updatedAt: message.updatedAt,
+          type: "user_message", inputIntent: "queued_turn", messageId: message.id,
+          text: message.text, attachments: message.attachments, context: message.context,
+          createdBy: message.createdBy, creationSource: message.creationSource,
+        } satisfies OrchestrationV2TurnItem;
+      });
+
     const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
+            if (options.view === "project-conversation")
+              return yield* readProjectConversation(threadId, options);
             const index = yield* readTimelineIndex(threadId, new Set());
             const matching = index.visible
               .map((row, position) => ({ ...row, position }))

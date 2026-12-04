@@ -67,7 +67,6 @@ impl OutboxEntry {
     }
 
     /// The host accepted it; history has not shown it yet.
-    #[cfg(test)]
     pub fn is_confirmed(&self) -> bool {
         matches!(self.status, EntryStatus::Confirmed)
     }
@@ -350,7 +349,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             );
             if sent_or_confirmed
                 && entry.attachments.is_empty()
-                && !matches!(entry.target, DeliveryTarget::Addressed(_))
+                && !matches!(entry.target, DeliveryTarget::Addressed(_) | DeliveryTarget::Project(_))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
             {
                 return false;
@@ -469,6 +468,25 @@ mod tests {
 
     fn user_msg(text: &str, id: Option<&str>) -> Message {
         serde_json::from_value(json!({ "role": "user", "text": text, "id": id })).unwrap()
+    }
+
+    #[test]
+    fn project_echo_retires_only_the_exact_submission() {
+        let host = dummy_host();
+        let mut outbox = Outbox::default();
+        let page = "project";
+        let id = outbox.enqueue(page, DeliveryTarget::Project("bot".into()), "Same text".into(),
+            0, &host, None);
+        let other = user_msg("Same text", Some("another-device"));
+        outbox.reconcile(&page, [&other]);
+        assert_eq!(outbox.entries(&page)[0].id, id);
+        let echo: Message = serde_json::from_value(serde_json::json!({
+            "role": "user", "text": "Same text", "id": "native-item",
+            "deliveryId": id, "queueStatus": "queued"
+        })).unwrap();
+        outbox.reconcile(&page, [&other, &echo]);
+        assert!(outbox.entries(&page).is_empty());
+        assert_eq!(echo.queue_status.unwrap().label(), "Queued");
     }
 
     #[test]

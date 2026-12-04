@@ -2607,6 +2607,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 if !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
+                if let Some(status) = message.queue_status {
+                    item = item.child(label(status.label(), META, c.muted));
+                }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
                 if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
@@ -2649,7 +2652,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
-                    (expanded, menu, s.can_chat),
+                    (expanded, menu, s.can_chat, message.queue_status),
                 ),
                 build_entry,
             )
@@ -3196,6 +3199,11 @@ fn outgoing_bubble(
                 .child(row().gap(10.).items_center().child(status).child(actions))
                 .child(reason),
         );
+    } else if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
+        let status = if entry.is_queued() { "Waiting to send" }
+            else if entry.is_confirmed() { "Sent" }
+            else { "Sending…" };
+        item = item.child(label(status, META, c.muted));
     } else if entry.is_queued() {
         item = item.child(label("Queued…", META, c.muted));
     }

@@ -1659,7 +1659,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.thread_starting() || (send.run_seen && s.messages.last()
             .is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)))
     });
-    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && waiting_for_reply;
+    let project_reply_streaming = matches!(s.page, Page::Project(_))
+        && s.messages.iter().rev().find(|message| message.role == "assistant")
+            .is_some_and(|message| message.streaming);
+    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s)
+        && (waiting_for_reply || project_reply_streaming);
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history.is_pending() {
         s.load();

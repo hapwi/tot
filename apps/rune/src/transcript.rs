@@ -9,6 +9,7 @@ pub struct Message {
     pub streaming: bool,
     pub role: String,
     pub text: String,
+    pub queue_status: Option<QueueStatus>,
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
     /// The host's message id; a sent message keeps the id the client chose for it.
@@ -20,6 +21,22 @@ pub struct Message {
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueStatus {
+    Queued,
+    Held,
+}
+
+impl QueueStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Held => "Held",
+        }
+    }
 }
 
 /// A file or photo in the host's attachment store (`photoView`): what an upload returns and
@@ -66,6 +83,7 @@ pub struct ThreadItem {
     streaming: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
+    queue_status: Option<QueueStatus>,
     item_id: Option<Value>,
     message_id: Option<String>,
     client_request_id: Option<String>,
@@ -127,6 +145,7 @@ impl ThreadItem {
             streaming: self.streaming,
             role: role.into(),
             text: text.into(),
+            queue_status: self.queue_status,
             sender_thread_id: sender,
             sender_label,
             photos: self.photos,
