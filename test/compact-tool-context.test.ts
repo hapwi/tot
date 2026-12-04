@@ -230,3 +230,27 @@ test("warm project tool catalogs reuse presentation and refresh schemas and envi
     type: "string",
   });
 });
+
+test("a rotated worker credential does not join a previous schema discovery", async () => {
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  const before = Promise.withResolvers<{ tools: { name: string }[] }>();
+  let credentialId = "old";
+  const loads: string[] = [];
+  const bridge = new WorkerMcp({ worker: {
+    connection: () => ({ environmentId: "worker", credentialId }),
+    rpc: async () => {
+      loads.push(credentialId);
+      return credentialId === "old" ? before.promise : { tools: [{ name: "t3_project_read" }] };
+    },
+  } } as never);
+  const stale = bridge.tools();
+  const staleResult = Promise.allSettled([stale]);
+  credentialId = "new";
+  const fresh = bridge.tools();
+  before.resolve({ tools: [{ name: "t3_project_list" }] });
+  assert.deepEqual((await fresh).map(({ name }) => name), ["t3_project_read"]);
+  assert.deepEqual(loads, ["old", "new"]);
+  assert.equal((await staleResult)[0].status, "rejected");
+  assert.deepEqual((await bridge.tools()).map(({ name }) => name), ["t3_project_read"]);
+  assert.deepEqual(loads, ["old", "new"], "a warm read must not fetch again");
+});

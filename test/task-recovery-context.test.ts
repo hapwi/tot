@@ -100,11 +100,19 @@ test("task changes never refresh application instructions; real preferences refr
   t.mock.method(chat, "blockingPending", () => (pending ? [null!] : []));
   const refresh = t.mock.method(chat, "refreshInstructions", async () => {});
   const policy = providerInstructions(store);
+  const bytes = Buffer.byteLength(policy.text);
+  for (let index = 0; index < 20; index++) {
+    store.put("work", {
+      id: `turn-${index}`, project_id: "__workspace__", coordinator_id: "tot", status: "blocked",
+      prompt: "", request: "Changed task state", created_at: "2026-10-25", updated_at: "2026-10-25",
+    });
+  }
   store.set("stop:task", true);
   store.set("ordered-work", { version: 1, items: [] });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 0);
   assert.equal(providerInstructions(store).hash, policy.hash);
+  t.diagnostic(`Application instructions: ${bytes} bytes, unchanged across 20 work updates and a stop`);
   store.set("preferences", { detailedReplies: true });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
@@ -117,4 +125,31 @@ test("task changes never refresh application instructions; real preferences refr
   store.set("preferences", { detailedReplies: true });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
+});
+
+test("a verbose recovery entry cannot crowd out another task's identity and stop", (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  for (const [id, updated] of [["verbose", "2026-10-25"], ["held", "2026-10-24"]]) {
+    store.put("work", {
+      id, project_id: "__workspace__", coordinator_id: "tot", status: "blocked",
+      prompt: "", request: id, created_at: updated, updated_at: updated,
+    });
+    const note = id === "verbose" ? "決".repeat(160) : "Short note";
+    store.set(`goal:${id}`, {
+      workId: id, title: note, summary: note, next: [note, note],
+      decisions: [note, note], risks: [note, note],
+    });
+    store.set(`workers:${id}`, [
+      { environmentId: "owned", projectId: "project", threadId: `thread-${id}`, runId: `run-${id}` },
+    ]);
+  }
+  store.set("stop:held", true);
+  const capsule = taskRecoveryContext(store);
+  const json = capsule.slice(capsule.indexOf("{"));
+  const { tasks, incomplete } = JSON.parse(json);
+  assert.ok(Buffer.byteLength(json) <= 2400);
+  assert.equal(incomplete, true);
+  assert.deepEqual(tasks.map((task: { taskId: string; gate: string | null; owners: {runId: string}[] }) => [
+    task.taskId, task.gate, task.owners?.[0]?.runId,
+  ]), [["verbose", null, "run-verbose"], ["held", "stopped", "run-held"]]);
 });

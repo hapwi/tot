@@ -544,14 +544,12 @@ export function memoryProfile(
       factRows.push(...rows.all(...scopes, category) as MemoryFactRow[]);
   }
   // An old relevant decision must not disappear behind forty newer unrelated preferences.
-  const matchedFacts = retrieved
-    .filter((row) => row.kind === "fact")
-    .flatMap((row) => {
-      const fact = store.db
-        .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
-        .get(row.scope, row.entity) as MemoryFactRow | undefined;
-      return fact ? [fact] : [];
-    });
+  const matches = retrieved.filter((row) => row.kind === "fact").map((row) => [row.scope, row.entity]);
+  const matchedFacts = matches.length
+    ? store.db.prepare(`SELECT f.* FROM json_each(?) AS hit
+        JOIN memory_facts f ON f.scope=json_extract(hit.value,'$[0]') AND f.key=json_extract(hit.value,'$[1]')
+        ORDER BY hit.key`).all(JSON.stringify(matches)) as MemoryFactRow[]
+    : [];
   if (!focused) {
     const groups = Map.groupBy(factRows, row => row.category);
     factRows.length = 0;

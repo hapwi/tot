@@ -8,6 +8,7 @@ import { retryFailure, retryExhaustedMessage } from "../retry-policy.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import type { SQLInputValue } from "node:sqlite";
 import { firstBy } from "../shared/first-by.ts";
+import { ownedRequests } from "../request-owner.ts";
 import type {
   TerminalReport,
   TerminalScan,
@@ -122,7 +123,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const now = () => new Date().toISOString();
 /**
  * Results that finish close together reach Tot as one message. A finished result waits only while
- * another worker of the same conversation still runs, rechecking every few seconds for up to a
+ * another worker of the same request still runs, rechecking every few seconds for up to a
  * minute, so a lone result is reported at once and parallel work is reported together.
  */
 const RESULT_RECHECK_MS = 3000;
@@ -1205,24 +1206,40 @@ export class WorkerStream {
   }
   /**
    * When a finished result may be told: null now, or the time to look again. It waits only while
-   * another worker of the same conversation still runs, and at most a minute.
+   * another worker on the same request still runs, and at most a minute.
    */
   settleUntil(saved: WorkerWake, sessionId: string) {
     const observed = Date.parse(saved.observedAt ?? ""),
       at = Date.now();
     if (!Number.isFinite(observed) || at - observed >= RESULT_SETTLE_MAX_MS) return null;
     const cap = observed + RESULT_SETTLE_MAX_MS;
+    const taskId = canonicalTaskId(this.store, saved.workId);
+    if (this.store.get(`stop:${taskId}`)) return null;
+    const siblings = ownedRequests(this.store, taskId).filter(
+      (id) => canonicalTaskId(this.store, id) === taskId && !this.store.get(`stop:${id}`),
+    );
     const running = this.store.db
       .prepare(
-        `SELECT 1 FROM settings owner, json_each(owner.value) worker
-         JOIN settings source ON source.key = 'work-source:' || substr(owner.key, 9)
-         WHERE owner.key GLOB 'workers:*'
-         AND json_extract(worker.value,'$.status') IN ('preparing','queued','starting','running')
+        `SELECT 1 FROM json_each(?) sibling
+         JOIN settings owner ON owner.key = 'workers:' || sibling.value
+         JOIN settings source ON source.key = 'work-source:' || sibling.value
+         JOIN json_each(owner.value) worker
+         WHERE json_extract(worker.value,'$.status') IN ('preparing','queued','starting','running')
          AND json_extract(source.value,'$.sessionId') = ?
-         AND NOT (json_extract(worker.value,'$.threadId') = ? AND json_extract(worker.value,'$.runId') = ?)
+         AND NOT (json_extract(worker.value,'$.environmentId') IS ?
+             AND json_extract(worker.value,'$.threadId') IS ? AND json_extract(worker.value,'$.runId') IS ?)
+         AND NOT EXISTS (SELECT 1 FROM settings stopped
+             WHERE stopped.key = 'stopped-run:' || json_extract(worker.value,'$.runId')
+             AND stopped.value NOT IN ('null','false'))
          LIMIT 1`,
       )
-      .get(sessionId, saved.threadId ?? "", saved.runId ?? "");
+      .get(
+        JSON.stringify(siblings),
+        sessionId,
+        saved.environmentId ?? this.worker.connection()?.environmentId ?? null,
+        saved.threadId ?? null,
+        saved.runId ?? null,
+      );
     return running ? new Date(Math.min(cap, at + RESULT_RECHECK_MS)).toISOString() : null;
   }
   /** Finished results of the same conversation that can be told in the same message. */

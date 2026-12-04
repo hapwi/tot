@@ -6,6 +6,9 @@
 
 - Pausing a project routine before it starts prevents that run from starting later. Deleting one routine no longer delays other routines that are due.
 - Project routines keep the approval and Plan settings of the request that saved them, even when two requests arrive together.
+- Completed worker results no longer wait for unrelated or stopped work to finish.
+- When Tot recovers context, a long task note no longer pushes other tasks and their stop status out of view.
+- Tool discovery refreshes when worker access changes. Memory recall fetches matching notes together without losing their sources.
 
 ### iPhone development build
 

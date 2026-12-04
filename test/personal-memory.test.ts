@@ -507,6 +507,24 @@ test("automatic retrieval finds workspace discussion and project facts without c
   assert.equal(context.memory.retrieval.keyword, "SQLite FTS5");
   assert.match(context.memory.retrieval.semantic, /not configured/);
 });
+
+test("a focused recall hydrates six matching facts in one lookup without dropping provenance", (t) => {
+  const { store } = fixture(t);
+  for (let index = 0; index < 6; index++)
+    rememberFact(store, fact(`item.${index}`, `Fixture anchor ${index}`, { projectId: "p" }));
+  rememberFact(store, fact("outside", "Fixture anchor private"));
+  const prepare = t.mock.method(store.db, "prepare");
+  const result = memoryProfile(store, { projectId: "p", query: "anchor" });
+  assert.deepEqual(result.facts.map(({ key, source }) => [key, source.reference]), [
+    ["item.0", "user-1"], ["item.1", "user-1"], ["item.2", "user-1"],
+    ["item.3", "user-1"], ["item.4", "user-1"], ["item.5", "user-1"],
+  ]);
+  const reads = prepare.mock.calls.filter(({ arguments: [sql] }) =>
+    typeof sql === "string" && /SELECT (?:\*|f\.\*) FROM/.test(sql) && sql.includes("memory_facts"),
+  ).length;
+  t.diagnostic(`Fact hydration statements for six matches: ${reads}`);
+  assert.equal(reads, 1);
+});
 test("profile/journal budgets, correction source and dated runtime remain inspectable across sessions", (t) => {
   const f = fixture(t);
   f.store.set("preferences", { nickname: "Milo", progressUpdates: false });

@@ -30,6 +30,27 @@ import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
 import { reportWorker } from "../src/worker-reporting.ts";
 import { continuationGate } from "../src/autonomous-coordination.ts";
 import { changeTopics } from "../src/state-feed.ts";
+import { associateRequest } from "../src/request-owner.ts";
+
+test("a completed worker waits for related work only, never an unrelated or stopped run", (t) => {
+  const f = fixture(t);
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  f.store.set("work-source:sibling", f.store.get("work-source:owner"));
+  f.store.set("workers:sibling", [{
+    environmentId: "regular", threadId: "sibling", runId: "sibling-run", status: "running",
+  }]);
+  const wake = {
+    key: "worker-wake:fixture", workId: "owner", phase: "pending", threadId: "worker",
+    runId: "run1", observedAt: new Date(now).toISOString(),
+  };
+  const delays = [f.stream.settleUntil(wake, f.session.id)];
+  associateRequest(f.store, "sibling", "owner");
+  delays.push(f.stream.settleUntil(wake, f.session.id));
+  f.store.set("stopped-run:sibling-run", true);
+  delays.push(f.stream.settleUntil(wake, f.session.id));
+  assert.deepEqual(delays, [null, "2026-12-04T12:00:03.000Z", null]);
+});
 
 for (const blockedBy of ["other-environment", "backoff", "stopped-run"] as const) {
   test(`ready worker results are not starved by 40 earlier ${blockedBy} wakes`, async (t) => {
@@ -842,6 +863,7 @@ function siblingWorker(t: test.TestContext, f: ReturnType<typeof fixture>) {
     ...f.store.get("work-source:owner"),
     messageId: "login-request",
   });
+  associateRequest(f.store, "other-owner", "owner");
   f.store.set(
     "work-worker-environment:other-owner",
     f.store.get("work-worker-environment:owner") ?? "env",

@@ -6,6 +6,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { PendingInput } from "../web/src/lib/api.ts";
 import type { PendingInputConnections } from "../src/pending-input.ts";
+import { rememberFact } from "../src/personal-memory.ts";
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(t: test.TestContext) {
@@ -187,6 +188,12 @@ test("worker questions use the accepted remote environment and reject the same t
 
 test("compact memory retrieval builds one profile and skips discarded conversation searches", async (t) => {
   const f = fixture(t);
+  rememberFact(f.store, {
+    key: "release.testing",
+    category: "decision",
+    value: "Test the release candidate before publishing.",
+    source: { kind: "user", reference: "user-request" },
+  });
   f.chat.saveSession({
     ...f.session,
     activeInputId: "input",
@@ -200,7 +207,7 @@ test("compact memory retrieval builds one profile and skips discarded conversati
     return prepare(sql);
   });
   await f.chat.tool("session", "tot_context", { kind: "memory", query: "release" });
-  assert.equal(queries.filter((sql) => sql.includes("SELECT * FROM memory_facts")).length, 1);
+  assert.equal(queries.filter((sql) => sql.includes("JOIN memory_facts f")).length, 1);
   assert.equal(queries.filter((sql) => sql.includes("JOIN messages m")).length, 0);
 });
 
