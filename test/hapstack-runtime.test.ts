@@ -168,7 +168,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.match(first, /Hapstack is ON/);
   assert.ok(first.includes(commit));
   assert.ok(first.includes(manager.current().entryPath));
-  assert.match(first, /Read that entry and its references\/runtime.md automatically/);
+  assert.match(first, /Continuing\? tot_context kind=workflow\. Read entry and references\/runtime\.md, then its playbook/);
   assert.equal(workflow().source, "app-managed");
   chat.receiveRun(nativeRun("run", "main", "running", { userMessageId: "input" }));
   chat.adoptNativeMessage(

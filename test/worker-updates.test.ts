@@ -30,6 +30,64 @@ import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
 import { reportWorker } from "../src/worker-reporting.ts";
 import { continuationGate } from "../src/autonomous-coordination.ts";
 import { changeTopics } from "../src/state-feed.ts";
+import { associateRequest } from "../src/request-owner.ts";
+
+test("a completed worker waits for related work only, never an unrelated or stopped run", (t) => {
+  const f = fixture(t);
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  f.store.set("work-source:sibling", f.store.get("work-source:owner"));
+  f.store.set("workers:sibling", [{
+    environmentId: "regular", threadId: "sibling", runId: "sibling-run", status: "running",
+  }]);
+  const wake = {
+    key: "worker-wake:fixture", workId: "owner", phase: "pending", threadId: "worker",
+    runId: "run1", observedAt: new Date(now).toISOString(),
+  };
+  const delays = [f.stream.settleUntil(wake, f.session.id)];
+  associateRequest(f.store, "sibling", "owner");
+  delays.push(f.stream.settleUntil(wake, f.session.id));
+  f.store.set("stopped-run:sibling-run", true);
+  delays.push(f.stream.settleUntil(wake, f.session.id));
+  assert.deepEqual(delays, [null, "2026-12-04T12:00:03.000Z", null]);
+});
+
+test("ready results can share a turn without admitting a stale epoch or an unrelated deferred wake", (t) => {
+  const f = fixture(t);
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const candidates = [
+    ...Array.from({ length: 40 }, (_, i) => [`stale-${i}`, "previous", false] as const),
+    ["deferred", f.session.epoch, true] as const,
+    ["ready", f.session.epoch, false] as const,
+  ];
+  for (const [id, epoch, deferred] of candidates) {
+    f.store.put("work", { ...f.chat.work("owner")!, id });
+    f.store.set(`work-source:${id}`, { ...f.store.get("work-source:owner"), epoch });
+    const key = `worker-wake:${id}` as const;
+    const reportKey = `worker-report:${id}` as const;
+    const event = {
+      key, workId: id, environmentId: "regular", threadId: `thread-${id}`,
+      runId: `run-${id}`, status: "completed", reportKey,
+      update: { kind: "completed", state: "done" },
+    };
+    f.store.set(reportKey, { phase: "pending", event });
+    f.store.set(key, {
+      ...event, event, phase: "pending", observedAt: new Date(now).toISOString(),
+      ...(deferred ? { nextAttemptAt: new Date(now + 3000).toISOString() } : {}),
+    });
+  }
+  const companions = f.stream.resultCompanions("worker-wake:owner", f.session, f.chat, "owner");
+  assert.deepEqual(companions.map(({ event }) => event.workId), ["ready"]);
+  assert.equal(f.store.get("worker-wake:stale-0")?.phase, "pending");
+  clock += 3000;
+  assert.deepEqual(
+    f.stream.resultCompanions("worker-wake:owner", f.session, f.chat, "owner")
+      .map(({ event }) => event.workId),
+    ["deferred", "ready"],
+  );
+});
 
 for (const blockedBy of ["other-environment", "backoff", "stopped-run"] as const) {
   test(`ready worker results are not starved by 40 earlier ${blockedBy} wakes`, async (t) => {
@@ -842,6 +900,7 @@ function siblingWorker(t: test.TestContext, f: ReturnType<typeof fixture>) {
     ...f.store.get("work-source:owner"),
     messageId: "login-request",
   });
+  associateRequest(f.store, "other-owner", "owner");
   f.store.set(
     "work-worker-environment:other-owner",
     f.store.get("work-worker-environment:owner") ?? "env",

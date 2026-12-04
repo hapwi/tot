@@ -41,7 +41,6 @@ export function withFreshCatalog(tool: McpTool): McpTool {
 type CatalogFlight = { latest: boolean; promise: Promise<McpResult> };
 
 export class CatalogMemory {
-  private runId = "";
   private seen = new Map<string, string>();
   private cached = new Map<string, { result: McpResult; expires: number }>();
   private pending = new Map<string, CatalogFlight>();
@@ -123,12 +122,8 @@ export class CatalogMemory {
     fresh: boolean,
     result: T,
   ): T | { structuredContent: Record<string, unknown>; content: { type: "text"; text: string }[] } {
-    if (this.runId !== runId) {
-      this.runId = runId;
-      this.seen.clear();
-    }
     const key = createHash("sha256")
-      .update(JSON.stringify([scope, args]))
+      .update(JSON.stringify([scope, runId, args]))
       .digest("hex");
     if (result.isError) {
       this.seen.delete(key);

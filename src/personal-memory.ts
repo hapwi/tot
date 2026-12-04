@@ -509,7 +509,7 @@ export function memorySearchTerms(query: string) {
     .slice(0, 12);
 }
 /**
- * Only the owner's name is always in the main chat context. Other personal facts are retrieved when
+ * Only the owner's name is automatically included from profile facts. Other profile facts are retrieved when
  * relevant. A saved preferred name wins over a formal or legal name, whichever was saved last.
  */
 export function rememberedOwnerName(store: Store): string | null {
@@ -521,9 +521,36 @@ export function rememberedOwnerName(store: Store): string | null {
   return safeMemoryText(row?.value) ? row.value.trim().slice(0, 120) : null;
 }
 
+const replyMode = (word: string): "brief" | "detailed" =>
+  word.toLowerCase() === "detailed" ? "detailed" : "brief";
+function savedReplyMode(value: string) {
+  const match = /^(?:prefer(?:s)? )?(brief|short|concise|detailed)(?: replies)?[.!]?$/i.exec(value);
+  return match ? replyMode(match[1]!) : null;
+}
+function statedReplyMode(text: string) {
+  const match = /^(?:actually[, ]+)?(?:i (?:prefer|like|want) (brief|short|concise|detailed) replies|(?:please )?keep (?:your )?replies (brief|short|concise|detailed))(?: (?:by default|from now on|going forward))?[.!]?$/i.exec(text.trim());
+  const word = match?.[1] ?? match?.[2];
+  return word ? replyMode(word) : null;
+}
+/** Only a recognized, user-backed reply-length preference can change the chat default. */
+export function rememberedReplyLength(store: Store): "brief" | "detailed" | null {
+  const row = store.statement(
+    `SELECT value, json_extract(source,'$.quote') AS quote,
+        json_extract(source,'$.kind')='correction' AND json_extract(source,'$.reference')='settings:memory' AS edited
+      FROM memory_facts
+      WHERE scope=? AND key='reply.length' AND category='preference' AND status='current'
+        AND json_extract(source,'$.kind') IN ('user','correction')`,
+  ).get(workspace);
+  if (typeof row?.value !== "string") return null;
+  const preference = savedReplyMode(row.value);
+  if (row.edited) return preference;
+  return typeof row.quote === "string" && statedReplyMode(row.quote) === preference
+    ? preference : null;
+}
+
 export function memoryProfile(
   store: Store,
-  { projectId = workspace, query = "", budget = 7000, sharedPreferences = false } = {},
+  { projectId = workspace, query = "", budget = 7000, sharedPreferences = false, compactRecall = false } = {},
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
@@ -544,14 +571,12 @@ export function memoryProfile(
       factRows.push(...rows.all(...scopes, category) as MemoryFactRow[]);
   }
   // An old relevant decision must not disappear behind forty newer unrelated preferences.
-  const matchedFacts = retrieved
-    .filter((row) => row.kind === "fact")
-    .flatMap((row) => {
-      const fact = store.db
-        .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
-        .get(row.scope, row.entity) as MemoryFactRow | undefined;
-      return fact ? [fact] : [];
-    });
+  const matches = retrieved.filter((row) => row.kind === "fact").map((row) => [row.scope, row.entity]);
+  const matchedFacts = matches.length
+    ? store.db.prepare(`SELECT f.* FROM json_each(?) AS hit
+        JOIN memory_facts f ON f.scope=json_extract(hit.value,'$[0]') AND f.key=json_extract(hit.value,'$[1]')
+        ORDER BY hit.key`).all(JSON.stringify(matches)) as MemoryFactRow[]
+    : [];
   if (!focused) {
     const groups = Map.groupBy(factRows, row => row.category);
     factRows.length = 0;
@@ -586,6 +611,24 @@ export function memoryProfile(
       semantic: "not configured; no embedding model/service is installed by Tot",
     },
   };
+  if (focused && compactRecall) {
+    const key = (scope: unknown, entity: unknown) => JSON.stringify([scope, entity]);
+    const fits = () => Buffer.byteLength(JSON.stringify(result)) <= budget;
+    const included = new Set<string>();
+    result.facts = [];
+    result.retrieved = [];
+    for (const fact of facts) {
+      result.facts.push(fact);
+      if (fits()) included.add(key(fact.projectId, fact.key));
+      else result.facts.pop();
+    }
+    for (const hit of retrieved) {
+      if (hit.kind === "fact" && included.has(key(hit.scope, hit.entity))) continue;
+      result.retrieved.push(hit);
+      if (!fits()) result.retrieved.pop();
+    }
+    return result;
+  }
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
   while (JSON.stringify(result).length > budget && result.retrieved.length > 1)
     result.retrieved.pop();
@@ -712,6 +755,12 @@ export function applyMemoryCandidates(
           result.forgotten++;
           continue;
         }
+        const replyDefault = category === "preference" && projectId === workspace &&
+          candidate.key === "reply.length" && savedReplyMode(value.trim());
+        // Validate the complete statement, not a tool-selected fragment that might omit "this time".
+        if (replyDefault && (!userSource || statedReplyMode(userSource) !== replyDefault ||
+            statedReplyMode(quote) !== replyDefault))
+          throw Error("Save an ongoing reply-length preference, not a one-turn instruction.");
         if (candidate.routing !== undefined && typeof candidate.routing !== "boolean")
           throw Error("Choose whether Tot may use this fact for routing.");
         const explicitRouting = userSource && /\b(?:route|routing|match requests)\b/i.test(quote);

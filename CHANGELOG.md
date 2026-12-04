@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+Candidate: 1.11.0
+
+Project workers can now ask saved personas for advice without taking over their accounts or projects.
+
+### Host
+
+- Assigned project workers can consult saved personas for advice without using the persona's project or connected accounts. Persona routines stopped before dispatch no longer send a message.
+- Continued engineering tasks read the Hapstack version they started with. Hapstack Settings now counts accepted project-bot worker handoffs that supplied workflow guidance.
+- “What are you working on?” in Live Voice now checks the host's current activity.
+- Tot chat uses a saved reply-length preference when it is backed by the user's words. The current request can still ask for more or less detail.
+
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.

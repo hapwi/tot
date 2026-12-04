@@ -208,6 +208,8 @@ test("a persona acts for its accepted request without a browser binding and stop
       nativeRun("run", "persona", "running", {
         userMessageId: "request",
         providerThreadId: "provider",
+        providerInstanceId: "fixture",
+        modelSelection: { instanceId: "fixture", model: "fixture-model" },
       }),
     ],
     providerThreads: [

@@ -1,5 +1,6 @@
 import type { HapstackBundle, WorkflowPin } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
+import { ownerRequestId } from "./request-owner.ts";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -36,19 +37,21 @@ export function workflowGuidance(workflow: WorkflowPin) {
 export function requestWorkflow(
   store: Store,
   workId: string,
-  fallback?: () => HapstackBundle | undefined,
+  fallback?: (ownerId: string) => HapstackBundle | undefined,
 ): WorkflowPin {
   if (store.get("preferences", {})?.hapstack === false) return { enabled: false };
-  const recorded = store.get(`work-hapstack-state:${workId}`);
+  // Follow only Tot's recorded request ownership, never the newest input or a model-supplied ID.
+  const ownerId = ownerRequestId(store, workId);
+  const recorded = store.get(`work-hapstack-state:${ownerId}`);
   if (recorded) return recorded;
   const effective = effectiveWorkflow(store);
   const bundle =
-    store.get(`work-hapstack:${workId}`) ??
-    fallback?.() ??
+    store.get(`work-hapstack:${ownerId}`) ??
+    fallback?.(ownerId) ??
     (effective.enabled ? effective.bundle : bundled);
   const result: WorkflowPin = { enabled: true, bundle };
-  store.set(`work-hapstack-state:${workId}`, result);
-  store.set(`work-hapstack:${workId}`, result.bundle);
+  store.set(`work-hapstack-state:${ownerId}`, result);
+  store.set(`work-hapstack:${ownerId}`, result.bundle);
   return result;
 }
 /** Private threads may run on a different machine from the host that owns the pin. */

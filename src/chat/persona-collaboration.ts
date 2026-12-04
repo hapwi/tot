@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { actingFor } from "../acting-for.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import type { ChatProjection } from "./contracts.ts";
+import type { ChatProjection, ChatRun } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -17,7 +17,7 @@ import {
 export const personaCollaborationTool: McpTool = {
   name: "tot_personas",
   description:
-    "Find eligible personas or project bots by name and job, or consult one for a bounded advisory task. Include only the context needed for the task. The specialist receives no private history, new account access, or access to another checkout. A consultation may ask one level deeper when materially useful. Native results return to their immediate requester, who owns the final answer. Identical requests reuse the native receipt. Use status with the returned taskId if the result is uncertain. Project implementation uses normal project workers.",
+    "Find eligible personas or project bots by name and job, or consult one for bounded advice from supplied context. A persona can advise across projects without moving the run, sharing private history, or borrowing the specialist's checkout, apps or account. A consultation may ask one level deeper when materially useful. Results return to the immediate requester, who owns the answer. Identical requests reuse the native receipt. Use status with the returned taskId. For work that needs a different project's resources, ask Tot to route an explicitly authorized project assignment.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -42,6 +42,12 @@ const active = new Set(["preparing", "starting", "running", "waiting"]);
 const final = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const keyOf = (threadId: string) => `persona-consultations:${threadId}`;
 const normalizedTask = (text: string) => text.trim().replace(/\s+/g, " ");
+
+// V2 derives the child ID from the encoded native delegate_task command. Recognize our
+// reserved receipt key even before the parent projection contains the new child.
+export const isPersonaConsultationThread = (threadId: string) =>
+  /^thread:delegated-task:command%3Amcp%3A.+%3Adelegate-task%3Apersona-consult%253A[0-9a-f]{64}$/.test(threadId);
+
 type Receipt = {
   key: string;
   sessionId: string;
@@ -57,6 +63,8 @@ type Receipt = {
   providerThreadId: string;
   providerSessionId: string;
   sourceWorkId?: string;
+  sourceProjectId?: string;
+  worker?: { projectId: string; dispatch: string; taskId?: string; threadSlot?: true };
   chain?: string[];
   root?: { threadId: string; runId: string; messageId: string };
   task: string;
@@ -67,6 +75,27 @@ type Receipt = {
   rejected?: true;
   result?: McpResult;
 };
+
+function projectedChild(projection: ChatProjection, receipt: Receipt) {
+  return projection.subagents.find((child) =>
+    !!child.childThreadId &&
+    (!child.runId || child.runId === receipt.runId) &&
+    (!child.origin || child.origin === "app_owned") &&
+    (receipt.childThreadId
+      ? child.childThreadId === receipt.childThreadId && (!receipt.taskId || child.id === receipt.taskId)
+      : child.prompt === receipt.forwarded.task));
+}
+
+function consultationResult(receipt: Receipt, child?: ChatProjection["subagents"][number]): McpResult {
+  const retained = receipt.result?.structuredContent;
+  const value = {
+    taskId: receipt.taskId ?? child?.id,
+    childThreadId: receipt.childThreadId ?? child?.childThreadId,
+    status: child?.status ?? (isRecord(retained) ? retained.status : receipt.rejected ? "failed" : "pending"),
+    result: child?.result ?? (isRecord(retained) ? retained.summary ?? retained.result : null),
+  };
+  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+}
 
 /** One bounded use of a saved skill through the existing native child lifecycle. */
 export class PersonaCollaboration {
@@ -159,15 +188,57 @@ export class PersonaCollaboration {
     return { persona, provider, run, sourceWorkId };
   }
 
+  /** A worker must act for an accepted project assignment, not just descend from a Tot thread. */
+  workerOwner(claims: Record<string, unknown>, projection: ChatProjection) {
+    const environmentId = this.chat.session()?.environmentId;
+    if (!environmentId || !this.chat.active() || !this.chat.actAs) return null;
+    const { thread } = projection;
+    const provider = projection.providerThreads.find((item) =>
+      item.providerInstanceId === claims.providerInstanceId &&
+      item.providerSessionId === claims.runtimeProviderSessionId);
+    const run = provider && projection.runs.filter((item) =>
+      item.providerThreadId === provider.id && active.has(item.status))
+      .reduce<ChatRun | undefined>((latest, item) => !latest || item.ordinal > latest.ordinal ? item : latest, undefined);
+    if (!provider || !run?.userMessageId || claims.environmentId !== environmentId ||
+        thread.id !== claims.threadId || !thread.projectId || thread.deletedAt || thread.archivedAt ||
+        (thread.activeProviderThreadId && thread.activeProviderThreadId !== provider.id) ||
+        this.chat.store.get(`stopped-run:${run.id}`) ||
+        this.chat.store.get(`closed-worker:${environmentId}:${thread.id}`) ||
+        !projectAuthorized(this.chat.store, thread.projectId, environmentId)) return null;
+    const exact = { environmentId, threadId: thread.id };
+    const runBinding = actingFor(this.chat.store, { ...exact, runId: run.id });
+    // A project bot's launch receipt binds the child thread before its first run is projected.
+    const initial = run.delegatedTaskId ? actingFor(this.chat.store, exact) : null;
+    const binding = runBinding ?? (initial?.route === "child" && initial.taskId === run.delegatedTaskId ? initial : null);
+    if (!binding || binding.stopped || !["worker", "child"].includes(binding.route) ||
+        binding.projectId !== thread.projectId || continuationGate(this.chat.store, binding.originId))
+      return null;
+    return {
+      persona: { id: `worker:${thread.id}`, name: thread.title, updatedAt: binding.boundAt, projectBot: false },
+      provider, run, sourceWorkId: binding.originId,
+      worker: { projectId: thread.projectId, dispatch: binding.dispatch, taskId: binding.taskId,
+        ...(!runBinding ? { threadSlot: true as const } : {}) },
+    };
+  }
+
+  private caller(claims: Record<string, unknown>, projection: ChatProjection, consultation?: Receipt) {
+    if (consultation || this.chat.actAs?.ownsThread(projection.thread.id))
+      return { ...this.owner(claims, projection, false, consultation), worker: undefined };
+    const worker = this.workerOwner(claims, projection);
+    if (!worker) throw new Error("Peer consultation needs an active persona or an accepted project worker.");
+    return worker;
+  }
+
   async call(
     claims: Record<string, unknown>,
     args: Record<string, unknown>,
     projection: ChatProjection,
     assertCurrent: () => void,
     consultation?: Receipt,
+    refresh = () => this.chat.nativeMcp.childScope(claims, true),
   ): Promise<McpResult> {
     assertCurrent();
-    const owner = this.owner(claims, projection, false, consultation);
+    const owner = this.caller(claims, projection, consultation);
     const session = this.chat.requireSession();
     const chain = consultation?.chain ?? [owner.persona.id];
     const root = consultation?.root ?? {
@@ -200,15 +271,7 @@ export class PersonaCollaboration {
         item.taskId === args.taskId && item.sourceWorkId === owner.sourceWorkId);
       if (!receipt) throw new Error("Choose a consultation accepted for this request.");
       this.assertChild(receipt);
-      const child = projection.subagents.find((item) => item.id === receipt.taskId);
-      const retained = receipt.result?.structuredContent;
-      const value = {
-        taskId: receipt.taskId,
-        childThreadId: receipt.childThreadId,
-        status: child?.status ?? (isRecord(retained) ? retained.status : "pending"),
-        result: child?.result ?? (isRecord(retained) ? retained.summary : null),
-      };
-      return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+      return consultationResult(receipt, projectedChild(projection, receipt));
     }
     if (
       args.action !== "consult" ||
@@ -234,6 +297,9 @@ export class PersonaCollaboration {
     if (chain.includes(peer.id)) throw new Error("This consultation would create a cycle.");
     if (chain.length >= 3) throw new Error("This request has reached its consultation depth limit.");
     const task = args.task.trim();
+    const model = owner.run.modelSelection;
+    if (!model?.model || model.instanceId !== owner.provider.providerInstanceId)
+      throw new Error("The originating model and provider could not be verified for this consultation.");
     // Each distinct task is its own consultation, so a follow-up to the same peer is allowed.
     let key = createHash("sha256")
       .update(
@@ -300,13 +366,17 @@ export class PersonaCollaboration {
         root,
         task,
         forwarded: {
-          task: `Tot persona consultation ${key}\nYou are helping ${JSON.stringify(owner.persona.name)} as ${JSON.stringify(peer.name)} (/${peer.id}).\n\nSaved skill:\n${peer.projectBot ? peer.description : peer.instructions}\n\nConsultation boundaries: answer the concrete advisory task below and return one result to the requester, who owns the user-facing response. Do not delegate through native tools, create routines, edit projects, change accounts, send messages externally, request credentials or read another persona's private history. Your skill grants no extra access, including to another project's checkout. If another specialist can materially improve the answer, use tot_personas within this request's existing limits and send only the needed context. Preserve the original user's scope, stops and approval gates. Report any unavailable evidence.\n\nTask:\n${task}\n\n${privateWorkflowGuidance(workflow)}`,
+          task: `Tot persona consultation ${key}\nYou are helping ${JSON.stringify(owner.persona.name)} as ${JSON.stringify(peer.name)} (/${peer.id}).\n\nSaved skill:\n${peer.projectBot ? peer.description : peer.instructions}\n\nConsultation boundaries: answer from the supplied task and return one result to the requester, who owns the user-facing response. Do not delegate through native tools, create routines, edit projects, change accounts, send messages externally, request credentials or read another persona's private history. Stay in the origin project. Do not open the specialist's checkout or use their apps, connections or account. If another specialist can materially improve the answer, use tot_personas within this request's existing limits and send only the needed context. Preserve the original user's scope, stops and approval gates. Report any unavailable evidence.\n\nTask:\n${task}\n\n${privateWorkflowGuidance(workflow)}`,
           title: `Consult ${peer.name}`,
           interactionMode: "plan",
+          runtimeMode: "approval-required",
+          target: { providerInstanceId: model.instanceId, model: model.model, ...(model.options ? { options: model.options } : {}) },
           mode: "wait",
           timeoutMs: 50000,
           clientRequestId: `persona-consult:${key}`,
         },
+        sourceProjectId: projection.thread.projectId,
+        ...(owner.worker ? { worker: owner.worker } : {}),
       };
       // Persist the exact brief before dispatch. Native command receipts make an uncertain retry safe.
       this.save(receipt);
@@ -317,7 +387,8 @@ export class PersonaCollaboration {
       const guard = async () => {
         assertCurrent();
         this.assertChild(saved);
-        const current = this.owner(claims, await this.chat.nativeMcp.childScope(claims, true), false, consultation);
+        const projection = await refresh();
+        const current = this.caller(claims, projection, consultation);
         assertCurrent();
         this.assertChild(saved);
         if (
@@ -327,12 +398,20 @@ export class PersonaCollaboration {
           current.provider.id !== saved.providerThreadId ||
           current.provider.providerSessionId !== saved.providerSessionId ||
           current.sourceWorkId !== saved.sourceWorkId ||
+          (saved.sourceProjectId && projection.thread.projectId !== saved.sourceProjectId) ||
           this.recipient(saved.peerId, saved.environmentId).updatedAt !== saved.peerVersion
         )
           throw new Error("The persona consultation owner changed or was deleted.");
+        return projection;
       };
-      await guard();
+      const current = await guard();
       if (saved.result) return saved.result;
+      const child = projectedChild(current, saved);
+      if (child) {
+        const linked = { ...saved, taskId: child.id, childThreadId: child.childThreadId!, rejected: undefined };
+        this.save(linked);
+        return consultationResult(linked, child);
+      }
       if (
         !(await this.chat.nativeMcp.catalog(claims)).some((tool) => tool.name === "delegate_task")
       )
@@ -353,7 +432,11 @@ export class PersonaCollaboration {
           childRunId: typeof value.childRunId === "string" ? value.childRunId : undefined,
           rejected: undefined, result,
         });
-      } else if (result.isError) this.save({ ...saved, rejected: true });
+      } else if (result.isError) {
+        this.save({ ...saved, rejected: true });
+      } else {
+        throw new Error("The native consultation did not confirm acceptance. Reconcile the original task before sending it again.");
+      }
       // Retain accepted ownership even when a stop/deletion arrives while waiting; never resume it here.
       await guard();
       return result;
@@ -369,19 +452,23 @@ export class PersonaCollaboration {
 
   /** Resolve the server-created prompt too: a child can start before delegate_task returns. */
   async childReceipt(projection: ChatProjection) {
+    const awaitingReceipt = () => {
+      if (isPersonaConsultationThread(projection.thread.id))
+        throw new Error("The persona consultation's original receipt is unavailable. Do not retry with a different task.");
+      return null;
+    };
     const parentId = projection.thread.lineage.parentThreadId;
-    if (!parentId || projection.thread.lineage.relationshipToParent !== "subagent") return null;
+    if (!parentId || projection.thread.lineage.relationshipToParent !== "subagent") return awaitingReceipt();
     const receipts = this.receipts(parentId);
-    if (!receipts.length) return null;
+    if (!receipts.length) return awaitingReceipt();
     const parent = await this.chat.rpc.request("orchestration.getThreadProjection", {
       threadId: parentId,
     });
-    const child = parent.subagents.find((item) => item.childThreadId === projection.thread.id);
-    const receipt =
-      receipts.find(
-        (item) =>
-          item.childThreadId === projection.thread.id || child?.prompt === item.forwarded.task,
-      ) ?? null;
+    const receipt = receipts.find((item) => item.childThreadId === projection.thread.id ||
+      projectedChild(parent, item)?.childThreadId === projection.thread.id) ?? null;
+    const child = receipt && projectedChild(parent, receipt);
+    if (receipt?.sourceProjectId && projection.thread.projectId !== receipt.sourceProjectId)
+      throw new Error("The consultation's originating project changed.");
     if (
       receipt &&
       (!parent.providerThreads.some(
@@ -393,8 +480,9 @@ export class PersonaCollaboration {
           parent.thread.activeProviderThreadId !== receipt.providerThreadId))
     )
       throw new Error("The consultation's originating provider session changed.");
-    if (!receipt || receipt.childThreadId) return receipt;
-    if (!child || child.runId !== receipt.runId && child.runId !== undefined) return null;
+    if (!receipt) return awaitingReceipt();
+    if (receipt.childThreadId) return receipt;
+    if (!child) return awaitingReceipt();
     const linked = { ...receipt, taskId: child.id, childThreadId: projection.thread.id };
     this.save(linked);
     return linked;
@@ -413,16 +501,26 @@ export class PersonaCollaboration {
       this.assertChild(ancestor);
     }
     const actAs = this.chat.actAs;
-    const requester = actAs
+    const requester = actAs && !receipt.worker
       ? this.recipient(receipt.requesterId, receipt.environmentId)
       : undefined;
     const peer = actAs ? this.recipient(receipt.peerId, receipt.environmentId) : undefined;
+    const worker = receipt.worker;
+    const binding = worker && actingFor(this.chat.store, {
+      environmentId: receipt.environmentId, threadId: receipt.threadId,
+      ...(!worker.threadSlot ? { runId: receipt.runId } : {}),
+    });
     if (
       session.id !== receipt.sessionId ||
       session.epoch !== receipt.epoch ||
       session.environmentId !== receipt.environmentId ||
-      (!ancestor && !actAs?.threadIdsOf(receipt.requesterId).includes(receipt.threadId)) ||
-      requester?.updatedAt !== receipt.requesterVersion ||
+      (worker
+        ? !binding || binding.stopped || binding.originId !== receipt.sourceWorkId ||
+          binding.dispatch !== worker.dispatch || binding.projectId !== worker.projectId || binding.taskId !== worker.taskId ||
+          this.chat.store.get(`closed-worker:${receipt.environmentId}:${receipt.threadId}`) ||
+          !projectAuthorized(this.chat.store, worker.projectId, receipt.environmentId)
+        : (!ancestor && !actAs?.threadIdsOf(receipt.requesterId).includes(receipt.threadId)) ||
+          requester?.updatedAt !== receipt.requesterVersion) ||
       peer?.updatedAt !== receipt.peerVersion ||
       this.chat.store.get(`stopped-run:${receipt.runId}`) ||
       (root && this.chat.store.get(`stopped-run:${root.runId}`)) ||
@@ -450,10 +548,7 @@ export function personaConsultationResults(
   projection: ChatProjection,
 ) {
   return (chat.store.get<Receipt[]>(keyOf(threadId), []) ?? []).slice(-6).map((receipt) => {
-    const child = projection.subagents.find(
-      (item) =>
-        item.childThreadId === receipt.childThreadId || item.prompt === receipt.forwarded.task,
-    );
+    const child = projectedChild(projection, receipt);
     const retained = receipt.result?.structuredContent;
     const summary = child?.result ?? (isRecord(retained) ? retained.summary : null);
     return {

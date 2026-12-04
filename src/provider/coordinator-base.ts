@@ -461,8 +461,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         const verified = await authority.verify();
         authority.assertCurrent();
-        await this.routines.validateTarget(
+        const commit = await this.routines.prepareCommand(
           rawArgs,
+          work.id,
           isRecord(verified) &&
             isRecord(verified.thread) &&
             typeof verified.thread.runtimeMode === "string" &&
@@ -474,6 +475,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             : undefined,
         );
         authority.assertCurrent();
+        return commit();
       }
       return this.routines.command(rawArgs, work.id);
     }
@@ -1263,6 +1265,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         limit: Math.min(args.limit ?? 3, 4),
         includeMatchedHistory: false,
         profileBudget: 1000,
+        compactRecall: true,
       });
       return {
         scope: page.scope,
@@ -1303,7 +1306,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       };
     if (args.kind === "usage") return usageSummary(this.store);
     if (args.kind === "guide") {
-      const guides = providerInstructions(this.store).guides;
+      const guides = providerInstructions(
+        this.store,
+        args.query === "workers"
+          ? requestWorkflow(this.store, binding.workId, (ownerId) => this.engine.bundleFor(ownerId))
+          : undefined,
+      ).guides;
       if (!args.query || !Object.hasOwn(guides, args.query))
         return {
           sections: Object.keys(guides),
@@ -1312,7 +1320,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return { section: args.query, guidance: guides[args.query] };
     }
     if (args.kind === "workflow") {
-      const workflow = requestWorkflow(this.store, work.id, () => this.engine.bundleFor(work.id));
+      const workflow = requestWorkflow(this.store, binding.workId, (ownerId) => this.engine.bundleFor(ownerId));
       return workflow.enabled
         ? { enabled: true, ...workflow.bundle }
         : {

@@ -69,7 +69,9 @@ export function projectMemory(
     throw new Error("This conversation is not bound to a project.");
   if (args.action === "recall") {
     const query = typeof args.query === "string" ? args.query : "";
-    return result(memoryProfile(store, { projectId, query, budget: 6000, sharedPreferences: true }));
+    return result(memoryProfile(store, {
+      projectId, query, budget: 6000, sharedPreferences: true, compactRecall: true,
+    }));
   }
   if (args.action !== "remember") throw new Error("Choose recall or remember.");
   const { key, category, value, evidence } = args;

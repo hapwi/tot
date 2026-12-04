@@ -31,6 +31,27 @@ test("warm discovery removes backend round trips and refreshes on expiry, creden
   assert.equal(calls, 5, "errors invalidate the cached result");
 });
 
+test("interleaved runs reuse only their own catalog observation", async (t) => {
+  let fetches = 0;
+  const cache = new CatalogMemory();
+  const read = (run: string, fresh = false, scope = "native:fixture") => cache.read(
+    scope, run, {}, fresh, async () => {
+      fetches++;
+      return { structuredContent: { models: Array.from({ length: 40 }, (_, i) => `fixture-model-${i}`) } };
+    },
+  );
+  const results = [];
+  for (const run of ["a", "b", "a", "b"]) results.push(await read(run));
+  const repeats = results.map(({ structuredContent }) =>
+    (structuredContent as { unchanged?: boolean }).unchanged === true,
+  );
+  t.diagnostic(`Full catalog replies: ${repeats.filter((repeat) => !repeat).length}/4, fetches: ${fetches}`);
+  assert.deepEqual(repeats, [false, false, true, true]);
+  assert.equal(fetches, 2);
+  assert.ok(Array.isArray(((await read("a", true)).structuredContent as { models?: unknown }).models));
+  assert.ok(Array.isArray(((await read("a", false, "native:new")).structuredContent as { models?: unknown }).models));
+});
+
 test("identical cold discovery calls share one in-flight read without losing caller isolation", async () => {
   const cache = new CatalogMemory();
   let calls = 0;

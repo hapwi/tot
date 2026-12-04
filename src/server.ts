@@ -473,7 +473,6 @@ routines.readResetLimits = async () => {
     config.usageLimitSources?.filter((source) => source && !source.error),
   );
 };
-routines.projectTarget = routineProjectTarget;
 routines.liveProjectTarget = liveRoutineProjectTarget;
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
@@ -1717,12 +1716,11 @@ const server = createServer(async (req, res) => {
           if (Object.keys(input).some((key) => !allowed.includes(key)))
             return json(res, 400, { error: "Unsupported routine edit." });
         }
-        await routines.validateTarget(input);
-        return json(
-          res,
-          200,
-          routines.command(input, `device:${access.device?.deviceId ?? "local"}`),
+        const commit = await routines.prepareCommand(
+          input,
+          `device:${access.device?.deviceId ?? "local"}`,
         );
+        return json(res, 200, commit());
       }
       if (url.pathname === "/api/tasks/events") {
         if (!deviceControls || typeof input.taskId !== "string")

@@ -53,9 +53,9 @@ function fixture(t: test.TestContext) {
     },
   } as unknown as T3ChatCoordinator;
   let live = target;
-  const runner = new RoutineChatRunner(chat, async () => live);
+  let resolveProject = async () => live;
+  const runner = new RoutineChatRunner(chat, () => resolveProject());
   const scheduler = new RoutineScheduler(store, runner, () => at);
-  scheduler.projectTarget = (id) => (id === target.projectId ? target : null);
   scheduler.liveProjectTarget = async (id) => {
     if (id !== live.projectId) throw new Error("Unregistered project");
     return live;
@@ -91,23 +91,26 @@ function fixture(t: test.TestContext) {
     changeProject: (next: RoutineProjectTarget) => {
       live = next;
     },
+    onResolveProject: (resolve: () => Promise<RoutineProjectTarget>) => {
+      resolveProject = resolve;
+    },
   };
 }
 
 test("project routine ownership is explicit, live-validated, exclusive and immutable for an occurrence", async (t) => {
   const f = fixture(t);
-  await f.scheduler.validateTarget(f.input);
-  const routine = f.scheduler.command(f.input, "scheduling-request") as Routine;
+  const create = () => f.scheduler.prepareCommand(f.input, "scheduling-request");
+  const routine = (await create())() as Routine;
   assert.equal(routine.projectId, "project");
   assert.deepEqual(routine.projectTarget, target);
-  assert.equal((f.scheduler.command(f.input, "scheduling-request") as Routine).id, routine.id);
-  assert.throws(
-    () => f.scheduler.command({ ...f.input, projectId: "missing" }, "other"),
-    /registered local/,
-  );
-  assert.throws(() => f.scheduler.command({ ...f.input, actAs: "planner" }, "other"), /both/);
+  assert.equal(((await create())() as Routine).id, routine.id);
+  assert.throws(() => f.scheduler.command(f.input, "other"), /registered local/);
   await assert.rejects(
-    f.scheduler.validateTarget({ ...f.input, actAs: "planner" }),
+    f.scheduler.prepareCommand({ ...f.input, projectId: "missing" }, "other"),
+    /Unregistered project/,
+  );
+  await assert.rejects(
+    f.scheduler.prepareCommand({ ...f.input, actAs: "planner" }, "other"),
     /never persona and project/,
   );
   f.busy();
@@ -129,7 +132,7 @@ test("project routine ownership is explicit, live-validated, exclusive and immut
 
 test("project intake uses a durable Tot occurrence and refuses a changed local project before dispatch", async (t) => {
   const f = fixture(t);
-  f.scheduler.command(f.input, "scheduling-request");
+  (await f.scheduler.prepareCommand(f.input, "scheduling-request"))();
   f.due();
   f.changeProject({ ...target, workspaceRoot: "/different-folder" });
   await f.scheduler.tick();
@@ -148,8 +151,48 @@ test("project intake uses a durable Tot occurrence and refuses a changed local p
     "failed",
     "ending the intake turn does not complete a project occurrence",
   );
-  await f.runner.start(run);
+  await f.runner.start(run, () => true);
   assert.equal(f.events.length, 1, "a finished intake without a worker is not launched again");
+});
+
+test("a prepared project edit does not follow a routine reassigned to a persona", async (t) => {
+  const f = fixture(t);
+  const routine = (await f.scheduler.prepareCommand(f.input, "schedule"))() as Routine;
+  const edit = await f.scheduler.prepareCommand(
+    { action: "update", id: routine.id, title: "Changed title" },
+    "project-request",
+  );
+  f.scheduler.command({ action: "update", id: routine.id, projectId: "", actAs: "planner" }, "reassign");
+  assert.throws(edit, /routine owner changed/);
+  assert.deepEqual(
+    f.scheduler.list().map(({ title, actAs, projectId }) => [title, actAs, projectId]),
+    [[f.input.title, "planner", undefined]],
+  );
+});
+
+test("pausing a project routine during project lookup prevents dispatch across scheduler recreation", async (t) => {
+  const f = fixture(t);
+  const routine = (await f.scheduler.prepareCommand(f.input, "schedule"))() as Routine;
+  const lookup = Promise.withResolvers<RoutineProjectTarget>();
+  const started = Promise.withResolvers<void>();
+  f.onResolveProject(() => {
+    started.resolve();
+    return lookup.promise;
+  });
+  f.due();
+  const tick = f.scheduler.tick();
+  await started.promise;
+  const [run] = f.scheduler.history(routine.id);
+  f.scheduler.command({ action: "pause", id: routine.id }, "pause");
+  lookup.resolve(target);
+  await tick;
+  const reopened = new RoutineScheduler(f.store, f.runner);
+  await reopened.tick();
+  assert.deepEqual({
+    status: reopened.history(routine.id)[0]?.status,
+    dispatches: f.events.length,
+    intake: f.chat.work(run!.id),
+  }, { status: "cancelled", dispatches: 0, intake: null });
 });
 
 test("project scope preserves the owned environment, folder, original stop and Plan/runtime ceilings", (t) => {

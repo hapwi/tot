@@ -113,6 +113,8 @@ import { dispatchNativeProject } from "./native-project-dispatch.ts";
 import { projectRoutineScope, assertProjectRoutineTarget } from "./project-routines.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const catalogIdentity = (connection: ReturnType<T3["connection"]>) =>
+  connection ? hash([connection.endpoint, connection.environmentId, connection.credentialId]) : null;
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 
 const environmentProperty = {
@@ -219,7 +221,7 @@ export class WorkerMcp {
   chat: T3ChatCoordinator;
   pending = new Set<string>();
   catalog: { identity: string; tools: McpTool[]; checkedAt: number } | null = null;
-  refreshing: Promise<McpTool[]> | null = null;
+  private refreshing: { key: string; promise: Promise<McpTool[]> } | null = null;
   unreachable = new Map<string, number>();
   catalogs = new CatalogMemory();
   private presented: { source: McpTool[]; remotes: boolean; tools: McpTool[] } | null = null;
@@ -264,45 +266,60 @@ export class WorkerMcp {
     return presented;
   }
   async rawTools() {
-    const clients = this.catalogClients().filter((client) => client.connection());
+    const identityOf = (client: T3) => catalogIdentity(client.connection());
+    const clients = this.catalogClients().flatMap((client) => {
+      const identity = identityOf(client);
+      return identity ? [{ client, identity }] : [];
+    });
     if (!clients.length) return [];
-    const identityOf = (client: T3) => {
-      const connection = client.connection()!;
-      return hash([connection.environmentId, connection.credentialId]);
-    };
     if (
       this.catalog &&
       Date.now() - this.catalog.checkedAt < 30000 &&
-      clients.some((client) => identityOf(client) === this.catalog?.identity)
+      clients.some(({ identity }) => identity === this.catalog?.identity)
     )
       return this.catalog.tools;
-    if (!this.refreshing)
-      this.refreshing = (async () => {
-        let failure: unknown = new Error("Regular T3 did not advertise its MCP tools.");
-        for (const client of clients) {
-          const identity = identityOf(client);
-          // A client that just failed is skipped while another can answer.
-          if (
-            (this.unreachable.get(identity) ?? 0) > Date.now() - 30000 &&
-            client !== clients.at(-1)
-          )
-            continue;
-          try {
-            const catalog = await listMcpTools(client);
-            const tools = catalog.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
-            this.unreachable.delete(identity);
+    const key = hash(clients.map(({ identity }) => identity));
+    if (this.refreshing?.key === key) return this.refreshing.promise;
+    const promise: Promise<McpTool[]> = (async () => {
+      let failure: unknown = new Error("Regular T3 did not advertise its MCP tools.");
+      for (const candidate of clients) {
+        const { client, identity } = candidate;
+        // A client that just failed is skipped while another can answer.
+        if (
+          (this.unreachable.get(identity) ?? 0) > Date.now() - 30000 &&
+          candidate !== clients.at(-1)
+        )
+          continue;
+        const assertCurrent = () => {
+          if (identityOf(client) !== identity)
+            throw new Error("The worker connection changed during tool discovery.");
+        };
+        try {
+          const catalog = await listMcpTools({
+            rpc: async (...args) => {
+              assertCurrent();
+              const page = await client.rpc(...args);
+              assertCurrent();
+              return page;
+            },
+          });
+          assertCurrent();
+          const tools = catalog.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
+          this.unreachable.delete(identity);
+          if (this.refreshing?.promise === promise)
             this.catalog = { identity, tools, checkedAt: Date.now() };
-            return tools;
-          } catch (error) {
-            this.unreachable.set(identity, Date.now());
-            failure = error;
-          }
+          return tools;
+        } catch (error) {
+          if (identityOf(client) === identity) this.unreachable.set(identity, Date.now());
+          failure = error;
         }
-        throw failure;
-      })().finally(() => {
-        this.refreshing = null;
-      });
-    return this.refreshing;
+      }
+      throw failure;
+    })().finally(() => {
+      if (this.refreshing?.promise === promise) this.refreshing = null;
+    });
+    this.refreshing = { key, promise };
+    return promise;
   }
   /** The T3 environment this call belongs to: the project's for launches, the thread's otherwise. */
   target(name: string, args: Record<string, unknown>) {
@@ -1155,8 +1172,8 @@ export class WorkerMcp {
         priorReceipt.environmentId === environmentId
           ? priorReceipt.workflow
           : undefined;
-      dispatchWorkflow = requestWorkflow(store, workflowWorkId, () =>
-        chat.engine?.bundleFor(workflowWorkId),
+      dispatchWorkflow = requestWorkflow(store, workflowWorkId, (ownerId) =>
+        chat.engine?.bundleFor(ownerId),
       );
       args.message = workerWorkflowContext(
         content,
@@ -1346,10 +1363,10 @@ export class WorkerMcp {
           args,
           freshCatalog,
           async () => {
-            const connection = worker.connection();
             const cached =
-              this.catalog?.identity ===
-              hash([connection?.environmentId, connection?.credentialId]);
+              this.catalog &&
+              this.catalog.identity === catalogIdentity(worker.connection()) &&
+              Date.now() - this.catalog.checkedAt < 30000;
             const tools = args.search && !cached ? await listMcpTools(worker) : this.catalog?.tools;
             return worker.rpc("tools/call", {
               name,

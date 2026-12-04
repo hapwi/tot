@@ -1249,8 +1249,13 @@ export class NativeMcp {
           typeof threadId === "string" &&
           (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
         ) {
-          if (pinVersion && (!delegate || !this.chat.store.get(pinKey(threadId))))
+          if (pinVersion && (!delegate || !this.chat.store.get(pinKey(threadId)))) {
             this.chat.store.set(pinKey(threadId), pinVersion);
+            if (pin?.enabled && workflow && typeof (delegate ? args.task : args.message) === "string")
+              this.chat.store.set(`project-worker-workflow-supplied:${environmentId}:${threadId}`, {
+                environmentId, threadId, version: pin.bundle.version, suppliedAt: new Date().toISOString(),
+              });
+          }
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,
             route: "child",

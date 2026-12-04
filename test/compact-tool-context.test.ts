@@ -230,3 +230,51 @@ test("warm project tool catalogs reuse presentation and refresh schemas and envi
     type: "string",
   });
 });
+
+test("a rotated worker credential does not join a previous schema discovery", async () => {
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  const before = Promise.withResolvers<{ tools: { name: string }[] }>();
+  let credentialId = "old";
+  const loads: string[] = [];
+  const bridge = new WorkerMcp({ worker: {
+    connection: () => ({ environmentId: "worker", credentialId }),
+    rpc: async () => {
+      loads.push(credentialId);
+      return credentialId === "old" ? before.promise : { tools: [{ name: "t3_project_read" }] };
+    },
+  } } as never);
+  const stale = bridge.tools();
+  const staleResult = Promise.allSettled([stale]);
+  credentialId = "new";
+  const fresh = bridge.tools();
+  before.resolve({ tools: [{ name: "t3_project_list" }] });
+  assert.deepEqual((await fresh).map(({ name }) => name), ["t3_project_read"]);
+  assert.deepEqual(loads, ["old", "new"]);
+  assert.equal((await staleResult)[0].status, "rejected");
+  assert.deepEqual((await bridge.tools()).map(({ name }) => name), ["t3_project_read"]);
+  assert.deepEqual(loads, ["old", "new"], "a warm read must not fetch again");
+});
+
+test("a tool catalog does not apply an old cursor under replacement credentials", async () => {
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  const page = Promise.withResolvers<{ tools: { name: string }[]; nextCursor: string }>();
+  let credentialId = "first";
+  const requests: [string, string | null][] = [];
+  const bridge = new WorkerMcp({
+    worker: {
+      connection: () => ({ environmentId: "worker", credentialId }),
+      rpc: async (_method: string, { cursor }: { cursor?: string }) => {
+        requests.push([credentialId, cursor ?? null]);
+        return credentialId === "first" && !cursor
+          ? page.promise
+          : { tools: [{ name: "t3_project_read" }] };
+      },
+    },
+  } as never);
+  const stale = assert.rejects(bridge.rawTools(), /connection changed during tool discovery/);
+  credentialId = "replacement";
+  page.resolve({ tools: [{ name: "t3_project_list" }], nextCursor: "first-cursor" });
+  await stale;
+  assert.deepEqual(await bridge.rawTools(), [{ name: "t3_project_read" }]);
+  assert.deepEqual(requests, [["first", null], ["replacement", null]]);
+});

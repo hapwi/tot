@@ -2469,7 +2469,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     const workflow =
       session.workflow ??
-      requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
+      requestWorkflow(this.store, work.id, (ownerId) => this.engine?.bundleFor(ownerId));
     this.store.set(`work-hapstack-state:${work.id}`, workflow);
     if (workflow.enabled) this.store.set(`work-hapstack:${work.id}`, workflow.bundle);
     this.store.put("messages", {
@@ -4329,6 +4329,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         };
         assertInvocation();
       }
+      const consultationWorker = childProjection && !consultation && !registeredPersona() &&
+        (body.method === "tools/list" || body.params?.name === personaCollaborationTool.name) &&
+        this.personaCollaboration.workerOwner(claims, childProjection);
       if (body.id == null) return reply(202);
       let result;
       if (body.method === "initialize")
@@ -4414,6 +4417,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ]
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
+            ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
             ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
@@ -4458,9 +4462,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (owner && owner.stopped) throw new Error("This request has been stopped.");
           const requestId = child
             ? consultation?.sourceWorkId || (owner && owner.originId) || run?.userMessageId || run?.id
-            : invocationInput?.workId ?? session.activeInputId;
+            : invocationInput?.assignmentWorkId ?? invocationInput?.workId ?? session.activeInputId;
           if (!requestId) throw new Error("Shared skills need an active Tot request.");
           assertInvocation();
+          if (!child && invocationInput?.assignmentWorkId && invocationInput.assignmentWorkId !== invocationInput.workId) {
+            if (!invocationInput.runId) throw new Error("Shared skills need an active Tot run.");
+            this.source({
+              workId: invocationInput.assignmentWorkId,
+              sourceWorkId: invocationInput.workId,
+              coordinatorRunId: invocationInput.runId,
+            }).assertCurrent();
+          }
           result = callSharedSkill(this.store, requestId, params.arguments ?? {});
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
@@ -4595,8 +4607,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (params.name === personaCollaborationTool.name) {
-          if ((!registeredPersona() && !consultation) || !childProjection)
-            throw new Error("Peer consultation needs an active persona or its accepted specialist handoff.");
+          if ((!registeredPersona() && !consultation && !consultationWorker) || !childProjection)
+            throw new Error("Peer consultation needs an active persona or an accepted project worker.");
           result = await this.personaCollaboration.call(
             claims,
             (params.arguments ?? {}) as Record<string, unknown>,

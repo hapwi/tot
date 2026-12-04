@@ -116,7 +116,7 @@ export type WebhookDelivery =
     };
 export type RoutineRunner = {
   ready: () => boolean;
-  start: (run: RoutineRun) => Promise<void>;
+  start: (run: RoutineRun, mayDispatch: () => boolean) => Promise<void>;
   reconcileUnconfirmed?: (run: RoutineRun) => Promise<void>;
   inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error" | "outcome">;
 };
@@ -429,9 +429,7 @@ export class RoutineScheduler {
   /** Runs persona-bound occurrences in the persona's own thread. */
   personaRunner?: RoutineRunner;
   personaExists?: (id: string) => boolean;
-  projectTarget?: (id: string) => RoutineProjectTarget | null;
   liveProjectTarget?: (id: string) => Promise<RoutineProjectTarget>;
-  private validatedProjects = new Map<string, RoutineProjectTarget>();
   readonly clock: () => number;
   constructor(store: Store, runner: RoutineRunner, clock = Date.now) {
     this.store = store;
@@ -454,11 +452,14 @@ export class RoutineScheduler {
       .map((row) => JSON.parse(String(row.value)))
       .filter((row) => !row.deletedAt);
   }
+  private read(id: string): Routine | null {
+    const row = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
+    return row ? JSON.parse(String(row.value)) : null;
+  }
   private get(id: unknown): Routine {
     if (typeof id !== "string") throw new Error("Choose a Tot routine id.");
-    const row = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
-    if (!row) throw new Error("Tot routine not found.");
-    const value = JSON.parse(String(row.value)) as Routine;
+    const value = this.read(id);
+    if (!value) throw new Error("Tot routine not found.");
     if (value.deletedAt) throw new Error("This Tot routine was deleted.");
     return value;
   }
@@ -506,10 +507,7 @@ export class RoutineScheduler {
       )
       .run(run.id, run.routineId, run.scheduledFor, JSON.stringify(run));
     if (result.changes) this.store.changed("routine-runs", run.id);
-    const row = this.store
-      .statement("SELECT value FROM tot_routines WHERE id=?")
-      .get(run.routineId);
-    const routine: Routine | undefined = row && JSON.parse(String(row.value));
+    const routine = this.read(run.routineId);
     if (routine && !routine.deletedAt)
       this.save({
         ...routine,
@@ -528,31 +526,37 @@ export class RoutineScheduler {
       throw new Error("Choose an existing Act As persona /command for actAs.");
     return id;
   }
-  private project(value: unknown) {
-    if (value === undefined || value === "" || value === null) return undefined;
-    const id = text(value, "projectId", 200);
-    const target = this.validatedProjects.get(id) ?? this.projectTarget?.(id);
-    if (!target || target.projectId !== id)
-      throw new Error("Choose an existing registered local Tot-owned project id.");
-    return target;
-  }
-  /** Called after genuine scheduling evidence checks, using the supported live project inventory. */
-  async validateTarget(
+  async prepareCommand(
     args: Record<string, unknown>,
+    sourceWorkId: string,
     ceiling?: Pick<RoutineProjectTarget, "runtimeMode" | "interactionMode">,
   ) {
-    if (!["create", "update", "resume"].includes(String(args.action))) return;
     const prior = args.action === "create" ? undefined : this.get(args.id);
+    const commit = (target?: RoutineProjectTarget) => () => {
+      if (prior) {
+        const current = this.get(prior.id);
+        if (
+          current.actAs !== prior.actAs ||
+          current.projectId !== prior.projectId ||
+          JSON.stringify(current.projectTarget) !== JSON.stringify(prior.projectTarget)
+        )
+          throw new Error("The routine owner changed. Read the current routine before changing it.");
+      }
+      return this.applyCommand(args, sourceWorkId, target);
+    };
+    if (!["create", "update", "resume"].includes(String(args.action))) return commit();
     const id = args.projectId === undefined ? prior?.projectId : args.projectId;
     const persona = args.actAs === undefined ? prior?.actAs : args.actAs;
     if (id && persona)
       throw new Error(
         "Choose Tot, a persona or a project as the routine owner, never persona and project together.",
       );
-    if (!id) return;
+    if (id === undefined || id === "" || id === null) return commit();
     const projectId = text(id, "projectId", 200);
     if (!this.liveProjectTarget) throw new Error("Live Tot project validation is unavailable.");
     const target = await this.liveProjectTarget(projectId);
+    if (target.projectId !== projectId)
+      throw new Error("Choose an existing registered local Tot-owned project id.");
     if (
       prior?.projectTarget &&
       args.projectId === undefined &&
@@ -562,7 +566,7 @@ export class RoutineScheduler {
       throw new Error(
         "The routine's saved project environment or folder changed. Explicitly choose its project again before resuming.",
       );
-    this.validatedProjects.set(projectId, { ...target, ...ceiling });
+    return commit({ ...target, ...ceiling });
   }
   private cancelPending(routine: Routine) {
     this.cancelQueued(routine.id);
@@ -706,6 +710,13 @@ export class RoutineScheduler {
     };
   }
   command(args: Record<string, unknown>, sourceWorkId: string) {
+    return this.applyCommand(args, sourceWorkId);
+  }
+  private applyCommand(
+    args: Record<string, unknown>,
+    sourceWorkId: string,
+    validatedProject?: RoutineProjectTarget,
+  ) {
     if (args.action === "list") {
       const view = this.view();
       const routines = args.id === undefined ? view.routines : view.routines.filter(r => r.id === args.id);
@@ -730,6 +741,12 @@ export class RoutineScheduler {
         ...run,
         prompt: run.prompt.slice(0, 400),
       }));
+    const project = args.projectId;
+    if (
+      project !== undefined && project !== "" && project !== null &&
+      (!validatedProject || validatedProject.projectId !== project)
+    )
+      throw new Error("Choose an existing registered local Tot-owned project id.");
     const at = this.clock();
     if (args.action === "create") {
       const id = `routine-${digest([sourceWorkId, text(args.clientRequestId, "clientRequestId", 80)])}`;
@@ -741,7 +758,7 @@ export class RoutineScheduler {
       new Intl.DateTimeFormat("en", { timeZone }).format();
       const schedule = scheduleOf(args.schedule);
       const actAs = this.persona(args.actAs);
-      const projectTarget = this.project(args.projectId);
+      const projectTarget = project ? validatedProject : undefined;
       if (actAs && projectTarget)
         throw new Error("A routine cannot belong to both a persona and a project.");
       const apps = parseAppReferences(args.apps);
@@ -832,7 +849,7 @@ export class RoutineScheduler {
       }
       if (args.apps !== undefined) routine.apps = parseAppReferences(args.apps);
       if (args.projectId !== undefined) {
-        const target = this.project(args.projectId);
+        const target = project ? validatedProject : undefined;
         if (target) {
           routine.projectId = target.projectId;
           routine.projectTarget = target;
@@ -1117,8 +1134,10 @@ export class RoutineScheduler {
       }
       const resetLimits = await this.refreshResetSchedules().catch(() => undefined);
       if (resetLimits) this.applyResetSchedules(resetLimits);
-      for (let routine of this.list()) {
-        let run = this.unfinishedRun(routine.id);
+      for (const { id } of this.list()) {
+        let routine = this.read(id);
+        if (!routine || routine.deletedAt) continue;
+        let run = this.unfinishedRun(id);
         if (run) {
           const runner = this.runnerOf(run);
           const previous = run;
@@ -1128,18 +1147,19 @@ export class RoutineScheduler {
               Date.parse(routine.nextRunAt) <= this.clock() && runner.reconcileUnconfirmed) {
             await runner.reconcileUnconfirmed(run).catch(() => {});
             const current = this.storedRun(run.id);
-            run = current?.status === "cancelled" ? current : { ...previous, ...runner.inspect(run) };
+            run = current && terminal(current.status)
+              ? current
+              : { ...previous, ...runner.inspect(run) };
           }
           this.saveRun(run);
+          routine = this.read(id);
+          if (!routine || routine.deletedAt) continue;
           // Like T3, an interval waits a full cadence after the preceding run finishes.
-          const current = this.get(routine.id);
-          if (terminal(run.status) && current.enabled && current.schedule.type === "interval")
-            this.save({
-              ...current,
-              nextRunAt: nextRoutineAt(current.schedule, current.timeZone, this.clock()),
-            });
+          if (terminal(run.status) && routine.enabled && routine.schedule.type === "interval") {
+            routine.nextRunAt = nextRoutineAt(routine.schedule, routine.timeZone, this.clock());
+            this.save(routine);
+          }
         }
-        routine = this.get(routine.id);
         if (!routine.enabled) continue;
         // The next accepted webhook starts as soon as the previous run is seen to finish.
         if ((!run || terminal(run.status)) && isWebhook(routine))
@@ -1152,7 +1172,7 @@ export class RoutineScheduler {
           const scheduledFor = routine.nextRunAt;
           const missed = missedFixedTime(routine.schedule, scheduledFor, this.clock());
           routine = {
-            ...this.get(routine.id),
+            ...routine,
             resetObservation: undefined,
             nextRunAt: nextRoutineAt(
               routine.schedule,
@@ -1195,9 +1215,10 @@ export class RoutineScheduler {
           continue;
         }
         if (run?.status !== "pending" || !this.runnerOf(run).ready()) continue;
+        const runId = run.id;
         this.saveRun({ ...run, status: "running" });
         try {
-          await this.runnerOf(run).start(run);
+          await this.runnerOf(run).start(run, () => this.storedRun(runId)?.status === "running");
         } catch {
           /* Inspect the durable dispatch journal before retrying. */
         }

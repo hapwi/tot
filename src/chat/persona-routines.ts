@@ -72,9 +72,11 @@ export async function personaRoutine(
   };
   const initial = owner(projection);
   const view = scheduler.view();
-  const owned = view.routines.filter((routine) => initial.projectId
-    ? routine.projectId === initial.projectId && !routine.actAs
-    : routine.actAs === initial.persona.id && !routine.projectId);
+  const owns = (routine: (typeof view.routines)[number]) =>
+    initial.projectId
+      ? routine.projectId === initial.projectId && !routine.actAs
+      : routine.actAs === initial.persona.id && !routine.projectId;
+  const owned = view.routines.filter(owns);
   const action = String(args.action);
   const only = args.id ? owned.filter((routine) => routine.id === args.id) : owned;
   const scope = initial.projectId ? "this project" : "this persona";
@@ -154,12 +156,16 @@ export async function personaRoutine(
   const command = initial.projectId
     ? { ...args, ...(action === "create" ? { projectId: initial.projectId } : {}) }
     : { ...args, actAs: initial.persona.id };
-  if (initial.projectId) {
-    await scheduler.validateTarget(command, {
-      runtimeMode: projection.thread.runtimeMode,
-      interactionMode: projection.thread.interactionMode,
-    });
-  }
+  const commit = await scheduler.prepareCommand(
+    command,
+    sourceWorkId,
+    initial.projectId
+      ? {
+          runtimeMode: projection.thread.runtimeMode,
+          interactionMode: projection.thread.interactionMode,
+        }
+      : undefined,
+  );
   const current = owner(await chat.nativeMcp.childScope(claims, true));
   assertCurrent();
   if (
@@ -170,5 +176,10 @@ export async function personaRoutine(
     chat.store.get(`stop:${sourceWorkId}`)
   )
     throw new Error("The scheduling request changed or was stopped.");
-  return result(scheduler.command(command, sourceWorkId));
+  if (
+    action !== "create" &&
+    !scheduler.list().some((routine) => routine.id === args.id && owns(routine))
+  )
+    throw new Error(`Choose a routine owned by ${scope}.`);
+  return result(commit());
 }

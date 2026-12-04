@@ -7,6 +7,9 @@ import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+import { effectiveWorkflow } from "../src/hapstack-context.ts";
+import { HapstackUpdates } from "../src/hapstack-updates.ts";
+import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
@@ -34,6 +37,7 @@ import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/cont
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { taskIssueCommand } from "../src/task-issues.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { appConnectionGateway } from "../src/chat/app-connection-gateway.ts";
 import {
   nativeMessage,
   nativeProjection,
@@ -146,6 +150,8 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "preview_open",
     "preview_evaluate",
     "preview_snapshot",
+    "preview_navigate",
+    "preview_click",
     "request_secret",
     "t3_thread_send",
     "t3_thread_wait",
@@ -157,7 +163,7 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "link_pull_requests",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
-  const catalog = { revision: "v1", fail: false, projectFail: false };
+  const catalog = { revision: "v1", fail: false, projectFail: false, delegationThreadId: "child" };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method: any, input: any, timeout: any) => {
       if (method === "tools/list")
@@ -193,7 +199,7 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
       return {
         structuredContent: {
           taskId: "task",
-          childThreadId: "child",
+          childThreadId: catalog.delegationThreadId,
           ...((input as { name: string }).name === "task_status"
             ? {
                 status: "completed",
@@ -251,11 +257,12 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
         result = JSON.parse(text);
       },
     };
-    await chat.handleMcp(
-      req as Parameters<typeof chat.handleMcp>[0],
-      res as unknown as Parameters<typeof chat.handleMcp>[1],
-      { id: 1, method, params: { name, arguments: args } },
-    );
+    const request = req as Parameters<typeof chat.handleMcp>[0];
+    const response = res as unknown as Parameters<typeof chat.handleMcp>[1];
+    const body = { id: 1, method, params: { name, arguments: args } };
+    if (overrides.kind === "project-apps")
+      await appConnectionGateway(chat, { tools: () => [] } as never, request, response, body, {} as never);
+    else await chat.handleMcp(request, response, body);
     return result;
   };
   return {
@@ -271,6 +278,80 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     directory,
   };
 }
+
+test("a continued engineering request gets the same pin from workflow, guide and actual skill reads", async (t) => {
+  const f = fixture(t);
+  const prior = effectiveWorkflow(f.store);
+  assert.ok(prior.enabled);
+  f.store.set("work-hapstack-state:accepted-original", prior);
+  associateRequest(f.store, "input", "accepted-original");
+  const root = join(f.directory, "new-bundle");
+  const entryPath = join(root, "skills/hap-mode/SKILL.md");
+  const next = { ...prior.bundle, source: "app-managed" as const, root, entryPath, version: "0.7.0", commit: "b".repeat(40) };
+  for (const file of ["SKILL.md", "references/runtime.md", "playbooks/bug-fix.md"]) {
+    const path = join(root, "skills/hap-mode", file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, `Contents of the new pin's ${file}`);
+  }
+  f.store.set("hapstack-effective", next);
+  // The latest input could already have observed the new install before its owner was linked.
+  f.store.set("work-hapstack-state:input", { enabled: true, bundle: next });
+  const context = async (kind: string, query?: string) => {
+    const response = await f.invoke("tot_context", { kind, ...(query ? { query } : {}) });
+    return JSON.parse(response.result.content[0].text);
+  };
+  const read = async (file?: string) =>
+    (await f.invoke("tot_skills", { action: "read", id: "hapstack:hap-mode", ...(file ? { file } : {}) })).result;
+  const entry = await read();
+  const runtime = await read("references/runtime.md");
+  const playbook = await read("playbooks/bug-fix.md");
+  const workflow = await context("workflow");
+  const guide = await context("guide", "workers");
+  assert.deepEqual(
+    [...[entry, runtime, playbook].map((result) => result.structuredContent?.revision), workflow.commit],
+    Array(4).fill(prior.bundle.commit),
+  );
+  assert.equal(entry.structuredContent.path, prior.bundle.entryPath);
+  assert.match(runtime.content[1].text, /project/i);
+  assert.match(playbook.content[1].text, /reproduc/i);
+  assert.ok(guide.guidance.includes(prior.bundle.commit));
+  assert.ok(!guide.guidance.includes(next.commit));
+  assert.ok(providerInstructions(f.store).text.includes(next.commit));
+
+  f.store.set("preferences", { hapstack: false });
+  assert.equal((await context("workflow")).enabled, false);
+  assert.match((await context("guide", "workers")).guidance, /Hapstack is OFF/);
+  assert.equal((await read()).isError, true);
+  assert.equal((await f.invoke("tot_skills", { action: "read", id: "builtin:shadcn" })).result.structuredContent.id, "builtin:shadcn");
+
+  f.store.set("preferences", { hapstack: true });
+  f.store.delete("request-association:input");
+  assert.equal((await context("workflow")).commit, next.commit, "independent input uses its own pin");
+  assert.equal((await read()).content[1].text, "Contents of the new pin's SKILL.md");
+
+  f.store.put("work", { ...f.chat.work("input")!, id: "accepted-original", status: "completed" });
+  f.store.set("work-source:accepted-original", {
+    ...f.store.get("work-source:input")!, runId: "previous-run", messageId: "accepted-original",
+  });
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
+  f.store.set("chat-retained-request:accepted-original", {
+    workId: "accepted-original",
+    sessionId: f.session.id,
+    epoch: f.session.epoch,
+    threadId: f.session.threadId,
+    runId: "previous-run",
+    retained: true,
+    status: "pending",
+    revision: 1,
+  });
+  const focus = await f.invoke("tot_requests", { action: "focus", workId: "accepted-original", revision: 1 });
+  assert.ok(!focus.result.isError, JSON.stringify(focus.result));
+  assert.equal(JSON.parse(focus.result.content[0].text).focused, true);
+  assert.equal((await context("workflow")).commit, prior.bundle.commit);
+  assert.equal((await read()).structuredContent.revision, prior.bundle.commit);
+  f.store.set("stop:accepted-original", true);
+  assert.equal((await read()).isError, true);
+});
 
 test("Tot and its native workers recall only findings in their own conversation", async (t) => {
   const f = fixture(t);
@@ -1491,6 +1572,11 @@ test("a project bot delegates in its project and keeps authority when the native
   } finally {
     nativeClient.mock.restore();
   }
+  const usage = () => new HapstackUpdates(f.store, f.directory).view().usage;
+  const delivered = usage();
+  assert.equal(delivered.workerCount, jobs.length, "count accepted project-bot dispatches");
+  assert.ok(delivered.lastSuppliedAt);
+  assert.ok(delivered.lastVersion);
   const correction = await f.invoke(
     "t3_thread_send",
     { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
@@ -1504,6 +1590,28 @@ test("a project bot delegates in its project and keeps authority when the native
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
   assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
+  assert.equal(usage().workerCount, jobs.length + 1, "guidance on the same worker does not inflate the count");
+  const countBeforeRefusal = usage();
+  const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      if (params[0] === "tools/call" && isRecord(params[1]) && params[1].name === "delegate_task")
+        return { isError: true, content: [{ type: "text", text: "Native refusal" }] };
+      return invokeNative(...params);
+    },
+  }) as typeof client);
+  try {
+    assert.equal((await f.invoke("delegate_task", {
+      task: "Try a read-only investigation.", role: "research",
+    }, claims)).result.isError, true);
+    assert.deepEqual(usage(), countBeforeRefusal);
+  } finally {
+    refuse.mock.restore();
+  }
+  f.store.set("preferences", { hapstack: false });
+  await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
+  assert.match((f.nativeCalls.at(-1)?.arguments as {message: string}).message, /Hapstack is OFF/);
+  assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
+  f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {
@@ -2673,6 +2781,102 @@ test("shared connections reach only registered personas with exact grants and a 
   assert.equal(calls, 1);
 });
 
+test("an accepted project worker can consult a linked persona without moving projects or changing credentials", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "calendar", name: "Calendar", description: "Schedules", instructions: "Compare supplied times." });
+  actAs.save({
+    id: "billing-advice", name: "Billing advice", description: "Billing specialist",
+    instructions: "Advise on invoice rules.", projectId: "billing",
+    provider: { instanceId: "other-account", model: "other-model" },
+  });
+  f.store.set("connection", { owner: "tot", environmentId: "native" } as never);
+  f.store.set("discovery", { projects: [
+    { id: "project", title: "Origin", workspaceRoot: "/origin" },
+    { id: "billing", title: "Billing", workspaceRoot: "/billing" },
+  ] } as never);
+  const threadId = "owned-project-worker";
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.session.threadId, relationshipToParent: "subagent", rootThreadId: f.session.threadId },
+      runtimeMode: "full-access",
+      activeProviderThreadId: "worker-provider",
+    }),
+    providerThreads: [{
+      id: "worker-provider", providerInstanceId: "fixture-provider", providerSessionId: "worker-session",
+    } as ChatProjection["providerThreads"][number]],
+    runs: [nativeRun("worker-run", threadId, "running", { providerThreadId: "worker-provider" })],
+  });
+  f.projections.set(threadId, worker);
+  const claims = { threadId, runtimeProviderSessionId: "worker-session" };
+  const tool = (args: Record<string, unknown>) => f.invoke("tot_personas", args, claims);
+  const listed = async () => (await f.invoke(undefined, {}, claims)).result.tools.some((t: { name: string }) => t.name === "tot_personas");
+  assert.equal(await listed(), false, "ancestry without an accepted assignment grants no consultation");
+  assert.equal((await tool({ action: "list" })).result.isError, true);
+  bindActingFor(f.store, {
+    originId: "input", environmentId: "native", threadId, runId: "worker-run",
+    projectId: "project", route: "worker", dispatch: "fixture-accepted",
+  });
+  assert.equal(await listed(), true);
+  worker.thread.lineage = nativeThread(threadId).lineage;
+  const nativeClaims = { ...claims, kind: "project-apps" };
+  const nativeTool = (args: Record<string, unknown>) => f.invoke("tot_personas", args, nativeClaims);
+  assert.ok((await f.invoke(undefined, {}, nativeClaims)).result.tools.some((t: { name: string }) => t.name === "tot_personas"));
+  assert.equal((await f.invoke("tot_personas", { action: "list" },
+    { ...nativeClaims, runtimeProviderSessionId: "old-session" })).result.isError, true);
+  const roster = (await nativeTool({ action: "list" })).result.structuredContent.personas;
+  assert.ok(roster.some((p: { id: string }) => p.id === "calendar"));
+  assert.ok(roster.some((p: { id: string; projectId?: string }) => p.id === "billing-advice" && p.projectId === "billing"));
+  const nativeDelegate = f.chat.nativeMcp.client.bind(f.chat.nativeMcp);
+  t.mock.method(f.chat.nativeMcp, "client", (nativeClaims: unknown) => {
+    const scoped = nativeDelegate(nativeClaims);
+    return { rpc: (method: string, args: { arguments?: { clientRequestId?: string }; name?: string }, timeout: number) => {
+      if (args?.name === "delegate_task" && args.arguments?.clientRequestId) {
+        const commandId = `command:mcp:test:delegate-task:${encodeURIComponent(args.arguments.clientRequestId)}`;
+        f.catalog.delegationThreadId = `thread:delegated-task:${encodeURIComponent(commandId)}`;
+      }
+      return scoped.rpc(method, args, timeout);
+    } };
+  });
+  const accepted = await nativeTool({ action: "consult", id: "billing-advice", task: "Check the supplied invoice rule." });
+  assert.ok(!accepted.result.isError, JSON.stringify(accepted.result));
+  const forwarded = f.nativeCalls.find((c) => c.name === "delegate_task")!.arguments as Record<string, unknown>;
+  assert.deepEqual(forwarded.target, { providerInstanceId: "fixture-provider", model: "fixture-model" });
+  assert.equal(forwarded.runtimeMode, "approval-required");
+  assert.equal(forwarded.interactionMode, "plan");
+  assert.match(String(forwarded.task), /Billing advice.*Advise on invoice rules/s);
+  assert.doesNotMatch(JSON.stringify(forwarded), /other-account|other-model|\/billing\b(?!-)/);
+  const advisoryId = f.catalog.delegationThreadId;
+  assert.match(advisoryId, /persona-consult%253A/);
+  assert.equal(accepted.result.structuredContent.childThreadId, advisoryId);
+  f.projections.set(advisoryId, nativeProjection({
+    thread: nativeThread(advisoryId, {
+      projectId: "project", activeProviderThreadId: "advice-provider",
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent", rootThreadId: threadId },
+    }),
+    runs: [nativeRun("advice-run", advisoryId, "running", { providerThreadId: "advice-provider" })],
+    providerThreads: [{ id: "advice-provider", providerInstanceId: "fixture-provider", providerSessionId: "advice-session" }] as ChatProjection["providerThreads"],
+  }));
+  const advice = { ...nativeClaims, threadId: advisoryId, runtimeProviderSessionId: "advice-session" };
+  assert.deepEqual((await f.invoke(undefined, {}, advice)).result.tools.map((tool: { name: string }) => tool.name), ["task_status", "tot_personas"]);
+  for (const name of ["tot_browser_open", "tot_terminal", "tot_routine", "delegate_task", "t3_thread_send"])
+    assert.match((await f.invoke(name, {}, advice)).result.content[0].text, /cannot delegate, send follow-ups or acquire account authority/);
+  const child = f.projections.get(advisoryId)!;
+  child.thread.projectId = "billing";
+  assert.match((await f.invoke("tot_personas", { action: "list" }, advice)).result.content[0].text, /originating project changed/);
+  child.thread.projectId = "project";
+  const saved = f.store.get(`persona-consultations:${threadId}`);
+  f.store.set(`persona-consultations:${threadId}`, []);
+  assert.match((await f.invoke("tot_browser_open", {}, advice)).result.content[0].text, /original receipt is unavailable/);
+  f.store.set(`persona-consultations:${threadId}`, saved);
+  assert.equal((await nativeTool({ action: "consult", id: "calendar", task: "Read", projectId: "billing" })).result.isError, true);
+  f.store.set("stop:input", true);
+  assert.equal((await f.invoke("tot_personas", { action: "list" }, advice)).result.isError, true);
+  assert.equal((await nativeTool({ action: "status", taskId: "task" })).result.isError, true);
+  assert.equal((await nativeTool({ action: "consult", id: "calendar", task: "Read" })).result.isError, true);
+  assert.equal(f.nativeCalls.filter((c) => c.name === "delegate_task").length, 1);
+});
+
 test("signed specialist handoffs cross projects through the bounded advisory route", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
@@ -3593,17 +3797,20 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   f.store.set("connection", { environmentId: "regular", credentialId: "credential" });
   f.store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
   const regular = { revision: "r1", seen: [] as unknown[] };
+  let lists = 0;
   t.mock.method(f.chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
-    if (method === "tools/list")
+    if (method === "tools/list") {
+      lists++;
       return {
         tools: [
           {
             name: "orchestrator_capabilities",
             description: "Regular catalog",
-            inputSchema: { type: "object", properties: {} },
+            inputSchema: { type: "object", properties: { search: { type: "string" } } },
           },
         ],
       };
+    }
     regular.seen.push(input.arguments);
     return {
       structuredContent: { providers: ["regular"], revision: regular.revision },
@@ -3639,6 +3846,10 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
     true,
     "a regular change leaves the native scope alone",
   );
+  const beforeSearch = lists;
+  assert.deepEqual(await readWorker({ search: "fixture" }), { providers: ["regular"], revision: "r2" });
+  assert.deepEqual(regular.seen.at(-1), { search: "fixture" });
+  assert.equal(lists - beforeSearch, 0, "search reuses the already verified current backend schema");
 });
 
 test("native browser calls and delegated children retain the requesting desktop", async (t) => {
