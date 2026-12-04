@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -223,6 +223,39 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   });
   assert.equal(verified.version, VERSION);
   assert.equal(verified.sourceCommit, COMMIT);
+});
+
+test("Linux AppRun checks browser media without launching Tot or reusing the user's registry", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tot-appimage-media-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const appRun = join(root, "AppRun");
+  await writeFile(appRun, APP_RUN_SCRIPT);
+  await writeFile(join(root, "tot"), "#!/bin/sh\nprintf 'Tot received %s\\n' \"$1\"\n", { mode: 0o755 });
+
+  const check = (args: string[], env: NodeJS.ProcessEnv = {}) =>
+    spawnSync("/bin/sh", [appRun, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, APPDIR: root, TMPDIR: root, GST_REGISTRY: "do-not-use", ...env },
+    });
+  assert.equal(check(["--help"]).stdout, "Tot received --help\n");
+  assert.equal(check(["--check-browser-media", "--extra"]).status, 2);
+  const unavailable = check(["--check-browser-media"], { PATH: root });
+  assert.equal(unavailable.status, 2);
+  assert.match(unavailable.stderr, /gst-inspect-1\.0 is unavailable/);
+
+  await writeFile(join(root, "gst-inspect-1.0"), `#!/bin/sh
+set -eu
+[ "$1" = --exists ]
+case "$GST_REGISTRY" in "$TMPDIR"/tot-media-check.*/registry.bin) printf 'registry' > "$GST_REGISTRY";; *) exit 19;; esac
+[ "$2" != "$TOT_TEST_MISSING_ELEMENT" ]
+`, { mode: 0o755 });
+  const env = { PATH: `${root}:${process.env.PATH}`, TOT_TEST_MISSING_ELEMENT: "" };
+  const present = check(["--check-browser-media"], env);
+  assert.equal(present.status, 0);
+  assert.match(present.stdout, /Found the reference GStreamer elements/);
+  const missing = check(["--check-browser-media"], { ...env, TOT_TEST_MISSING_ELEMENT: "avdec_h264" });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /Missing GStreamer element: avdec_h264/);
 });
 
 test("linux-x64 native release package + AppImage feed pass verification with zero Electron", async (t) => {

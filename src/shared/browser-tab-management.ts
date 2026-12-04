@@ -7,7 +7,7 @@ export type BrowserTabListing = {
   binding?: { threadId: string; tabId: string };
 };
 
-export type NativeBrowserAction = "status" | "navigate" | "snapshot" | "wait_for" | "click" | "type" | "scroll" | "select";
+export type NativeBrowserAction = "status" | "navigate" | "snapshot" | "wait_for" | "click" | "type" | "press" | "scroll" | "select";
 
 export type BrowserTabRequest =
   | { operation: "list" }

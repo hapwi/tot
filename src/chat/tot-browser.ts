@@ -116,6 +116,8 @@ const descriptions: Record<string, string> = {
     "Refresh a broken page after a fix with the exact tabId and reload=true. Reuse that tab and take a fresh snapshot. For a different destination, pass url or target {kind:'environment-port',port}. For navigation within a site, use visible controls. Host dev URLs resolve to their verified Tailnet links before navigation.",
   preview_click:
     "Click one visible link, tab, button, thumbnail or viewer control in your chosen tab. Prefer locator='aria-ref=<ref>' from a fresh snapshot, including after scrolling. If necessary use the latest screenshot and convert its image pixels to viewport CSS pixels using layoutViewport and screenshot dimensions. Prefer tot_browser_act to inspect the result before the next action.",
+  preview_press:
+    "Press one key on the chosen tab. Rune supports only unmodified Enter on the focused page control. Use tot_browser_type on a visible field to focus it first.",
   preview_scroll:
     "Scroll the actual page with mouse wheel input in your current tab. Use a fresh locator for a nested feed or pane, or a point inside it in viewport CSS pixels. With no target, scroll over the center. Positive deltaY scrolls down. Use tot_browser_act to scroll one screen and inspect that same tab before the next click. Top-level scroll offsets do not describe nested panes.",
   preview_resize:

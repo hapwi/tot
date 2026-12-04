@@ -10,6 +10,7 @@ impl PageAction {
             "wait_for" => ("wait_for", &["locator", "selector", "text", "urlIncludes", "timeoutMs"]),
             "click" => ("click", &["locator", "selector", "x", "y", "button", "clickCount"]),
             "type" => ("type", &["locator", "selector", "text", "clear", "timeoutMs"]),
+            "press" => ("press", &["key"]),
             "scroll" => ("scroll", &["locator", "selector", "x", "y", "deltaX", "deltaY"]),
             "select" => ("select", &["locator", "selector", "values", "timeoutMs"]),
             _ => return None,
@@ -49,6 +50,7 @@ impl PageAction {
                 && input.get("clickCount").is_none_or(|v| v == 1),
             "type" => input.contains_key("text") && optional_string("text", 8192)
                 && input.get("clear").is_none_or(Value::is_boolean),
+            "press" => input.get("key").is_some_and(|key| key == "Enter"),
             "scroll" => (input.contains_key("deltaX") || input.contains_key("deltaY"))
                 && optional_number("deltaX", -10_000., 10_000.) && optional_number("deltaY", -10_000., 10_000.),
             "select" => locator.is_some() && input.get("values").and_then(Value::as_array)
@@ -95,10 +97,14 @@ mod tests {
             ("click", json!({"selector":"input[value^=secret]"})),
             ("click", json!({"locator":"aria-ref=r1x2", "script":"document.cookie"})),
             ("snapshot", json!({"save":true, "path":"/tmp/a.png"})),
+            ("press", json!({"key":"Escape"})),
+            ("press", json!({"key":"Enter", "modifiers":["Control"]})),
+            ("press", json!({"key":"Enter", "locator":"#background"})),
         ] {
             assert!(PageAction::decode(kind, input.as_object().unwrap()).is_none());
         }
         let input = json!({"locator":"aria-ref=r2x4", "text":"\\\"), evil() //"});
         assert!(PageAction::decode("type", input.as_object().unwrap()).is_some());
+        assert!(PageAction::decode("press", json!({"key":"Enter"}).as_object().unwrap()).is_some());
     }
 }

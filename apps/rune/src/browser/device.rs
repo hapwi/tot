@@ -1,8 +1,9 @@
 use super::{Browser, Capability, HOME, Tab, Viewport, capability, device_channel::{Channel, Incoming, Session}};
-use crate::{browser_engine::{Cmd, TabId, next_tab_id, safe_action::PageAction}, host::Host};
+use crate::{browser_engine::{Cmd, DeviceCommandGuard, TabId, next_tab_id, safe_action::PageAction}, host::Host};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 const TAB_LIMIT: usize = 128;
@@ -38,15 +39,25 @@ pub(super) struct Binding {
     release: Option<String>,
     active_at: Option<Instant>,
     observation_scope: uuid::Uuid,
+    command_epoch: Arc<AtomicBool>,
 }
 
 impl Drop for Binding {
-    fn drop(&mut self) { crate::browser_engine::set_bot_input(self.native_id, false); }
+    fn drop(&mut self) {
+        self.command_epoch.store(false, Ordering::Release);
+        crate::browser_engine::set_bot_input(self.native_id, false);
+    }
 }
 
 impl Binding {
     pub(super) fn invalidate_observation(&mut self) {
         self.observation_scope = uuid::Uuid::new_v4();
+        self.command_epoch.store(false, Ordering::Release);
+        self.command_epoch = Arc::new(AtomicBool::new(true));
+    }
+
+    fn command_guard(&self, session: &Session) -> DeviceCommandGuard {
+        DeviceCommandGuard { session: session.guard(), binding: self.command_epoch.clone() }
     }
 
     fn new(native_id: TabId, key: Key, reserve: bool) -> Self {
@@ -54,6 +65,7 @@ impl Binding {
         Self {
             native_id, key, control: if reserve { Control::Tot } else { Control::Idle },
             revision: 0, returned: false, release: None, active_at: None, observation_scope: uuid::Uuid::new_v4(),
+            command_epoch: Arc::new(AtomicBool::new(true)),
         }
     }
     fn report(&self, kind: &str, local_id: uuid::Uuid) -> Value {
@@ -68,8 +80,8 @@ impl Binding {
             self.returned = self.control == Control::You && control == Control::Tot;
             self.revision += 1;
             self.control = control;
-            crate::browser_engine::set_bot_input(self.native_id, control == Control::Tot);
             self.invalidate_observation();
+            crate::browser_engine::set_bot_input(self.native_id, control == Control::Tot);
         }
     }
 }
@@ -430,13 +442,14 @@ impl Browser {
         }
         let url = page_url(tab);
         let action = action.in_scope(binding.observation_scope);
+        let guard = binding.command_guard(session);
         let request = self.queue_device_action(session, request, index, args.get("timeoutMs"), false);
         if op == "snapshot" && args.get("includeImage") == Some(&Value::Bool(true)) {
             let pending = self.device.pending.last_mut().unwrap();
             pending.capture = Some(url.clone());
         }
         if !readonly { self.tabs[index].binding.as_mut().unwrap().active_at = Some(Instant::now()); }
-        self.send(Cmd::DeviceAction { id, request, action, url, live: session.guard() });
+        self.send(Cmd::DeviceAction { id, request, action, url, guard });
     }
 
     fn queue_device_action(&mut self, session: &Session, request: &str, index: usize, timeout: Option<&Value>, navigation: bool) -> u64 {
@@ -608,9 +621,12 @@ mod tests {
         assert_eq!(browser.tab().unwrap().local_id.to_string(), id.as_str().unwrap());
         let resize = json!({"operation":"resize", "localTabId":id, "binding":key, "viewport":{"width":375,"height":667}});
         assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["viewport"]["width"], 375);
+        let queued_before_takeover = browser.tabs[browser.active].binding.as_ref().unwrap().command_guard(&session);
+        assert!(queued_before_takeover.live());
         assert!(!browser.user_input(browser.active));
         assert_eq!(browser.device_control_label(), Some("Take control"));
         browser.toggle_device_control();
+        assert!(!queued_before_takeover.live());
         assert!(browser.user_input(browser.active));
         assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["error"], "busy");
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
@@ -620,6 +636,9 @@ mod tests {
         assert_eq!(browser.tabs.len(), 3);
 
         browser.toggle_device_control();
+        assert!(!queued_before_takeover.live(), "handback must not revive a queued command");
+        let queued_before_claim = browser.tabs[browser.active].binding.as_ref().unwrap().command_guard(&session);
+        assert!(queued_before_claim.live());
         // Model an idle page after the user's last input, without sleeping the test.
         browser.tabs[browser.active].human_at = None;
         let target = json!({"threadId":"next-thread", "tabId":"claimed"});
@@ -628,6 +647,7 @@ mod tests {
         assert_eq!(browser.manage_device_tabs(&session, &claim, true).0["error"], "changed");
         claim["expectedUrl"] = json!("https://page.example/");
         assert_eq!(browser.manage_device_tabs(&session, &claim, true).0["status"], "claimed");
+        assert!(!queued_before_claim.live(), "a new owner must not inherit the previous owner's commands");
         assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["error"], "changed");
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
             "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["status"], "closed");

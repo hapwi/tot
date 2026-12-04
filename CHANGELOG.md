@@ -17,6 +17,9 @@ Candidate: 1.11.4
 
 ### Desktop
 
+- Browser tools can press Enter on a focused page control in Rune. Unsupported key commands are reported without retrying, and page snapshots say what they leave out.
+- Rune snapshots can distinguish missing H.264/AAC support from whether a visible video is playing. The Linux AppImage can check the system's video components without launching Tot.
+- Taking over a Rune browser tab cancels agent input still waiting to be sent to WebKit. Handing it back does not revive that input.
 - Project chat keeps its transcript and worker list on screen when a history refresh fails. If the problem persists, it shows a reconnect notice and clears it when chat updates again.
 - The activity cards say what stopped updating. Tot no longer asks you to connect T3 Code when setting up its own host or reading Tot worker events.
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
