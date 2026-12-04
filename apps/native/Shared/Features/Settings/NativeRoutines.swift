@@ -347,7 +347,7 @@ private struct RoutineDetail: View {
         }
         .phoneListSurface()
         .refreshable { await model.load(store, force: true) }
-        .sheet(isPresented: $editing) { RoutineEditor(routine: routine).environment(model) }
+        .sheet(isPresented: $editing) { RoutineEditor(routine: routine).environment(model).phoneDrawerSurface() }
         .confirmationDialog("Delete this routine?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete \(routine.title)", role: .destructive) {
                 Task { if await model.act(store, routine, ["action": "delete"]) { dismiss() } }

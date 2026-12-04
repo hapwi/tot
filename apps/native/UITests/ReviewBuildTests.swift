@@ -3,6 +3,40 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testSettingsAndUtilityDrawersOpenAndDismiss() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].exists {
+            throw XCTSkip("This check needs the iPhone already paired with its Tot host.")
+        }
+        let channels = app.buttons["tot.channels"]
+        XCTAssertTrue(channels.waitForExistence(timeout: 25))
+        for (route, title) in [("settings", "Settings"), ("personas", "Personas"),
+                               ("terminals", "Terminals"), ("usage", "Provider limits")] {
+            channels.tap()
+            let entry = app.buttons["tot.channels." + route]
+            XCTAssertTrue(entry.waitForExistence(timeout: 6))
+            entry.tap()
+            let drawer = app.navigationBars[title]
+            XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+            capture("drawer-" + route)
+            if route == "settings" {
+                let appearance = app.buttons.containing(.staticText, identifier: "Appearance").firstMatch
+                XCTAssertTrue(appearance.waitForExistence(timeout: 6))
+                appearance.tap()
+                let detail = app.navigationBars["Appearance"]
+                XCTAssertTrue(detail.waitForExistence(timeout: 6))
+                capture("drawer-settings-appearance")
+                detail.buttons["Settings"].tap()
+                XCTAssertTrue(drawer.waitForExistence(timeout: 6))
+            }
+            drawer.buttons["Done"].tap()
+            XCTAssertTrue(drawer.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(channels.isHittable)
+        }
+    }
+
     func testChannelsClosesWithButtonOutsideTapAndSwipe() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -74,8 +108,17 @@ final class ReviewBuildTests: XCTestCase {
         project.tap()
         let team = app.buttons["tot.channel.team"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.scrollViews["tot.channel.transcript"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.progressIndicators["tot.worker-thread.loading"].waitForNonExistence(timeout: 12))
+        let transcript = app.scrollViews["tot.channel.transcript"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 8))
+        let visibleContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            transcript.staticTexts.allElementsBoundByIndex.contains {
+                $0.isHittable && $0.label != "Load earlier activity" &&
+                    $0.label != "No messages in this thread yet."
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleContent], timeout: 12), .completed,
+                       "The opened project chat must paint transcript content without a scroll gesture")
+        capture("project-transcript-open")
         let teamDrawer = app.navigationBars["Project team"]
         for cycle in 1...2 {
             team.tap()

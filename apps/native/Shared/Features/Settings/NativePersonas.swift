@@ -58,7 +58,7 @@ struct NativePersonas: View {
         }
         .refreshable { await load() }
         .sheet(item: $editing) { draft in
-            PersonaEditor(initial: draft) { await load() }
+            PersonaEditor(initial: draft) { await load() }.phoneDrawerSurface()
         }
         .confirmationDialog("Delete \(deleting?.name ?? "persona")?", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }

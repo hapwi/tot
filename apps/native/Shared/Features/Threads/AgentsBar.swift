@@ -84,7 +84,7 @@ struct AgentsBar: View {
                     }.phoneListSurface().navigationTitle("Current work").inlineNavigationTitle()
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selected = nil } } }
                 }
-            }.sheetSizing().presentationBackground(theme.background)
+            }.sheetSizing()
         }
     }
 

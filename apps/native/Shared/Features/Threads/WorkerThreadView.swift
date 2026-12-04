@@ -75,6 +75,69 @@ struct WorkerThreadView: View {
     }
 
     private var transcript: some View {
+        ZStack {
+            if loaded {
+                transcriptScroll
+            } else {
+                ProgressView("Loading conversation…")
+                    .font(.tot(.subheadline))
+                    .foregroundStyle(theme.mutedForeground)
+                    .padding(16)
+                    .accessibilityIdentifier("tot.worker-thread.loading")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The opened question shows expanded in the dock; the transcript keeps its own place.
+        .onAppear { if let requestKey { dockFocus = requestKey } }
+        .overlay(alignment: .bottomTrailing) {
+            JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
+                following = true
+                dragStart = nil
+                userScrolling = false
+                if let scrollView = scroller.view {
+                    scrollView.stopScrollingAndZooming()
+                    scroller.moveToBottom(animated: !reduceMotion)
+                } else {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
+                }
+            }
+            .padding(.trailing, 16)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+        .background { theme.background.ignoresSafeArea() }
+        .onChange(of: composerActive, initial: true) { _, active in newReplies.setActive(active) }
+        .onChange(of: channel == nil || !loaded ? nil : rows.compactMap { row -> String? in
+            if case .message(let item) = row, item.isAssistant, !item.running { return row.id }
+            return nil
+        }, initial: true) { _, ids in
+            if let ids { newReplies.observe(ids) }
+        }
+        .onChange(of: activeRunId) { _, _ in rebuildRows() }
+        .onAppear {
+            if !loaded, let cached = WorkerThreadCache.entry(cacheKey) { restore(cached) }
+        }
+        // A work-status update must not cancel the first read during navigation.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            if !loaded, let cached = await WorkerThreadCache.restore(cacheKey), !Task.isCancelled, !loaded {
+                restore(cached)
+            }
+            if !Task.isCancelled { await read() }
+        }
+        .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
+            guard scenePhase == .active else { return }
+            if sentMessageRevision > 0 { await read() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
+                guard !Task.isCancelled else { return }
+                await read()
+            }
+        }
+    }
+
+    private var transcriptScroll: some View {
         ScrollView {
             VStack(spacing: 0) {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -104,6 +167,7 @@ struct WorkerThreadView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
         .onScrollGeometryChange(for: WorkerScrollEnd.Changes.self) { geometry in
             WorkerScrollEnd(geometry).changes(dragStart: dragStart)
@@ -123,65 +187,7 @@ struct WorkerThreadView: View {
                 if wasScrolling && (end.atEnd || latestReadable) { following = true }
             }
         }
-        .overlay {
-            if !loaded {
-                ProgressView("Loading conversation…")
-                    .font(.tot(.subheadline))
-                    .foregroundStyle(theme.mutedForeground)
-                    .padding(16)
-                    .accessibilityIdentifier("tot.worker-thread.loading")
-                    .allowsHitTesting(false)
-            }
-        }
-        // The opened question shows expanded in the dock; the transcript keeps its own place.
-        .onAppear { if let requestKey { dockFocus = requestKey } }
-        .overlay(alignment: .bottomTrailing) {
-            JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
-                following = true
-                dragStart = nil
-                userScrolling = false
-                if let scrollView = scroller.view {
-                    scrollView.stopScrollingAndZooming()
-                    scroller.moveToBottom(animated: !reduceMotion)
-                } else {
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
-                }
-            }
-            .padding(.trailing, 16)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-        // A question arrives and leaves together with the transcript inset.
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
-        // Measured outside the inset, so the dock's own height never feeds back into its limit.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
-        .background { theme.background.ignoresSafeArea() }
-        .onChange(of: composerActive, initial: true) { _, active in newReplies.setActive(active) }
-        .onChange(of: channel == nil || !loaded ? nil : rows.compactMap { row -> String? in
-            if case .message(let item) = row, item.isAssistant, !item.running { return row.id }
-            return nil
-        }, initial: true) { _, ids in
-            if let ids { newReplies.observe(ids) }
-        }
         .refreshable { await read() }
-        .onChange(of: activeRunId) { _, _ in rebuildRows() }
-        .onAppear {
-            if !loaded, let cached = WorkerThreadCache.entry(cacheKey) { restore(cached) }
-        }
-        // Read immediately on open, foreground, a confirmed send, or a change in work
-        // status. Keep idle threads on the slower cadence.
-        .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
-            guard scenePhase == .active else { return }
-            if !loaded, let cached = await WorkerThreadCache.restore(cacheKey), !Task.isCancelled, !loaded {
-                restore(cached)
-            }
-            guard !Task.isCancelled else { return }
-            await read()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
-                guard !Task.isCancelled else { return }
-                await read()
-            }
-        }
     }
 
     @ToolbarContentBuilder

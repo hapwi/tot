@@ -235,6 +235,7 @@ struct RootView: View {
         }
         .sheet(item: $notificationRoutine) { route in
             NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
+                .sheetSizing()
         }
         .sheet(item: $notificationWorker) { worker in
             NavigationStack {
@@ -260,7 +261,7 @@ struct RootView: View {
             // during its presentation animation or send focus back through Channels.
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
-            .presentationBackground(theme.activityPanel)
+            .phoneDrawerSurface()
             .accessibilityAction(.escape) { activityDrawer = nil }
         }
         .onOpenURL { url in
