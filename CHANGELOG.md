@@ -22,6 +22,11 @@
 - The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
 - Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
 - Agent access to simulators is a separate switch that stays off until you turn it on.
+- Work area lists projects once, in the searchable Projects section below the tool shortcuts.
+- The floating chat matches the main conversation’s colour. Soft shadows separate it and the Agent terminals and Project changes popovers from the workspace behind them.
+- Work area stays visibly selected while open, with a lighter raised treatment beside chat. The resize grip keeps its shape and brightens on hover or keyboard focus.
+- Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
+- The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
 
 ## 1.7.0 - 2026-12-04
 

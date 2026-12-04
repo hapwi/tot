@@ -269,7 +269,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
     }
     let card_w = (size.0 - 16.).clamp(1., 340.);
     let left = (anchor_end - card_w).clamp(8., (size.0 - card_w - 8.).max(8.));
-    let card = surface(
+    let card = floating_surface(
         col()
             .key("terminals-menu")
             .role("dialog")
