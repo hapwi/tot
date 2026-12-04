@@ -12,6 +12,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
+import { ProjectWorkFeed } from "./project-work-feed.ts";
 import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
@@ -222,6 +223,7 @@ export class PersonaThreads {
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
   private projectWorkers = new Map<string, Omit<LiveProjectWorker, "parentThreadId" | "runId">[]>();
+  readonly projectWork = new ProjectWorkFeed();
   private workspaceWorkers: Map<string, WorkspaceWorker> | null = null;
   private liveProjectWorkers: Map<string, LiveProjectWorker> | null = null;
 
@@ -1280,6 +1282,8 @@ export class PersonaThreads {
             if (this.live !== live || this.closed) return;
             // Repository enrichment snapshots carry project metadata, with no thread inventory.
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
+            if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
+            this.projectWork.update(live, live.environmentId, item);
             this.observeOwnedRecency(item, live.environmentId);
             this.observeProjectWorkerActivity(item);
             if (item.kind === "snapshot") {
@@ -1303,6 +1307,7 @@ export class PersonaThreads {
         // A disconnect says nothing about worker status. The next snapshot reconciles it.
         if (this.live === live) {
           this.live = null;
+          this.projectWork.disconnect(live);
           for (const [threadId, phase] of this.liveProjectBotPhases)
             this.projectBotPhases.set(threadId, phase);
           this.liveProjectBotPhases.clear();
@@ -1318,6 +1323,7 @@ export class PersonaThreads {
     if (!this.live) return;
     this.workspaceWorkers = null;
     this.live.closed = true;
+    this.projectWork.disconnect(this.live);
     this.live.client.close();
     this.live = null;
   }

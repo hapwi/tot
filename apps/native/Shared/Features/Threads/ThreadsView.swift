@@ -34,7 +34,7 @@ struct ThreadsView: View {
                 ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers", systemImage: "person.2")
             }
         }
-        .preference(key: FullHeightDetail.self, value: true)
+        .preference(key: FullHeightDetail.self, value: !inFlightOnly)
         .navigationTitle(inFlightOnly ? "In flight" : "Workers")
         .task(id: scene) {
             guard scene == .active else { return }

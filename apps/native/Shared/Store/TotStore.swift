@@ -359,8 +359,15 @@ final class TotStore {
         return PhoneChannel(id: id, title: entry.value.name, projectId: entry.key, thread: nil)
     }
 
-    func phoneTeam(for projectId: String) -> [PersonaActivity.Worker] {
-        projectBotActivities[projectId]?.workers ?? []
+    func phoneProjectTeam(for channel: PhoneChannel) -> ProjectActivity? {
+        guard let projectId = channel.projectId else { return nil }
+        let environment = personaEnvironment ?? channel.thread?.environmentId
+        if let team = projectActivity.first(where: { $0.projectId == projectId && $0.environmentId == environment }) {
+            return team
+        }
+        return ProjectActivity(id: "project:\(environment ?? ""):\(projectId)", projectId: projectId,
+                               environmentId: environment, project: channel.title,
+                               bot: projectBotActivities[projectId], agents: [])
     }
 
     private var allPhonePersonaActivities: [String: PersonaActivity] = [:]

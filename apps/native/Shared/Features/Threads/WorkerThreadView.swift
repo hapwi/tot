@@ -27,6 +27,7 @@ struct WorkerThreadView: View {
     @State private var reading = false
     @State private var expanded: Set<String> = []
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var scroller = TranscriptScroller()
     @State private var following = true
     @State private var userScrolling = false
     @State private var atEnd = true
@@ -95,6 +96,7 @@ struct WorkerThreadView: View {
                 Color.clear.frame(height: 15).accessibilityHidden(true)
             }
             .scrollTargetLayout()
+            .background { TranscriptScrollerLocator(scroller: scroller) }
         }
         .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
         .scrollIndicators(.hidden)
@@ -130,9 +132,16 @@ struct WorkerThreadView: View {
         // The opened question shows expanded in the dock; the transcript keeps its own place.
         .onAppear { if let requestKey { dockFocus = requestKey } }
         .overlay(alignment: .bottomTrailing) {
-            JumpToLatestButton(visible: loaded && !rows.isEmpty && !userScrolling && !following && !atEnd && !latestReadable) {
+            JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
                 following = true
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
+                dragStart = nil
+                userScrolling = false
+                if let scrollView = scroller.view {
+                    scrollView.stopScrollingAndZooming()
+                    scroller.moveToBottom(animated: !reduceMotion)
+                } else {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
+                }
             }
             .padding(.trailing, 16)
         }
@@ -490,6 +499,7 @@ struct PhoneChannelView: View {
     let channel: TotStore.PhoneChannel
     let hostID: String
     let openChannels: () -> Void
+    let openTeam: (TotStore.PhoneChannel) -> Void
     let voice: LiveVoice
     let openVoice: () -> Void
     let expandVoice: () -> Void
@@ -505,7 +515,6 @@ struct PhoneChannelView: View {
     @State private var attempt: Submission?
     @State private var error: String?
     @State private var dictation = ComposerDictation()
-    @State private var showTeam = false
     @FocusState private var composerFocused: Bool
 
     private struct Receipt: Decodable, Sendable {
@@ -520,11 +529,13 @@ struct PhoneChannelView: View {
     }
 
     init(channel: TotStore.PhoneChannel, hostID: String, openChannels: @escaping () -> Void,
+         openTeam: @escaping (TotStore.PhoneChannel) -> Void,
          voice: LiveVoice, openVoice: @escaping () -> Void, expandVoice: @escaping () -> Void,
          callMotion: Namespace.ID, showCallDock: Bool) {
         self.channel = channel
         self.hostID = hostID
         self.openChannels = openChannels
+        self.openTeam = openTeam
         self.voice = voice
         self.openVoice = openVoice
         self.expandVoice = expandVoice
@@ -574,7 +585,7 @@ struct PhoneChannelView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let projectID = channel.projectId {
                     let running = store.phoneProjectIsRunning(projectID)
-                    Button { showTeam = true } label: {
+                    Button { openTeam(channel) } label: {
                         Label {
                             Text("Project team")
                         } icon: {
@@ -613,33 +624,6 @@ struct PhoneChannelView: View {
             Button("OK") { dictation.notice = nil }
         } message: {
             Text(dictation.notice ?? "")
-        }
-        .sheet(isPresented: $showTeam) {
-            NavigationStack {
-                let workers = store.phoneTeam(for: channel.projectId ?? "")
-                List {
-                    if let environment = store.personaEnvironment {
-                        ForEach(workers) { worker in
-                            NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment,
-                                                                  title: worker.title, status: worker.status)) {
-                                ProjectWorkerRow(worker)
-                            }.listRowBackground(theme.card)
-                        }
-                    }
-                }
-                .phoneListSurface()
-                .overlay {
-                    if workers.isEmpty || store.personaEnvironment == nil {
-                        ContentUnavailableView("No project workers", systemImage: "person.2")
-                    }
-                }
-                .navigationTitle("Project team").inlineNavigationTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { showTeam = false }
-                } }
-                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-            }
-            .sheetSizing(expandable: true)
         }
     }
 
