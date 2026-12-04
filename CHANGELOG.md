@@ -28,6 +28,7 @@
 - Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
 - The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
 - Project bot chats show how many workers are still in progress, even after the bot has finished replying.
+- Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
 
 ## 1.7.0 - 2026-12-04
 

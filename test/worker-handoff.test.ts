@@ -670,7 +670,7 @@ test("a worker manages its own project's routines only with the user's words fro
       schedule: { type: "fixed_time", timeOfDay: "03:00" },
       projectId: "other",
     },
-    "elsewhere",
+    "A", // Sharing the originating work ID does not make this the worker's routine.
   ) as { id: string };
   const base = { capability: f.capability.A, threadId: "thread-A" };
   const created = await f.call("tot_routine", {
