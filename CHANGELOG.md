@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In Persona chats, the collapsed sidebar toggle stays in the leading corner, like Tot chat.
+
 ## 1.8.0 - 2026-12-04
 
 GitHub published release `468796051` as Latest stable from `a0070d2770ed3281d6bcb56c4e76b5a71b7def21` with 12 verified assets. [Tot 1.8.0](https://github.com/hapwi/tot/releases/tag/v1.8.0)
