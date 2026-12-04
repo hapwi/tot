@@ -11,6 +11,7 @@ struct WorkerThreadView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
+    private static let transcriptTopInset: CGFloat = 8
     let worker: WorkerReference
     var requestKey: String? = nil
     var channel: TotStore.PhoneChannel? = nil
@@ -92,11 +93,13 @@ struct WorkerThreadView: View {
         ZStack {
             if loaded || !outgoing.isEmpty {
                 let visible = historyReady || !outgoing.isEmpty
-                transcriptScroll
-                    .opacity(visible ? 1 : 0)
-                    .allowsHitTesting(visible)
-                    .accessibilityHidden(!visible)
-                    .animation(nil, value: visible)
+                GeometryReader { viewport in
+                    transcriptScroll(minimumHeight: max(0, viewport.size.height - Self.transcriptTopInset))
+                }
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .animation(nil, value: visible)
             }
             if (!loaded || !historyReady) && outgoing.isEmpty {
                 ProgressView("Loading conversation…")
@@ -174,13 +177,13 @@ struct WorkerThreadView: View {
     // Saved rows are measured while hidden, then shown at the final offset in one paint.
     private var historyReady: Bool { positioned || rows.isEmpty }
 
-    private var transcriptScroll: some View {
+    private func transcriptScroll(minimumHeight: CGFloat) -> some View {
         ScrollViewReader { proxy in
             let start = firstDisplayedID.flatMap { id in rows.firstIndex { $0.id == id } }
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: 8) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
@@ -199,15 +202,14 @@ struct WorkerThreadView: View {
                             latestReadable = visible
                         }
                 }
+                // Give a short transcript a real bottom edge instead of scrolling its last row
+                // under the title bar while SwiftUI is still placing the initial window.
+                .frame(minHeight: minimumHeight, alignment: .bottomLeading)
             }
             .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
             .task(id: rows.isEmpty) {
                 guard !rows.isEmpty else { return }
                 if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
-                guard !positioned else { return }
-                await Task.yield()
-                guard !Task.isCancelled, !positioned, !userScrolling else { return }
-                position.scrollTo(edge: .bottom)
             }
             .onChange(of: firstDisplayedID) { _, _ in
                 guard let anchor = historyAnchor else { return }
@@ -765,43 +767,48 @@ struct PhoneChannelView: View {
                 Text(error).font(.tot(.footnote)).foregroundStyle(theme.destructive)
                     .lineLimit(2).accessibilityAddTraits(.updatesFrequently)
             }
-            ComposerAttachmentStrip(photos: pendingFiles, uploading: uploading,
-                                    canRemove: canWrite && !uploading && !sending) { photo in
-                pendingFiles.removeAll { $0.id == photo.id }
-            }
-            ComposerInputLayout(progress: progress, actionsWidth: hasMessage ? 88 : 44) {
-                Color.clear.frame(width: 44, height: 44)
-                    .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                ComposerTextView(text: $text, focused: $composerFocused,
-                    editable: canWrite, voiceActive: voiceActive,
-                    keyboardLift: dockViewport.keyboardLift, composerCompact: progress == 0,
-                    maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: "Message \(channel.title)",
-                    pasteAttachments: pasteAttachments, editorIdentifier: "tot.channel.composer")
-                    .opacity(voiceActive ? 0 : 1)
-                    .allowsHitTesting(!voiceActive)
-                    .accessibilityHidden(voiceActive)
-                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
-                Color.clear.frame(width: 44, height: 44)
-                    .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(submission: $0) }
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                DictationWaveform(phase: dictation.phase, active: voiceActive, reveal: voiceActive ? 1 : 0,
-                                  level: { dictation.microphoneLevel() })
-                    .allowsHitTesting(false)
-                ZStack {
-                    if hasMessage && !voiceActive {
-                        Button(action: beginChannelDictation) {
-                            Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canWrite || sending || uploading)
-                        .accessibilityLabel("Continue dictating")
+            VStack(alignment: .leading, spacing: 0) {
+                if !pendingFiles.isEmpty || uploading {
+                    ComposerAttachmentStrip(photos: pendingFiles, uploading: uploading,
+                                            canRemove: canWrite && !uploading && !sending) { photo in
+                        pendingFiles.removeAll { $0.id == photo.id }
                     }
+                    .padding(.top, 10)
                 }
-                Text("Message \(channel.title)")
-                    .font(.tot(.callout)).foregroundStyle(theme.mutedForeground)
-                    .lineLimit(1).opacity(text.isEmpty && !voiceActive ? 1 : 0)
-                    .allowsHitTesting(false).accessibilityHidden(true)
+                ComposerInputLayout(progress: progress, actionsWidth: hasMessage ? 88 : 44) {
+                    Color.clear.frame(width: 44, height: 44)
+                        .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    ComposerTextView(text: $text, focused: $composerFocused,
+                        editable: canWrite, voiceActive: voiceActive,
+                        keyboardLift: dockViewport.keyboardLift, composerCompact: progress == 0,
+                        maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: "Message \(channel.title)",
+                        pasteAttachments: pasteAttachments, editorIdentifier: "tot.channel.composer")
+                        .opacity(voiceActive ? 0 : 1)
+                        .allowsHitTesting(!voiceActive)
+                        .accessibilityHidden(voiceActive)
+                    Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    Color.clear.frame(width: 44, height: 44)
+                        .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(submission: $0) }
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    DictationWaveform(phase: dictation.phase, active: voiceActive, reveal: voiceActive ? 1 : 0,
+                                      level: { dictation.microphoneLevel() })
+                        .allowsHitTesting(false)
+                    ZStack {
+                        if hasMessage && !voiceActive {
+                            Button(action: beginChannelDictation) {
+                                Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canWrite || sending || uploading)
+                            .accessibilityLabel("Continue dictating")
+                        }
+                    }
+                    Text("Message \(channel.title)")
+                        .font(.tot(.callout)).foregroundStyle(theme.mutedForeground)
+                        .lineLimit(1).opacity(text.isEmpty && !voiceActive ? 1 : 0)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 26))
             .overlay {
