@@ -113,6 +113,8 @@ import { dispatchNativeProject } from "./native-project-dispatch.ts";
 import { projectRoutineScope, assertProjectRoutineTarget } from "./project-routines.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const catalogIdentity = (connection: ReturnType<T3["connection"]>) =>
+  connection ? hash([connection.endpoint, connection.environmentId, connection.credentialId]) : null;
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 
 const environmentProperty = {
@@ -264,12 +266,7 @@ export class WorkerMcp {
     return presented;
   }
   async rawTools() {
-    const identityOf = (client: T3) => {
-      const connection = client.connection();
-      return connection
-        ? hash([connection.endpoint, connection.environmentId, connection.credentialId])
-        : null;
-    };
+    const identityOf = (client: T3) => catalogIdentity(client.connection());
     const clients = this.catalogClients().flatMap((client) => {
       const identity = identityOf(client);
       return identity ? [{ client, identity }] : [];
@@ -1366,10 +1363,10 @@ export class WorkerMcp {
           args,
           freshCatalog,
           async () => {
-            const connection = worker.connection();
             const cached =
-              this.catalog?.identity ===
-              hash([connection?.environmentId, connection?.credentialId]);
+              this.catalog &&
+              this.catalog.identity === catalogIdentity(worker.connection()) &&
+              Date.now() - this.catalog.checkedAt < 30000;
             const tools = args.search && !cached ? await listMcpTools(worker) : this.catalog?.tools;
             return worker.rpc("tools/call", {
               name,

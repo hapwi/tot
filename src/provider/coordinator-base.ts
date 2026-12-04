@@ -1265,6 +1265,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         limit: Math.min(args.limit ?? 3, 4),
         includeMatchedHistory: false,
         profileBudget: 1000,
+        compactRecall: true,
       });
       return {
         scope: page.scope,

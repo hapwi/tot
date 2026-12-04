@@ -1247,30 +1247,43 @@ export class WorkerStream {
     primaryKey: string,
     session: { id: string; epoch: string },
     coordinator: WorkerCoordinator,
+    primaryWorkId: string,
   ) {
+    const taskId = canonicalTaskId(this.store, primaryWorkId);
+    const siblings = ownedRequests(this.store, taskId).filter(
+      (id) => canonicalTaskId(this.store, id) === taskId,
+    );
     const companions: { key: `worker-wake:${string}`; wake: WorkerWake; event: WorkerEvent }[] = [];
     for (const { key, value } of this.wakeRows(
-      `SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
-       AND key != ? AND phase='pending' AND environment_id = ?
-       AND json_extract(value,'$.event.reportKey') IS NOT NULL
-       AND json_extract(value,'$.event.update.kind') IN ('completed','failed')
-       AND json_extract(value,'$.inputId') IS NULL AND COALESCE(json_extract(value,'$.attempts'),0) = 0
-       ORDER BY rowid LIMIT 32`,
+      `SELECT wake.key,wake.value FROM worker_wakes wake
+       JOIN settings source ON source.key='work-source:' || json_extract(wake.value,'$.event.workId')
+       WHERE wake.key NOT GLOB 'worker-wake:ordered-*'
+       AND wake.key != ? AND wake.phase='pending' AND wake.environment_id = ?
+       AND json_extract(source.value,'$.sessionId') = ? AND json_extract(source.value,'$.epoch') = ?
+       AND (COALESCE(julianday(wake.next_attempt_at),0)<=julianday(?) OR
+         json_extract(wake.value,'$.event.workId') IN (SELECT value FROM json_each(?)))
+       AND json_extract(wake.value,'$.event.reportKey') IS NOT NULL
+       AND json_extract(wake.value,'$.event.update.kind') IN ('completed','failed')
+       AND json_extract(wake.value,'$.inputId') IS NULL AND COALESCE(json_extract(wake.value,'$.attempts'),0) = 0
+       ORDER BY wake.rowid LIMIT 32`,
       primaryKey,
       this.worker.connection()?.environmentId ?? "",
+      session.id,
+      session.epoch,
+      new Date(Date.now()).toISOString(),
+      JSON.stringify(siblings),
     )) {
       if (companions.length >= RESULT_BATCH_LIMIT - 1) break;
       const event = value.event!;
       const report = this.store.get(event.reportKey!);
-      const source = this.store.get(`work-source:${event.workId}`);
       if (
         !report ||
         report.toldAt ||
         ["delivered", "dismissed"].includes(report.phase) ||
         !coordinator.work(event.workId) ||
         this.store.get(`stop:${event.workId}`) ||
+        this.store.get(`stop:${canonicalTaskId(this.store, event.workId)}`) ||
         this.store.get(`stopped-run:${event.runId}`) ||
-        source?.sessionId !== session.id ||
         Date.now() - Date.parse(value.observedAt ?? "") > STALE_WAKE_MS
       )
         continue;
@@ -2261,7 +2274,7 @@ export class WorkerStream {
       // Other finished results of this conversation ride along, so Tot answers them in one turn.
       const companions =
         ["completed", "failed"].includes(event.update?.kind ?? "") && !saved.inputId
-          ? this.resultCompanions(row.key, session, coordinator)
+          ? this.resultCompanions(row.key, session, coordinator, event.workId)
           : [];
       const events = [event, ...companions.map((companion) => companion.event)];
       const inputId = `worker:${hash(events)}`;

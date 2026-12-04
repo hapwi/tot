@@ -523,7 +523,7 @@ export function rememberedOwnerName(store: Store): string | null {
 
 export function memoryProfile(
   store: Store,
-  { projectId = workspace, query = "", budget = 7000, sharedPreferences = false } = {},
+  { projectId = workspace, query = "", budget = 7000, sharedPreferences = false, compactRecall = false } = {},
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
@@ -584,6 +584,24 @@ export function memoryProfile(
       semantic: "not configured; no embedding model/service is installed by Tot",
     },
   };
+  if (focused && compactRecall) {
+    const key = (scope: unknown, entity: unknown) => JSON.stringify([scope, entity]);
+    const fits = () => Buffer.byteLength(JSON.stringify(result)) <= budget;
+    const included = new Set<string>();
+    result.facts = [];
+    result.retrieved = [];
+    for (const fact of facts) {
+      result.facts.push(fact);
+      if (fits()) included.add(key(fact.projectId, fact.key));
+      else result.facts.pop();
+    }
+    for (const hit of retrieved) {
+      if (hit.kind === "fact" && included.has(key(hit.scope, hit.entity))) continue;
+      result.retrieved.push(hit);
+      if (!fits()) result.retrieved.pop();
+    }
+    return result;
+  }
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
   while (JSON.stringify(result).length > budget && result.retrieved.length > 1)
     result.retrieved.pop();

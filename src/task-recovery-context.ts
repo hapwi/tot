@@ -1,5 +1,6 @@
 import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import type { ReadStore } from "./store.ts";
+import type { WorkRow } from "./shared/records.ts";
 import { handoffForRun } from "./worker-handoff.ts";
 
 const line = (value: unknown, max = 160) =>
@@ -11,17 +12,18 @@ const lines = (value: unknown, limit = 2) =>
         .map((entry) => line(entry))
         .filter(Boolean)
     : [];
+const recoveryLookback = 48;
 /** Small persisted task data for on-demand recovery; never a transcript or new authority. */
 export function taskRecoveryContext(store: ReadStore) {
-  const rows = store.all(
-    "work",
-    `status NOT IN ('completed','cancelled','rolled_back')
+  const rows = store.db.prepare(
+    `SELECT work.* FROM work WHERE status NOT IN ('completed','cancelled','rolled_back')
     AND (EXISTS (SELECT 1 FROM settings WHERE key='workers:' || work.id)
       OR EXISTS (SELECT 1 FROM settings WHERE key IN ('goal:' || work.id, 'request-progress:' || work.id))
       OR EXISTS (SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*'
         AND json_extract(value,'$.sourceWorkId')=work.id AND json_extract(value,'$.accepted')=1))
-    ORDER BY updated_at DESC,rowid DESC LIMIT 12`,
-  );
+    ORDER BY updated_at DESC,rowid DESC LIMIT ?`,
+  ).iterate(recoveryLookback) as Iterable<WorkRow>;
+  let inspected = 0;
   const tasks = new Map<
     string,
     {
@@ -31,6 +33,7 @@ export function taskRecoveryContext(store: ReadStore) {
     }
   >();
   for (const row of rows) {
+    inspected++;
     const id = ownerRequestId(store, row.id);
     if (tasks.has(id)) continue;
     const goal = requestProgress(store, id);
@@ -93,7 +96,7 @@ export function taskRecoveryContext(store: ReadStore) {
     tasks: candidates.map(({ anchor, ownership, details }) => ({
       ...anchor, ...ownership, ...details,
     })),
-    incomplete: rows.length >= 12 || tasks.size >= 3,
+    incomplete: inspected >= recoveryLookback || tasks.size >= 3,
   };
   const fits = () => Buffer.byteLength(JSON.stringify(capsule)) <= 2400;
   if (!fits()) {

@@ -3534,17 +3534,20 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   f.store.set("connection", { environmentId: "regular", credentialId: "credential" });
   f.store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
   const regular = { revision: "r1", seen: [] as unknown[] };
+  let lists = 0;
   t.mock.method(f.chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
-    if (method === "tools/list")
+    if (method === "tools/list") {
+      lists++;
       return {
         tools: [
           {
             name: "orchestrator_capabilities",
             description: "Regular catalog",
-            inputSchema: { type: "object", properties: {} },
+            inputSchema: { type: "object", properties: { search: { type: "string" } } },
           },
         ],
       };
+    }
     regular.seen.push(input.arguments);
     return {
       structuredContent: { providers: ["regular"], revision: regular.revision },
@@ -3580,6 +3583,10 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
     true,
     "a regular change leaves the native scope alone",
   );
+  const beforeSearch = lists;
+  assert.deepEqual(await readWorker({ search: "fixture" }), { providers: ["regular"], revision: "r2" });
+  assert.deepEqual(regular.seen.at(-1), { search: "fixture" });
+  assert.equal(lists - beforeSearch, 0, "search reuses the already verified current backend schema");
 });
 
 test("native browser calls and delegated children retain the requesting desktop", async (t) => {

@@ -6,7 +6,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { PendingInput } from "../web/src/lib/api.ts";
 import type { PendingInputConnections } from "../src/pending-input.ts";
-import { rememberFact } from "../src/personal-memory.ts";
+import { memoryProfile, rememberFact } from "../src/personal-memory.ts";
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(t: test.TestContext) {
@@ -209,6 +209,54 @@ test("compact memory retrieval builds one profile and skips discarded conversati
   await f.chat.tool("session", "tot_context", { kind: "memory", query: "release" });
   assert.equal(queries.filter((sql) => sql.includes("JOIN memory_facts f")).length, 1);
   assert.equal(queries.filter((sql) => sql.includes("JOIN messages m")).length, 0);
+});
+
+test("focused model recall uses its budget for distinct facts and retains both sources", async (t) => {
+  const f = fixture(t);
+  f.chat.saveSession({ ...f.session, activeInputId: "input", activeRunId: "run", state: "running" });
+  for (const index of [1, 2]) {
+    rememberFact(f.store, {
+      key: `review.${index}`,
+      category: "decision",
+      value: `reviewanchor ${String(index).repeat(100)}`,
+      source: { kind: "user", reference: `user-${index}` },
+    });
+  }
+  const { profile } = await f.chat.tool("session", "tot_context", {
+    kind: "memory", query: "reviewanchor",
+  }) as { profile: {
+    facts: { key: string; source: { reference: string } }[];
+    retrieved: { kind: string; entity: string }[];
+  } };
+  const payload = JSON.stringify(profile);
+  const legacy = memoryProfile(f.store, { query: "reviewanchor", budget: 1000 });
+  t.diagnostic(`Facts with source: ${legacy.facts.length} -> ${profile.facts.length}, profile bytes: ${Buffer.byteLength(JSON.stringify(legacy))} -> ${Buffer.byteLength(payload)}`);
+  assert.deepEqual(legacy.facts.map(({ key }) => key), ["review.1"]);
+  assert.ok(Buffer.byteLength(payload) <= 1000);
+  assert.deepEqual(profile.facts.map(({ key, source }) => [key, source.reference]), [
+    ["review.1", "user-1"], ["review.2", "user-2"],
+  ]);
+  assert.deepEqual(profile.retrieved, []);
+});
+
+test("compact recall keeps a different hit as fallback when both full facts cannot fit", (t) => {
+  const f = fixture(t);
+  for (const index of [1, 2]) {
+    rememberFact(f.store, {
+      key: `fallback.${index}`,
+      category: "decision",
+      value: `fallbackanchor ${(index === 1 ? "備" : "考").repeat(68)}`,
+      source: { kind: "user", reference: `fallback-user-${index}` },
+    });
+  }
+  const profile = memoryProfile(f.store, { query: "fallbackanchor", budget: 1000, compactRecall: true });
+  assert.ok(Buffer.byteLength(JSON.stringify(profile)) <= 1000);
+  assert.deepEqual(profile.facts.map(({ key, source }) => [key, source.reference]), [
+    ["fallback.1", "fallback-user-1"],
+  ]);
+  assert.deepEqual(profile.retrieved.map(({ kind, entity }) => [kind, entity]), [
+    ["fact", "fallback.2"],
+  ]);
 });
 
 test("tool discovery includes later pages and fails a repeated cursor without returning a partial catalog", async () => {

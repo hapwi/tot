@@ -22,6 +22,7 @@ export function readMemory(
     limit = 20,
     includeMatchedHistory = true,
     profileBudget = 7000,
+    compactRecall = false,
   }: {
     projectId?: string;
     query?: string;
@@ -29,6 +30,7 @@ export function readMemory(
     limit?: number;
     includeMatchedHistory?: boolean;
     profileBudget?: number;
+    compactRecall?: boolean;
   } = {},
 ) {
   const authorized = new Set(store.get("discovery")?.projects?.map((p) => p.id) ?? []);
@@ -98,7 +100,7 @@ export function readMemory(
     results,
     hasMore,
     nextCursor: hasMore ? results.at(-1)!.id : null,
-    profile: memoryProfile(store, { projectId, query, budget: profileBudget }),
+    profile: memoryProfile(store, { projectId, query, budget: profileBudget, compactRecall }),
     matchedHistory:
       query && includeMatchedHistory
         ? searchConversation(store, { projectId, query, limit: count })
