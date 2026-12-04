@@ -4329,6 +4329,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         };
         assertInvocation();
       }
+      const consultationWorker = childProjection && !consultation && !registeredPersona() &&
+        (body.method === "tools/list" || body.params?.name === personaCollaborationTool.name) &&
+        this.personaCollaboration.workerOwner(claims, childProjection);
       if (body.id == null) return reply(202);
       let result;
       if (body.method === "initialize")
@@ -4414,6 +4417,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ]
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
+            ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
             ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
@@ -4603,8 +4607,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (params.name === personaCollaborationTool.name) {
-          if ((!registeredPersona() && !consultation) || !childProjection)
-            throw new Error("Peer consultation needs an active persona or its accepted specialist handoff.");
+          if ((!registeredPersona() && !consultation && !consultationWorker) || !childProjection)
+            throw new Error("Peer consultation needs an active persona or an accepted project worker.");
           result = await this.personaCollaboration.call(
             claims,
             (params.arguments ?? {}) as Record<string, unknown>,

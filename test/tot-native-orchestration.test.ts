@@ -37,6 +37,7 @@ import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/cont
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { taskIssueCommand } from "../src/task-issues.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { appConnectionGateway } from "../src/chat/app-connection-gateway.ts";
 import {
   nativeMessage,
   nativeProjection,
@@ -149,6 +150,8 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "preview_open",
     "preview_evaluate",
     "preview_snapshot",
+    "preview_navigate",
+    "preview_click",
     "request_secret",
     "t3_thread_send",
     "t3_thread_wait",
@@ -160,7 +163,7 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "link_pull_requests",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
-  const catalog = { revision: "v1", fail: false, projectFail: false };
+  const catalog = { revision: "v1", fail: false, projectFail: false, delegationThreadId: "child" };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method: any, input: any, timeout: any) => {
       if (method === "tools/list")
@@ -196,7 +199,7 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
       return {
         structuredContent: {
           taskId: "task",
-          childThreadId: "child",
+          childThreadId: catalog.delegationThreadId,
           ...((input as { name: string }).name === "task_status"
             ? {
                 status: "completed",
@@ -254,11 +257,12 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
         result = JSON.parse(text);
       },
     };
-    await chat.handleMcp(
-      req as Parameters<typeof chat.handleMcp>[0],
-      res as unknown as Parameters<typeof chat.handleMcp>[1],
-      { id: 1, method, params: { name, arguments: args } },
-    );
+    const request = req as Parameters<typeof chat.handleMcp>[0];
+    const response = res as unknown as Parameters<typeof chat.handleMcp>[1];
+    const body = { id: 1, method, params: { name, arguments: args } };
+    if (overrides.kind === "project-apps")
+      await appConnectionGateway(chat, { tools: () => [] } as never, request, response, body, {} as never);
+    else await chat.handleMcp(request, response, body);
     return result;
   };
   return {
@@ -2775,6 +2779,102 @@ test("shared connections reach only registered personas with exact grants and a 
   actAs.delete("apps");
   assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
   assert.equal(calls, 1);
+});
+
+test("an accepted project worker can consult a linked persona without moving projects or changing credentials", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "calendar", name: "Calendar", description: "Schedules", instructions: "Compare supplied times." });
+  actAs.save({
+    id: "billing-advice", name: "Billing advice", description: "Billing specialist",
+    instructions: "Advise on invoice rules.", projectId: "billing",
+    provider: { instanceId: "other-account", model: "other-model" },
+  });
+  f.store.set("connection", { owner: "tot", environmentId: "native" } as never);
+  f.store.set("discovery", { projects: [
+    { id: "project", title: "Origin", workspaceRoot: "/origin" },
+    { id: "billing", title: "Billing", workspaceRoot: "/billing" },
+  ] } as never);
+  const threadId = "owned-project-worker";
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.session.threadId, relationshipToParent: "subagent", rootThreadId: f.session.threadId },
+      runtimeMode: "full-access",
+      activeProviderThreadId: "worker-provider",
+    }),
+    providerThreads: [{
+      id: "worker-provider", providerInstanceId: "fixture-provider", providerSessionId: "worker-session",
+    } as ChatProjection["providerThreads"][number]],
+    runs: [nativeRun("worker-run", threadId, "running", { providerThreadId: "worker-provider" })],
+  });
+  f.projections.set(threadId, worker);
+  const claims = { threadId, runtimeProviderSessionId: "worker-session" };
+  const tool = (args: Record<string, unknown>) => f.invoke("tot_personas", args, claims);
+  const listed = async () => (await f.invoke(undefined, {}, claims)).result.tools.some((t: { name: string }) => t.name === "tot_personas");
+  assert.equal(await listed(), false, "ancestry without an accepted assignment grants no consultation");
+  assert.equal((await tool({ action: "list" })).result.isError, true);
+  bindActingFor(f.store, {
+    originId: "input", environmentId: "native", threadId, runId: "worker-run",
+    projectId: "project", route: "worker", dispatch: "fixture-accepted",
+  });
+  assert.equal(await listed(), true);
+  worker.thread.lineage = nativeThread(threadId).lineage;
+  const nativeClaims = { ...claims, kind: "project-apps" };
+  const nativeTool = (args: Record<string, unknown>) => f.invoke("tot_personas", args, nativeClaims);
+  assert.ok((await f.invoke(undefined, {}, nativeClaims)).result.tools.some((t: { name: string }) => t.name === "tot_personas"));
+  assert.equal((await f.invoke("tot_personas", { action: "list" },
+    { ...nativeClaims, runtimeProviderSessionId: "old-session" })).result.isError, true);
+  const roster = (await nativeTool({ action: "list" })).result.structuredContent.personas;
+  assert.ok(roster.some((p: { id: string }) => p.id === "calendar"));
+  assert.ok(roster.some((p: { id: string; projectId?: string }) => p.id === "billing-advice" && p.projectId === "billing"));
+  const nativeDelegate = f.chat.nativeMcp.client.bind(f.chat.nativeMcp);
+  t.mock.method(f.chat.nativeMcp, "client", (nativeClaims: unknown) => {
+    const scoped = nativeDelegate(nativeClaims);
+    return { rpc: (method: string, args: { arguments?: { clientRequestId?: string }; name?: string }, timeout: number) => {
+      if (args?.name === "delegate_task" && args.arguments?.clientRequestId) {
+        const commandId = `command:mcp:test:delegate-task:${encodeURIComponent(args.arguments.clientRequestId)}`;
+        f.catalog.delegationThreadId = `thread:delegated-task:${encodeURIComponent(commandId)}`;
+      }
+      return scoped.rpc(method, args, timeout);
+    } };
+  });
+  const accepted = await nativeTool({ action: "consult", id: "billing-advice", task: "Check the supplied invoice rule." });
+  assert.ok(!accepted.result.isError, JSON.stringify(accepted.result));
+  const forwarded = f.nativeCalls.find((c) => c.name === "delegate_task")!.arguments as Record<string, unknown>;
+  assert.deepEqual(forwarded.target, { providerInstanceId: "fixture-provider", model: "fixture-model" });
+  assert.equal(forwarded.runtimeMode, "approval-required");
+  assert.equal(forwarded.interactionMode, "plan");
+  assert.match(String(forwarded.task), /Billing advice.*Advise on invoice rules/s);
+  assert.doesNotMatch(JSON.stringify(forwarded), /other-account|other-model|\/billing\b(?!-)/);
+  const advisoryId = f.catalog.delegationThreadId;
+  assert.match(advisoryId, /persona-consult%253A/);
+  assert.equal(accepted.result.structuredContent.childThreadId, advisoryId);
+  f.projections.set(advisoryId, nativeProjection({
+    thread: nativeThread(advisoryId, {
+      projectId: "project", activeProviderThreadId: "advice-provider",
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent", rootThreadId: threadId },
+    }),
+    runs: [nativeRun("advice-run", advisoryId, "running", { providerThreadId: "advice-provider" })],
+    providerThreads: [{ id: "advice-provider", providerInstanceId: "fixture-provider", providerSessionId: "advice-session" }] as ChatProjection["providerThreads"],
+  }));
+  const advice = { ...nativeClaims, threadId: advisoryId, runtimeProviderSessionId: "advice-session" };
+  assert.deepEqual((await f.invoke(undefined, {}, advice)).result.tools.map((tool: { name: string }) => tool.name), ["task_status", "tot_personas"]);
+  for (const name of ["tot_browser_open", "tot_terminal", "tot_routine", "delegate_task", "t3_thread_send"])
+    assert.match((await f.invoke(name, {}, advice)).result.content[0].text, /cannot delegate, send follow-ups or acquire account authority/);
+  const child = f.projections.get(advisoryId)!;
+  child.thread.projectId = "billing";
+  assert.match((await f.invoke("tot_personas", { action: "list" }, advice)).result.content[0].text, /originating project changed/);
+  child.thread.projectId = "project";
+  const saved = f.store.get(`persona-consultations:${threadId}`);
+  f.store.set(`persona-consultations:${threadId}`, []);
+  assert.match((await f.invoke("tot_browser_open", {}, advice)).result.content[0].text, /original receipt is unavailable/);
+  f.store.set(`persona-consultations:${threadId}`, saved);
+  assert.equal((await nativeTool({ action: "consult", id: "calendar", task: "Read", projectId: "billing" })).result.isError, true);
+  f.store.set("stop:input", true);
+  assert.equal((await f.invoke("tot_personas", { action: "list" }, advice)).result.isError, true);
+  assert.equal((await nativeTool({ action: "status", taskId: "task" })).result.isError, true);
+  assert.equal((await nativeTool({ action: "consult", id: "calendar", task: "Read" })).result.isError, true);
+  assert.equal(f.nativeCalls.filter((c) => c.name === "delegate_task").length, 1);
 });
 
 test("signed specialist handoffs cross projects through the bounded advisory route", async (t) => {

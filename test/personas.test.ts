@@ -1043,6 +1043,40 @@ test("persona routines use independent persistent threads without relaunching du
   assert.equal(commands.filter((command) => command.type === "thread.create").length, 2);
 });
 
+test("persona routines keep their receipt after restart and cannot start if cancelled during thread preparation", async (t) => {
+  const { PersonaThreads, personaMessageId } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-routine-race-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  actAs.save(persona);
+  let current = true;
+  const types: string[] = [];
+  const session = { id: "main", epoch: "epoch", environmentId: "native", projectId: "scratch", selection: {} };
+  const threads = new PersonaThreads({
+    store, active: () => true, requireSession: () => session, session: () => session,
+    modelSelection: () => ({ instanceId: "provider", model: "model" }),
+    nativeMcp: { bindPersonaBrowser() {} },
+    rpc: { request: async () => ({ runs: [], turnItems: [] }) },
+    command: async (command: { type: string }) => {
+      types.push(command.type);
+      if (command.type === "thread.create") current = false;
+    },
+  } as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const run = {
+    id: "r1", routineId: "schedule", actAs: "fantasy", title: "Review", prompt: "Review roster",
+    scheduledFor: "2026-11-11T16:00:00Z", timeZone: "UTC", status: "pending", error: null,
+  } as const;
+  const runner = threads.routineRunner();
+  await runner.start(run, () => current);
+  assert.deepEqual(types, ["thread.create"]);
+  assert.equal(runner.inspect(run).status, "pending");
+  const messageId = personaMessageId("fantasy", "routine:r1");
+  store.set("act-as-delivered:routine:r1", { messageId, threadId: "native-persona" });
+  store.set(`act-as-outcome:${messageId}`, "completed");
+  assert.equal(runner.inspect(run).status, "succeeded", "the original receipt survives a lost occurrence index");
+});
+
 test("persona attention remains attached to each active root when another request is queued", async (t) => {
   const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-root-attention-"));

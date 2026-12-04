@@ -42,6 +42,7 @@ function fixture(t: test.TestContext) {
       nativeRun("run", "persona", "running", {
         userMessageId: "request",
         providerThreadId: "provider",
+        modelSelection: { instanceId: "fixture", model: "fixture-model" },
       }),
     ],
     providerThreads: [
@@ -159,11 +160,11 @@ test("persona discovery shares only names/jobs; consultation applies the saved p
   assert.match(String(forwarded.task), /Do not delegate.*change accounts/);
   assert.match(String(forwarded.task), /Compare these two meeting times/);
   assert.equal(forwarded.mode, "wait");
-  assert.equal(forwarded.runtimeMode, undefined, "native runtime ceilings remain inherited");
-  assert.equal(
+  assert.equal(forwarded.runtimeMode, "approval-required", "consultation never inherits edit-enabled modes");
+  assert.deepEqual(
     forwarded.target,
-    undefined,
-    "a peer skill does not select credentials or a provider",
+    { providerInstanceId: "fixture", model: "fixture-model" },
+    "a peer skill cannot switch the originating provider account",
   );
   assert.equal(forwarded.forkContext, undefined);
   const receipts = f.store.get<any[]>("persona-consultations:persona")!;
@@ -205,6 +206,33 @@ test("uncertain native dispatch replays the persisted brief and deterministic na
   await assert.rejects(f.call(args), /Response lost/);
   await new PersonaCollaboration(f.chat as never).call(f.claims, args, f.projection, () => {});
   assert.deepEqual(f.calls[0], f.calls[1]);
+});
+
+test("a lost reply is recovered from its own projected child, without borrowing another result or redispatching", async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      throw new Error("Lost native reply");
+    },
+  }));
+  const args = { action: "consult", id: "calendar", task: "One known question." };
+  await assert.rejects(f.call(args), /Lost native reply/);
+  const projected = {
+    id: "not-this-task", runId: "other-run", status: "completed", result: "Not this result",
+  } as ChatProjection["subagents"][number];
+  f.projection.subagents.push(projected);
+  assert.equal(personaConsultationResults(f.chat as never, "persona", f.projection)[0]?.result, null);
+  const sent = f.calls[0]?.arguments as { task: string };
+  f.projection.subagents.push({
+    id: "this-task", childThreadId: "this-child", runId: "run", origin: "app_owned",
+    prompt: sent.task, status: "completed", result: "The exact recovered result",
+  } as ChatProjection["subagents"][number]);
+  const restarted = new PersonaCollaboration(f.chat as never);
+  const recovered = await restarted.call(f.claims, args, f.projection, () => {});
+  assert.equal(recovered.structuredContent?.taskId, "this-task");
+  assert.equal(recovered.structuredContent?.result, "The exact recovered result");
+  assert.equal(f.calls.length, 1);
 });
 
 test("failed child reports stay inspectable and the parent can ask an alternate specialist", async (t) => {
@@ -314,6 +342,7 @@ test("a native helper is recognized before dispatch returns, and inherits origin
   } as ChatProjection["subagents"][number]);
   const child = nativeProjection({
     thread: nativeThread("early-child", {
+      projectId: "scratch",
       lineage: {
         parentThreadId: "persona",
         relationshipToParent: "subagent",

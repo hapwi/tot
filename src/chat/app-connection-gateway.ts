@@ -19,6 +19,7 @@ import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { isRecord } from "../shared/json.ts";
+import { consultationToolAllowed, isPersonaConsultationThread, personaCollaborationTool } from "./persona-collaboration.ts";
 
 export const supportsAppConnections = (driver: string) =>
   [
@@ -141,6 +142,7 @@ export async function appConnectionGateway(
       !isIssueTool(name) &&
       name !== terminalTool.name &&
       !isShadcnTool(name) &&
+      name !== personaCollaborationTool.name &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
@@ -172,6 +174,12 @@ export async function appConnectionGateway(
     };
     const currentSession = async (checkAppAvailability = false) =>
       activeSession(await readSession(checkAppAvailability ? readProvider() : undefined));
+    // Native children of project workers stay on this gateway, even for advisory runs.
+    const consultationThread = isPersonaConsultationThread(identity.threadId);
+    const consultationFor = (projection: Awaited<ReturnType<typeof readSession>>["projection"]) =>
+      consultationThread
+        ? chat.personaCollaboration?.childReceipt(projection)
+        : undefined;
     if (body.id == null) return reply(202);
     let result;
     if (body.method === "initialize")
@@ -188,24 +196,36 @@ export async function appConnectionGateway(
         // An unavailable provider config should only hide optional connected tools.
         readSession(connectedTools.length ? readProvider().catch(() => undefined) : undefined),
       ]);
+      const advisory = await consultationFor(session.projection);
+      if (advisory) {
+        chat.personaCollaboration.assertChild(advisory);
+        return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: [
+          ...tools.filter((tool) => consultationToolAllowed(tool.name)),
+          ...((advisory.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
+        ] } });
+      }
       // The provider can discover tools before its thread becomes active in the projection.
       // Listing the built-ins only needs its authenticated native catalog. Calls still check the run.
       const compatible = session.projection.thread.activeProviderThreadId
         ? activeSession(session).compatible
         : false;
       const catalog = groupedProjectTools(projectBrowserTools(tools));
+      const consultation = session.source?.id === session.projection.thread.activeProviderThreadId &&
+        chat.personaCollaboration?.workerOwner(claims, session.projection);
       projectAliases.set(native, catalog.aliases);
       result = {
         tools: [
           ...catalog.tools.filter(
             (tool) =>
               !isShadcnTool(tool.name) &&
+              tool.name !== personaCollaborationTool.name &&
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
           terminalTool,
           ...shadcnTools,
+          ...(consultation ? [personaCollaborationTool] : []),
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? connectedTools : []),
         ],
@@ -218,7 +238,31 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (isShadcnTool(name)) {
+      if (consultationThread) localRequest = true;
+      const delegated = consultationThread ? await readSession() : undefined;
+      const advisory = delegated && await consultationFor(delegated.projection);
+      if (advisory && delegated) {
+        localRequest = true;
+        activeSession(delegated);
+        chat.personaCollaboration.assertChild(advisory);
+        if (name !== personaCollaborationTool.name && !consultationToolAllowed(name))
+          throw new Error("A persona consultation cannot delegate, send follow-ups or acquire account authority.");
+      }
+      if (name === personaCollaborationTool.name) {
+        localRequest = true;
+        const runtimeIdentity = JSON.stringify(runtime);
+        const assertCurrent = () => {
+          if (JSON.stringify(chat.rpc.runtime()) !== runtimeIdentity || !chat.active())
+            throw new Error("The worker tool session changed or stopped.");
+          if (advisory) chat.personaCollaboration.assertChild(advisory);
+        };
+        const { projection } = delegated ? activeSession(delegated) : await currentSession();
+        result = await chat.personaCollaboration.call(claims, args, projection, assertCurrent, advisory ?? undefined,
+          async () => {
+            const [, latest] = await Promise.all([native.rpc("ping", {}), currentSession()]);
+            return latest.projection;
+          });
+      } else if (isShadcnTool(name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
         if (

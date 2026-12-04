@@ -34,6 +34,7 @@ import {
   effectiveWorkflow,
   privateWorkflowGuidance,
   requestWorkflow,
+  workerWorkflowVersion,
 } from "../hapstack-context.ts";
 
 type PersonaSendResult = {
@@ -57,6 +58,7 @@ type ThreadOptions = {
   context?: NonNullable<ChatMessage["context"]>;
   participants?: Persona[];
   workerControlEvidence?: string;
+  mayDispatch?: () => boolean;
 };
 type Pending = {
   observedRunId?: string;
@@ -434,21 +436,39 @@ export class PersonaThreads {
   routineRunner(): RoutineRunner {
     return {
       ready: () => this.main.active() && Boolean(this.main.session()),
-      start: async (run) => {
-        const sent = await this.send(
-          run.actAs!,
-          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
-          `routine:${run.id}`,
-          run.sourceWorkId,
-          [],
-          { jobKey: run.routineId },
-        );
+      start: async (run, mayDispatch) => {
+        if (mayDispatch?.() === false) return;
+        const source = `routine:${run.id}`;
+        let sent: PersonaSendResult;
+        try {
+          sent = await this.send(
+            run.actAs!,
+            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
+            source,
+            run.sourceWorkId,
+            [],
+            { jobKey: run.routineId, mayDispatch },
+          );
+        } catch (error) {
+          if (mayDispatch?.() !== false && !this.pending(run.actAs!).some((item) => item.sourceMessageId === source))
+            this.main.store.set(`act-as-routine-error:${run.id}`, error instanceof Error ? error.message : "Persona dispatch failed.");
+          return;
+        }
         if ("messageId" in sent && sent.messageId)
           this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
       },
       inspect: (run) => {
-        const messageId = this.main.store.get<string>(`act-as-routine:${run.id}`);
-        if (!messageId) return { status: "pending", error: null };
+        const source = `routine:${run.id}`;
+        const expected = personaMessageId(run.actAs!, source);
+        const receipt = this.main.store.get<{ messageId?: string }>(`act-as-delivered:${source}`);
+        const messageId = this.main.store.get<string>(`act-as-routine:${run.id}`) ??
+          (receipt?.messageId === expected ? expected : null);
+        if (!messageId) {
+          if (this.pending(run.actAs!).some((item) => item.messageId === expected && item.sourceMessageId === source))
+            return { status: "unconfirmed", error: "Persona dispatch acceptance is unconfirmed. Waiting for its original receipt." };
+          const error = this.main.store.get<string>(`act-as-routine-error:${run.id}`);
+          return error ? { status: "failed", error } : { status: "pending", error: null };
+        }
         const result = this.main.store.get<NonNullable<RoutineRun["outcome"]>>(
           `act-as-result:${messageId}`,
         );
@@ -482,8 +502,8 @@ export class PersonaThreads {
       if (!this.actAs.threadIdsOf(id).includes(options.threadId))
         throw new Error("That thread does not belong to this persona.");
       if (
-        projectId &&
-        this.main.store.get<string>(`act-as-thread-project:${options.threadId}`) !== projectId
+        (this.main.store.get<string>(`act-as-thread-project:${options.threadId}`) ??
+          this.main.requireSession().projectId) !== (projectId ?? this.main.requireSession().projectId)
       )
         throw new Error("Choose this persona’s thread in the attached project.");
       return options.threadId;
@@ -502,7 +522,9 @@ export class PersonaThreads {
         ? `act-as-project-thread:${id}:${projectId}`
         : null;
     const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
-    if (existing && this.actAs.threadIdsOf(id).includes(existing)) return existing;
+    if (existing && this.actAs.threadIdsOf(id).includes(existing) &&
+        (this.main.store.get<string>(`act-as-thread-project:${existing}`) ?? this.main.requireSession().projectId) ===
+          (projectId ?? this.main.requireSession().projectId)) return existing;
     const creationKey = JSON.stringify([id, job, scope]);
     let pending = this.creating.get(creationKey);
     if (!pending) {
@@ -603,7 +625,8 @@ export class PersonaThreads {
       createdBy: "system",
       creationSource: "server",
     } as ChatCommand);
-    this.actAs.bindThread(id, threadId, persona.projectBot || creationKey === "main");
+    this.actAs.bindThread(id, threadId, persona.projectBot || creationKey === "main" ||
+      (persona.projectId !== undefined && creationKey === `project:${persona.projectId}`));
     return threadId;
   }
 
@@ -842,13 +865,27 @@ export class PersonaThreads {
       const attachedProject = sourceWorkId
         ? (this.main.store.get(`chat-selected-project:${sourceWorkId}`) ?? undefined)
         : undefined;
-      if (persona.projectBot && attachedProject && attachedProject !== persona.projectId)
+      if (persona.projectId && attachedProject && attachedProject !== persona.projectId)
         throw new Error("This request is attached to a different project.");
-      const projectId = persona.projectBot ? persona.projectId : attachedProject;
+      const projectId = persona.projectId ?? attachedProject;
       if (projectId && !projectAuthorized(this.main.store, projectId, session.environmentId))
-        throw new Error("The attached project is not authorized on this host.");
+        throw new Error("The persona's project is not an authorized project on this host.");
       const threadId =
         previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
+      const expectedProject = projectId ?? session.projectId;
+      if ((this.main.store.get<string>(`act-as-thread-project:${threadId}`) ?? session.projectId) !== expectedProject)
+        throw new Error("The persona's original conversation belongs to a different project.");
+      const maySend = () => {
+        if (options.mayDispatch?.() === false) return false;
+        const live = this.main.requireSession();
+        if (live.id !== session.id || live.epoch !== session.epoch || live.environmentId !== session.environmentId ||
+            !this.actAs.ownsThread(threadId) || this.actAs.recipient(id).updatedAt !== persona.updatedAt ||
+            (projectId && !projectAuthorized(this.main.store, projectId, session.environmentId)) ||
+            (sourceWorkId && (this.main.store.get(`stop:${sourceWorkId}`) || continuationGate(this.main.store, sourceWorkId))))
+          throw new Error("The persona's project, request or conversation changed or is stopped. No message was sent.");
+        return true;
+      };
+      if (!maySend()) return { delivered: false };
       let workerContext = "";
       let observedRunId: string | undefined;
       if (persona.projectBot) {
@@ -900,7 +937,7 @@ export class PersonaThreads {
       const workflow = sourceWorkId
         ? requestWorkflow(this.main.store, sourceWorkId)
         : effectiveWorkflow(this.main.store);
-      const workflowVersion = workflow.enabled ? workflow.bundle.commit : "off";
+      const workflowVersion = workerWorkflowVersion(workflow);
       const workflowKey = `act-as-thread-workflow:${threadId}`;
       const workflowChanged = this.main.store.get(workflowKey) !== workflowVersion;
       const brief =
@@ -966,6 +1003,7 @@ export class PersonaThreads {
             this.main.store.get(`stop:${sourceWorkId}`) || continuationGate(this.main.store, sourceWorkId))
           throw new Error("The original request changed or is held. No continuation was sent.");
       }
+      if (!maySend()) return { delivered: false };
       const pending: Pending = previous ?? {
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
@@ -993,7 +1031,7 @@ export class PersonaThreads {
               threadId,
               messageId,
               dispatch: `act-as-pending:${id}`,
-              ...(persona.projectBot && projectId ? { projectId } : {}),
+              ...(projectId ? { projectId } : {}),
             });
           if (options.projectConversation) this.main.store.set(`project-conversation:${messageId}`, true);
           if (options.fromTot && session.environmentId)
