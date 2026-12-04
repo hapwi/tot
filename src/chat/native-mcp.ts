@@ -676,7 +676,7 @@ export class NativeMcp {
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
       throw new Error(
-        "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep the original task pending and continue it there. This does not establish a site login problem; no other device was used.",
+        "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep only the browser step pending and continue it there. This is a browser routing problem, not a general tool failure: a read-only check of a public URL can still use native fetch or a direct GET with tot_terminal when available. This does not establish a site login problem; no other device was used.",
       );
     if (route.binding === "background") {
       const key = `background-browser-route:${route.sourceWorkId}`;
