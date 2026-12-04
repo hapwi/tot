@@ -6,6 +6,10 @@
 
 - Background browser activity no longer forces chat to refresh. On Mac, a page coasting after a scroll no longer takes focus from the composer.
 
+### Host
+
+- Project bots send implementation to Tot’s worker threads by default, even for small fixes. Related changes stay with the worker already doing the work.
+
 ### iPhone development build
 
 - The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
