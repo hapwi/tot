@@ -18,6 +18,7 @@ use library::{Library, Page};
 
 const NO_DISPLAY: &str = "Open Tot from your Linux desktop to use the native browser.";
 pub(crate) const HOME: &str = "about:blank";
+const TAKE_CONTROL_NOTICE: &str = "Take control to navigate this tab.";
 const ADDRESS_KEY: &str = "browser-address";
 const START_KEY: &str = "browser-start-search";
 const FIELD: TextStyle = TextStyle::new(13., 400.).lh(18.);
@@ -231,6 +232,8 @@ pub struct Browser {
     viewport_width: TextEdit,
     viewport_height: TextEdit,
     notice: Option<String>,
+    /// The page a "Take control" notice is about; the notice goes once that no longer applies.
+    control_notice: Option<TabId>,
     /// Window-point rect of Rune UI floating over the page (Mini Chat).
     occluder: Cell<Option<[f32; 4]>>,
     /// Window-point rect of a floating composer popover (model picker or saved prompts).
@@ -341,6 +344,7 @@ impl Browser {
             viewport_width: TextEdit::new(""),
             viewport_height: TextEdit::new(""),
             notice: None,
+            control_notice: None,
             occluder: Cell::new(None),
             popover_rect: Cell::new(None),
             voice_rect: Cell::new(None),
@@ -417,6 +421,10 @@ impl Browser {
     pub(crate) fn pages(&self) -> (&[Tab], usize) {
         (&self.tabs, self.active)
     }
+    /// The start page, with its Live pages, is what the browser shows.
+    pub(crate) fn start_page_shown(&self) -> bool {
+        self.tab().is_none_or(Tab::blank)
+    }
     pub(crate) fn active_blank(&self) -> bool {
         self.tab().is_some_and(Tab::blank)
     }
@@ -434,6 +442,7 @@ impl Browser {
             self.dismiss_panel();
             self.active = index;
             self.sync_address();
+            self.settle_control_notice();
         }
     }
     pub fn navigate(&mut self, input: &str) {
@@ -471,11 +480,27 @@ impl Browser {
         self.on_active(|id| Cmd::Reload { id, hard: false });
     }
     fn can_navigate(&mut self) -> bool {
-        if self.tab().is_some_and(|tab| tab.bot_controlled()) {
-            self.notice = Some("Take control to navigate this tab.".into());
+        if let Some(tab) = self.tab().filter(|tab| tab.bot_controlled()) {
+            self.control_notice = Some(tab.id);
+            self.notice = Some(TAKE_CONTROL_NOTICE.into());
             return false;
         }
         self.user_input(self.active)
+    }
+    /// Drops the "Take control" notice once its page is no longer shown or Tot no longer
+    /// controls it. Other notices stay. True when the notice went away.
+    pub(crate) fn settle_control_notice(&mut self) -> bool {
+        let Some(id) = self.control_notice else { return false };
+        if self.notice.as_deref() != Some(TAKE_CONTROL_NOTICE) {
+            self.control_notice = None;
+            return false;
+        }
+        if self.tab().is_some_and(|tab| tab.id == id && tab.bot_controlled()) {
+            return false;
+        }
+        self.control_notice = None;
+        self.notice = None;
+        true
     }
     /// Rune UI over the page in window points, or `None` when nothing floats over it.
     pub fn occlude(&self, rect: Option<[f32; 4]>) {
@@ -526,7 +551,7 @@ impl Browser {
     /// Runs from the app's `poll` on the UI thread. `visible` is whether the Work area route is
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
-        let mut changed = false;
+        let mut changed = self.settle_control_notice();
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;

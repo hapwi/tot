@@ -1143,8 +1143,12 @@ mod imp {
 mod mac_actions;
 
 #[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_navigation.rs"]
+mod mac_navigation;
+
+#[cfg(target_os = "macos")]
 mod imp {
-    use super::{Cmd, Event, Outbox, Shortcut, TabId, bounds, builder, clear_float_video, filter, mac_actions as actions, mac_filter, mac_overlay, next_tab_id, prepare_float_video, video_pip};
+    use super::{Cmd, Event, Outbox, Shortcut, TabId, bounds, builder, clear_float_video, filter, mac_actions as actions, mac_filter, mac_navigation, mac_overlay, next_tab_id, prepare_float_video, video_pip};
     use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}};
     use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
     use objc2_foundation::{NSURL, NSURLRequest};
@@ -1246,6 +1250,7 @@ mod imp {
             match built {
                 Ok(Ok(view)) => {
                     clip_viewport(&view);
+                    mac_navigation::observe(&view.webview(), id, &out);
                     let webview = view.webview().into_super();
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
@@ -1318,6 +1323,7 @@ mod imp {
                     match built {
                         Ok(Ok(view)) => {
                             clip_viewport(&view);
+                            mac_navigation::observe(&view.webview(), id, &self.out);
                             self.load_page(&view, url);
                             views.insert(id, view);
                         }

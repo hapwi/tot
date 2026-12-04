@@ -1507,3 +1507,144 @@ fn a_loaded_page_follows_the_sliding_work_area_frame_by_frame() {
     }
     assert!(out[23] > out[0] + 100., "and slides out with it before it parks: {out:?}");
 }
+
+/// A disposable `/api/workbench/live-pages` that counts reads and can answer slowly or fail.
+struct LivePagesServer {
+    endpoint: String,
+    body: Arc<std::sync::Mutex<(&'static str, String)>>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl LivePagesServer {
+    fn start(body: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let shared = Arc::new(std::sync::Mutex::new(("200 OK", body.to_owned())));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (body, count, delay, done) = (shared.clone(), reads.clone(), delay_ms.clone(), stop.clone());
+        thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                thread::sleep(Duration::from_millis(delay.load(Ordering::Relaxed)));
+                count.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = body.lock().unwrap().clone();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Self { endpoint, body: shared, reads, delay_ms, stop }
+    }
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+    fn answer(&self, status: &'static str, body: &str) {
+        *self.body.lock().unwrap() = (status, body.to_owned());
+    }
+}
+
+impl Drop for LivePagesServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Polls until `reads` answers have landed, returning whether any poll asked for a redraw.
+fn land_live_reads(wa: &mut WorkAreaState, catalog: &Catalog, server: &LivePagesServer, reads: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut changed = false;
+    while server.reads() < reads {
+        assert!(Instant::now() < deadline, "live pages were not read");
+        changed |= wa.poll(catalog, true);
+        thread::sleep(Duration::from_millis(5));
+    }
+    // The answer lands on the client thread just after the server counts it.
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(5));
+        changed |= wa.poll(catalog, true);
+    }
+    changed
+}
+
+#[test]
+fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
+    use crate::work_area_project::state::{LIVE_PAGES_NEW_TAB, LIVE_PAGES_PROJECT};
+    let first = r#"[{"projectId":"nfl","name":"NFL Pick'em","url":"http://host.example.ts.net:3002/"}]"#;
+    let server = LivePagesServer::start("[]");
+    let catalog = Catalog::default();
+    let mut wa = make_state(&server.endpoint);
+    let t0 = Instant::now();
+
+    // Nothing on screen lists live pages: nothing is read.
+    assert_eq!(wa.refresh_live_pages(false, false, t0), None);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(server.reads(), 0);
+
+    // Showing a New tab reads at once, then waits out the interval.
+    assert_eq!(wa.refresh_live_pages(true, false, t0), Some(LIVE_PAGES_NEW_TAB));
+    assert!(!land_live_reads(&mut wa, &catalog, &server, 1), "an unchanged empty list redrew");
+    let half = t0 + LIVE_PAGES_NEW_TAB / 2;
+    assert_eq!(wa.refresh_live_pages(true, false, half), Some(LIVE_PAGES_NEW_TAB / 2));
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(server.reads(), 1);
+
+    // A dev server that starts while the tab is open appears on the next pass.
+    server.answer("200 OK", first);
+    let t1 = t0 + LIVE_PAGES_NEW_TAB;
+    wa.refresh_live_pages(true, false, t1);
+    assert!(land_live_reads(&mut wa, &catalog, &server, 2));
+    assert_eq!(wa.project_jobs.live_pages.len(), 1);
+    assert_eq!(wa.project_jobs.live_pages[0].url, "http://host.example.ts.net:3002/");
+
+    // The same list again is not a change.
+    let t2 = t1 + LIVE_PAGES_NEW_TAB;
+    wa.refresh_live_pages(true, false, t2);
+    assert!(!land_live_reads(&mut wa, &catalog, &server, 3));
+
+    // A slow host never gets a second read stacked on the first.
+    server.delay_ms.store(300, Ordering::Relaxed);
+    let t3 = t2 + LIVE_PAGES_NEW_TAB;
+    wa.refresh_live_pages(true, false, t3);
+    wa.refresh_live_pages(true, false, t3 + LIVE_PAGES_NEW_TAB);
+    wa.refresh_live_pages(true, false, t3 + LIVE_PAGES_NEW_TAB * 2);
+    land_live_reads(&mut wa, &catalog, &server, 4);
+    thread::sleep(Duration::from_millis(350));
+    assert_eq!(server.reads(), 4);
+    server.delay_ms.store(0, Ordering::Relaxed);
+
+    // One failed pass keeps the last verified list on screen.
+    server.answer("500 Internal Server Error", r#"{"error":"scan failed"}"#);
+    let t4 = t3 + LIVE_PAGES_NEW_TAB * 3;
+    wa.refresh_live_pages(true, false, t4);
+    assert!(!land_live_reads(&mut wa, &catalog, &server, 5));
+    assert_eq!(wa.project_jobs.live_pages.len(), 1);
+
+    // Leaving stops reads; a project tab reads less often; a New tab again reads at once.
+    server.answer("200 OK", first);
+    let t5 = t4 + LIVE_PAGES_NEW_TAB;
+    assert_eq!(wa.refresh_live_pages(false, false, t5), None);
+    assert_eq!(wa.refresh_live_pages(false, false, t5 + LIVE_PAGES_PROJECT), None);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(server.reads(), 5);
+    assert_eq!(wa.refresh_live_pages(false, true, t5), Some(LIVE_PAGES_PROJECT));
+    land_live_reads(&mut wa, &catalog, &server, 6);
+    let t6 = t5 + Duration::from_secs(1);
+    assert_eq!(wa.refresh_live_pages(true, false, t6), Some(LIVE_PAGES_NEW_TAB));
+    land_live_reads(&mut wa, &catalog, &server, 7);
+}

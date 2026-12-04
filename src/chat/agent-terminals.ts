@@ -39,6 +39,22 @@ async function proxyListener(target: URL, expectedPid?: number) {
   return null;
 }
 
+// A page listed by its direct tailnet address must come from the one process that owns the port.
+async function soleListener(port: string, pid: number) {
+  if (process.platform !== "linux" && process.platform !== "darwin") return false;
+  try {
+    const command = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
+    const { stdout } = await exec(command, ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], {
+      timeout: 1500,
+      maxBuffer: 16 * 1024,
+    });
+    const pids = new Set(stdout.match(/^p[1-9]\d*$/gm)?.map((row) => Number(row.slice(1))));
+    return pids.size === 1 && pids.has(pid);
+  } catch {
+    return false;
+  }
+}
+
 async function listeningDirectory(pid: number) {
   try {
     if (process.platform === "linux") return await readlink(`/proc/${pid}/cwd`);
@@ -242,7 +258,7 @@ export class AgentTerminals {
       for (const relay of this.relays.values()) relay.close();
       this.relays.clear();
     }
-    if (!network || (!live.size && !network.routes.length)) return [];
+    if (!network) return [];
     // Configured private proxies identify HTTP targets even when the worker used its own shell.
     const configuredUrls = [...new Set(network.routes.map(({ target }) => target.href))].slice(
       0,
@@ -295,10 +311,21 @@ export class AgentTerminals {
           .map((route) => route.url);
         let project: PageOwner | null = null;
         if (!owner) {
-          if (!urls.length || !server.pid) return [];
+          if (!server.pid) return [];
+          // Without a configured route, only a registered project's own HTTP server that already
+          // answers on the tailnet address is listed. Nothing is relayed or reconfigured for it.
+          if (
+            !urls.length &&
+            (server.pid === process.pid ||
+              local.protocol !== "http:" ||
+              Number(port) < 1024 ||
+              network.ports.has(port))
+          )
+            return [];
           const [shell, cwd] = await Promise.all([getWorkspace(), listeningDirectory(server.pid)]);
           project = shell ? projectPageOwner(shell, cwd) : null;
           if (!project) return [];
+          if (!urls.length && !(await soleListener(port, server.pid))) return [];
         }
         const direct = !urls.length && !network.ports.has(port);
         if (direct) {
