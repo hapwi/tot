@@ -512,7 +512,9 @@ test("a focused recall hydrates six matching facts in one lookup without droppin
   const { store } = fixture(t);
   for (let index = 0; index < 6; index++)
     rememberFact(store, fact(`item.${index}`, `Fixture anchor ${index}`, { projectId: "p" }));
-  rememberFact(store, fact("outside", "Fixture anchor private"));
+  rememberFact(store, fact("item.0", "Fixture anchor private", {
+    source: { kind: "user", reference: "other-scope" },
+  }));
   const prepare = t.mock.method(store.db, "prepare");
   const result = memoryProfile(store, { projectId: "p", query: "anchor" });
   assert.deepEqual(result.facts.map(({ key, source }) => [key, source.reference]), [
