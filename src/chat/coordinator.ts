@@ -4282,21 +4282,27 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         };
       else if (body.method === "ping") result = {};
       else if (body.method === "tools/list") {
-        let appTools =
-          projectBot || (child && !registeredPersona())
-            ? []
-            : (this.appConnections?.tools({
-                environmentId: session.environmentId,
-                threadId: claims.threadId,
-                providerInstanceId: String(claims.providerInstanceId),
-              }) ?? []);
-        if (appTools.length) {
-          const config = await this.rpc.config();
-          const instance = config.providers.find(
-            (provider) => provider.instanceId === claims.providerInstanceId,
-          );
-          if (!appProviderAvailable(instance)) appTools = [];
-          else if (!registeredPersona()) {
+        const persona = registeredPersona();
+        // Independent tool sources must not make the provider lose Tot's built-in tools
+        // when one discovery path fails. Invocation still checks live scope below.
+        const discover = <T>(read: () => Promise<T[]>) =>
+          Promise.resolve().then(read).catch(() => [] as T[]);
+        const [appTools, nativeTools, projectTools] = await Promise.all([
+          discover(async () => {
+            if (projectBot || (child && !persona)) return [];
+            const tools = this.appConnections?.tools({
+              environmentId: session.environmentId,
+              threadId: claims.threadId,
+              providerInstanceId: String(claims.providerInstanceId),
+            }) ?? [];
+            if (!tools.length) return [];
+            const config = await this.rpc.config();
+            const instance = config.providers.find(
+              (provider) => provider.instanceId === claims.providerInstanceId,
+            );
+            if (!appProviderAvailable(instance)) return [];
+            // Persona catalog metadata cannot wait on the provider initializing MCP.
+            if (persona) return tools;
             const projection =
               childProjection ??
               (await this.rpc.request("orchestration.getThreadProjection", {
@@ -4313,27 +4319,31 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               (projection.thread.activeProviderThreadId &&
                 projection.thread.activeProviderThreadId !== source.id)
             )
-              appTools = [];
-          }
-          // Persona catalog metadata cannot wait on the provider which is initializing MCP.
-          // Actual app calls below still verify the live run, provider, grant and device.
-        }
+              return [];
+            return tools;
+          }),
+          discover(() => child ? this.nativeMcp.catalog(claims) : this.nativeMcp.advertised(claims)),
+          child ? [] : discover(() => this.workerMcp.tools()),
+        ]);
+        assertInvocation();
+        if (persona && !registeredPersona())
+          throw new Error("The persona tool connection is no longer registered.");
         result = {
           tools: [
-            ...(!child || registeredPersona() ? [usageTool] : []),
+            ...(!child || persona ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
             ...(!consultation ? [terminalTool] : []),
             ...(!consultation ? shadcnTools : []),
             ...appTools,
             ...(child
-              ? (await this.nativeMcp.catalog(claims)).filter(
+              ? nativeTools.filter(
                   (tool) =>
                     (!consultation || consultationToolAllowed(tool.name)) &&
                     !(projectBot && tool.name === "t3_project_create"),
                 )
-              : await this.nativeMcp.advertised(claims)),
-            ...(registeredPersona()
+              : nativeTools),
+            ...(persona
               ? [
                   personaCollaborationTool,
                   projectBot
@@ -4346,15 +4356,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ]
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
-            ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
-            ...(registeredPersona() && projectBot ? [projectMemoryTool, projectFilesTool, {
+            ...(persona && this.routines ? [personaRoutineTool] : []),
+            ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }] : []),
             ...(child
               ? []
               : [
-                  ...(await this.workerMcp.tools())
+                  ...projectTools
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,

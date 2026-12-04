@@ -64,7 +64,6 @@ const CHROME_LIGHT_DIAMETER: f32 = 14.;
 const CHROME_LIGHTS_X: f32 = 16.;
 const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
 const CHROME_LIGHTS_GAP: f32 = 10.;
-const CHROME_RAIL_INSET: f32 = 8.;
 const SIDEBAR_TOGGLE_W: f32 = 32.;
 const SIDEBAR_TOGGLE_H: f32 = 24.;
 const SIDEBAR_GLYPH: f32 = 17.;
@@ -670,6 +669,8 @@ fn worker_button(
 }
 
 const RAIL_ROW_PAD: f32 = 10.;
+/// The rail's content (search field, project card, footer) ends this far before its edge.
+const RAIL_TRAILING_PAD: f32 = 10. - INSET;
 const RAIL_WELL_PAD: f32 = 4.;
 
 fn rail_mark(icon: El) -> El {
@@ -706,7 +707,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .min_h(0.)
         .pl(pad)
         // The panel gap already supplies part of the rail’s trailing inset.
-        .pr(if narrow { pad } else { pad - INSET })
+        .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if narrow && s.embedded { 6. } else { 0. });
 
     let mut primary = col().w_full().gap(1.);
@@ -729,7 +730,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
     } else if !narrow {
-        row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 10.).child(home)
+        row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 4.).child(home)
     } else {
         home
     });
@@ -1893,7 +1894,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if window_band {
             let [x, y] = if rail {
-                [left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W,
+                // Share the trailing edge of the rail's search field and project card.
+                [left + rail_width - RAIL_TRAILING_PAD - SIDEBAR_TOGGLE_W,
                     content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
             } else if nav_only {
                 [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
@@ -2362,7 +2364,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // spacer (below) gives the last message its room above the composer. The bottom fade only
     // shows while more lies below; at the latest message the last line is fully crisp.
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
-    let scroll_y = s.scroll_y.clone();
+    let transcript_scroll = s.transcript_scroll.clone();
     let mut transcript = col()
         .key("transcript")
         .w_full()
@@ -2375,7 +2377,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset(move |pos| scroll_y.set(pos.offset[1]))
+        .on_scroll_offset(move |pos| transcript_scroll.set([pos.offset[1], pos.max[1]]))
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
             let changed = s.away_from_latest == at;
@@ -2403,6 +2405,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut previous_speaker = None;
     let mut rendered_entries = 0usize;
+    let mut unread_before = match &s.unread_visit {
+        Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
+        _ => None,
+    };
     if s.older.is_some() {
         let loading = s.earlier.is_pending();
         transcript = transcript.child(
@@ -2430,6 +2436,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
             continue;
         };
+        if unread_before.is_some_and(|id| message.matches_reply(id)) {
+            let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
+            transcript = transcript.child(row().key("unread-divider").w(column).min_h(18.)
+                .items_center().gap(10.).role("separator").label("New messages")
+                .child(line()).child(label("New messages", META, c.accent)).child(line()));
+            unread_before = None;
+            previous_speaker = None;
+        }
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
         let speaker_group = (sender_id, speaker);

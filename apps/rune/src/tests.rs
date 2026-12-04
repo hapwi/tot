@@ -754,7 +754,11 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
     let rect = initial[0].rect;
     let rail = find(&rt, "channels").unwrap();
-    assert!((rect[0] + rect[2] + 8. - rail[0] - rail[2]).abs() <= 0.5, "toggle aligns to the rail's trailing edge");
+    assert!(rect[0] + rect[2] < rail[0] + rail[2], "toggle stays inside the rail");
+    for key in ["project-group", "sidebar-footer"] {
+        let edge = find(&rt, key).unwrap();
+        assert!((rect[0] + rect[2] - edge[0] - edge[2]).abs() <= 0.5, "toggle shares the {key} trailing edge: {rect:?} {edge:?}");
+    }
     assert!(rect[2] >= 32. && rect[3] >= 24., "toggle hit target {:?} should stay comfortable", rect);
     let main = find(&rt, "main").unwrap();
     assert!((rect[1] + rect[3] / 2. - main[1] - main[3] / 2.).abs() <= 1.);
@@ -1317,7 +1321,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.scroll_y.set(214.);
+    s.transcript_scroll.set([214., 300.]);
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -2683,6 +2687,57 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
 }
 
+#[test]
+fn opening_an_unread_chat_reveals_a_divider_before_its_first_unread_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-39".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = serde_json::from_value(json!((0..40).map(|i| json!({
+        "role": "assistant", "id": format!("reply-{i}"), "text": format!("Reply {i}"),
+    })).collect::<Vec<_>>())).unwrap();
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "unread-divider").is_none(), "no divider before opening the unread chat");
+    press(&mut rt, "main");
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, viewport_y, _, viewport_h] = find(&rt, "transcript").unwrap();
+    let [_, line_y, _, line_h] = find(&rt, "unread-divider").unwrap();
+    assert!(line_y >= viewport_y && line_y + line_h <= viewport_y + viewport_h);
+    let [_, previous_y, _, previous_h] = find(&rt, "entry/reply-10").unwrap();
+    let [_, first_y, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!(previous_y + previous_h <= line_y && line_y + line_h <= first_y);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10", "opening at the divider does not mark the unread tail as seen");
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript"));
+    settle(&mut rt);
+    assert_eq!(rt.state.read_receipts["main"], "reply-39");
+    assert!(find(&rt, "unread-divider").is_some(), "the marker stays for this visit after the receipt advances");
+}
+
+#[test]
+fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.project_bots[0].latest_reply_id = Some("delivery-newest".into());
+    s.read_receipts.insert("project".into(), "delivery-seen".into());
+    s.open(Page::Project("project".into()));
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Waiting { .. })));
+    s.recent_loaded(HistoryPage {
+        tracked_send: None,
+        older: None,
+        messages: serde_json::from_value(json!([
+            {"id":"item-1","deliveryId":"delivery-seen","role":"assistant","text":"Previously seen"},
+            {"id":"item-2","role":"user","text":"My prompt"},
+            {"id":"item-3","deliveryId":"delivery-first","role":"assistant","text":"First unread"},
+            {"id":"item-4","deliveryId":"delivery-newest","role":"assistant","text":"Newest"},
+        ])).unwrap(),
+    });
+    assert!(s.place_unread_divider());
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, .. }) if before == "item-3"));
+    s.open(Page::Main);
+    assert!(s.unread_visit.is_none(), "the divider belongs only to the conversation just opened");
+}
+
 #[cfg(not(target_os = "ios"))]
 #[test]
 fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
@@ -2728,6 +2783,32 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         assert!(elements.iter().all(|e|
             e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
     }
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn tot_chat_phone_stays_visible_when_hovered_directly() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    let opacity = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("main-call")).unwrap().opacity
+    };
+    let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
+    let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
+    assert!(opacity(&rt) < 0.01, "phone is hidden at rest");
+    rt.pointer_move(row_x + 24., row_y + row_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "hovering the row reveals the phone");
+    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "the revealed phone stays visible under the pointer");
+    rt.pointer_leave();
+    settle(&mut rt);
+    assert!(opacity(&rt) < 0.01, "leaving the row hides the phone again");
+    // A direct entry from the row below must reveal the same control.
+    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
 }
 
 #[cfg(not(target_os = "ios"))]

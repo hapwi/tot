@@ -174,8 +174,8 @@ pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
             .help("Start voice call")
             .focusable(true)
             .cursor(Cursor::Pointer)
-            .hover_alone()
             .hover_fill(c.well_hover)
+            // Keep Tot chat's hover group lit when the pointer reaches the phone.
             .group_opacity(0., 1.)
             .child(glyph(&icons::PHONE, 13., c.secondary))
             .on_press(call_main)
