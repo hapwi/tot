@@ -1,5 +1,4 @@
-//! The main conversation composer's model picker: Tot's lead model, read and changed through
-//! the same state, catalog and checks as Settings › Providers.
+//! The composer model picker for Main Tot and project bot conversations.
 
 use super::{Colors, selected_fill, well};
 use crate::desktop_surfaces::ui::{picker_heading, picker_row as choice_row, picker_well};
@@ -11,11 +10,57 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 const ROW: TextStyle = TextStyle::new(13., 400.).lh(18.);
 const ROW_SELECTED: TextStyle = TextStyle::new(13., 500.).lh(18.);
 
-/// Only Tot's main conversation runs on the lead model. A project's conversation and a
-/// worker run on their own provider sessions, which this client can't switch, so those
-/// routes get no picker rather than one that would quietly change Tot's model instead.
+fn project(s: &State) -> Option<&crate::host::Channel> {
+    if !s.catalog.project_model_picker { return None; }
+    let Page::Project(id) = &s.page else { return None };
+    s.catalog.project_bots.iter().find(|bot| &bot.id == id)
+}
+
 pub(crate) fn shows_picker(s: &State) -> bool {
-    s.can_chat && s.page == Page::Main && s.surfaces.lead_model_data.is_some()
+    s.can_chat && s.surfaces.lead_model_data.is_some() && (s.page == Page::Main || project(s).is_some())
+}
+
+fn save_project_model(s: &mut State, model: Option<crate::host::ProjectModel>) {
+    if s.project_model_save.is_pending() || !s.surfaces.scopes().can_write_settings { return; }
+    let Some(bot) = project(s) else { return };
+    if bot.model == model {
+        close_popovers(s);
+        return;
+    }
+    let id = bot.id.clone();
+    let client = s.surfaces.client.clone();
+    s.surfaces.composer_model_error = None;
+    s.project_model_save.request(id, move |id| {
+        let result = client.write_project_model(&id, model.as_ref());
+        (id, result)
+    });
+}
+
+pub(crate) fn project_model_poll(s: &mut State) -> bool {
+    let Some((id, result)) = s.project_model_save.take() else { return false };
+    let showing = matches!(&s.page, Page::Project(open) if open == &id);
+    match result {
+        Ok(model) => {
+            if let Some(bot) = s.catalog.project_bots.iter_mut().find(|bot| bot.id == id) {
+                bot.model = model;
+            }
+            s.refresh_catalog();
+            if showing { close_popovers(s); }
+        }
+        Err(error) if showing => s.surfaces.composer_model_error = Some(error),
+        Err(_) => {}
+    }
+    true
+}
+
+fn choose_model(s: &mut State, provider_id: String, model_id: String, label: String) {
+    if project(s).is_some() {
+        save_project_model(s, Some(crate::host::ProjectModel { provider_id, model_id }));
+    } else if let Some(reason) = turn_lock(s) {
+        s.surfaces.composer_model_error = Some(reason.to_owned());
+    } else if s.page == Page::Main {
+        s.surfaces.choose_composer_model(provider_id, model_id, label);
+    }
 }
 
 /// Tot's own turn in progress: its session keeps the model it started with.
@@ -104,26 +149,38 @@ pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
 
 fn model_strip(s: &State, c: &Colors) -> El {
     let surfaces = &s.surfaces;
-    let full_label = surfaces.lead_model_label().unwrap_or_default();
+    let bot = project(s);
+    let project_model = bot.and_then(|bot| bot.model.as_ref());
+    let full_label = if let Some(choice) = project_model {
+        surfaces.lead_model_data.as_ref().and_then(|lm| lm.providers.iter()
+            .find(|p| p.provider_instance_id == choice.provider_id))
+            .and_then(|p| p.models.iter().find(|model| model.id == choice.model_id))
+            .map_or_else(|| choice.model_id.clone(), |model| model.display_label().to_owned())
+    } else if bot.is_some() {
+        "Follow Tot".into()
+    } else {
+        surfaces.lead_model_label().unwrap_or_default()
+    };
     let label = super::short_model_label(&full_label);
     let driver = surfaces.lead_model_data.as_ref().and_then(|lm| {
-        let provider = surfaces.pending_model.as_ref().map(|(id, _)| id.as_str())
+        let provider = project_model.map(|model| model.provider_id.as_str())
+            .or_else(|| surfaces.pending_model.as_ref().filter(|_| bot.is_none()).map(|(id, _)| id.as_str()))
             .or_else(|| lm.selection.as_ref().map(|sel| sel.provider_id.as_str()))?;
         lm.providers.iter().find(|p| p.provider_instance_id == provider).map(|p| p.driver_kind.as_str()).or(Some(provider))
     });
-    let managed = surfaces
+    let managed = bot.is_none() && surfaces
         .lead_model_data
         .as_ref()
         .is_some_and(|lm| lm.is_coordinator_managed());
-    let no_models = surfaces
+    let no_models = bot.is_none() && surfaces
         .lead_model_data
         .as_ref()
         .is_some_and(|lm| lm.selection.is_none() && lm.ready_providers().is_empty());
     let no_write = !surfaces.scopes().can_write_settings;
-    let switching = surfaces.composer_model_switching;
+    let switching = if bot.is_some() { s.project_model_save.is_pending() } else { surfaces.composer_model_switching };
     // The reasoning the next turn uses, beside the model, so the chip says the whole choice.
     let reasoning = surfaces.lead_model_data.as_ref()
-        .filter(|_| surfaces.pending_model.is_none())
+        .filter(|_| bot.is_none() && surfaces.pending_model.is_none())
         .and_then(|lm| lm.current_reasoning())
         .and_then(|(setting, value)| setting.choice_label(value.as_ref()?).map(str::to_owned));
 
@@ -149,7 +206,7 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .child(text(label).font(CHIP).color(c.secondary).max_lines(1).shrink().min_w(0.))
     } else {
         let static_lock = if no_write {
-            Some("Changing the lead model requires settings:write access.")
+            Some("Changing the model requires settings:write access.")
         } else if no_models {
             Some("Set up a provider in Settings › Providers to choose a model.")
         } else {
@@ -157,7 +214,11 @@ fn model_strip(s: &State, c: &Colors) -> El {
         };
         let disabled = static_lock.is_some() || switching;
         let open = surfaces.composer_model_open;
-        let help = static_lock.unwrap_or("Tot’s lead model for this conversation");
+        let help = static_lock.unwrap_or(if bot.is_some() {
+            "Change this project bot’s model"
+        } else {
+            "Tot’s lead model for this conversation"
+        });
         let mut chip = row()
             .key("composer-model")
             .h(26.)
@@ -169,9 +230,10 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .fill(if open { c.active } else { c.card })
             .border_gradient(1., c.edge_top, c.edge)
             .role("button")
-            .label(match &reasoning {
-                Some(effort) => format!("Model: {full_label}, reasoning {effort}"),
-                None => format!("Model: {full_label}"),
+            .label(match (&reasoning, bot) {
+                (_, Some(_)) => format!("Project bot model: {full_label}"),
+                (Some(effort), None) => format!("Model: {full_label}, reasoning {effort}"),
+                (None, None) => format!("Model: {full_label}"),
             })
             .help(help)
             .focusable(true)
@@ -460,6 +522,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         groups.push((provider, models));
     }
 
+    let bot = project(s);
     let mut list = col().w_full().gap(1.).padding(6.);
     let any = !groups.is_empty();
     let mut option_idx = 0usize;
@@ -469,9 +532,11 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         }
         list = list.child(picker_heading(provider.title(), c).pt(4.));
         for model in models {
-            let current = lm.selection.as_ref().is_some_and(|sel| {
-                sel.provider_id == provider.provider_instance_id && sel.model_id == model.id
-            });
+            let current = if let Some(bot) = bot {
+                bot.model.as_ref().is_some_and(|choice| choice.provider_id == provider.provider_instance_id && choice.model_id == model.id)
+            } else {
+                lm.selection.as_ref().is_some_and(|sel| sel.provider_id == provider.provider_instance_id && sel.model_id == model.id)
+            };
             let (pid, mid, name) = (
                 provider.provider_instance_id.clone(),
                 model.id.clone(),
@@ -558,11 +623,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                     }
                 })
                 .on_press(move |s: &mut State| {
-                    if let Some(reason) = turn_lock(s) {
-                        s.surfaces.composer_model_error = Some(reason.to_owned());
-                    } else {
-                        s.surfaces.choose_composer_model(pid.clone(), mid.clone(), name.clone());
-                    }
+                    choose_model(s, pid.clone(), mid.clone(), name.clone());
                 });
             list = list.child(row().w_full().gap(2.).items_center().child(option).child(star));
         }
@@ -572,7 +633,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         list = list.child(text(empty).font(META).color(c.muted).padding(10.).wrap());
     }
 
-    let options_pane = !wide && surfaces.composer_model_options_pane && lm.current_model().is_some();
+    let options_pane = bot.is_none() && !wide && surfaces.composer_model_options_pane && lm.current_model().is_some();
     let first_key = if options_pane { None } else { match_keys.first().cloned() };
     let submit_match = first_match;
     let search_empty = surfaces.composer_model_search.text.is_empty();
@@ -618,14 +679,8 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 if !s.surfaces.composer_model_search.text.trim().is_empty()
                     && let Some((pid, mid, name)) = &submit_match
                 {
-                    if let Some(reason) = turn_lock(s) {
-                        s.surfaces.composer_model_error = Some(reason.to_owned());
-                    } else {
-                        s.surfaces.choose_composer_model(pid.clone(), mid.clone(), name.clone());
-                        if !s.surfaces.composer_model_open {
-                            tx.focus_when_shown("message", false);
-                        }
-                    }
+                    choose_model(s, pid.clone(), mid.clone(), name.clone());
+                    if !s.surfaces.composer_model_open { tx.focus_when_shown("message", false); }
                 }
             })
             .on_input_key(move |s: &mut State, ev, tx| {
@@ -687,14 +742,22 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
 
     let scroller = |node: El| col().min_h(0.).shrink().scroll(rune::ScrollSpec { stick_bottom: false }).child(node);
     let models = scroller(list).grow(1.).min_w(0.);
-    let side = side_column(s, c);
-    let body_height = (window.1 - 180.).clamp(72., PICKER_H);
+    let side = if bot.is_none() { side_column(s, c) } else { None };
+    let body_height = (window.1 - if bot.is_some() { 216. } else { 180. }).clamp(72., PICKER_H);
     let mut card = col()
         .key("composer-model-list")
-        .label("Choose Tot’s model")
+        .label(if bot.is_some() { "Choose the project bot model" } else { "Choose Tot’s model" })
         .w(width)
         .min_h(0.)
         .child(search);
+    if let Some(bot) = bot {
+        let label = surfaces.lead_model_label()
+            .map_or_else(|| "Follow Tot".to_owned(), |model| format!("Follow Tot · {}", super::short_model_label(&model)));
+        let follow = choice_row("project-model-follow".into(), "Follow Tot’s model".to_owned(),
+            &label, None, bot.model.is_none(), s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, true, c)
+            .on_press(|s: &mut State| save_project_model(s, None));
+        card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
+    }
     let body = if wide {
         let mut body = row().w_full().h(body_height).shrink().min_h(0.).child(scroller(rail)).child(models);
         if let Some(side) = side {
@@ -800,6 +863,13 @@ mod tests {
                         current["preferences"]["favoriteModels"] = patch["favoriteModels"].clone();
                         *stored = current.to_string();
                     }
+                    if path == "/api/project-chat/model" {
+                        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        let reply = serde_json::json!({"model": v["model"]}).to_string();
+                        let mut stream = stream;
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                        continue;
+                    }
                     if path == "/api/chat/selection" {
                         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
                         let mut current: serde_json::Value =
@@ -853,6 +923,7 @@ mod tests {
         let start = Instant::now();
         loop {
             rt.state.surfaces.poll(start.elapsed().as_secs_f64());
+            super::project_model_poll(&mut rt.state);
             rt.invalidate();
             rt.frame(1. / 60.);
             if done(&rt.state) {
@@ -1404,6 +1475,41 @@ mod tests {
         rt.state.surfaces.choose_lead_model("claude".into(), "claude-haiku-5-5".into(), "Haiku".into());
         pump(&mut rt, |s| !s.surfaces.composer_model_switching);
         assert_eq!(selection_posts(&posts)[1], serde_json::json!({"providerId":"claude","modelId":"claude-haiku-5-5"}));
+    }
+
+    #[test]
+    fn project_model_picker_uses_the_project_endpoint_and_can_follow_tot_again() {
+        let state = Arc::new(Mutex::new(host_state("tot-t3", "gpt-5", "[]")));
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(state, posts.clone());
+        let mut rt = runtime(&origin, Page::Project("field-notes".into()), false);
+        rt.state.catalog = serde_json::from_value(serde_json::json!({
+            "projectModelPicker": true,
+            "projectBots": [{"id":"field-notes","name":"Field Notes"},{"id":"shop","name":"Shop"}]
+        })).unwrap();
+        rt.invalidate();
+        rt.frame(0.);
+        assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Project bot model: Follow Tot"));
+        press(&mut rt, "composer-model");
+        assert!(element(&rt, "project-model-follow").is_some());
+        assert!(element(&rt, "composer-model-options").is_none());
+        press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
+        pump(&mut rt, |s| !s.project_model_save.is_pending());
+        assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Project bot model: GPT-5 Mini"));
+        assert!(rt.state.catalog.project_bots[1].model.is_none());
+        assert_eq!(rt.state.surfaces.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().model_id, "gpt-5");
+        press(&mut rt, "composer-model");
+        press(&mut rt, "project-model-follow");
+        pump(&mut rt, |s| !s.project_model_save.is_pending());
+        assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Project bot model: Follow Tot"));
+        let writes = posts.lock().unwrap();
+        let project_writes: Vec<serde_json::Value> = writes.iter().filter(|(path, _)| path == "/api/project-chat/model")
+            .map(|(_, body)| serde_json::from_str(body).unwrap()).collect();
+        assert_eq!(project_writes, [
+            serde_json::json!({"id":"field-notes","model":{"providerId":"codex","modelId":"gpt-5-mini"}}),
+            serde_json::json!({"id":"field-notes","model":null}),
+        ]);
+        assert!(!writes.iter().any(|(path, _)| path == "/api/chat/selection"));
     }
 
     #[test]

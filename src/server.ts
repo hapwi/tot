@@ -1657,6 +1657,8 @@ const server = createServer(async (req, res) => {
         orderedAccepted = delivery.delivered;
         return json(res, 200, delivery);
       }
+      if (url.pathname === "/api/project-chat/model")
+        return json(res, 200, personaThreads.setProjectModel(input.id, input.model));
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))
           return json(res, 400, { error: "Save or delete an Act As persona." });
@@ -3206,11 +3208,13 @@ const server = createServer(async (req, res) => {
         serverTimeMs: Date.now(),
         orderedChatDelivery: true,
         inlineChatWindow: true,
+        projectModelPicker: true,
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
           return {
             ...bot,
+            model: personaThreads.projectModel(bot.id),
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
