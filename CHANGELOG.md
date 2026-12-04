@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 1.9.5
+
+The desktop browser leaves the chat composer alone, and project bots default to using Tot worker threads.
+
 ### Desktop
 
 - Background browser activity no longer forces chat to refresh. On Mac, a page coasting after a scroll no longer takes focus from the composer.
