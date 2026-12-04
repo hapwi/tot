@@ -92,7 +92,10 @@ struct AgentsBar: View {
                     .foregroundStyle(theme.mutedForeground).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.card, in: Capsule())
+        .overlay { Capsule().strokeBorder(theme.border).allowsHitTesting(false) }
         .frame(minWidth: 44, minHeight: max(44, touchHeight), alignment: .leading)
         .contentShape(Rectangle())
     }

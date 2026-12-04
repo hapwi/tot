@@ -13,6 +13,7 @@ struct ViewportFixtureView: View {
 
     private let completionScenario = ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1"
     private let richResult = ProcessInfo.processInfo.environment["TOT_UI_RICH_RESULT_FIXTURE"] == "1"
+    private let busyTranscript = ProcessInfo.processInfo.environment["TOT_UI_BUSY_TRANSCRIPT"] == "1"
     private let speakerScenario = ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1"
     @State private var proofBrowser = BrowserModel()
     @State private var showProofBrowser = false
@@ -32,8 +33,10 @@ struct ViewportFixtureView: View {
     private var messages: [ChatMessage] {
         (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map { index in
             let speaker = speakerScenario && index < 35 && index.isMultiple(of: 3)
-            let text = "History message \(index). A stable reading position in the native conversation."
-            return ChatMessage(id: "fixture-\(index)", role: speaker ? "assistant" : "user", text: speaker ? "[[act-as:scout]] **Scout's note.** \(text)" : text,
+            let text = busyTranscript
+                ? "History message \(index). **The same transcript stays readable while work is in progress.** [Review the recorded result](https://example.com/report) without leaving the conversation. The next update will appear here."
+                : "History message \(index). A stable reading position in the native conversation."
+            return ChatMessage(id: "fixture-\(index)", role: speaker || busyTranscript ? "assistant" : "user", text: speaker ? "[[act-as:scout]] **Scout's note.** \(text)" : text,
                                work_id: nil, run_id: nil, created_at: String(format: "2026-10-31T10:00:%02dZ", index), photos: nil)
         } + (sent.map { [$0] } ?? []) + (cards ? [ChatMessage(id: "fixture-outcome", role: "assistant", text: "The native result is ready for review.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:30Z", photos: nil)] : []) + (result ? [ChatMessage(id: "tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: resultText, work_id: completionScenario ? "fixture-original-work" : nil, run_id: nil, created_at: "2026-10-31T10:02:00Z", photos: nil)] : [])
     }

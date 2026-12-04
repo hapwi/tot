@@ -713,14 +713,16 @@ interface InboxReceipt {
   nextAttemptAt?: string;
 }
 export function taskWakes(store: Pick<Store, "db">, workIds: string[]): DurableWake[] {
-  const selectedIds = new Set(workIds);
+  if (!workIds.length) return [];
   return store.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'task-wake:*'")
-    .all()
-    .map((row) => JSON.parse(String(row.value)) as DurableWake)
-    .filter(
-      (wake) => selectedIds.has(wake.workId) && !["obsolete", "accepted"].includes(wake.phase),
+    .prepare(
+      `SELECT value FROM settings WHERE key GLOB 'task-wake:*'
+        AND json_extract(value,'$.workId') IN (SELECT value FROM json_each(?))
+        AND json_extract(value,'$.phase') IS NOT 'obsolete'
+        AND json_extract(value,'$.phase') IS NOT 'accepted' ORDER BY key`,
     )
+    .all(JSON.stringify(workIds))
+    .map((row) => JSON.parse(String(row.value)) as DurableWake)
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 export class AutonomousCoordination {

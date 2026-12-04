@@ -398,6 +398,49 @@ final class ViewportTests: XCTestCase {
         }
     }
 
+    func testActivityOverBusyTranscript() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_ACTIVITY_COUNT"] = "8"
+        app.launchEnvironment["TOT_UI_BUSY_TRANSCRIPT"] = "1"
+        app.launch()
+        let pill = app.buttons["tot.composer-activity"]
+        let composer = app.textViews["tot.composer"]
+        let transcript = app.scrollViews["tot.transcript"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        XCTAssertEqual(pill.label, "8 workers in progress")
+        XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+        XCTAssertLessThan(pill.frame.width, app.frame.width * 0.75)
+        let restingY = pill.frame.minY
+        capture("activity-at-latest")
+
+        transcript.swipeDown()
+        XCTAssertTrue(app.buttons["tot.jump-to-latest"].waitForExistence(timeout: 5))
+        XCTAssertEqual(pill.frame.minY, restingY, accuracy: 2)
+        capture("activity-over-history")
+
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        composer.typeText("Draft while workers run")
+        XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 2)
+        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertTrue(pill.isHittable)
+        capture("activity-over-history-with-keyboard")
+
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: pill.frame.minY - 20))
+        let end = origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 45))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        pill.tap()
+        let flight = app.navigationBars["In flight"]
+        XCTAssertTrue(flight.waitForExistence(timeout: 5))
+        flight.buttons["Done"].tap()
+        XCTAssertEqual(composer.value as? String, "Draft while workers run")
+    }
+
     func testInFlightShowsUnavailableDuringReconnect() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -1956,7 +1956,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
         window = window.children(composer_model::overlays(s, &c, (width, window_size.1 - keyboard - top - bottom)));
-        window = window.children(composer_files::viewer(s, &c, window_size));
         if s.surfaces.active() == Some(DesktopSurface::Settings) {
             window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
@@ -2019,7 +2018,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             ));
         }
-        window
+        window.children(composer_files::viewer(s, &c, window_size))
     };
     // Panels beside the rail move and resize on the rail's spring, whichever input (the
     // toggle, ⌘B, ⌘K) showed or hid it.
