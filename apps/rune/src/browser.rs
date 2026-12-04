@@ -1429,7 +1429,7 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.state.editor.focused);
         rt.update(|s, tx| {
-            s.browser.apply(Event::Title { id: tab, title: "Background update".into() });
+            s.browser.apply(Event::Failed { id: tab, error: "Background navigation failed".into() });
             s.browser.apply(Event::HumanInput { id: tab, at: previous_input });
             assert!(!s.browser.release_composer_focus(tx));
         });
