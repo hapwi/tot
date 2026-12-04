@@ -66,6 +66,10 @@
 
 - Photo previews stay above the sidebar toggle and block navigation until you close them.
 
+### Host
+
+- Tasks loads faster when Tot has a long history of scheduled follow-ups. Task history and holds stay intact.
+
 ## 1.11.4 - 2026-12-04
 
 Project chats handle waiting messages more clearly, worker threads load more reliably, and closing the Linux window leaves Tot working in the background.
