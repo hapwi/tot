@@ -1530,10 +1530,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.chat_updates = None;
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        let main = !s.history.is_pending() && updates.take(host::chat_updates::MAIN);
-        let projects = !s.refresh.is_pending() && updates.take(host::chat_updates::PROJECTS);
-        if main || projects {
-            if main && s.page == Page::Main && workspace_view::conversation_shown(s) { s.load(); }
+        use host::chat_updates::{MAIN, PROJECTS, THREADS};
+        let (main, threads) = if s.history.is_pending() {
+            (false, false)
+        } else {
+            // A sidebar/catalog read must not delay a message in the open thread.
+            (updates.take(MAIN), updates.take(THREADS))
+        };
+        let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
+        if main || threads || projects {
+            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
+            if visible_thread_changed && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Main | History::Thread(..)) {
+                s.load();
+            }
             if projects { s.refresh_catalog(); }
             s.next_chat_update = now + 0.25;
         }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
+
 ## 1.6.0 - 2026-12-04
 
 GitHub published release `468695269` as Latest stable from `1d222d7c71b7f54d8f6bca9b371782efaa7779d4` with twelve verified assets. [Tot 1.6.0](https://github.com/hapwi/tot/releases/tag/v1.6.0)

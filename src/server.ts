@@ -271,6 +271,9 @@ const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
 const clients = new Set<ServerResponse>();
 const chatUpdateClients = new Set<ServerResponse>();
+const sendChatUpdate = (update: "main" | "projects" | "threads" | "both") => {
+  for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
+};
 const chatIntakeOrder = new ChatIntakeOrder();
 const userMessageClients = new Set<ServerResponse>();
 const nativeClients = new Set<ServerResponse>();
@@ -685,7 +688,7 @@ stateFeed = new StateFeed(projector, (frame) => {
     const projects = frame.topics.includes("personas");
     if (main || projects) {
       const update = main && projects ? "both" : main ? "main" : "projects";
-      for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
+      sendChatUpdate(update);
     }
   }
   const text = `event: change\ndata: ${JSON.stringify(frame)}\n\n`;
@@ -1655,6 +1658,7 @@ const server = createServer(async (req, res) => {
           context, threadId, participants, projectConversation: directConversation,
         });
         orderedAccepted = delivery.delivered;
+        if (delivery.delivered) sendChatUpdate(directConversation ? "threads" : "both");
         return json(res, 200, delivery);
       }
       if (url.pathname === "/api/act-as") {
@@ -2550,6 +2554,9 @@ const server = createServer(async (req, res) => {
           associateRequest(store, work.id, ownerRequestId(store, message.goalWorkId));
         }
         orderedAccepted = true;
+        // The message is already saved and readable. Wake other windows without waiting
+        // for the broader state projection or the conversation's recovery poll.
+        sendChatUpdate("main");
         return json(res, 202, work);
       }
       if (url.pathname === "/api/work/progress") {
@@ -2751,6 +2758,7 @@ const server = createServer(async (req, res) => {
           deviceId: access.device?.deviceId ?? null,
         });
         if (input.action !== "read" && input.action !== "list") agentsCache = null;
+        if (input.action === "follow-up" && "delivery" in result) sendChatUpdate("threads");
         if (input.action === "stop" && result.status === "confirmed" &&
           "threadId" in result && typeof result.threadId === "string" &&
           "runId" in result && typeof result.runId === "string")

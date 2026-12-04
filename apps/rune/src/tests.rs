@@ -2212,6 +2212,7 @@ struct AttachmentHost {
     fail_sends: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -2260,6 +2261,17 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
+                if path == "/api/events?chatUpdates=1" {
+                    let events = h.chat_events.take();
+                    drop(h);
+                    if let Some(events) = events {
+                        let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                        for event in events {
+                            if write!(conn, "data: {event}\n\n").is_err() { break; }
+                        }
+                    }
+                    return;
+                }
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
                         let id = format!("photo-{}", h.uploads.len() + 1);
@@ -2313,7 +2325,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
-                    "/api/agent" if path.contains("threadId=child") => ("200 OK", json!({"items":h.worker_history})),
+                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => ("200 OK", json!({"items":h.worker_history})),
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
                 drop(h);
@@ -2339,6 +2351,49 @@ fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     }
     rt.invalidate();
     rt.frame(0.);
+}
+
+#[test]
+fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
+    use std::sync::{Arc, Mutex, mpsc};
+    for (page, event) in [
+        (Page::Main, "main"),
+        (Page::Project("project".into()), "threads"),
+        (Page::Project("project".into()), "projects"),
+    ] {
+        let (send, receive) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost {
+            chat_events: Some(receive),
+            ..Default::default()
+        }));
+        let endpoint = serve_attachment_host(fixture.clone());
+        let mut s = state(&endpoint, false);
+        s.page = page;
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.history_loaded = true;
+        let (release, blocked) = mpsc::channel::<()>();
+        s.refresh.request((), move |_| {
+            let _ = blocked.recv();
+            Ok(catalog())
+        });
+        s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), Arc::new(|| {}));
+        let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        assert!(rt.state.messages.is_empty());
+        {
+            let mut publisher = fixture.lock().unwrap();
+            publisher.history.push(json!({"id":"remote","role":"user","text":"Sent from the Mac"}));
+            publisher.worker_history.push(json!({
+                "type":"user_message","itemId":"remote","messageId":"remote","text":"Sent from the Mac"
+            }));
+        }
+        send.send(event).unwrap();
+        pump(&mut rt, event, |s| s.messages.iter().any(|message| message.text == "Sent from the Mac"));
+        assert!(rt.state.refresh.is_pending(), "the blocked catalog is independent of history");
+        drop(release);
+    }
 }
 
 #[test]
