@@ -14,7 +14,7 @@ import { usageTool, readUsage } from "./usage.ts";
 import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
-import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
+import { personaRoutine, personaRoutineTool, projectBotRoutineTool } from "./persona-routines.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
@@ -4356,7 +4356,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ]
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
-            ...(persona && this.routines ? [personaRoutineTool] : []),
+            ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
             ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",

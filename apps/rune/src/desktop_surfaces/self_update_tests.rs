@@ -572,15 +572,18 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     let checksums_len = checksums_bytes.len();
     let zip_sha_host = zip_sha.clone();
     let manifest_sha_host = manifest_sha.clone();
-    let (host_origin, _) = spawn_http_server(move |req| {
+    let newer_published = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let newer_on_host = newer_published.clone();
+    let (host_origin, host_reqs) = spawn_http_server(move |req| {
         let inst = ("x-tot-instance".into(), "inst-42".into());
         let json_ct = ("Content-Type".into(), "application/json".into());
         if req.path.starts_with("/api/desktop-updates?") {
+            let version = if newer_on_host.load(Ordering::SeqCst) { "0.81.0" } else { "0.80.1" };
             let body = json!({
                 "available": true,
-                "version": "0.81.0",
-                "releaseUrl": "https://github.com/hapwi/tot/releases/tag/v0.81.0",
-                "notes": "## 0.81.0\n- Faster native Rune startup\n- Verified self-update flow\n"
+                "version": version,
+                "releaseUrl": format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
+                "notes": format!("## {version}\n- Faster native Rune startup\n- Verified self-update flow\n")
             })
             .to_string();
             return (200, "OK", vec![json_ct, inst], body.into_bytes());
@@ -687,12 +690,24 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     assert!(has_key(&rt, "client-updates-notes"));
     assert!(!has_key(&rt, "client-updates-install"));
 
-    // Step B: User clicks Download update.
+    // A newer release appears after the user saw the original offer.
+    assert!(matches!(&rt.state.surfaces.client_update_phase,
+        ClientUpdatePhase::Available { offer, .. } if offer.version == "0.80.1"));
+    let before_refresh = host_reqs.lock().unwrap().iter().filter(|req| req.path.contains("refresh=1")).count();
+    newer_published.store(true, Ordering::SeqCst);
+
+    // Step B: Download refreshes the offer, then stages only the newest release.
     click_key(&mut rt, "client-updates-download");
     pump_until(&mut rt, |s| {
         matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. })
     });
     assert!(has_key(&rt, "client-updates-install"));
+    assert!(matches!(&rt.state.surfaces.client_update_phase,
+        ClientUpdatePhase::Ready { offer, staged } if offer.version == "0.81.0" && staged.version == offer.version));
+    let host_reqs = host_reqs.lock().unwrap();
+    assert!(host_reqs.iter().filter(|req| req.path.contains("refresh=1")).count() > before_refresh);
+    assert!(!host_reqs.iter().any(|req| req.path.contains("/v0.80.1/direct/")));
+    drop(host_reqs);
 
     // Verify ZERO credentials or host headers leaked to CDN!
     for req in cdn_reqs.lock().unwrap().iter() {
@@ -1810,6 +1825,53 @@ fn fleet_test_env(work_dir: PathBuf, app_version: &str) -> ClientUpdateEnvironme
         verification_summary: "test".into(),
         test_cdn_origin: None,
         test_relaunch_cmd: None,
+    }
+}
+
+#[test]
+fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
+    for exact in [false, true] {
+        let scratch = ScratchDir::new("download-freshness");
+        let (origin, requests) = spawn_http_server(move |_| {
+            let headers = vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("X-Tot-Instance".into(), "inst-42".into()),
+            ];
+            if exact {
+                (200, "OK", headers, json!({
+                    "available": true,
+                    "version": "1.6.0",
+                    "releaseUrl": "https://github.com/hapwi/tot/releases/tag/v1.6.0",
+                }).to_string().into_bytes())
+            } else {
+                (503, "Unavailable", headers, b"{\"error\":\"Could not reach the release source\"}".to_vec())
+            }
+        });
+        let mut s = DesktopSurfacesState::with_stores(
+            DesktopClient::new(&origin, "inst-42", "", None, None).unwrap(),
+            AppearanceStore::new(Some(scratch.path().join("appearance.json"))),
+            fleet_test_env(scratch.path().join("updates"), "1.5.0"),
+        );
+        s.client_update_phase = ClientUpdatePhase::Available {
+            offer: ClientUpdateOffer {
+                version: "1.5.1".into(),
+                release_url: "https://github.com/hapwi/tot/releases/tag/v1.5.1".into(),
+                notes: None,
+            },
+            checked_at_ms: 0,
+        };
+        s.check_before_client_update_download(exact);
+        poll_surfaces_until(&mut s, &mut 0., |s| {
+            matches!(s.client_update_phase, ClientUpdatePhase::Error { context: ErrorContext::Download, .. })
+        });
+        let retained = match &s.client_update_phase {
+            ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => &offer.version,
+            other => panic!("expected an error with the last confirmed offer, got {other:?}"),
+        };
+        assert_eq!(retained, if exact { "1.6.0" } else { "1.5.1" });
+        let requests = requests.lock().unwrap();
+        assert!(requests.iter().any(|req| req.path.starts_with("/api/desktop-updates?") && req.path.contains("refresh=1")));
+        assert!(!requests.iter().any(|req| req.path.contains("/direct/")));
     }
 }
 

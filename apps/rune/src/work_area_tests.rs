@@ -1019,17 +1019,27 @@ fn mini_chat_frame_and_split_widths_stay_in_bounds() {
     let mut b = Bench::default();
     assert!(!b.expanded && b.shown_width(1400.) == 520.);
     assert_eq!(b.shown_width(800.), 440., "a narrower window clamps without overwriting");
-    assert_eq!(b.width, 520.);
+    assert_eq!(b.shown_width(1400.), 520.);
     b.resize(1400., Phase::Down, 0., false);
     b.resize(1400., Phase::Move, -100., false);
-    assert_eq!(b.width, 620.);
+    assert_eq!(b.shown_width(1400.), 620.);
     b.resize(1400., Phase::Move, -5000., false);
-    assert_eq!(b.width, 980.);
+    assert_eq!(b.shown_width(1400.), 980.);
     b.resize(1400., Phase::Up, 0., true);
-    assert_eq!(b.width, 520., "a cancelled drag restores the saved width");
+    assert_eq!(b.shown_width(1400.), 520., "a cancelled drag restores the saved width");
     b.resize(800., Phase::Down, 0., false);
     b.resize(800., Phase::Up, 0., true);
-    assert_eq!(b.width, 520., "cancelling while clamped does not replace the saved width");
+    assert_eq!(b.shown_width(1400.), 520., "cancelling while clamped does not replace the saved width");
+    b.center();
+    assert_eq!(b.shown_width(1400.), 700.);
+    assert_eq!(b.shown_width(1040.), 520.);
+    b.resize(1400., Phase::Down, 0., false);
+    b.resize(1400., Phase::Move, 120., false);
+    assert_eq!(b.shown_width(1190.), 580.);
+    b.resize(1400., Phase::Up, 120., true);
+    assert_eq!(b.shown_width(1190.), 595., "cancel restores centering as well as width");
+    b.nudge_width(1400., -120.);
+    assert_eq!(b.shown_width(1190.), 580., "keyboard resizing switches to a fixed width");
     // Expand needs a wide window.
     assert!(!b.toggle_expanded() && !b.expanded);
     b.wide.set(true);
@@ -1103,6 +1113,76 @@ fn chord(c: char, shift: bool) -> KeyEvent {
 }
 
 #[test]
+fn floating_work_area_surfaces_use_the_main_conversation_colour() {
+    for dark in [true, false] {
+        let mut rt = app(1400.);
+        rt.set_system_dark(dark);
+        settle_app(&mut rt);
+        let element = |rt: &Runtime<crate::State>, key: &str| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("{key} is missing"))
+        };
+        let panel = element(&rt, "conversation-pane").fill;
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        rt.key(chord('b', true));
+        settle_app(&mut rt);
+        click_app(&mut rt, "work-area-mini-chat-toggle");
+        assert_eq!(element(&rt, "mini-chat").fill, panel);
+
+        rt.state.terminals_menu.open = true;
+        rt.invalidate();
+        settle_app(&mut rt);
+        let terminals = element(&rt, "terminals-menu");
+        assert_eq!(terminals.fill, panel);
+        assert!(terminals.border_color.is_some(), "terminals keep a rim over native content");
+
+        rt.state.terminals_menu.open = false;
+        rt.state.changes_menu.open = true;
+        rt.invalidate();
+        settle_app(&mut rt);
+        let changes = element(&rt, "changes-menu");
+        assert_eq!(changes.fill, panel);
+        assert!(changes.border_color.is_some(), "project changes keeps a rim over native content");
+    }
+}
+
+#[test]
+fn work_area_double_click_stays_centered_and_dragged_width_stays_fixed() {
+    let mut rt = app(1440.);
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    let panes = |rt: &Runtime<crate::State>| [
+        crate::tests::find(rt, "conversation-pane").unwrap()[2],
+        crate::tests::find(rt, "work-area-page").unwrap()[2],
+    ];
+    let [x, y, w, h] = crate::tests::find(&rt, "work-area-resize").unwrap();
+    let (x, y) = (x + w / 2., y + h / 2.);
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    }
+    settle_app(&mut rt);
+    for _ in 0..3 {
+        let [left, right] = panes(&rt);
+        assert!((left - right).abs() <= 1., "centered panes must match: {left} and {right}");
+        click_app(&mut rt, "sidebar-toggle");
+    }
+    let [x, y, w, h] = crate::tests::find(&rt, "work-area-resize").unwrap();
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 64., y);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + 64., y);
+    settle_app(&mut rt);
+    let [left, fixed] = panes(&rt);
+    assert!((left - fixed).abs() > 32.);
+    click_app(&mut rt, "sidebar-toggle");
+    assert_eq!(panes(&rt)[1], fixed);
+}
+
+#[test]
 fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
     let mut rt = app(1400.);
     rt.state.editor = rune::TextEdit::new("half-written reply");
@@ -1121,6 +1201,12 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
     assert!((handle[0] - conversation[0] - conversation[2]).abs() <= 1.
         && (handle[0] + handle[2] - bench[0]).abs() <= 1.,
         "resizing stays in the gutter: {handle:?} between {conversation:?} and {bench:?}");
+    let grip = crate::tests::find(&rt, "work-area-resize-grip").unwrap();
+    assert!(grip[0] > handle[0] && grip[0] + grip[2] < handle[0] + handle[2]);
+    rt.pointer_move(handle[0] + handle[2] / 2., handle[1] + handle[3] / 2.);
+    settle_app(&mut rt);
+    assert_eq!(crate::tests::find(&rt, "work-area-resize-grip"), Some(grip));
+    assert_eq!(crate::tests::find(&rt, "work-area-resize"), Some(handle));
 
     // Expanding does not pop open the mini chat. It is available on request.
     rt.key(chord('b', true));

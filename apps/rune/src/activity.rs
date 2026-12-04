@@ -809,12 +809,34 @@ pub fn thread_working_row(
         Some(time) if working => format!("Working · {time}"),
         _ => "Working".to_owned(),
     };
+    working_row(activity, c, column, "working-indicator", copy)
+}
+
+/// Shows the project's executing workers without implying the bot is still replying.
+pub fn project_workers_row(
+    activity: &ActivityState,
+    c: &ThemeColors,
+    column: f32,
+    count: usize,
+) -> El {
+    let copy = if count == 1 { "1 worker in progress".to_owned() }
+        else { format!("{count} workers in progress") };
+    working_row(activity, c, column, "project-workers-indicator", copy)
+}
+
+fn working_row(
+    activity: &ActivityState,
+    c: &ThemeColors,
+    column: f32,
+    key: &'static str,
+    copy: String,
+) -> El {
     let mut word = text(copy.clone()).font(WORKING_TEXT).color(c.secondary);
     if activity.is_animating() {
         word = word.text_gradient(shimmer_gradient(c, activity.shimmer_phase()));
     }
     row()
-        .key("working-indicator")
+        .key(key)
         .w(column)
         .h(24.)
         .gap(8.)

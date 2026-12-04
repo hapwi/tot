@@ -5,6 +5,7 @@
 - Agent prompts in project and worker threads show who sent them. Long handoffs start collapsed so your own messages are easier to spot.
 
 - Unread dots line up with the pin on projects that aren’t pinned or showing activity.
+- Tot chat’s unread dot stays at the sidebar row’s trailing edge. The call button appears beside it on hover or focus without moving it.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 - Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
 - Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
@@ -22,6 +23,16 @@
 - The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
 - Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
 - Agent access to simulators is a separate switch that stays off until you turn it on.
+- Work area lists projects once, in the searchable Projects section below the tool shortcuts.
+- The floating chat matches the main conversation’s colour. Soft shadows separate it and the Agent terminals and Project changes popovers from the workspace behind them.
+- Work area stays visibly selected while open, with a lighter raised treatment beside chat. The resize grip keeps its shape and brightens on hover or keyboard focus.
+- Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
+- The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
+- Project bot chats show how many workers are still in progress, even after the bot has finished replying.
+- Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
+- Tot rechecks for the latest desktop release when you choose Download update. If a fleet update confirms a specific version and a newer one appears, Tot asks you to review the updated plan.
+- The attachment and send controls stay in the bottom corners as the composer grows.
+- Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
 - A New tab picks up dev servers that start while it's open, and updates Live pages every couple of seconds while it's on screen. A project tab updates its dev links less often. Updates stop when neither is visible, and a single failed check keeps the last list.
 - Live pages include a registered project's dev server that you started in your own terminal, when it already answers on your tailnet address. Tot doesn't relay it or change Tailscale settings.
 - On Mac, the Browser opens plain-HTTP pages such as tailnet dev servers instead of showing a blank page. The App Transport Security exception covers browser pages only.

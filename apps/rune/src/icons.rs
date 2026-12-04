@@ -1,4 +1,13 @@
-use rune::Icon;
+use rune::{Color, El, Icon};
+
+/// An icon that draws at one size at rest and while it moves. Rune centres an icon on whole
+/// pixels inside a parent that paints (a fill, hover fill or border) by giving up a pixel of its
+/// size, and draws a gliding icon at that box but a resting one at its exact size. A 15 pt icon in
+/// an even-width button then shrinks for a whole slide at 1x and grows back as it lands. A
+/// transparent box of the icon's own size takes the centring instead.
+pub fn steady(shape: &'static Icon, size: f32, color: Color) -> El {
+    rune::el().size(size, size).child(rune::icon(shape, size).color(color))
+}
 
 /// Magnifying glass for the project filter input.
 pub const SEARCH: Icon = Icon {
