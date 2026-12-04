@@ -37,24 +37,22 @@ struct LiveVoiceBar: View {
         if compact {
             HStack(spacing: 0) {
                 Button(action: { expand?() }) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 0) {
                         CallMotionOrb(phase: voice.phase, size: 36, motion: motion)
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.mutedForeground)
+                            .frame(width: 44)
+                        LiveVoiceStatus(voice: voice, compact: true)
+                            .frame(maxWidth: .infinity)
                             .opacity(unfolded || reduceMotion ? 1 : 0)
+                            .accessibilityHidden(true)
                     }
-                    .frame(width: 64, height: 44).contentShape(.rect)
+                    .padding(.leading, 5)
+                    .frame(height: 52)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open call")
                 .accessibilityValue(voice.isSnoozed && voice.resultReady ? "Result ready" : voice.phase.label(muted: voice.muted))
                 .accessibilityIdentifier("tot.voice.expand")
-                .frame(width: 88, alignment: .leading)
-                LiveVoiceStatus(voice: voice, compact: true)
-                    .frame(maxWidth: .infinity)
-                    .opacity(unfolded || reduceMotion ? 1 : 0)
-                    .allowsHitTesting(false)
                 HStack(spacing: 0) {
                     if voice.isSnoozed {
                         Button("Wake") { voice.wake() }
@@ -78,9 +76,9 @@ struct LiveVoiceBar: View {
                     .disabled(voice.phase == .closing)
                     .accessibilityIdentifier("tot.voice.end")
                 }
+                .padding(.trailing, 5)
                 .opacity(unfolded || reduceMotion ? 1 : 0)
             }
-            .padding(.horizontal, 5)
             .frame(height: 52)
             .frame(maxWidth: 306)
             .background {
@@ -325,8 +323,10 @@ private struct LiveVoiceStatus: View {
         let tint = speaking ? Color(hex: 0x22D3EE) : theme.foreground
         return HStack(spacing: 4) {
             ForEach(0..<13) { index in
-                let center = 1 - Double(abs(index - 6)) * 0.12
-                let pulse = reduceMotion ? 0.65 : 0.63 + 0.37 * sin(time * 9 - Double(index) * 0.85)
+                let distance = Double(abs(index - 6))
+                let center = 1 - distance * 0.12
+                let phaseOffset = (compact ? distance : Double(index)) * 0.85
+                let pulse = reduceMotion ? 0.65 : 0.63 + 0.37 * sin(time * 9 - phaseOffset)
                 let idle = 0.12 + center * 0.16
                 let amplitude = silent ? 0 : busy ? 0.42 * pulse : max(idle, meter * pulse) * center
                 Capsule().fill(tint.opacity(silent ? 0.26 : 0.78))
