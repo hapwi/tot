@@ -5,6 +5,7 @@
 - Agent prompts in project and worker threads show who sent them. Long handoffs start collapsed so your own messages are easier to spot.
 
 - Unread dots line up with the pin on projects that aren’t pinned or showing activity.
+- Tot chat’s unread dot stays at the sidebar row’s trailing edge. The call button appears beside it on hover or focus without moving it.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 - Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
 - Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.

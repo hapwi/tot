@@ -2956,6 +2956,84 @@ fn tot_chat_phone_stays_visible_when_hovered_directly() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
+fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
+    let opacity = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
+    };
+    let centre_y = |r: [f32; 4]| r[1] + r[3] / 2.;
+    for size in [(1100., 734.), (1280., 800.), (900., 640.)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply".into());
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        let row = find(&rt, "main").unwrap();
+        let label = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
+        let toggle = find(&rt, "sidebar-toggle").unwrap();
+        let dot = find(&rt, "sidebar-unread/main").unwrap();
+        let phone = find(&rt, "main-call").unwrap();
+        let row_end = row[0] + row[2];
+        assert!(opacity(&rt, "main-call") < 0.01, "phone hidden at rest");
+        assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
+        assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
+        assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
+
+        // Hover reveals the phone beside the dot; nothing moves.
+        rt.pointer_move(row[0] + 24., centre_y(row));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot, "the dot doesn't jump on hover");
+        assert_eq!(find(&rt, "main-call").unwrap(), phone);
+        // Separate hit targets: the phone calls; the dot is not part of it.
+        rt.pointer_move(phone[0] + phone[2] / 2., centre_y(phone));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99);
+        rt.pointer_leave();
+        settle(&mut rt);
+
+        // Keyboard focus on the row reveals the same layout.
+        for _ in 0..30 {
+            if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
+                break;
+            }
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+        }
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99, "keyboard focus reveals the phone");
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
+
+        // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        assert!(find(&rt, "sidebar-unread/main").is_none());
+        let phone = find(&rt, "main-call").unwrap();
+        assert!(row_end - (phone[0] + phone[2]) <= 10., "{size:?}: phone at the trailing edge");
+        assert_eq!(find(&rt, "main").unwrap(), row);
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
+        let read_label = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
+        assert_eq!(read_label[..2], label[..2]);
+
+        // In a call the phone is gone and the dot keeps the same trailing edge.
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply".into());
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        press(&mut rt, "main-call");
+        rt.frame(0.);
+        assert!(find(&rt, "main-call").is_none());
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
 fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
