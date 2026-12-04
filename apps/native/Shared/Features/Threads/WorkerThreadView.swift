@@ -578,7 +578,7 @@ struct PhoneChannelView: View {
                 LiveVoiceBar(voice: voice, motion: callMotion, retry: openVoice, expand: expandVoice)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
-                    .transition(reduceMotion ? .identity : RootView.callDockTransition)
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { composer }

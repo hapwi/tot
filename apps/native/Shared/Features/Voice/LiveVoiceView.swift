@@ -22,6 +22,9 @@ struct LiveVoiceButton: View {
 /// The call while it runs, or why it ended. Tot's replies and approvals stay in the chat.
 struct LiveVoiceBar: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @State private var unfolded = false
     let voice: LiveVoice
     let motion: Namespace.ID
     let retry: () -> Void
@@ -41,24 +44,27 @@ struct LiveVoiceBar: View {
                 .accessibilityLabel("Open call")
                 .accessibilityValue(voice.isSnoozed && voice.resultReady ? "Result ready" : voice.phase.label(muted: voice.muted))
                 .accessibilityIdentifier("tot.voice.expand")
-                if voice.isSnoozed {
-                    Button("Wake") { voice.wake() }
-                        .font(.tot(.footnote, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("tot.voice.wake")
-                } else if voice.phase != .connecting && voice.phase != .closing {
-                    icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
-                         id: "tot.voice.mute") { voice.toggleMute() }
+                HStack(spacing: 6) {
+                    if voice.isSnoozed {
+                        Button("Wake") { voice.wake() }
+                            .font(.tot(.footnote, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("tot.voice.wake")
+                    } else if voice.phase != .connecting && voice.phase != .closing {
+                        icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
+                             id: "tot.voice.mute") { voice.toggleMute() }
+                    }
+                    Button { voice.end() } label: {
+                        Label("End voice", totIcon: .callEnd).labelStyle(.iconOnly)
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(.red, in: .circle)
+                    }
+                    .disabled(voice.phase == .closing)
+                    .accessibilityIdentifier("tot.voice.end")
                 }
-                Button { voice.end() } label: {
-                    Label("End voice", totIcon: .callEnd).labelStyle(.iconOnly)
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(.red, in: .circle)
-                }
-                .disabled(voice.phase == .closing)
-                .accessibilityIdentifier("tot.voice.end")
+                .opacity(unfolded || reduceMotion ? 1 : 0)
             }
             .padding(.leading, 13)
             .padding(.trailing, 6)
@@ -68,11 +74,22 @@ struct LiveVoiceBar: View {
             .overlay {
                 LiveVoiceStatus(voice: voice, compact: true)
                     .frame(maxWidth: 112)
+                    .opacity(unfolded || reduceMotion ? 1 : 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .background(theme.card, in: .capsule)
-            .overlay { Capsule().strokeBorder(theme.foreground.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
+            .background {
+                let shape = CallPillShape(progress: unfolded || reduceMotion ? 1 : 0,
+                                          fromRight: direction == .rightToLeft)
+                shape.fill(theme.card)
+                    .overlay { shape.stroke(theme.foreground.opacity(0.16), lineWidth: 1) }
+                    .allowsHitTesting(false)
+            }
+            .onAppear {
+                // Keep the dock's layout footprint stable. Only its visible chrome unfolds,
+                // so it doesn't resize the transcript or clip the shared orb in flight.
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) { unfolded = true }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Voice")
         } else if let reason = voice.endedReason {
@@ -98,6 +115,24 @@ struct LiveVoiceBar: View {
         }
         .tint(.primary)
         .accessibilityIdentifier(id)
+    }
+}
+
+private struct CallPillShape: Shape {
+    var progress: CGFloat
+    let fromRight: Bool
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let start = min(rect.height, rect.width)
+        let width = start + (rect.width - start) * min(1, max(0, progress))
+        let visible = CGRect(x: fromRight ? rect.maxX - width : rect.minX,
+                             y: rect.minY, width: width, height: rect.height)
+        return Capsule().path(in: visible)
     }
 }
 
@@ -233,7 +268,6 @@ private struct LiveVoiceStatus: View {
     private var text: String? {
         switch voice.phase {
         case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
-        case .announcing: "Reading update · Mic off"
         case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
         default: nil
         }
@@ -258,10 +292,11 @@ private struct LiveVoiceStatus: View {
     }
 
     private func signal(at time: TimeInterval) -> some View {
-        let receiving = voice.phase == .listening || voice.phase == .hearing
-        let speaking = voice.phase == .speaking
-        let busy = voice.phase == .connecting || voice.phase == .thinking
-        let level = voice.signalLevel(input: receiving)
+        let output = voice.signalLevel(input: false)
+        let speaking = output > 0.025 || voice.phase == .speaking || voice.phase == .announcing
+        let receiving = !speaking && (voice.phase == .listening || voice.phase == .hearing)
+        let busy = !speaking && (voice.phase == .connecting || voice.phase == .thinking)
+        let level = speaking ? output : voice.signalLevel(input: true)
         let silent = (receiving && voice.muted) || voice.phase == .closing
         let meter = silent ? 0 : (receiving || speaking) ? level : 0
         let height: CGFloat = compact ? 24 : 28

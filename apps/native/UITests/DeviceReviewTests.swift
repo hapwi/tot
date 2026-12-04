@@ -293,6 +293,8 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(minimize.waitForExistence(timeout: 10), "Start should open the dedicated call screen")
         XCTAssertFalse(app.buttons["tot.voice.expand"].isHittable)
         XCTAssertGreaterThan(minimize.frame.midX, app.frame.midX)
+        let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["tot.voice.mute"])
+        XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 22), .completed, "The call has an active microphone and audio engine")
         capture("phone-call-fullscreen")
         minimize.tap()
         let expand = app.buttons["tot.voice.expand"]

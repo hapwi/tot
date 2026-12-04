@@ -183,8 +183,9 @@ export function backchannel(text: string) {
 
 /** Transcript timings are approximate; an answer can start this much before the caller's end. */
 const OVERLAP_TOLERANCE_MS = 100;
+const nonSpeech = /(?:\[|\()(?:coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)(?:\]|\))/giu;
 const joinFragments = (fragments: Fragment[]) =>
-  fragments.map((fragment) => fragment.text).join("").replace(/\s+/g, " ").trim();
+  fragments.map((fragment) => fragment.text).join("").replace(nonSpeech, "").replace(/\s+/g, " ").trim();
 // Acknowledging a lookup does not answer the question or finish the caller's turn.
 const lookupPreamble = (text: string) =>
   /^(?:sure |okay )?(?:i'll (?:take a look|check|look into (?:it|that))|let me (?:check|take a look)|one moment|checking)$/u.test(normalized(text));
@@ -738,12 +739,14 @@ export class LiveVoiceCall {
         if (typeof event.delta !== "string" || up.mode !== "full") break;
         const start = typeof event.start_ms === "number" ? event.start_ms : now;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
-        const heard = normalized(event.delta);
+        const spoken = event.delta.replace(nonSpeech, "");
+        if (!spoken.trim()) break;
+        const heard = normalized(spoken);
         const overlapping = now < this.playbackUntil;
         const echoed = heard.split(" ").length >= 3 &&
           ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
         if (overlapping && echoed) break;
-        if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
+        if (!this.transcript.addCaller(spoken, start, end, eventId, now)) break;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
         this.totCaption = "";

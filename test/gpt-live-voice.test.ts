@@ -451,6 +451,20 @@ test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async
   assert.equal(h.inbox.of("flush").length, 0);
 });
 
+test("background sound annotations don't become messages or interrupt Tot", async (t) => {
+  const h = await harness(t);
+  h.tot("Here is your update.", 100);
+  h.audio(1_000);
+  h.caller("[cough]", 500);
+  h.caller(" [background noise]", 720);
+  await wait(160);
+  assert.equal(h.inbox.of("flush").length, 0);
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended")[0], "ended");
+  assert.deepEqual(h.chat.records, []);
+  assert.deepEqual(h.chat.submits, []);
+});
+
 test("a voice status question checks live work even if GPT-Live first tries to answer from chat", async (t) => {
   const h = await harness(t);
   const ask = "Okay, is there anything running right now?";

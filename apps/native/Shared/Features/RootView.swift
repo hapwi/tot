@@ -262,12 +262,8 @@ struct RootView: View {
             LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, expand: expandCall)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
-                .transition(reduceMotion ? .identity : Self.callDockTransition)
+                .transition(reduceMotion ? .identity : .opacity)
         }
-    }
-
-    static var callDockTransition: AnyTransition {
-        .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)
     }
 
     private func openPendingChannel() {

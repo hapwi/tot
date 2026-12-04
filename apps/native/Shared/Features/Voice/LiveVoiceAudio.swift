@@ -37,6 +37,18 @@ final class LiveVoiceAudio: @unchecked Sendable {
 
         var recent: Double { at.duration(to: .now) < .milliseconds(330) ? level : 0 }
 
+        init(output buffer: AVAudioPCMBuffer) {
+            guard let samples = buffer.floatChannelData?[0] else { level = 0; return }
+            var squares = 0.0
+            var count = 0
+            for index in stride(from: 0, to: Int(buffer.frameLength), by: 16) {
+                let sample = Double(samples[index])
+                squares += sample * sample
+                count += 1
+            }
+            level = min(1, sqrt(squares / Double(max(1, count))) * 6)
+        }
+
         init(_ pcm: Data) {
             level = pcm.withUnsafeBytes { bytes in
                 var squares = 0.0
@@ -69,6 +81,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
         self.capturesMicrophone = capturesMicrophone
         let session = AVAudioSession.sharedInstance()
         var tapped = false
+        var outputTapped = false
         do {
             if capturesMicrophone {
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -86,11 +99,19 @@ final class LiveVoiceAudio: @unchecked Sendable {
             }
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+            // Observe rendered audio, not network arrival. A burst can be queued long
+            // before the caller hears it, and audio queued during an interruption may never play.
+            player.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+                let meter = Meter(output: buffer)
+                self?.shared.withLock { $0.outputMeter = meter }
+            }
+            outputTapped = true
             engine.prepare()
             try engine.start()
             player.play()
         } catch {
             if tapped { engine.inputNode.removeTap(onBus: 0) }
+            if outputTapped { player.removeTap(onBus: 0) }
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             if let error = error as? TotError { throw error }
             throw TotError.message(capturesMicrophone
@@ -146,8 +167,6 @@ final class LiveVoiceAudio: @unchecked Sendable {
                 samples[index] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
             }
         }
-        let meter = Meter(pcm)
-        shared.withLock { $0.outputMeter = meter }
         let now = ContinuousClock.now
         if queuedUntil <= now,
            let lead = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: 1_920),
@@ -175,6 +194,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
         shared.withLock { $0 = Shared(muted: true, send: nil) }
         Self.lifecycle.async { [self] in
             if capturesMicrophone { engine.inputNode.removeTap(onBus: 0) }
+            player.removeTap(onBus: 0)
             player.stop()
             engine.stop()
             let ownsSession = Self.activeSession.withLock { id in
