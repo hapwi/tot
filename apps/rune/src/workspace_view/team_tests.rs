@@ -96,12 +96,12 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let mut rt = Runtime::new(s, view, (940., 760.), Env::new(true, 1.));
     settle(&mut rt);
     let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
-        .find(|e| e.key.as_deref() == Some("project-workers-indicator") && !e.exiting);
+        .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting);
     let running = indicator(&rt).expect("worker progress is visible without opening Team");
     let transcript = find(&rt, "transcript").unwrap();
     let composer = find(&rt, "composer").unwrap();
-    assert_eq!(running.role, "status");
-    assert_eq!(running.label.as_deref(), Some("2 workers in progress"));
+    assert_eq!(running.role, "button");
+    assert_eq!(running.label.as_deref(), Some("2 workers in progress. Open project team"));
     assert!(running.rect[1] >= transcript[1] + transcript[3] - 0.5);
     assert!(running.rect[1] + running.rect[3] <= composer[1] + 0.5);
     assert!(find(&rt, "working-indicator").is_none(), "the project bot is not replying");
@@ -109,11 +109,12 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
 
     rt.update(|s, _| s.catalog.project_bots[0].workers[1].run.status = "completed".into());
     settle(&mut rt);
-    assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker in progress"));
+    assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker in progress. Open project team"));
 
     rt.update(|s, _| s.page = Page::Worker { project: "project".into(), thread: "w1".into() });
     settle(&mut rt);
-    assert!(indicator(&rt).is_none(), "worker threads have their own Working cue");
+    assert_eq!(indicator(&rt).unwrap().role, "status", "a worker transcript has no destination");
+    assert!(find(&rt, "project-workers-indicator").is_none(), "worker threads have their own Working cue");
     assert!(find(&rt, "working-indicator").is_some());
 
     rt.update(|s, _| {
@@ -152,23 +153,61 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
             s.activity.set_coordinator_session_for_test(Some(CoordinatorSession { state: "running".into(), ..Default::default() }));
         });
         settle(&mut rt);
-        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("working-indicator")).unwrap();
-        assert_eq!(status.label.as_deref(), Some("Working, 2 workers in progress"));
+        let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting).unwrap();
+        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress, Working. Open work in flight"));
         let card = find(&rt, "composer-activity").unwrap();
         assert!(card[1] + card[3] <= compose[1]);
-        assert_eq!(find(&rt, "composer").unwrap(), compose);
-        assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
-        rt.update(|s, _| s.page = Page::Persona { id: "scout".into(), thread: None });
+        assert_eq!(card[0], compose[0]);
+        assert!(card[2] < compose[2] - 32. && card[3] == 28., "{size:?}: {card:?}");
+        let workers_only = find(&rt, "project-workers-indicator").unwrap();
+
+        for running in [false, true, false, true] {
+            rt.update(|s, _| s.activity.set_coordinator_session_for_test(running.then(|| CoordinatorSession {
+                state: "running".into(), ..Default::default()
+            })));
+            rt.frame(0.);
+            assert_eq!(indicator(&rt).label.as_deref(), Some(if running {
+                "2 workers in progress, Working. Open work in flight"
+            } else {
+                "2 workers in progress. Open work in flight"
+            }));
+            assert_eq!(find(&rt, "project-workers-indicator").unwrap(), workers_only);
+            assert_eq!(find(&rt, "composer").unwrap(), compose);
+            assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
+        }
+
+        rt.update(|s, _| {
+            s.catalog.activity_workers = Some(Vec::new());
+            s.catalog.activity_workers_current = Some(false);
+        });
+        rt.frame(0.);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…, Working"));
+        assert_eq!(indicator(&rt).role, "status");
+        rt.update(|s, _| {
+            s.catalog.activity_workers = workers();
+            s.catalog.activity_workers_current = Some(true);
+            s.page = Page::Project("project".into());
+        });
         settle(&mut rt);
-        let worker_status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("project-workers-indicator")).unwrap();
-        assert_eq!(worker_status.label.as_deref(), Some("1 worker in progress"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
+        rt.update(|s, _| s.catalog.project_bots[0].working = true);
+        rt.frame(0.);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress, Working. Open project team"));
+        assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Working")).count(), 1);
+
         rt.update(|s, _| s.catalog_error = Some("Disconnected".into()));
-        settle(&mut rt);
-        assert!(find(&rt, "composer-activity").is_none());
+        rt.frame(0.);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…"));
+        assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| {
             s.catalog_error = None;
-            s.catalog.activity_workers = Some(Vec::new());
+            s.page = Page::Persona { id: "scout".into(), thread: None };
         });
+        settle(&mut rt);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress"));
+        assert_eq!(indicator(&rt).role, "status");
+        rt.update(|s, _| s.catalog.activity_workers = Some(Vec::new()));
         settle(&mut rt);
         assert!(find(&rt, "composer-activity").is_none());
     }
@@ -278,5 +317,98 @@ fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn composer_activity_opens_workers_from_the_spinner() {
+    for (page, size) in [(Page::Project("project".into()), (940., 760.)), (Page::Main, (430., 760.))] {
+        let project = matches!(page, Page::Project(_));
+        let destination = if project { "project-team" } else { "flight-page" };
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page;
+        s.rail_hidden = true;
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        for point in ["padding", "spinner", "text", "chevron"] {
+            let [x, y, w, h] = find(&rt, "composer-activity").unwrap();
+            let [text_x, _, text_w, _] = find(&rt, "project-workers-indicator").unwrap();
+            let hit_x = match point {
+                "padding" => x + 4.,
+                "spinner" => x + 16.,
+                "text" => text_x + text_w / 2.,
+                _ => x + w - 14.,
+            };
+            rt.pointer_down(hit_x, y + h / 2.);
+            rt.pointer_up(hit_x, y + h / 2.);
+            settle(&mut rt);
+            assert!(find(&rt, destination).is_some(), "{point} should open {destination}");
+            assert!(rt.state.back());
+            rt.invalidate();
+            settle(&mut rt);
+        }
+        let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
+        for _ in 0..24 {
+            rt.key(tab.clone());
+            rt.frame(0.);
+            if focused(&rt).as_deref() == Some("composer-activity") { break; }
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("composer-activity"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(&mut rt);
+        assert!(find(&rt, destination).is_some(), "Enter should open {destination}");
+        rt.update(|s, _| {
+            assert!(s.back());
+            s.catalog.activity_workers = Some(Vec::new());
+            s.catalog.project_bots[0].working = project;
+            s.activity.set_coordinator_session_for_test((!project).then(|| crate::host::CoordinatorSession {
+                state: "running".into(), ..Default::default()
+            }));
+        });
+        settle(&mut rt);
+        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-activity")).unwrap();
+        assert_eq!((status.role, status.label.as_deref()), ("status", Some("Working")));
+        press(&mut rt, "composer-activity");
+        assert!(find(&rt, destination).is_none());
+        assert_ne!(focused(&rt).as_deref(), Some("composer-activity"));
+    }
+}
+
+#[test]
+#[ignore]
+fn composer_activity_fixture_snapshots() {
+    let Ok(dir) = std::env::var("TOT_ACTIVITY_SNAP_DIR") else { return };
+    for (name, size, dims, main, working, count, theme) in [
+        ("project-working", "1040x740", (1040., 740.), false, true, 0, "dark"),
+        ("tot-workers", "430x740", (430., 740.), true, false, 3, "dark"),
+        ("project-combined", "430x740", (430., 740.), false, true, 3, "light"),
+        ("tot-combined", "1040x740", (1040., 740.), true, true, 3, "dark"),
+    ] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.rail_hidden = true;
+        s.page = if main { Page::Main } else { Page::Project("project".into()) };
+        s.catalog.project_bots[0].working = working && !main;
+        s.catalog.activity_workers = Some((0..count).map(|n| crate::host::ActivityWorker {
+            thread_id: format!("worker-{n}"), root_thread_id: "bot-thread".into(), title: "Check output".into(),
+        }).collect());
+        if working && main {
+            s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+                state: "running".into(), ..Default::default()
+            }));
+        }
+        s.messages = [
+            ("user", "Please check the changes and let me know what remains."),
+            ("assistant", "I’ll check the latest revision and bring back anything that needs your attention."),
+        ].into_iter().map(|(role, text)| serde_json::from_value(serde_json::json!({"role":role,"text":text})).unwrap()).collect();
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Composer activity fixture", dims, || unreachable!(), view)
+        };
+        let out = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+            .try_run().unwrap();
     }
 }

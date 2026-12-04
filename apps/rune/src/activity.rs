@@ -129,30 +129,27 @@ pub fn active_thread_working(
     }
 }
 
-#[derive(Clone, Copy, Default)]
 pub(crate) struct ComposerActivity {
     pub working: bool,
-    pub sending: bool,
-    pub workers: usize,
+    pub workers: Option<usize>,
 }
 
 impl ComposerActivity {
-    pub fn visible(self) -> bool {
-        self.working || self.sending || self.workers > 0
+    pub fn has_workers(&self) -> bool {
+        self.workers.is_some_and(|count| count > 0)
     }
 
-    pub fn title(self) -> String {
-        if self.working { "Working".into() }
-        else if self.sending { "Sending…".into() }
-        else { format!("{} in progress", self.worker_count()) }
+    pub fn spinning(&self) -> bool {
+        self.working || self.has_workers()
     }
 
-    pub fn worker_count(self) -> String {
-        format!("{} worker{}", self.workers, if self.workers == 1 { "" } else { "s" })
-    }
-
-    pub fn has_secondary_count(self) -> bool {
-        self.workers > 0 && (self.working || self.sending)
+    pub fn worker_label(&self) -> Option<String> {
+        match self.workers {
+            None => Some("Checking workers…".into()),
+            Some(0) => None,
+            Some(1) => Some("1 worker in progress".into()),
+            Some(count) => Some(format!("{count} workers in progress")),
+        }
     }
 }
 
@@ -174,23 +171,24 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
     };
     let working = (catalog_current || matches!(page, Page::Main))
         && active_thread_working(page, catalog, decisions, s.activity.coordinator_session());
-    let workers = if !catalog_current {
-        0
+    let worker_scope = matches!(page, Page::Main) || project.is_some() || thread.is_some();
+    let workers = if !worker_scope {
+        Some(0)
+    } else if !catalog_current || catalog.activity_workers_current == Some(false) {
+        None
     } else if let Some(workers) = &catalog.activity_workers {
-        workers.iter().filter(|worker| match page {
-            Page::Main => true,
-            Page::Worker { .. } => false,
-            _ => Some(worker.root_thread_id.as_str()) == thread,
-        }).filter(|worker| decisions.live_attention_for_thread(&worker.thread_id).is_none()).count()
+        Some(workers.iter().filter(|worker| {
+            (matches!(page, Page::Main) || Some(worker.root_thread_id.as_str()) == thread)
+                && decisions.live_attention_for_thread(&worker.thread_id).is_none()
+        }).count())
     } else {
-        catalog.project_bots.iter()
+        Some(catalog.project_bots.iter()
             .filter(|p| matches!(page, Page::Main) || project.is_some_and(|selected| selected.id == p.id))
             .flat_map(|p| &p.workers)
             .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
-            .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len()
+            .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
-    let sending = !working && s.outbox.is_sending(page);
-    ComposerActivity { working, sending, workers }
+    ComposerActivity { working, workers }
 }
 
 /// Visual parameters that determine whether the cached spinner raster needs repainting.

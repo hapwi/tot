@@ -3271,6 +3271,7 @@ const server = createServer(async (req, res) => {
         void refreshAgents().catch(() => {});
       const recent = environment ? savedProjectActivity(store, environment) : {};
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
+      const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId);
       return json(res, 200, {
         serverTimeMs: Date.now(),
         environmentId: environment ?? null,
@@ -3278,7 +3279,8 @@ const server = createServer(async (req, res) => {
         orderedPersonaDelivery: true,
         inlineChatWindow: true,
         projectModelPicker: true,
-        activityWorkers: personaThreads.composerWorkers(chatProvider.session()?.threadId),
+        activityWorkers: activityWorkers ?? [],
+        activityWorkersCurrent: activityWorkers !== null,
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);

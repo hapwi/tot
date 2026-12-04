@@ -343,6 +343,8 @@ pub struct Catalog {
     pub project_bots: Vec<Channel>,
     #[serde(default, skip_serializing)]
     pub activity_workers: Option<Vec<ActivityWorker>>,
+    #[serde(default, skip_serializing)]
+    pub activity_workers_current: Option<bool>,
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
