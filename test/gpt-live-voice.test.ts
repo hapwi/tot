@@ -16,7 +16,7 @@ import {
   liveSessionStart,
   voiceEngine,
 } from "../src/voice/gpt-live.ts";
-import { VoiceSockets, VOICE_PROTOCOL, VOICE_SOCKET_PATH, type VoiceReply } from "../src/voice/live-voice.ts";
+import { VoiceSockets, VOICE_PROTOCOL, VOICE_SOCKET_PATH, type VoiceChat, type VoiceExchange, type VoiceReply } from "../src/voice/live-voice.ts";
 
 // A symptom fixture shaped like the reported call, not current weather.
 const weatherReply = "```tot-result\n" + JSON.stringify({
@@ -154,11 +154,14 @@ class FakeChat {
   recentCalls = 0;
   replyReads = 0;
   runningWork?: (project?: string) => Promise<string>;
+  exchanges: VoiceExchange[] = [{ caller: "What did Field Notes say?", tot: "The build passed.", at: Date.now() }];
+  projectRequest?: VoiceChat["projectRequest"];
+  lastLiveStart?: VoiceChat["lastLiveStart"];
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
   recent() {
     this.recentCalls++;
-    return [{ caller: "What did Field Notes say?", tot: "The build passed." }];
+    return this.exchanges;
   }
   async submit(text: string, id: string) {
     this.submits.push([text, id]);
@@ -214,10 +217,12 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { acknowledgeMs?: number; snooze?: { announce: boolean }; manualClock?: boolean } = {}) {
+async function harness(t: test.TestContext, options: { acknowledgeMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void } = {}) {
   const startTime = Date.now();
   let offset = 0;
   const chat = new FakeChat();
+  chat.exchanges[0]!.at = startTime - 100;
+  options.setup?.(chat, startTime);
   const openaiHttp = createServer();
   const openai = new WebSocketServer({ server: openaiHttp });
   const upstreams: { socket: WebSocket; inbox: Inbox }[] = [];
@@ -290,6 +295,42 @@ test("a GPT-Live call starts with marin and its own instructions, and relays aud
   assert.equal(h.upstream.inbox.of("response.create").length, 0, "no Realtime events");
 });
 
+test("a stale call gets one warm opening without old chat, and a quick reconnect doesn't greet again", async (t) => {
+  const stale = await harness(t, { setup: (chat, now) => {
+    chat.exchanges[0]!.at = now - 45 * 60_000;
+  } });
+  assert.match(stale.start.session.input[0].content[0].text, /Hey Pete, what are we working on\?/);
+  assert.doesNotMatch(stale.start.session.instructions, /The build passed/);
+  const resumed = await harness(t, { setup: (chat, now) => {
+    chat.exchanges = [];
+    chat.lastLiveStart = () => now - 1_000;
+  } });
+  assert.equal(resumed.start.session.input, undefined);
+  assert.doesNotMatch(resumed.start.session.instructions, /Recent exchanges/);
+  assert.equal(stale.chat.submits.length + resumed.chat.submits.length, 0);
+});
+
+test("a recent call has grounded context and no forced greeting", async (t) => {
+  const recent = await harness(t);
+  assert.equal(recent.start.session.input, undefined);
+  assert.match(recent.start.session.instructions, /The build passed/);
+  assert.match(recent.start.session.instructions, /Never assume it's still active/);
+});
+
+test("an inventory question is answered by the host even without a model delegation", async (t) => {
+  const h = await harness(t, { setup: (chat) => {
+    chat.projectRequest = async () => ({ answer: "The registered projects are Field Notes and Calendar." });
+  } });
+  h.caller("What projects do I have?", 10);
+  h.tot("You have the imaginary Blue Sky project.", 300);
+  h.audio(20);
+  const item = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "project inventory");
+  assert.match(item.content, /Field Notes and Calendar/);
+  assert.equal(item.delegation_id, null);
+  assert.equal(h.inbox.binaries(), 0);
+  assert.equal(h.chat.submits.length, 0);
+});
+
 test("GPT-Live answers the caller's name and small talk natively without waking Main Tot", async (t) => {
   const h = await harness(t);
   h.caller("What's", 0);
@@ -358,6 +399,42 @@ test("a second delegation of the same words reuses the dispatch; a genuine follo
   assert.notEqual(h.chat.submits[1]![1], id);
 });
 
+test("a project acceptance receipt is spoken promptly even when a generic acknowledgment stays silent", async (t) => {
+  const tracing = process.env.TOT_VOICE_FIXTURE_TIMING === "1";
+  const h = await harness(t, { acknowledgeMs: 0, manualClock: !tracing });
+  h.caller("Ask Field Notes to fix the login bug.", 0);
+  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append").length === 1, "delegation heard");
+  if (!tracing) h.advance(100);
+  const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "Main Tot intake");
+  await until(() => h.upstream.inbox.of("session.commentary.append").length === 1, "generic acknowledgment");
+  const acceptedAt = performance.now();
+  h.chat.set(id!, { status: "running",
+    // The older path only relayed Main Tot's text. Supply that same text to both traces.
+    messages: tracing ? [{ text: "I sent that to Field Notes.", done: true }] : [],
+    handoffs: [{ id: "receipt", bot: "Field Notes", result: null }] });
+  const accepted = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "the accepted project receipt",
+    tracing ? 6_500 : 650);
+  assert.match(accepted.content, /Field Notes/);
+  if (tracing) console.log(JSON.stringify({
+    phase: "fixture_receipt_to_commentary", ms: Math.round(performance.now() - acceptedAt), received: 1,
+  }));
+  else assert.match(accepted.content, /accepted/i);
+});
+
+test("a slow direct send acknowledges hearing the caller but reports the actual blocker", async (t) => {
+  const gate = Promise.withResolvers<{ answer: string }>();
+  const h = await harness(t, { setup: (chat) => { chat.projectRequest = () => gate.promise; } });
+  h.caller("Ask Calendar to fix the date picker.", 0);
+  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_project", target: "client" } });
+  const acknowledgment = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "acknowledgment");
+  assert.match(acknowledgment.content, /heard the request.*Don’t tell the caller it was sent yet/);
+  gate.resolve({ answer: "The project bot’s queue is held." });
+  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "actual blocker");
+  assert.match(blocked.content, /The project bot’s queue is held/);
+  assert.equal(h.chat.submits.length, 0);
+});
+
 test("a project bot's later result is spoken once at a gap while ordinary conversation continues", async (t) => {
   const h = await harness(t, { manualClock: true });
   h.caller("Ask Field Notes to fix the login bug.", 0);
@@ -395,7 +472,7 @@ test("approvals stay in the chat; a handoff gets one first-person acknowledgment
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
   const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   const progress = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "progress");
-  assert.match(progress.content, /Tot accepted this request.*I’ll take a look/);
+  assert.match(progress.content, /request reached Main Tot only.*I’ll take a look/);
   await wait(150);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "progress is said once");
   h.tot("I’ll take a look.", 1_500);
@@ -579,6 +656,27 @@ test("an explicit stop clears audio and asks GPT-Live to stop; mute frames still
   const before = h.upstream.inbox.of("session.input_audio.append").length;
   h.client.send(Buffer.alloc(960));
   await until(() => h.upstream.inbox.of("session.input_audio.append").length === before + 1, "silence");
+});
+
+test("End does not turn a still-settling delegation into a send", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  h.caller("Ask Calendar to fix the date picker.", 0);
+  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_ending", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "delegation heard");
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.chat.records[0], "ending transcript");
+  assert.equal(h.chat.records[0]!.caller, "Ask Calendar to fix the date picker.");
+  assert.equal(h.chat.submits.length, 0);
+});
+
+test("a provider disconnect preserves a delegation that the caller didn't end", async (t) => {
+  const h = await harness(t, { manualClock: true, snooze: { announce: false } });
+  h.caller("Ask Calendar to fix the date picker.", 0);
+  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_disconnect", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "delegation heard");
+  h.upstream.socket.terminate();
+  assert.equal((await until(() => h.chat.submits[0], "pending delegation"))[0], "Ask Calendar to fix the date picker.");
+  await until(() => phases(h).at(-1) === "snoozed", "snoozed");
 });
 
 test("ending saves the caller's last unanswered words without a dispatch, then closes GPT-Live", async (t) => {

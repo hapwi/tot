@@ -1,0 +1,25 @@
+import { appControlTools } from "../chat/specialist-routing.ts";
+
+export type SpokenProjectRequest =
+  | { kind: "inventory" }
+  | { kind: "handoff"; name: string };
+
+export function isProjectInventoryQuestion(text: string) {
+  return /^(?:please |can you |could you )?(?:(?:what|which) projects (?:do (?:i|you|we) have|are (?:registered|in channels|connected|available))|(?:list|show me|name) (?:my|our|the|all(?: (?:my|the))?) projects)(?: please)?[.!?]*$/iu.test(text.trim());
+}
+
+export function spokenProjectRequest(text: string): SpokenProjectRequest | null {
+  if (isProjectInventoryQuestion(text)) return { kind: "inventory" };
+  const plain = text.trim().replace(/[’‘]/g, "'").replace(/[.!?]+$/u, "");
+  const match = /^(?:please |can you |could you )?(?:ask|tell) ([^,.!?:;"”]+?) to (.+)$/iu.exec(plain)
+    ?? /^(?:please |can you |could you )?(?:send (?:a )?message to|message) ([^,.!?:;"”]+?)(?::\s*| saying )(.+)$/iu.exec(plain);
+  if (!match || appControlTools(text)) return null;
+  const [, name, request] = match;
+  // References and second instructions need Main Tot's conversation, not a bare project message.
+  if (/\b(?:this|that|it) (?:one|again|instead|too|as well)\b|\b(?:same (?:thing|request)|what (?:we|i) (?:discussed|said)|(?:follow up|carry on|continue|resume) (?:on|with)|(?:if|unless|before|after)\b|and (?:then |also )?(?:ask|tell|message|send|don't|do not)\b)/iu.test(request!))
+    return null;
+  return { kind: "handoff", name: name!.trim() };
+}
+
+export const spokenProjectName = (name: string) =>
+  name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();

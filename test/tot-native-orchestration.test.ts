@@ -974,6 +974,121 @@ test("Live Voice distinguishes a named project's completed run from active work 
   assert.match(await voice.runningWork!("unknown"), /couldn’t identify/);
 });
 
+test("explicit Live Voice sends use the registered project bot without starting or steering Main Tot", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const botThreadId = "tot-project-bot:fixture";
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  const calendar = { id: "project", title: "Calendar", workspaceRoot: "/fixtures/calendar-web" };
+  const other = { id: "other", title: "Calendar", workspaceRoot: "/fixtures/calendar-ios" };
+  f.store.set("discovery", { environmentId: "native", projects: [calendar, other] });
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const bot = actAs.recipient("project:project");
+  const project = nativeProjection({ thread: nativeThread(botThreadId, { creationSource: "server" }) });
+  f.projections.set(botThreadId, project);
+  actAs.bindThread(bot.id, botThreadId);
+  f.store.set(`act-as-thread-project:${botThreadId}`, "project");
+  f.store.set(`act-as-project-thread:${bot.id}:project`, botThreadId);
+  let callOpen = true;
+  let endDuringSnapshot = false;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    if (endDuringSnapshot) callOpen = false;
+    return { threads: [f.parent.thread, project.thread] };
+  });
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => delivery.close());
+  actAs.delivery = delivery;
+  const saved: { messageId: string; text: string; role?: string }[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact: (typeof saved)[number], assertCurrent: () => void) => {
+    assertCurrent();
+    saved.push(fact);
+    return { messageId: fact.messageId };
+  });
+  let response: "accept" | "reject" | "unknown" = "accept";
+  const commands: Extract<ChatCommand, { type: "message.dispatch" }>[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    if (command.type !== "message.dispatch") throw Error("Unexpected command");
+    commands.push(command);
+    if (response === "reject")
+      throw Object.assign(Error("The project bot's queue is held."), { publicTag: "OrchestrationV2DispatchCommandError" });
+    if (response === "unknown") throw Error("Native command acceptance timed out.");
+    return { sequence: commands.length };
+  });
+
+  const voice = mainVoiceChat(f.chat)!;
+  const request = (text: string, id: string) => voice.projectRequest!(text, id, () => callOpen);
+  const text = "Please ask Calendar Web to fix the date picker.";
+  assert.deepEqual(await request("Which projects are registered?", "list-projects"),
+    { answer: "The registered projects are Calendar and Calendar." });
+  assert.deepEqual(await request("Ask Calendar to fix the date picker.", "ambiguous-project"),
+    { answer: "I found more than one project with that name. Did you mean calendar-web or calendar-ios?" });
+  assert.equal(request("If I ask Calendar Web to fix it, what would it do?", "hypothetical"), null);
+  assert.equal(request("Ask Scope to fix the date picker.", "unregistered-bot-or-persona"), null);
+  assert.deepEqual(await request("Ask the Scope project to fix the date picker.", "unregistered-project"),
+    { answer: "I couldn’t match that name to a registered project. What’s it called in Channels?" });
+  assert.equal(request("Ask Calendar Web to do that again.", "contextual-request"), null);
+  assert.equal(request("Ask Calendar Web to fix login and tell Calendar iOS to fix logout.", "two-requests"), null);
+  assert.equal(saved.length + commands.length, 0);
+
+  const now = performance.now();
+  assert.deepEqual(await request(text, "explicit-voice-request"), { id: "explicit-voice-request" });
+  const acceptedAt = performance.now();
+  assert.deepEqual(saved.map(({ messageId, text, role }) => [messageId, text, role]),
+    [["explicit-voice-request", text, "user"]]);
+  assert.deepEqual(commands.map(({ threadId, text }) => [threadId, text]), [[botThreadId, text]]);
+  assert.match(String(commands[0]?.context?.totProjectContext), /use Tot’s built-in delegate_task/);
+  const accepted = voice.reply("explicit-voice-request")!;
+  const messageId = commands[0]!.messageId;
+  assert.deepEqual(accepted.handoffs, [{ id: messageId, bot: "Calendar", result: null }]);
+  assert.deepEqual(await request(text, "explicit-voice-request"), { id: "explicit-voice-request" });
+  assert.equal(commands.length, 1, "a replay reuses the accepted request");
+  if (process.env.TOT_VOICE_FIXTURE_TIMING === "1") console.log(JSON.stringify({
+    phase: "explicit_fixture_host_to_receipt", ms: Math.round((acceptedAt - now) * 100) / 100,
+    projectDispatches: 1, mainDispatches: 0,
+  }));
+
+  response = "reject";
+  await request("Send a message to Calendar Web: check the date picker.", "blocked-voice-request");
+  assert.equal(voice.reply("blocked-voice-request")?.handoffs, undefined);
+  assert.equal(voice.reply("blocked-voice-request")?.messages[0]?.text, "The project bot's queue is held.");
+  response = "unknown";
+  await request(text, "unconfirmed-voice-request");
+  assert.match(voice.reply("unconfirmed-voice-request")?.messages[0]?.text ?? "", /couldn’t confirm.*Check the project chat/);
+  assert.equal(voice.reply("unconfirmed-voice-request")?.handoffs, undefined);
+  await request(text, "unconfirmed-voice-request");
+  assert.equal(commands.length, 3, "lost acceptance is never retried as a new send");
+
+  f.store.set(`chat-automation:${f.session.id}`, { at: new Date().toISOString(), paused: true });
+  assert.match((await request(text, "stopped-voice-request") as { answer: string }).answer, /Tot is stopped/);
+  f.store.delete(`chat-automation:${f.session.id}`);
+  endDuringSnapshot = true;
+  await request(text, "ended-voice-request");
+  assert.equal(voice.reply("ended-voice-request")?.messages[0]?.text, "The call ended before I could send that.");
+  assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
+});
+
+test("a new voice adapter resumes only saved exchanges from the exact Main Tot session", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  t.mock.method(f.chat, "recordFact", async ({ messageId }: { messageId: string }) => ({ messageId }));
+  const first = mainVoiceChat(f.chat)!;
+  const opened = Date.now() - 100;
+  first.liveStarted!(opened);
+  await first.record!({ id: "call", caller: "Did my build pass?", tot: "It passed locally." });
+  const next = mainVoiceChat(f.chat)!;
+  assert.equal(next.lastLiveStart!(), opened);
+  const [exchange] = next.recent!();
+  assert.equal(exchange?.caller, "Did my build pass?");
+  assert.equal(exchange?.tot, "It passed locally.");
+  assert.ok(exchange!.at! >= opened);
+
+  f.store.set("chat-session:session", { ...f.session, epoch: "different-epoch" });
+  assert.deepEqual(next.recent!(), []);
+  const replacement = mainVoiceChat(f.chat)!;
+  assert.deepEqual(replacement.recent!(), []);
+  assert.equal(replacement.lastLiveStart!(), undefined);
+});
+
 test("Live Voice queues in main chat and confirms only an accepted project bot handoff", async (t) => {
   const mainThreadId = "tot-chat:session";
   const f = fixture(t, mainThreadId);
@@ -1076,8 +1191,9 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.deepEqual(voice.reply(id), { status: "running", messages: [{
     text: "I sent that to Calendar.", done: false,
   }], handoffs: [{ id: accepted.messageId, bot: "Calendar", result: "The title is fixed locally." }] });
-  assert.deepEqual(voice.recent!(), [{ caller: "Also check the date selector." }],
-    "a new call anchors only on this session's last exchange");
+  assert.deepEqual(voice.recent!(), [{
+    caller: "Also check the date selector.", at: Date.parse(f.chat.work(next)!.created_at),
+  }], "a new call anchors only on this session's last exchange");
 
   // A run that waits on tools is not a question for the caller; only a request on this exact run is.
   const waiting = nativeRun("voice-run", mainThreadId, "waiting", {

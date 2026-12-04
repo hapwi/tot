@@ -1,25 +1,25 @@
 # Live Voice
 
-Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. The call is saved in the same Main Tot conversation, requests reach Main Tot in order and exactly once, and the call speaks Tot's new results as they arrive. Clients never receive the OpenAI key: the Tot host holds the GPT-Live connection.
+Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. The call is saved in the Main Tot conversation. Requests are handled in spoken order and the call reads back verified updates at a quiet gap. Clients never receive the OpenAI key: the Tot host holds the GPT-Live connection.
 
 ## How Tot talks on a call
 
 Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
 
 - GPT-Live talks with you directly. A greeting, audio check, thanks, "what's my name?" and follow-ups about what was already said get an answer from the call without waking Main Tot. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
-- When you want something real, such as weather, project status, a lookup, project work or anything that needs tools, GPT-Live hands the request to Main Tot. Each handoff becomes exactly one Main Tot message with your words, under the normal owner, approval and ordering rules. A repeated or replayed handoff never sends a second message.
-- Tot answers routine conversation directly. If Main Tot accepts a handoff, voice acknowledges it once at a quiet gap. A result that arrives first replaces the acknowledgment.
+- Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” goes straight to that registered project bot, with your words preserved in Main Tot. If the project name matches more than one checkout, Tot asks which one. Requests that need more conversation context, a lookup, or other tools still go through Main Tot. All routes keep the existing permissions and stop rules.
+- Tot answers ordinary conversation directly. A brief Main Tot acknowledgment means only that Main Tot took the request. A verified project-bot receipt takes priority over a generic acknowledgment that hasn’t played. A result that arrives first replaces the acknowledgment.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Supporting detail stays in the chat. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
 - Tot asks you to use the chat only for a permission request or question that holds that request. Approvals stay in the chat; Tot never reads their controls.
-- A project handoff is confirmed once the project bot accepts it. When the bot's answer arrives, Tot speaks it once at the next pause, using the bot's name, while you keep talking about other things.
-- The call starts with your saved name and up to three short recent exchanges from the chat, as context only. Nothing plays until you speak.
+- A project handoff is confirmed once the project bot accepts it. That does not mean a worker started or finished. If delivery can’t be confirmed, Tot says so and does not resend automatically. When the bot’s answer arrives in chat, Tot speaks it once at the next pause.
+- When you start a call after a break of 30 minutes or more, Tot opens with a short greeting using your saved name if available. If you speak first, Tot answers you instead. A quick return uses recent context from your exact Main Tot conversation when it helps, without another automatic greeting. Old chat is not sent as opening context. Waking a snoozed call continues that call without a new greeting.
 
 ### What the chat shows
 
 GPT-Live sends your words as timed fragments, not finished turns. Tot groups them into one message per spoken thought, across a thinking pause or a quick "mm-hmm" from Tot. A message is saved when GPT-Live answers or hands the request to Main Tot, never just because you went quiet. Late or repeated fragments land in the right message once.
 
-- A request handed to Main Tot is saved as your message, and Main Tot's reply follows as usual.
+- A request handed to Main Tot is saved as your message, and Main Tot's reply follows as usual. A request sent directly to a project is saved without starting a Main Tot reply.
 - A conversational exchange is saved as your message and Tot's spoken reply. No Main Tot reply is generated for it.
 - Words you say just before ending the call are saved, but not acted on.
 
