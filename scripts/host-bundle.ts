@@ -25,6 +25,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
   "backend/packages/shared/src/totProjectMessage.ts",
+  "backend/packages/shared/src/totResultCard.ts",
   "backend/packages/shared/src/projectScripts.ts",
   "backend/packages/shared/src/projectGitSource.ts",
 ];
