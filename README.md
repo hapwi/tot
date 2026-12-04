@@ -11,7 +11,7 @@ The current release includes Tot-owned project execution and its matching backen
 
 Talk through the outcome you want. Tot runs focused project threads in its own backend while keeping the main conversation available. Review changes, progress and results in the same app.
 
-In Host mode, the Tot desktop app owns its bundled backend: keep that app running to use Tot from other devices. Quitting the hosting app stops its local backend. Connecting clients control the same Tot instance and do not start another host. Updates use the in-app updater.
+In Host mode, Tot keeps serving its connected devices and running eligible work after you close its window. Quit Tot explicitly to stop this computer’s host. Connecting clients control the same Tot instance and do not start another host. Updates use the in-app updater.
 
 Tot is your project lead across your repository folders. It keeps project knowledge, decisions and accepted work beyond a single model session, and owns project execution through its bundled Orchestrator V2 engine.
 

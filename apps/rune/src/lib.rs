@@ -1787,8 +1787,8 @@ fn workspace(
         families: APP_FAMILIES,
         setup: Some(|s: &mut State, wake| {
             s.wake = Some(wake.clone());
-            if let Some(startup) = &mut s.local_startup {
-                startup.start(wake);
+            if let Some(startup) = &s.local_startup {
+                startup.set_waker(wake);
             } else {
                 setup_workspace(s, wake);
             }
@@ -2067,23 +2067,25 @@ pub fn run_desktop_starting_host(
 fn run_desktop_window(
     reader: impl std::io::Read,
     hosting_here: bool,
-    startup: Option<local_startup::Startup>,
+    mut startup: Option<local_startup::Startup>,
 ) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
     let (host, client, work_area_client, can_answer, can_chat, can_operate) = record.host()?;
+    if let Some(startup) = &mut startup {
+        startup.start();
+    }
     let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
     if hosting_here && !rune::is_headless() {
-        run_hosting_window(app);
+        run_hosting_window(app)
     } else {
-        app.run();
+        app.try_run()
     }
-    Ok(())
 }
 
 // Closing the host window must keep the service reachable from paired devices. Quit is explicit.
-fn run_hosting_window(app: App<State>) {
+fn run_hosting_window(app: App<State>) -> Result<(), String> {
     use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
     let quit = app.handle();
     desktop_surfaces::hosting::on_relaunch(move || quit.quit());
@@ -2100,14 +2102,14 @@ fn run_hosting_window(app: App<State>) {
         TrayEvent::Menu(id) if id == "quit" => window.quit(),
         _ => {}
     });
-    if tray.is_ok() && cfg!(target_os = "macos") {
-        app.keep_running().run();
+    if cfg!(target_os = "linux") || tray.is_ok() {
+        app.keep_running().try_run()
     } else {
-        // A Linux session may not have a tray host. Keep the app reachable from the task switcher.
+        // Keep the app reachable if macOS could not create its tray item.
         app.on_close_request(|_, tx| {
             tx.minimize();
             rune::CloseResponse::Defer
-        }).run();
+        }).try_run()
     }
 }
 

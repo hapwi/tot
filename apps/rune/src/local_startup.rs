@@ -18,9 +18,16 @@ impl Startup {
         }
     }
 
-    pub(super) fn start(&mut self, wake: Waker) {
-        self.result.set_waker(wake);
+    pub(super) fn start(&mut self) {
         self.retry();
+    }
+
+    pub(super) fn set_waker(&self, wake: Waker) {
+        self.result.set_waker(wake.clone());
+        // The host can answer before Rune has a window and a waker.
+        if !self.result.is_pending() {
+            wake();
+        }
     }
 
     fn retry(&mut self) {
@@ -119,4 +126,28 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .justify_center()
         .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn an_early_host_result_wakes_the_window_on_mount() {
+        let mut startup = Startup::new(|| Ok(()));
+        let (landed, ready) = mpsc::channel();
+        startup.result.set_waker(Arc::new(move || {
+            let _ = landed.send(());
+        }));
+        startup.start();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let (mounted, wake) = mpsc::channel();
+        startup.set_waker(Arc::new(move || {
+            let _ = mounted.send(());
+        }));
+        wake.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(startup.take(), Some(Ok(())));
+    }
 }

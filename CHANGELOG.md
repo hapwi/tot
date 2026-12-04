@@ -22,6 +22,8 @@ Candidate: 1.11.4
 - Taking over a Rune browser tab cancels agent input still waiting to be sent to WebKit. Handing it back does not revive that input.
 - Project chat keeps its transcript and worker list on screen when a history refresh fails. If the problem persists, it shows a reconnect notice and clears it when chat updates again.
 - The activity cards say what stopped updating. Tot no longer asks you to connect T3 Code when setting up its own host or reading Tot worker events.
+- Close the Linux hosting window without interrupting queued or scheduled work. Opening Tot again returns to the same session. Quit Tot still stops the host.
+- Tot starts connecting to the local host while opening the window, and waits for that host to answer before opening chat.
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
