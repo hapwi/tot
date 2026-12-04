@@ -4,6 +4,10 @@
 
 Candidate: 1.11.4
 
+### Host
+
+- Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
+
 ### Desktop
 
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.

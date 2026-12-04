@@ -14,6 +14,7 @@ import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
+import { projectDecisionRunId } from "./project-reset-authority.ts";
 
 /** A new targeted cleanup may dispose of the exact previously paused owner. */
 export function pausedForDiscard(
@@ -139,6 +140,44 @@ export function workerOwner(
     owner?.route === "child"
     ? owner
     : null;
+}
+
+export async function projectWorkerQuestions(
+  chat: T3ChatCoordinator,
+  environmentId: string,
+  threadId: string,
+) {
+  const { store, rpc } = chat;
+  const session = chat.session();
+  if (!session || session.environmentId !== environmentId || rpc.runtime().environmentId !== environmentId ||
+      actingFor(store, { environmentId, threadId })?.route !== "child")
+    return null;
+  const projection = await rpc.request("orchestration.getThreadProjection", { threadId });
+  if (chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
+      rpc.runtime().environmentId !== environmentId || projection.thread.id !== threadId)
+    return null;
+  const run = projection.runs.findLast((candidate) => candidate.status !== "queued");
+  const owner = run && workerOwner(chat, environmentId, projection.thread, run.id);
+  if (!run || !owner || owner.route !== "child" || owner.stopped ||
+      store.get(`stopped-run:${run.id}`) || continuationGate(store, owner.originId) ||
+      (owner.taskId && continuationGate(store, owner.taskId)) ||
+      projection.runs.some((candidate) => candidate.status === "queued" && candidate.queueHeld))
+    return null;
+  const project = store.get("discovery")?.projects.find((p) => p.id === owner.projectId);
+  if (!project) return null;
+  return {
+    projectId: project.id,
+    projectTitle: project.title,
+    title: projection.thread.title,
+    runId: run.id,
+    requestIds: projection.runtimeRequests.filter((request) =>
+      request.kind === "user_input" && request.status === "pending" &&
+      projectDecisionRunId(projection, request) === run.id &&
+      request.responseCapability.type !== "not_resumable" &&
+      (!terminalRunStatuses.has(run.status) ||
+        (run.status === "completed" && request.responseCapability.type === "message")),
+    ).map((request) => request.id),
+  };
 }
 
 export async function controlProjectWorker(

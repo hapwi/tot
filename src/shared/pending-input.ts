@@ -2,6 +2,7 @@ import type { PendingInput } from "../../web/src/lib/api.ts";
 export type PendingInputRecord = Omit<PendingInput, "status"> & {
   status: "pending" | "unverified" | "answered" | "resolved";
   projectId?: string;
+  nativeRunId?: string;
   sequence?: number;
   resolvedAt?: string;
 };

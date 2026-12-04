@@ -20,7 +20,12 @@ struct WorkerThreadView: View {
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: ((Set<String>) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
+    private enum QuestionLookup: Equatable {
+        case checking, noQuestion, unavailable
+    }
     @State private var dockFocus: String?
+    @State private var questionLookup: QuestionLookup = .checking
+    @State private var openedQuestion = false
     @State private var viewportHeight: CGFloat = 640
     @State private var items: [WorkerTranscript.Item] = []
     @State private var rows: [WorkerTranscript.Row] = []
@@ -142,6 +147,15 @@ struct WorkerThreadView: View {
                 restore(cached)
             }
             if !Task.isCancelled { await read() }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active, channel == nil, worker.expectsQuestion,
+               store.dockedRequests(for: worker).isEmpty {
+                await checkWorkerQuestion()
+            }
+        }
+        .onChange(of: store.dockedRequests(for: worker).isEmpty, initial: true) { _, empty in
+            if !empty { openedQuestion = true }
         }
         .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
             guard scenePhase == .active else { return }
@@ -303,6 +317,27 @@ struct WorkerThreadView: View {
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
+        }
+    }
+
+    private func checkWorkerQuestion() async {
+        guard let api = store.api, let environmentId = worker.environmentId, !environmentId.isEmpty else {
+            questionLookup = .unavailable
+            return
+        }
+        questionLookup = .checking
+        struct Reply: Decodable, Sendable { let requests: [PendingRequest] }
+        do {
+            let reply: Reply = try await api.get("/api/pending-input?threadId=\(threadQuery)")
+            try Task.checkCancellation()
+            guard store.api === api else { return }
+            try await store.refresh()
+            questionLookup = reply.requests.contains(where: { $0.status == "unverified" })
+                ? .unavailable : .noQuestion
+        } catch is CancellationError {
+        } catch {
+            guard store.api === api else { return }
+            questionLookup = .unavailable
         }
     }
 
