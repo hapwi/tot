@@ -879,12 +879,15 @@ export class PersonaThreads {
       const queue = Boolean(options.jobKey || options.continuation);
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
-        ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
+        ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages account usage and routines outside this project in the main conversation."
         : "";
       const assignment = persona.projectBot
         ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part to a subagent on the requested model. For independent deliverables, start separate project workers with distinct responsibilities. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward the development target and holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
         : "";
-      const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+      const projectRoutine = persona.projectBot
+        ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
+        : "";
+      const projectContext = [assignment, projectRoutine, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??

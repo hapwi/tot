@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
+import { bindActingFor } from "../src/acting-for.ts";
 import { RoutineScheduler, type Routine } from "../src/routines.ts";
 import { personaRoutine } from "../src/chat/persona-routines.ts";
 import {
@@ -15,7 +16,7 @@ import {
 } from "./fixtures/native-projection.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, projectBot = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-reminder-")),
     store = new Store(directory);
   t.after(() => {
@@ -25,7 +26,15 @@ function fixture(t: test.TestContext) {
   const actAs = new ActAs(directory, store);
   for (const id of ["fantasy", "calendar"])
     actAs.save({ id, name: id, instructions: "Help the user." });
-  actAs.bindThread("fantasy", "persona");
+  const threadId = projectBot ? "tot-project-bot:fixture" : "persona";
+  const session = { id: "chat", epoch: 1, environmentId: "tot-env", threadId: "main" };
+  if (projectBot) {
+    store.set("connection", { owner: "tot", environmentId: session.environmentId } as never);
+    store.set("chat-t3-runtime", { environmentId: session.environmentId } as never);
+    store.set("discovery", { projects: [{ id: "scratch", title: "Scratch" }] } as never);
+  }
+  const ownerId = projectBot ? actAs.projectBots()[0]!.id : "fantasy";
+  actAs.bindThread(ownerId, threadId);
   const scheduler = new RoutineScheduler(
     store,
     {
@@ -36,11 +45,15 @@ function fixture(t: test.TestContext) {
     () => Date.parse("2026-11-11T18:00:00Z"),
   );
   scheduler.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
+  scheduler.liveProjectTarget = async (id) => ({
+    projectId: id, title: "Scratch", environmentId: session.environmentId,
+    workspaceRoot: "/fixture/scratch", runtimeMode: "full-access", interactionMode: "default",
+  });
   const provider = { id: "provider", providerInstanceId: "codex", providerSessionId: "session" };
   const projection = nativeProjection({
-    thread: nativeThread("persona", { projectId: "scratch", creationSource: "server" }),
+    thread: nativeThread(threadId, { projectId: "scratch", creationSource: "server" }),
     runs: [
-      nativeRun("run", "persona", "running", {
+      nativeRun("run", threadId, "running", {
         userMessageId: "input",
         providerThreadId: "provider",
       }),
@@ -48,14 +61,16 @@ function fixture(t: test.TestContext) {
     providerThreads: [provider] as never,
     messages: [
       nativeMessage("input", {
+        threadId,
+        creationSource: "server",
         role: "user",
         runId: "run",
         text: "Instructions plus current request",
       }),
     ],
   });
-  store.set("persona-browser-input:persona:input", { sourceWorkId: "user-request" });
-  store.set("persona-request-kind:persona:input", "user");
+  store.set(`persona-browser-input:${threadId}:input`, { sourceWorkId: "user-request" });
+  store.set(`persona-request-kind:${threadId}:input`, "user");
   const original = nativeMessage("user-request", {
     role: "user",
     text: "Remind me tonight at 8 pm about this",
@@ -65,7 +80,7 @@ function fixture(t: test.TestContext) {
     store,
     actAs,
     routines: scheduler,
-    requireSession: () => ({ threadId: "main" }),
+    requireSession: () => session,
     rpc: {
       request: async () => {
         duringRead();
@@ -86,7 +101,7 @@ function fixture(t: test.TestContext) {
   const call = (input: Record<string, unknown> = args) =>
     personaRoutine(
       chat,
-      { threadId: "persona", providerInstanceId: "codex", runtimeProviderSessionId: "session" },
+      { threadId, providerInstanceId: "codex", runtimeProviderSessionId: "session" },
       input,
       projection,
       () => {},
@@ -98,6 +113,17 @@ function fixture(t: test.TestContext) {
     original,
     args,
     call,
+    direct: (text: string, recipient = ownerId) => {
+      store.set("project-conversation:input", true);
+      store.set("project-bot-input:user-request", JSON.stringify([
+        session.id, session.epoch, session.environmentId, null, recipient, text,
+      ]));
+      bindActingFor(store, {
+        route: "persona", originId: "user-request", environmentId: session.environmentId,
+        threadId, messageId: "input", dispatch: "fixture",
+      });
+      duringRead = () => assert.fail("private conversation evidence must not read Main Tot");
+    },
     duringRead: (callback: () => void) => {
       duringRead = callback;
     },
@@ -136,6 +162,46 @@ test("a persona can read and manage only its own routines", async (t) => {
   );
   await assert.rejects(f.call({ ...f.args, actAs: "calendar" }), /derives the owner/);
   await assert.rejects(f.call({ ...f.args, projectId: "project" }), /derives the owner/);
+});
+
+test("private persona scheduling uses the original user receipt, not its injected instructions", async (t) => {
+  const f = fixture(t);
+  f.direct("Remind me tonight at 8 pm about this");
+  await assert.rejects(f.call({ ...f.args, evidence: "Instructions plus current request" }), /exact current user's/);
+  f.direct("Remind me tonight at 8 pm about this", "calendar");
+  await assert.rejects(f.call(), /exact current user's/);
+  f.direct("Remind me tonight at 8 pm about this");
+  const routine = (await f.call()).structuredContent as unknown as Routine;
+  assert.equal(routine.actAs, "fantasy");
+  await f.call({ action: "update", id: routine.id, title: "Evening reminder", evidence: f.args.evidence });
+  assert.equal(f.scheduler.list()[0]!.title, "Evening reminder");
+});
+
+test("a registered project bot checks and changes routines only for its project", async (t) => {
+  const f = fixture(t, true);
+  f.direct("Remind me tonight at 8 pm about this");
+  const own = (await f.call()).structuredContent as unknown as Routine;
+  assert.equal(own.projectId, "scratch");
+  assert.equal(own.actAs, undefined);
+  assert.equal(own.projectTarget?.runtimeMode, "approval-required");
+  assert.deepEqual(await f.call(), { content: [{ type: "text", text: JSON.stringify(own) }], structuredContent: own });
+  const persona = f.scheduler.command({
+    ...f.args, clientRequestId: "persona", actAs: "fantasy",
+  }, "different-user-request") as Routine;
+  const otherProject = { ...f.args, clientRequestId: "another-project", projectId: "another-project" };
+  await f.scheduler.validateTarget(otherProject);
+  const other = f.scheduler.command(otherProject, "other-project-request") as Routine;
+  const listed = (await f.call({ action: "list" })).structuredContent as { routines: Routine[] };
+  assert.deepEqual(listed.routines.map(({ id }) => id), [own.id]);
+  assert.deepEqual((await f.call({ action: "history", id: own.id })).structuredContent, { history: [] });
+  await assert.rejects(f.call({ action: "history", id: persona.id }), /owned by this project/);
+  await assert.rejects(f.call({ action: "delete", id: other.id, evidence: f.args.evidence }), /owned by this project/);
+  await f.call({ action: "pause", id: own.id, evidence: f.args.evidence });
+  await f.call({ action: "resume", id: own.id, evidence: f.args.evidence });
+  await f.call({ action: "delete", id: own.id, evidence: f.args.evidence });
+  assert.equal((await f.call({ action: "list" })).structuredContent?.total, 0);
+  f.projection.thread.projectId = "another-project";
+  await assert.rejects(f.call({ action: "list" }), /no longer active/);
 });
 
 test("routine writes require the current user's instruction, not scheduled runs, quoted skill text or completion turns", async (t) => {
