@@ -71,8 +71,7 @@ struct RequestDock: View {
 
     private func summary(_ request: PendingRequest) -> String {
         if request.kind == "permission" { return request.heading }
-        let count = request.questions?.count ?? 0
-        return count == 1 ? String(localized: "1 question") : String(localized: "\(count) questions")
+        return request.questions?.first?.question ?? request.heading
     }
 
     // MARK: Collapsed
@@ -83,8 +82,7 @@ struct RequestDock: View {
             HStack(spacing: 8) {
                 Image(systemName: request.kind == "permission" ? "hand.raised.fill" : "questionmark.bubble.fill")
                     .foregroundStyle(theme.waiting).accessibilityHidden(true)
-                Text(title(request)).font(.tot(.footnote, weight: .semibold))
-                Text(summary(request)).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+                Text(summary(request)).font(.tot(.footnote, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 4)
                 if requests.count > 1 {
                     Text("\(requests.count) waiting").font(.tot(.caption)).monospacedDigit().foregroundStyle(theme.mutedForeground)
@@ -106,38 +104,41 @@ struct RequestDock: View {
     private func card(_ docked: DockedRequest) -> some View {
         let request = docked.request
         let answerable = valid(docked)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             header(docked)
             BoundedHeight(limit: max(96, maxHeight - 150)) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let detail = request.summary, detail != request.title, request.title != nil {
-                            Text(detail).textSelection(.enabled)
-                        }
-                        if let problem = request.error { Text(problem).foregroundStyle(theme.destructive) }
-                        if store.requestDraftOutdated(request) {
-                            Text("These questions changed. Review them before answering.").foregroundStyle(theme.waiting)
-                        }
-                        if request.kind != "permission" {
-                            ForEach(request.questions ?? []) { question in questionView(question, docked, enabled: answerable) }
+                    VStack(alignment: .leading, spacing: 12) {
+                        if request.kind == "permission" {
+                            if let detail = request.summary, detail != request.title, request.title != nil {
+                                Text(detail).textSelection(.enabled)
+                            }
+                        } else if let questions = request.questions, !questions.isEmpty {
+                            ForEach(questions) { question in questionView(question, docked, enabled: answerable) }
+                        } else {
+                            Text("Tot couldn’t load this question.").foregroundStyle(theme.mutedForeground)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(docked.id)
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
             }
-            actions(docked, valid: answerable)
-            if let note = note(docked, valid: answerable) {
+            if let problem = errors[docked.id] ?? request.error {
+                Text(problem).font(.tot(.footnote)).foregroundStyle(theme.destructive).lineLimit(3)
+            } else if let note = note(docked, valid: answerable) {
                 Text(note).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            } else if store.requestDraftOutdated(request) {
+                Text("These questions changed. Review them before answering.").font(.tot(.footnote)).foregroundStyle(theme.waiting)
             }
-            if let error = errors[docked.id] { Text(error).font(.tot(.footnote)).foregroundStyle(theme.destructive) }
+            actions(docked, valid: answerable)
         }
         .font(.tot(.subheadline))
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.card, in: .rect(cornerRadius: 20))
-        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(theme.border) }
+        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(theme.border).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.request." + request.key)
         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .dockContraction))
@@ -145,85 +146,98 @@ struct RequestDock: View {
 
     private func header(_ docked: DockedRequest) -> some View {
         let request = docked.request
-        return HStack(alignment: .top, spacing: 6) {
+        let heading = request.kind == "permission" ? request.heading
+            : request.title ?? request.projectTitle ?? store.nickname
+        return HStack(spacing: 0) {
             Button { setCollapsed(docked, true) } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title(request).uppercased()).font(.tot(.caption2, weight: .semibold)).tracking(0.8)
-                        .foregroundStyle(theme.waiting)
-                    Text(request.title ?? (request.kind == "permission" ? request.heading : request.questions?.first?.header ?? request.heading))
-                        .font(.tot(.headline)).foregroundStyle(theme.foreground).lineLimit(2).multilineTextAlignment(.leading)
-                    if docked.worker, let project = request.projectTitle {
-                        Text(project).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(1)
-                    } else if request.blocking == false {
-                        Text("\(store.nickname) keeps working while this waits").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-                    }
+                HStack(spacing: 6) {
+                    Image(systemName: request.kind == "permission" ? "hand.raised.fill" : "questionmark.bubble.fill")
+                        .foregroundStyle(theme.waiting).accessibilityHidden(true)
+                    Text(heading).font(.tot(.footnote, weight: .semibold))
+                        .foregroundStyle(theme.foreground).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                .frame(minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Collapses the request and keeps your answers")
             .accessibilityIdentifier("tot.request-dock.collapse")
             if requests.count > 1, let index = requests.firstIndex(where: { $0.id == docked.id }) {
-                Button("Previous request", systemImage: "chevron.left") { page(-1) }.labelStyle(.iconOnly).frame(width: 36, height: 36)
-                Text("\(index + 1) of \(requests.count)").font(.tot(.caption)).monospacedDigit().foregroundStyle(theme.mutedForeground)
-                    .frame(minHeight: 36)
-                Button("Next request", systemImage: "chevron.right") { page(1) }.labelStyle(.iconOnly).frame(width: 36, height: 36)
+                headerButton("Previous request", icon: "chevron.left") { page(-1) }
+                Text("\(index + 1) of \(requests.count)").font(.tot(.caption2)).monospacedDigit()
+                    .fixedSize().foregroundStyle(theme.mutedForeground)
+                headerButton("Next request", icon: "chevron.right") { page(1) }
             }
-            Button("Collapse request", systemImage: "chevron.down") { setCollapsed(docked, true) }
-                .labelStyle(.iconOnly).font(.system(size: 13, weight: .semibold))
-                .frame(width: 32, height: 32).background(theme.muted, in: .circle)
-                .frame(width: 36, height: 36)
+            headerButton("Collapse request", icon: "chevron.down") { setCollapsed(docked, true) }
         }
         .foregroundStyle(theme.mutedForeground)
+    }
+
+    private func headerButton(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
     }
 
     private func questionView(_ question: PendingRequest.Question, _ docked: DockedRequest, enabled: Bool) -> some View {
         let request = docked.request
         let draft = store.requestDraft(for: request)
         let field = docked.id + "\u{1F}" + question.id
-        return VStack(alignment: .leading, spacing: 8) {
-            if let header = question.header, header != request.title {
-                Text(header.uppercased()).font(.tot(.caption2, weight: .semibold)).tracking(0.6).foregroundStyle(theme.mutedForeground)
+        let options = question.options ?? []
+        let hasChoice = options.contains { draft.isSelected(question, $0) }
+        let placeholder: LocalizedStringKey = hasChoice ? "Type to replace your choice"
+            : !options.isEmpty ? "Or type your own answer"
+            : question.required == false ? "Your answer (optional)" : "Your answer"
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(question.question).font(.tot(.body, weight: .semibold)).textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            if question.multiSelect == true {
+                Text("Select all that apply.").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             }
-            Text(question.question).font(.tot(.body, weight: .medium)).textSelection(.enabled)
-            ForEach(question.options ?? [], id: \.self) { option in
-                let selected = draft.isSelected(question, option)
-                Button {
-                    store.updateRequestDraft(request) { $0.toggle(question, option) }
-                    errors[docked.id] = nil
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: question.multiSelect == true ? (selected ? "checkmark.square.fill" : "square")
-                                                                       : (selected ? "checkmark.circle.fill" : "circle"))
-                            .foregroundStyle(selected ? theme.foreground : theme.mutedForeground)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.label).font(.tot(.subheadline, weight: .medium))
-                            if let detail = option.description, detail != option.label {
-                                Text(detail).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            if !options.isEmpty {
+                VStack(spacing: 1) {
+                    ForEach(options, id: \.self) { option in
+                        let selected = draft.isSelected(question, option)
+                        Button {
+                            store.updateRequestDraft(request) { $0.toggle(question, option) }
+                            errors[docked.id] = nil
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                                Image(systemName: question.multiSelect == true ? (selected ? "checkmark.square.fill" : "square")
+                                                                               : (selected ? "checkmark.circle.fill" : "circle"))
+                                    .foregroundStyle(selected ? theme.foreground : theme.mutedForeground)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(option.label).font(.tot(.subheadline, weight: .medium))
+                                    if let detail = option.description, detail != option.label {
+                                        Text(detail).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                                    }
+                                }
                             }
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .background(selected ? theme.muted : .clear, in: .rect(cornerRadius: 10))
+                            .contentShape(.rect)
                         }
-                        Spacer(minLength: 0)
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(selected ? theme.muted : .clear, in: .rect(cornerRadius: 14))
-                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? theme.foreground.opacity(0.5) : theme.border) }
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint(question.multiSelect == true ? "Choose any that apply" : "Choose one")
             }
             if question.allowCustomAnswer != false {
-                TextField((question.options ?? []).isEmpty ? "Your answer" : "Or type your own answer", text: Binding(
+                TextField(placeholder, text: Binding(
                     get: { store.requestDraft(for: request).text(question) },
                     set: { value in store.updateRequestDraft(request) { $0.setText(question, value) }; errors[docked.id] = nil }
                 ), axis: .vertical)
-                .lineLimit(1...6)
+                .lineLimit(1...4)
                 .focused($answerFocus, equals: field)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(theme.background, in: .rect(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .background(theme.background, in: .rect(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border).allowsHitTesting(false) }
                 .accessibilityLabel("Answer to \(question.question)")
                 .accessibilityIdentifier("tot.request-answer." + question.id)
             }
@@ -233,49 +247,79 @@ struct RequestDock: View {
 
     @ViewBuilder
     private func actions(_ docked: DockedRequest, valid: Bool) -> some View {
-        let request = docked.request
-        HStack(spacing: 8) {
-            if openThread != nil, docked.worker, let worker = request.workerReference {
-                Button("Open thread") { answerFocus = nil; openThread?(worker, request.key) }
-                    .buttonStyle(.bordered).accessibilityHint("Opens the project thread that asked")
-            }
-            Spacer(minLength: 0)
-            if request.kind == "permission" {
+        if docked.request.kind == "permission" {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
                 Button("Decline", role: .destructive) { submit(docked, decision: "decline") }
                     .buttonStyle(.bordered).disabled(!valid)
                 Button("Approve once") { submit(docked, decision: "accept") }
                     .buttonStyle(.borderedProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground))
                     .disabled(!valid)
-            } else {
-                let ready = request.answers(store.requestDraft(for: request), worker: docked.worker) != nil
-                Button {
-                    submit(docked)
-                } label: {
-                    HStack(spacing: 6) {
-                        if sending == docked.id { ProgressView().controlSize(.small) }
-                        Text("Send answer")
-                    }
-                }
-                .buttonStyle(.borderedProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground))
-                .disabled(!valid || !ready)
-                .accessibilityIdentifier("tot.request-dock.send")
             }
+            .font(.tot(.subheadline, weight: .medium))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    threadButton(docked)
+                    Spacer(minLength: 0)
+                    answerButton(docked, valid: valid)
+                }
+                VStack(alignment: .trailing, spacing: 4) {
+                    threadButton(docked)
+                    answerButton(docked, valid: valid)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.tot(.subheadline, weight: .medium))
         }
-        .font(.tot(.subheadline, weight: .medium))
-        .controlSize(.regular)
+    }
+
+    @ViewBuilder
+    private func threadButton(_ docked: DockedRequest) -> some View {
+        if let openThread, docked.worker, let worker = docked.request.workerReference {
+            Button { answerFocus = nil; openThread(worker, docked.request.key) } label: {
+                Text("Open thread").frame(minHeight: 44)
+            }
+            .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
+        }
+    }
+
+    private func answerButton(_ docked: DockedRequest, valid: Bool) -> some View {
+        let request = docked.request
+        let ready = request.answers(store.requestDraft(for: request), worker: docked.worker) != nil
+        let isSending = sending == docked.id
+        return Button {
+            submit(docked)
+        } label: {
+            HStack(spacing: 6) {
+                if isSending { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                Text(isSending ? "Sending…" : "Send answer")
+            }
+            .frame(minHeight: 34)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Color(uiColor: .label))
+        .foregroundStyle(Color(uiColor: .systemBackground))
+        .disabled(!valid || !ready)
+        .accessibilityIdentifier("tot.request-dock.send")
     }
 
     private func valid(_ docked: DockedRequest) -> Bool {
         let request = docked.request
-        guard request.status == "pending", docked.worker ? request.schemaHash != nil : request.live == true else { return false }
+        guard request.status == "pending",
+              request.kind == "permission" || request.questions?.isEmpty == false,
+              docked.worker ? request.schemaHash != nil : request.live == true else { return false }
         return store.phase == "Connected" && !store.restoredSnapshot && store.connection?.canAnswer == true
             && sending == nil && !store.attempted(request)
     }
 
     private func note(_ docked: DockedRequest, valid: Bool) -> String? {
-        guard !valid, sending != docked.id else { return nil }
-        if store.attempted(docked.request) { return String(localized: "Answer submitted. Check the host for its receipt.") }
-        if store.connection?.canAnswer != true { return String(localized: "This device has read-only access to this request.") }
+        guard !valid, sending == nil else { return nil }
+        let request = docked.request
+        if store.attempted(request) { return String(localized: "Waiting for the host to confirm the response.") }
+        if store.phase != "Connected" || store.restoredSnapshot { return String(localized: "Reconnect to answer this request.") }
+        if store.connection?.canAnswer != true { return String(localized: "This device can view this request but can’t answer it.") }
+        if request.kind != "permission", request.questions?.isEmpty != false { return nil }
         return String(localized: "Waiting for the host to verify this request.")
     }
 
