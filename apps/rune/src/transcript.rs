@@ -212,6 +212,11 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
 }
 
 impl Message {
+    pub(crate) fn matches_reply(&self, id: &str) -> bool {
+        self.role == "assistant" && !self.streaming
+            && (self.id.as_deref() == Some(id) || self.delivery_id.as_deref() == Some(id))
+    }
+
     pub fn is_handoff(&self) -> bool {
         self.role == "agent" || (self.role == "user" && self.sender_thread_id.is_some())
     }

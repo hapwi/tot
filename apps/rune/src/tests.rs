@@ -1317,7 +1317,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.scroll_y.set(214.);
+    s.transcript_scroll.set([214., 300.]);
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -2681,6 +2681,57 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(s.mark_visible_reply_read());
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());
+}
+
+#[test]
+fn opening_an_unread_chat_reveals_a_divider_before_its_first_unread_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-39".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = serde_json::from_value(json!((0..40).map(|i| json!({
+        "role": "assistant", "id": format!("reply-{i}"), "text": format!("Reply {i}"),
+    })).collect::<Vec<_>>())).unwrap();
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "unread-divider").is_none(), "no divider before opening the unread chat");
+    press(&mut rt, "main");
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, viewport_y, _, viewport_h] = find(&rt, "transcript").unwrap();
+    let [_, line_y, _, line_h] = find(&rt, "unread-divider").unwrap();
+    assert!(line_y >= viewport_y && line_y + line_h <= viewport_y + viewport_h);
+    let [_, previous_y, _, previous_h] = find(&rt, "entry/reply-10").unwrap();
+    let [_, first_y, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!(previous_y + previous_h <= line_y && line_y + line_h <= first_y);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10", "opening at the divider does not mark the unread tail as seen");
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript"));
+    settle(&mut rt);
+    assert_eq!(rt.state.read_receipts["main"], "reply-39");
+    assert!(find(&rt, "unread-divider").is_some(), "the marker stays for this visit after the receipt advances");
+}
+
+#[test]
+fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.project_bots[0].latest_reply_id = Some("delivery-newest".into());
+    s.read_receipts.insert("project".into(), "delivery-seen".into());
+    s.open(Page::Project("project".into()));
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Waiting { .. })));
+    s.recent_loaded(HistoryPage {
+        tracked_send: None,
+        older: None,
+        messages: serde_json::from_value(json!([
+            {"id":"item-1","deliveryId":"delivery-seen","role":"assistant","text":"Previously seen"},
+            {"id":"item-2","role":"user","text":"My prompt"},
+            {"id":"item-3","deliveryId":"delivery-first","role":"assistant","text":"First unread"},
+            {"id":"item-4","deliveryId":"delivery-newest","role":"assistant","text":"Newest"},
+        ])).unwrap(),
+    });
+    assert!(s.place_unread_divider());
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, .. }) if before == "item-3"));
+    s.open(Page::Main);
+    assert!(s.unread_visit.is_none(), "the divider belongs only to the conversation just opened");
 }
 
 #[cfg(not(target_os = "ios"))]
