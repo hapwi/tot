@@ -192,6 +192,20 @@ fn open(saved: Saved) -> Result<(), String> {
     match saved {
         Saved::Host { instance_id } => {
             let receipt = crate::local_host::selected_receipt(&instance_id)?;
+            #[cfg(target_os = "linux")]
+            {
+                use sha2::{Digest, Sha256};
+                let mut key = Sha256::new();
+                key.update(connection::config_dir()?.as_os_str().as_encoded_bytes());
+                key.update(b"\0");
+                key.update(instance_id.as_bytes());
+                let digest = key.finalize();
+                let profile = u64::from_be_bytes(digest[..8].try_into().unwrap());
+                let id = format!("com.hapwi.tot.host.p{profile:016x}");
+                if !rune::single_instance(&id) {
+                    return Ok(());
+                }
+            }
             let record = connection::local_record(&receipt).to_string();
             // The workspace window owns the startup and retry state. It only connects after
             // the installed host proves its identity, then opens chat without a relaunch.
