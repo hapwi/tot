@@ -1785,6 +1785,7 @@ impl DesktopSurfacesState {
 
     fn advance_fleet_run(&mut self, now_ms: u64) -> bool {
         let mut changed = false;
+        let can_start_download = !self.update_check_pending();
 
         // 1. Sync desktop phase changes from `self.client_update_phase` into `run.desktop`.
         let mut desktop_failed_sync = false;
@@ -1865,7 +1866,9 @@ impl DesktopSurfacesState {
                                 trigger_install = true;
                             }
                             ClientUpdatePhase::Available { offer, .. }
-                                if offer.version == desktop.version =>
+                                if offer.version == desktop.version
+                                    && can_start_download
+                                    && matches!(desktop.status, StepStatus::Waiting) =>
                             {
                                 desktop.status = StepStatus::Running {
                                     detail: "Downloading…".into(),
@@ -1881,6 +1884,7 @@ impl DesktopSurfacesState {
                                 retained_offer: Some(offer),
                                 ..
                             } if offer.version == desktop.version
+                                && can_start_download
                                 && matches!(desktop.status, StepStatus::Waiting) =>
                             {
                                 desktop.status = StepStatus::Running {
@@ -1962,6 +1966,7 @@ impl DesktopSurfacesState {
                         match &self.client_update_phase {
                             ClientUpdatePhase::Available { offer, .. }
                                 if offer.version == desktop.version
+                                    && can_start_download
                                     && matches!(desktop.status, StepStatus::Waiting) =>
                             {
                                 desktop.status = StepStatus::Running {
@@ -1978,6 +1983,7 @@ impl DesktopSurfacesState {
                                 retained_offer: Some(offer),
                                 ..
                             } if offer.version == desktop.version
+                                && can_start_download
                                 && matches!(desktop.status, StepStatus::Waiting) =>
                             {
                                 desktop.status = StepStatus::Running {
@@ -2041,7 +2047,7 @@ impl DesktopSurfacesState {
         }
 
         if request_download {
-            self.request_client_update_download();
+            self.check_before_client_update_download(true);
         }
 
         if trigger_install {
@@ -2271,6 +2277,10 @@ impl DesktopSurfacesState {
     /// A check the user can see is still running: the host read or this desktop's release check.
     pub(crate) fn update_check_pending(&self) -> bool {
         self.fleet.checking_host || self.fleet.checking_desktop
+    }
+
+    pub(super) fn cancel_background_update_discovery(&mut self) {
+        self.fleet.discovery.cancel();
     }
 
     /// This desktop has a confirmed answer worth keeping on screen while it is checked again.
