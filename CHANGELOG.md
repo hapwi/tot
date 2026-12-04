@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.7.0
+## 1.7.0 - 2026-12-04
+
+GitHub published release `468745659` as Latest stable from `3cae2bc9f935e85fea0041ff23262bda4ed5334e` with twelve verified assets. [Tot 1.7.0](https://github.com/hapwi/tot/releases/tag/v1.7.0)
 
 Choose how Main Tot thinks and which model leads each project, right from chat or Settings.
 
