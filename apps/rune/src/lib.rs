@@ -2103,6 +2103,25 @@ struct PhoneHost {
     take_channels_request: Box<dyn Fn() -> bool>,
 }
 
+/// Share Rune's exact palette with the native iPhone activity drawers, without mounting
+/// another workspace or subscribing twice. The caller supplies four writable RGB slots.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tot_rune_activity_palette(
+    theme: *const u8, len: usize, dark: u8, output: *mut u32,
+) {
+    if theme.is_null() || output.is_null() || len > 128 { return; }
+    let name = std::str::from_utf8(unsafe { std::slice::from_raw_parts(theme, len) })
+        .unwrap_or_else(|_| appearance::default_theme_id());
+    let colors = appearance::ThemeColors::from_theme(appearance::theme_by_id(name), dark != 0);
+    let rgb = |color: rune::Color| {
+        let encode = |linear: f32| (rune::color::srgb_encode(linear.clamp(0., 1.)) * 255.).round() as u32;
+        (encode(color.r) << 16) | (encode(color.g) << 8) | encode(color.b)
+    };
+    let roles = [colors.panel, colors.well, colors.active, colors.edge_soft].map(rgb);
+    unsafe { std::ptr::copy_nonoverlapping(roles.as_ptr(), output, roles.len()); }
+}
+
 /// The UIKit host passes its paired connection over this in-process call on the main thread.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]

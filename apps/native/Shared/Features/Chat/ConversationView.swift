@@ -30,9 +30,12 @@ struct ConversationView: View {
     @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
     private let callDock: AnyView?
-    init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil) {
+    private let openProjectActivity: ((ProjectActivity) -> Void)?
+    init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil,
+         openProjectActivity: ((ProjectActivity) -> Void)? = nil) {
         _questionTarget = questionTarget
         self.callDock = callDock
+        self.openProjectActivity = openProjectActivity
     }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
@@ -352,7 +355,7 @@ struct ConversationView: View {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
-                AgentsBar()
+                AgentsBar(openProject: openProjectActivity)
                     .padding(.horizontal, glassInset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {

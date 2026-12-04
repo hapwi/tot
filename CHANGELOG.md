@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-Candidate: 1.10.0
+### iPhone development build
+
+- Working cards open a drawer for just that project, with its bot chat and worker threads. The drawer and In flight use the same Rune theme colors.
+- In flight updates automatically without a Refresh button.
+
+- The In flight drawer uses compact desktop-style project groups with project icons, worker model details and timers.
+
+- The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
+- The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
+- Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
+- The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.
+- The call orb moves down from the chat header when you start a call, and settles into the compact pill as it unfolds when you minimize. The waveform follows what is playing as well as what the mic hears, without repeating status text.
+- The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
+- Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill and hides while you scroll.
+- Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
+- Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
+- Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.0 - 2026-12-04
+
+GitHub published release `469154607` as Latest stable from `2bbec570d10b70bbd413f3c2826b32a364ba984c` with 12 verified assets. [Tot 1.10.0](https://github.com/hapwi/tot/releases/tag/v1.10.0)
 
 Project workers can work independently from local Git snapshots, and the desktop browser stays visible when app popovers open.
 
@@ -22,21 +42,6 @@ Project workers can work independently from local Git snapshots, and the desktop
 - Completed worker results no longer wait for unrelated or stopped work to finish. Results from a previous session or ones that aren't due stay out of the current reply.
 - When Tot recovers context, long notes and repeated follow-ups are less likely to hide other tasks and their stop status.
 - Tool discovery refreshes when worker access changes and avoids sending the same catalog again within each run. Focused memory recall fits more distinct facts without losing their sources.
-
-### iPhone development build
-
-- The In flight drawer uses compact desktop-style project groups with project icons, worker model details and timers.
-
-- The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
-- The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
-- Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
-- The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.
-- The call orb moves down from the chat header when you start a call, and settles into the compact pill as it unfolds when you minimize. The waveform follows what is playing as well as what the mic hears, without repeating status text.
-- The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
-- Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill and hides while you scroll.
-- Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
-- Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
-- Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
 
 ## 1.9.5 - 2026-12-04
 

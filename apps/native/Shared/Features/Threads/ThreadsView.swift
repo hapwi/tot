@@ -47,9 +47,11 @@ struct ThreadsView: View {
         }
         .refreshable { await refresh() }
         .toolbar {
-            PhoneToolbarActions {
-                Button { Task { await refresh() } } label: {
-                    PhoneToolbarSymbol(title: "Refresh", name: "arrow.clockwise")
+            if !inFlightOnly {
+                PhoneToolbarActions {
+                    Button { Task { await refresh() } } label: {
+                        PhoneToolbarSymbol(title: "Refresh", name: "arrow.clockwise")
+                    }
                 }
             }
         }
@@ -61,44 +63,37 @@ struct ThreadsView: View {
             project.workers.filter(\.isWorking).map(\.id) + project.threads.map(\.id)
         })
         let agentsById = Dictionary(grouping: workers, by: \.threadId)
-        return ScrollView {
-            LazyVStack(spacing: 12) {
-                if let error = store.localWorkerError {
-                    Text(error).foregroundStyle(theme.destructive)
-                }
-                if let environment = store.personaEnvironment {
-                    ForEach(store.personaActivity) { persona in
-                        ForEach(persona.visibleThreads.filter(isActive)) { thread in
-                            if let openChannel, let channel = store.phonePersonas.first(where: { $0.id == persona.id }),
-                               store.phoneThread(for: channel)?.threadId == thread.id {
-                                Button { openChannel(channel) } label: { flightRow(persona.name, status: thread.statusLabel) }
-                                    .buttonStyle(.plain)
-                            } else {
-                                NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
-                                    flightRow(persona.name, status: thread.statusLabel)
-                                }.buttonStyle(.plain)
-                            }
+        return ActivityDrawerContent {
+            if let error = store.localWorkerError {
+                Text(error).foregroundStyle(theme.destructive)
+            }
+            if let environment = store.personaEnvironment {
+                ForEach(store.personaActivity) { persona in
+                    ForEach(persona.visibleThreads.filter(isActive)) { thread in
+                        if let openChannel, let channel = store.phonePersonas.first(where: { $0.id == persona.id }),
+                           store.phoneThread(for: channel)?.threadId == thread.id {
+                            Button { openChannel(channel) } label: { flightRow(persona.name, status: thread.statusLabel) }
+                                .buttonStyle(.plain)
+                        } else {
+                            NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
+                                flightRow(persona.name, status: thread.statusLabel)
+                            }.buttonStyle(.plain)
                         }
                     }
-                    ForEach(projects) { project in
-                        projectGroup(project, environment: environment, agentsById: agentsById)
-                    }
                 }
-                ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
-                    NavigationLink(value: agent.reference) {
-                        activityRow { ProjectWorkerRow(agent) }
-                    }.buttonStyle(.plain)
-                }
-                if let flightReadError {
-                    Text(flightReadError).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                ForEach(projects) { project in
+                    projectGroup(project, environment: environment, agentsById: agentsById)
                 }
             }
-            .frame(maxWidth: 560)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
+            ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
+                NavigationLink(value: agent.reference) {
+                    ActivityDrawerRow { ProjectWorkerRow(agent) }
+                }.buttonStyle(.plain)
+            }
+            if let flightReadError {
+                Text(flightReadError).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            }
         }
-        .background(theme.background)
     }
 
     private func isActive(_ thread: PersonaActivity.Thread) -> Bool {
@@ -114,28 +109,11 @@ struct ThreadsView: View {
             $0.isWorking || $0.needsInput ? 1 : 0
         } ?? 0)
         let canOpen = (channel != nil && openChannel != nil) || mainThread != nil
-        let header = HStack(spacing: 8) {
-            ProjectIconView(projectId: channel?.projectId, size: 24, name: project.name)
-            Text(project.name).font(.tot(.subheadline, weight: .semibold)).lineLimit(1)
-            if count > 0 {
-                Text(count, format: .number)
-                    .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                    .accessibilityLabel("\(count) active")
-            }
-            Spacer(minLength: 4)
-            if mainThread?.needsInput == true || mainThread?.isWorking == true {
-                Circle()
-                    .fill(mainThread?.needsInput == true ? Color.orange : Color.green)
-                    .frame(width: 6, height: 6)
-                    .accessibilityLabel(mainThread?.statusLabel ?? "")
-            }
-            if canOpen { chevron }
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 44)
-        .background(theme.mutedForeground.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-        .contentShape(Rectangle())
-        return VStack(spacing: 2) {
+        let header = ActivityProjectHeader(projectId: channel?.projectId, title: project.name,
+                                           count: count, status: mainThread?.statusLabel,
+                                           running: mainThread?.isWorking == true,
+                                           needsInput: mainThread?.needsInput == true, opens: canOpen)
+        return ActivityDrawerCard {
             if let channel, let openChannel {
                 Button { openChannel(channel) } label: { header }.buttonStyle(.plain)
             } else if let mainThread {
@@ -145,14 +123,14 @@ struct ThreadsView: View {
             } else { header }
             ForEach(otherThreads) { thread in
                 NavigationLink(value: thread.reference(title: thread.title ?? project.name, environment: environment)) {
-                    activityRow { flightRow(thread.title ?? "Project bot", status: thread.statusLabel) }
+                    ActivityDrawerRow { flightRow(thread.title ?? "Project bot", status: thread.statusLabel) }
                 }.buttonStyle(.plain)
             }
             ForEach(activeWorkers) { worker in
                 let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
                                                 title: worker.title, status: worker.status)
                 NavigationLink(value: reference) {
-                    activityRow {
+                    ActivityDrawerRow {
                         if let agent = agentsById[worker.threadId]?.first(where: { $0.environmentId == environment }) {
                             ProjectWorkerRow(agent)
                         } else {
@@ -162,25 +140,6 @@ struct ThreadsView: View {
                 }.buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(theme.card, in: RoundedRectangle(cornerRadius: 13))
-    }
-
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(theme.mutedForeground)
-            .accessibilityHidden(true)
-    }
-
-    private func activityRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 8) {
-            content().frame(maxWidth: .infinity, alignment: .leading)
-            chevron
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 
     private func flightRow(_ title: String, status: String) -> some View {
