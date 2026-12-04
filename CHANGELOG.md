@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Candidate: 1.11.2
+
+### Desktop and host
+
+- Tot accepts desktop connections sooner after its host relaunches. New browser requests use the sending desktop’s browser, or the host browser when sent from a paired iPhone.
+- Browser tools connect on Linux Wayland, and a stopped browser page shows a reload message in its own tab.
+
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.

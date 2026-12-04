@@ -124,7 +124,10 @@ impl Device {
 
 impl Browser {
     pub fn start_device_browser(&mut self, host: Host, hosting_here: bool, wake: Option<rune::Waker>) {
-        if self.device.channel.is_none() && capability() == Capability::Embedded && !rune::is_headless() {
+        if self.device.channel.is_none()
+            && matches!(capability(), Capability::Embedded | Capability::NativeWindow)
+            && !rune::is_headless()
+        {
             self.device.channel = Channel::start(host, hosting_here, wake);
         }
     }
@@ -308,7 +311,7 @@ impl Browser {
                 let (width, height) = self.device_viewport(index, viewport);
                 let id = tab.id;
                 self.tabs[index].viewport = viewport;
-                self.send(Cmd::ParkSize { id, size: self.physical_viewport(width, height) });
+                self.send(Cmd::ParkSize { id, size: self.parked_viewport_size(width, height) });
                 (json!({ "status": "resized", "viewport": { "width": width, "height": height } }), true)
             }
             "claim" => {
@@ -351,8 +354,10 @@ impl Browser {
         };
         (size.0.round().clamp(1., 3840.) as u16, size.1.round().clamp(1., 3840.) as u16)
     }
-    pub(super) fn physical_viewport(&self, width: u16, height: u16) -> [i32; 2] {
-        [(f32::from(width) * self.scale).round() as i32, (f32::from(height) * self.scale).round() as i32]
+    pub(super) fn parked_viewport_size(&self, width: u16, height: u16) -> [i32; 2] {
+        // GTK's Wayland allocations take logical units. Wry's embedded bounds take pixels.
+        let scale = if capability() == Capability::NativeWindow { 1. } else { self.scale };
+        [(f32::from(width) * scale).round() as i32, (f32::from(height) * scale).round() as i32]
     }
 
     fn device_action(&mut self, session: &Session, request: &str, message: &Value) {

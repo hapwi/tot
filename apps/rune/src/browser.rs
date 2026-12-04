@@ -597,7 +597,7 @@ impl Browser {
                 }
                 if tab.binding.is_some() {
                     let (w, h) = tab.viewport.dimensions().unwrap_or((800., 600.));
-                    self.send(Cmd::ParkSize { id: tab.id, size: self.physical_viewport(w as u16, h as u16) });
+                    self.send(Cmd::ParkSize { id: tab.id, size: self.parked_viewport_size(w as u16, h as u16) });
                 }
                 if tab.zoom != controls::DEFAULT_ZOOM {
                     self.send(Cmd::Zoom { id: tab.id, factor: controls::ZOOM[tab.zoom] });

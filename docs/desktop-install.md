@@ -155,7 +155,7 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 ## Package assets locally
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The embedded browser runs on X11 or XWayland. If Tot cannot connect to XWayland, it opens on native Wayland and keeps the rest of the app available. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser is embedded on X11 or XWayland. If Tot cannot connect to XWayland, it opens pages in a separate Tot Browser window on native Wayland. Browser tools work in both modes. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
 
 Build on the target operating system using the locked Rust and Node dependencies.
 

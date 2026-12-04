@@ -28,6 +28,7 @@ import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
+import { supervisorDirectory } from "./host-service.ts";
 import {
   openAIVoiceUpstream,
   VoiceCall,
@@ -494,7 +495,7 @@ workerGateway.routines = routines;
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
-const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
+const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
 const voiceSockets = new VoiceSockets();
 const voiceKey = new VoiceKey(dataDir);
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
@@ -3580,24 +3581,18 @@ server.on("upgrade", (req, socket, head) => {
   }
   nativeWeb.upgrade(req, socket, head);
 });
-let runtimeStarted = false;
-try {
-  await workerTransport.start();
-  await chatRuntime.start();
-  runtimeStarted = true;
-} catch (error) {
-  store.set("chat-connection-error", errorMessage(error));
-}
+const startup = new AbortController();
 /**
- * Tot answers as soon as its own state is loaded. Authorizing with its chat backend, registering
- * projects and discovering providers wait on that backend, which an update has just restarted;
- * holding the listener on them kept updates on "Starting Tot" for seconds. They follow here, and
- * the work that needs them starts once they finish. `discover()` is shared, so callers that need
- * discovery sooner await the same pass.
+ * Tot answers as soon as its own state is loaded. Chat runtime integrity checks, startup,
+ * authorization and discovery are independent of the listener and desktop browser registration.
+ * Recovery still waits for the backend setup to finish.
  */
 const backendReady = (async () => {
-  if (!runtimeStarted) return;
   try {
+    await workerTransport.start();
+    startup.signal.throwIfAborted();
+    await chatRuntime.start(startup.signal);
+    startup.signal.throwIfAborted();
     if (store.get("chat-t3-runtime")?.phase === "ready")
       await chatProvider.rpc.provisionAuthorization();
     if (store.get("chat-t3-runtime")?.phase === "ready")
@@ -3609,9 +3604,9 @@ const backendReady = (async () => {
       }
     if (chatProvider.active()) await chatProvider.discover();
   } catch (error) {
-    store.set("chat-connection-error", errorMessage(error));
+    if (!startup.signal.aborted) store.set("chat-connection-error", errorMessage(error));
   }
-  notify();
+  if (!startup.signal.aborted) notify();
 })();
 privateSettlement.start();
 keepIdleConnections(server);
@@ -3626,6 +3621,7 @@ server.listen(port, "127.0.0.1", () => {
     }
   }
   void backendReady.then(() => {
+    if (startup.signal.aborted) return;
     engine.recover();
     void deploymentCatchup.tick().catch(() => {});
     if (chatProvider.active() && chatProvider.session()?.state === "idle")
@@ -3753,7 +3749,7 @@ routines.onEventPending = () => {
   eventWakeScheduled = true;
   void backendReady.then(() => {
     eventWakeScheduled = false;
-    tickRoutines();
+    if (!startup.signal.aborted) tickRoutines();
   });
 };
 const recovery = setInterval(() => {
@@ -3816,6 +3812,7 @@ const pullRequestRefresh = setInterval(async () => {
   }
 }, 60000);
 function close() {
+  startup.abort();
   deploymentCatchup.close();
   webhookRelays.close();
   void builtinTailnet.stop();

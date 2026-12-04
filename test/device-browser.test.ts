@@ -1869,3 +1869,15 @@ test("an iPhone request uses only the paired host's browser, never another conne
   browsers.attachClient(host.clientId, {}, response().res);
   assert.equal(browsers.backgroundClientId(true), host.clientId);
 });
+
+test("a supervised host with no saved browser waits for the hosting app's first connection", (t) => {
+  const { browsers, store, response } = fixture(t);
+  const cold = new DesktopBrowsers(store, browsers.chat, true);
+  const mac = cold.register({ instanceId: randomUUID() }, {});
+  cold.attachClient(mac.clientId, {}, response().res);
+  assert.throws(() => cold.backgroundClientId(true), /host computer's Tot browser is offline/);
+  assert.equal(cold.backgroundClientId(), mac.clientId, "web can still use a connected desktop");
+  const host = cold.register({ instanceId: randomUUID(), hosting: true }, {}, true);
+  cold.attachClient(host.clientId, {}, response().res);
+  assert.equal(cold.backgroundClientId(true), host.clientId);
+});
