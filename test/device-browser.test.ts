@@ -71,7 +71,8 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
   try {
     const opened = await call("preview_open", { url: "https://example.test/first", open: true });
     assert.equal(opened.structuredContent?.tabId, tabId);
-    assert.deepEqual(commands.map((message) => message.operation), ["reveal", "action"]);
+    assert.deepEqual(commands.map((message) => message.operation), ["action", "reveal"]);
+    assert.equal(commands[0]?.action, "status");
     await assert.rejects(call("preview_status", { tabId }, "unrelated"), /closed or unavailable/);
     await assert.rejects(call("preview_evaluate", { tabId, expression: "document.cookie" }), /unavailable/);
     await assert.rejects(browsers.event(clientId, auth, { type: "closed", threadId: "thread", tabId }),
@@ -1695,6 +1696,45 @@ test("concurrent worker opens reuse one tab and related steps can navigate to an
   for (const result of results) assert.deepEqual(result.structuredContent, results[0]?.structuredContent);
   assert.deepEqual((await go("https://other.example/next")).structuredContent, results[0]?.structuredContent);
   assert.equal(browsers.tabs.size, 1);
+});
+
+test("different project agents open independent tabs and a failed page cannot be revealed", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("worker-desktop");
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
+    const tab = await open(...args);
+    tab.attached = true;
+    tab.localTabId = `local-${tab.tabId}`;
+    return tab;
+  });
+  let releaseFirst!: () => void;
+  const firstPage = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const invocations: string[] = [];
+  const go = (thread: string, input: Record<string, unknown>, wait = false) => browsers.call(
+    device.clientId, thread, "preview_open", input,
+    async (_name, args) => {
+      invocations.push(thread);
+      if (wait) await firstPage;
+      return { structuredContent: { tabId: args.tabId,
+        navStatus: { _tag: input.open ? "LoadFailed" : "Success" } } };
+    },
+    thread, { workerProject: "project", scopeId: thread, assertCurrent() {} },
+  );
+  const show = go("worker-one", { url: "https://unavailable.example", open: true }, true);
+  const failed = assert.rejects(show, /stayed in the background/);
+  const other = go("worker-two", { url: "https://working.example" });
+  for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+  const ranIndependently = invocations.includes("worker-two");
+  releaseFirst();
+  assert.equal(ranIndependently, true, "opening one worker's page must not queue another worker");
+  const second = await other;
+  await failed;
+  const secondTab = browsers.tabs.values().find((tab) => tab.tabId === second.structuredContent?.tabId)!;
+  secondTab.controlledBy = "you";
+  const followUp = await go("worker-two", { url: "https://another.example" });
+  assert.notEqual(followUp.structuredContent?.tabId, secondTab.tabId, "leave the busy tab with its current owner");
+  assert.equal(browsers.tabs.size, 3);
 });
 
 test("parallel host opens record only the returned tab for each task and preserve the current page", async (t) => {

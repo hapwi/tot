@@ -10,10 +10,12 @@ Project workers can work independently from local Git snapshots, and the desktop
 
 - Clicking anywhere in the empty space of the composer puts the cursor back in your draft.
 - Opening Agent terminals or Project changes keeps the webpage visible, and the page follows its pane as it resizes.
+- Agents can keep separate browser tabs open while other agents work. A page that fails to load stays in its tab and does not pull focus from chat.
 - In flight keeps the sidebar count and row status without repeating how many workers are active at the top.
 
 ### Host
 
+- When asked for a report, Tot gives the findings in chat and includes the source link when available.
 - Project implementation workers start from separate snapshots of the current local Git commit. Tot can combine checked worker commits without replacing uncommitted work in the main checkout.
 
 ### iPhone development build

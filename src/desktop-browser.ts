@@ -854,6 +854,7 @@ export class DesktopBrowsers {
         "resize-failed": "The desktop could not apply the requested viewport.",
         unsupported: "This browser action or option is unavailable in Rune. No script or debugger command was run.",
         unavailable: "The native page is not ready. Check this tab's status before continuing.",
+        "load-failed": "The page could not load. Its tab stayed in the background.",
       };
       const message = errors[reply.error] ?? "The desktop rejected this tab request.";
       throw ["changed", "busy", "protected"].includes(reply.error)
@@ -1270,9 +1271,7 @@ export class DesktopBrowsers {
     const run = () =>
       this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery, requestOwnerId);
     return name === "preview_open"
-      ? this.serializeOpen(discovery?.workerProject
-        ? JSON.stringify([clientId, discovery.workerProject])
-        : JSON.stringify([clientId, threadId, requestOwnerId]), run)
+      ? this.serializeOpen(JSON.stringify([clientId, threadId, requestOwnerId]), run)
       : run();
   }
 
@@ -1342,11 +1341,12 @@ export class DesktopBrowsers {
         throw new Error(
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
-      const candidates = owned.filter((item) => item.agentCreated);
+      const reusable = (item: Tab) => item.agentCreated && item.controlledBy !== "you" && !item.observationRequired;
+      const candidates = owned.filter(reusable);
       // A focused step can continue a page opened earlier in this same request.
       const requestTabs =
         requestOwnerId && requestOwnerId !== ownerId
-          ? this.ownedDeviceTabs(clientId, threadId, requestOwnerId).filter((item) => item.agentCreated)
+          ? this.ownedDeviceTabs(clientId, threadId, requestOwnerId).filter(reusable)
           : [];
       const eligible = [...requestTabs, ...candidates];
       if (args.tabId === undefined && args.reuseExistingTab !== false && eligible.length) {
@@ -1358,14 +1358,15 @@ export class DesktopBrowsers {
         const pages = eligible.map((item) => sessionById.get(item.tabId)).filter((page) => page !== undefined);
         const page = matchingPage(pages, args.url);
         tab =
-          eligible.find((item) => item.tabId === page?.tabId) ??
-          candidates.findLast((item) => item.attached) ??
-          candidates.at(-1);
+          eligible.find((item) => item.tabId === page?.tabId &&
+            (args.open !== true || alreadyOnPage(page, args.url))) ??
+          (args.open !== true ? candidates.findLast((item) => item.attached) ?? candidates.at(-1) : undefined);
         keepPage = Boolean(alreadyOnPage(page, args.url));
         if (tab && !owned.includes(tab)) owned = [...owned, tab];
       }
       if (!tab && args.reuseExistingTab !== false && args.open !== true && discovery?.workerProject) {
-        const preview = await this.reuseWorkerPreview(clientId, threadId, args.url, discovery);
+        const preview = await this.serializeOpen(JSON.stringify([clientId, discovery.workerProject]),
+          () => this.reuseWorkerPreview(clientId, threadId, args.url, discovery));
         if (preview) {
           tab = preview.tab;
           keepPage = preview.alreadyOnPage;
@@ -1455,36 +1456,17 @@ export class DesktopBrowsers {
         }
       }
     }
-    if (name === "preview_open" && args.open === true) {
-      if (!channel || !tab.localTabId) throw new Error("The desktop could not show the preview tab.");
-      const current = () => {
-        discovery?.assertCurrent();
-        if (this.connected(clientId).response !== channel || this.runtime !== runtime || tab.closed)
-          throw this.connectionChanged();
-      };
-      const shown = await this.requestTab(clientId, channel, current, {
-        operation: "reveal", localTabId: tab.localTabId,
-        binding: { threadId: tab.threadId, tabId: tab.tabId },
-      });
-      if (shown.status !== "revealed") throw new Error("The desktop could not show the preview tab.");
-    }
     if (reused && initialClient.engine && typeof args.url === "string") {
       // The backend's reservation is not a WebKit navigation record.
       const status = await this.runDeviceOperation(tab, "preview_status", { tabId: tab.tabId }, invoke, discovery?.assertCurrent);
       keepPage = isRecord(status.structuredContent) && Boolean(alreadyOnPage(status.structuredContent, args.url));
     }
-    if (reused && !keepPage && typeof args.url === "string") {
-      const navigated = await this.runDeviceOperation(tab, "preview_navigate", {
-        tabId: tab.tabId,
-        url: args.url,
-        readiness: "domContentLoaded",
-      }, invoke, discovery?.assertCurrent);
-      return this.filtered(navigated, owned, label);
-    }
+    const willNavigate = reused && !keepPage && name === "preview_open" && typeof args.url === "string";
     let value = await this.runDeviceOperation(
       tab,
-      name === "preview_open" ? "preview_status" : name,
-      name === "preview_open" ? { tabId: tab.tabId } : { ...args, tabId: tab.tabId },
+      willNavigate ? "preview_navigate" : name === "preview_open" ? "preview_status" : name,
+      willNavigate ? { tabId: tab.tabId, url: args.url, readiness: "domContentLoaded" } :
+        name === "preview_open" ? { tabId: tab.tabId } : { ...args, tabId: tab.tabId },
       invoke,
       discovery?.assertCurrent,
     );
@@ -1508,6 +1490,34 @@ export class DesktopBrowsers {
         value = await invoke("preview_status", { tabId: tab.tabId });
         assertCurrent();
       }
+    }
+    if (name === "preview_open" && args.open === true && !value.isError) {
+      if (!channel || !tab.localTabId) throw new Error("The desktop could not show the preview tab.");
+      const current = () => {
+        discovery?.assertCurrent();
+        if (this.connected(clientId).response !== channel || this.runtime !== runtime || tab.closed)
+          throw this.connectionChanged();
+        if (tab.controlledBy === "you") throw new BrowserHeldByUser(controlStatus(tab).controlNote);
+      };
+      // Confirm that this exact page is ready in the background before selecting it.
+      // Network errors must not open the work area or replace the user's selected tab.
+      const deadline = Date.now() + 5000;
+      let status = value.structuredContent;
+      while (isRecord(status) && status.loading === true && Date.now() < deadline) {
+        await delay(100);
+        current();
+        value = await this.runDeviceOperation(tab, "preview_status", { tabId: tab.tabId }, invoke, current);
+        status = value.structuredContent;
+      }
+      if (value.isError || (isRecord(status) && isRecord(status.navStatus) && status.navStatus._tag === "LoadFailed"))
+        throw new Error("The page could not load. Its tab stayed in the background.");
+      if (isRecord(status) && status.loading === true)
+        throw new Error("The page is still loading in its background tab.");
+      const shown = await this.requestTab(clientId, channel, current, {
+        operation: "reveal", localTabId: tab.localTabId,
+        binding: { threadId: tab.threadId, tabId: tab.tabId },
+      });
+      if (shown.status !== "revealed") throw new Error("The desktop could not show the preview tab.");
     }
     if (name === "preview_resize" && !initialClient.engine && !value.isError) {
       const current = () => {

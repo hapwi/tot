@@ -286,7 +286,11 @@ impl Browser {
                     return (fail("changed"), false);
                 }
                 if op == "reveal" {
-                    if !window_visible { return (fail("busy"), false); }
+                    if !window_visible || binding.is_some_and(|b| b.control == Control::You) {
+                        return (fail("busy"), false);
+                    }
+                    if tab.error.is_some() { return (fail("load-failed"), false); }
+                    if !tab.blank() && !tab.committed { return (fail("unavailable"), false); }
                     let id = tab.id;
                     if tab.floating { self.send(Cmd::Float { id, active: false }); }
                     self.select(index);
@@ -586,6 +590,14 @@ mod tests {
         let reveal = json!({"operation":"reveal", "localTabId":id, "binding":key});
         assert_eq!(browser.manage_device_tabs(&session, &reveal, false).0["error"], "busy");
         assert_eq!(browser.tab().unwrap().id, foreground);
+        let background = browser.tabs.iter_mut().find(|tab| tab.local_id.to_string() == id.as_str().unwrap()).unwrap();
+        background.error = Some("Connection refused".into());
+        assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["error"], "load-failed");
+        assert!(!browser.take_device_reveal());
+        assert_eq!(browser.tab().unwrap().id, foreground);
+        let background = browser.tabs.iter_mut().find(|tab| tab.local_id.to_string() == id.as_str().unwrap()).unwrap();
+        background.error = None;
+        background.committed = true;
         assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["status"], "revealed");
         assert!(browser.take_device_reveal());
         assert_eq!(browser.tab().unwrap().local_id.to_string(), id.as_str().unwrap());
