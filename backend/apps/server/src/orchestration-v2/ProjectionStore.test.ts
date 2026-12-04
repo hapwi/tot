@@ -10,6 +10,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadShellSnapshot,
+  type OrchestrationV2TurnItem,
   NodeId,
   ProjectId,
   ProviderDriverKind,
@@ -1047,6 +1048,109 @@ it.effect("memory shell snapshots scope to one project", () =>
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("project conversation shows accepted inputs before late replies across paging and reconnect", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("project-conversation");
+      const rolledBack = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const active = {
+        ...rolledBack, id: RunId.make("project-conversation-active"),
+        userMessageId: MessageId.make("project-conversation-initial"),
+        ordinal: 2, status: "running" as const, completedAt: null,
+      };
+      const queued = {
+        ...active,
+        id: RunId.make("project-conversation-queued"),
+        userMessageId: MessageId.make("project-conversation-follow-up"),
+        ordinal: 3,
+        status: "queued" as const,
+        startedAt: null,
+      };
+      const at = (second: number) => DateTime.makeUnsafe(`2026-12-04T22:14:0${second}.000Z`);
+      yield* store.apply({
+        id: EventId.make("project-conversation-active"),
+        type: "run.created", threadId, runId: active.id, occurredAt: at(1), payload: active,
+      });
+      yield* store.apply({
+        id: EventId.make("project-conversation-queued"),
+        type: "run.created",
+        threadId,
+        runId: queued.id,
+        occurredAt: at(2),
+        payload: queued,
+      });
+      const append = (run: typeof active, role: "user" | "assistant", second: number, ordinal?: number) =>
+        Effect.gen(function* () {
+          const messageId = role === "user" ? run.userMessageId : MessageId.make("late-reply");
+          const message = {
+            id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: String(messageId),
+            attachments: [], streaming: false, createdAt: at(second), updatedAt: at(second),
+            createdBy: role === "user" ? "user" as const : "agent" as const,
+            creationSource: "server" as const,
+          };
+          yield* store.apply({
+            id: EventId.make(`message:${messageId}`), type: "message.updated",
+            threadId, runId: run.id, occurredAt: at(second), payload: message,
+          });
+          if (ordinal === undefined) return;
+          yield* store.apply({
+            id: EventId.make(`item:${messageId}`), type: "turn-item.updated",
+            threadId, runId: run.id, occurredAt: at(second), payload: {
+              ...message, messageId,
+              id: TurnItemId.make(role === "user"
+                ? `turn-item:message:${encodeURIComponent(messageId)}`
+                : "project-conversation-assistant"),
+              type: role === "user" ? "user_message" : "assistant_message",
+              inputIntent: role === "user" ? "turn_start" : undefined,
+              providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
+              ordinal, startedAt: at(second), completedAt: at(second), status: "completed", title: null,
+              delivery: role === "assistant" ? "final" : undefined,
+            } as OrchestrationV2TurnItem,
+          });
+        });
+      yield* append(active, "user", 1, 100);
+      yield* append(queued, "user", 2);
+      const read = (beforePosition?: number) => store.getTimelinePage(threadId, {
+        view: "project-conversation", recent: true, limit: 2,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      const beforeReply = yield* read();
+      assert.lengthOf(beforeReply.items, 2, "the accepted queued request is visible before provider start");
+      const echo = beforeReply.items[1]!;
+      const exact = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", itemId: echo.sourceItemId, limit: 1,
+      });
+      assert.deepEqual(exact.items, [echo]);
+      assert.equal(echo.item.type, "user_message");
+      assert.equal(echo.item.type === "user_message" && echo.item.messageId, queued.userMessageId);
+      assert.equal(echo.item.status, "pending");
+
+      yield* append(active, "assistant", 3, 101);
+      const reconnected = yield* read();
+      assert.deepEqual(reconnected.items.map((row) => row.sourceItemId),
+        [echo.sourceItemId, "project-conversation-assistant"]);
+      assert.isTrue(reconnected.hasMore);
+      assert.equal((yield* read(reconnected.items[0]!.position)).items.length, 1);
+
+      yield* store.apply({
+        id: EventId.make("project-conversation-started"),
+        type: "run.updated",
+        threadId,
+        runId: queued.id,
+        occurredAt: at(4),
+        payload: { ...queued, status: "starting" },
+      });
+      yield* append(queued, "user", 2, 200);
+      const started = yield* read();
+      assert.deepEqual(started.items.map((row) => row.sourceItemId),
+        [echo.sourceItemId, "project-conversation-assistant"]);
+      assert.equal(started.items[0]!.item.status, "completed");
+      const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 20 });
+      assert.isTrue(activity.items.findIndex((row) => row.sourceItemId === echo.sourceItemId) >
+        activity.items.findIndex((row) => row.sourceItemId === "project-conversation-assistant"));
+    }),
+  );
+
   it.effect(
     "SQL recovery selects unfinished runless native subagents",
     () => runlessNativeSubagentNeedsRecovery,
