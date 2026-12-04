@@ -97,7 +97,6 @@ import {
   PaletteIcon as PaletteIconData,
   PanelLeft as PanelLeftData,
   PanelLeftClose as PanelLeftCloseData,
-  PanelRightCloseIcon as PanelRightCloseIconData,
   PanelRightOpenIcon as PanelRightOpenIconData,
   PaperclipIcon as PaperclipIconData,
   PauseIcon as PauseIconData,
@@ -300,10 +299,6 @@ export const PackageCheckIcon = /* @__PURE__ */ icon(PackageCheckIconData, "Pack
 export const PaletteIcon = /* @__PURE__ */ icon(PaletteIconData, "PaletteIcon");
 export const PanelLeft = /* @__PURE__ */ icon(PanelLeftData, "PanelLeft");
 export const PanelLeftClose = /* @__PURE__ */ icon(PanelLeftCloseData, "PanelLeftClose");
-export const PanelRightCloseIcon = /* @__PURE__ */ icon(
-  PanelRightCloseIconData,
-  "PanelRightCloseIcon",
-);
 export const PanelRightOpenIcon = /* @__PURE__ */ icon(
   PanelRightOpenIconData,
   "PanelRightOpenIcon",

@@ -23,6 +23,22 @@ struct DroppedAttachment: Transferable, Sendable {
         })
     }
 
+    @MainActor static func load(from provider: NSItemProvider) async throws -> Self {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: Self.self) { continuation.resume(with: $0) }
+        }
+    }
+
+    func preparedForUpload(imageName: String) throws -> ImagePreparation.Attachment {
+        if let data { return try ImagePreparation.attachment(data, name: imageName) }
+        guard let file else { throw TotError.message("Choose a local file to attach.") }
+        return try ImagePreparation.attachment(fileAt: file)
+    }
+
+    func discardCopy() {
+        if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    }
+
     private static func importImage(_ data: Data) throws -> Self {
         guard data.count <= 50 * 1024 * 1024 else { throw TotError.message("Choose an image smaller than 50 MiB.") }
         return DroppedAttachment(data: data, file: nil)

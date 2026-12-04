@@ -291,12 +291,14 @@ export function backgroundActivity(input: {
                 environmentId: agent.environmentId ?? undefined,
               }
             : undefined;
-    const state = presentation(
-      agent.status,
-      agent.role === "research" ? "Research" : agent.title,
-      input.agentsLive ? "live" : "disconnected",
-      Boolean(agent.attention),
-    );
+    const state = input.agentsLive
+      ? presentation(
+          agent.status,
+          agent.role === "research" ? "Research" : agent.title,
+          "live",
+          Boolean(agent.attention),
+        )
+      : { label: "Activity not up to date", spinning: false, attention: true };
     rows.push({
       id: `agent:${agent.environmentId ?? ""}:${agent.threadId}`,
       title: activityTitle(agent.title || "Project work", project),

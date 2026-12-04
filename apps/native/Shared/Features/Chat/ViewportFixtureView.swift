@@ -16,6 +16,7 @@ struct ViewportFixtureView: View {
     private let speakerScenario = ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1"
     @State private var proofBrowser = BrowserModel()
     @State private var showProofBrowser = false
+    @State private var showTeam = false
 
     private var resultText: String {
         let body = richResult
@@ -51,6 +52,10 @@ struct ViewportFixtureView: View {
                         Button("Cards") { cards.toggle(); update() }
                         Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
                         Button("Question") { question.toggle(); update() }
+                        Button("Team") {
+                            store.installViewportFixture(messages, activity: false, question: true, teamQuestion: true)
+                            showTeam = true
+                        }
                     }
                 }
         }
@@ -60,6 +65,11 @@ struct ViewportFixtureView: View {
             return .handled
         })
         .fullScreenCover(isPresented: $showProofBrowser) { BrowserView(model: proofBrowser) }
+        .sheet(isPresented: $showTeam) {
+            if let group = store.projectActivity.first {
+                NavigationStack { ProjectActivityView(group: group, team: true) }
+            }
+        }
         .onAppear { update() }
     }
 

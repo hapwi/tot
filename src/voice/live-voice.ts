@@ -43,7 +43,7 @@ const SUMMARIZE =
 /** Who is on the call, from the host's saved settings. Never inferred from speech. */
 export type VoiceIdentity = { assistant: string; caller: string | null };
 /** A recent exchange in the exact Main Tot session, quoted as context for the call's recaps. */
-export type VoiceExchange = { caller: string; tot?: string };
+export type VoiceExchange = { caller: string; tot?: string; at?: number };
 
 /** Longest spoken cue the chat accepts, so the chat reply can match it exactly. */
 const CUE_LIMIT = 80;
@@ -145,6 +145,10 @@ export type VoiceChat = {
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
   runningWork?(projectName?: string): Promise<string>;
+  lastLiveStart?(): number | undefined;
+  liveStarted?(at: number): void;
+  projectRequest?(text: string, id: string, mayDispatch: () => boolean):
+    Promise<{ id: string } | { answer: string; saved?: true }> | null;
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
   /**

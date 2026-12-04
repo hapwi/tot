@@ -12,10 +12,11 @@ import { HapstackUpdates } from "../src/hapstack-updates.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
-import { controlProjectWorker, pausedForDiscard } from "../src/chat/project-worker-control.ts";
+import { controlProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
 import { rememberStoppedAgent } from "../src/job-control.ts";
 import {
   isTotConversationThread,
@@ -25,6 +26,8 @@ import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
+import { PendingInputs } from "../src/pending-input.ts";
+import type { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
@@ -155,6 +158,9 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "request_secret",
     "t3_thread_send",
     "t3_thread_wait",
+    "t3_pending_request_list",
+    "t3_pending_request_read",
+    "t3_pending_request_respond",
     "t3_thread_send_attachments",
     "t3_thread_organize",
     "t3_worktree_handoff",
@@ -969,6 +975,121 @@ test("Live Voice distinguishes a named project's completed run from active work 
   assert.match(await voice.runningWork!("unknown"), /couldn’t identify/);
 });
 
+test("explicit Live Voice sends use the registered project bot without starting or steering Main Tot", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const botThreadId = "tot-project-bot:fixture";
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  const calendar = { id: "project", title: "Calendar", workspaceRoot: "/fixtures/calendar-web" };
+  const other = { id: "other", title: "Calendar", workspaceRoot: "/fixtures/calendar-ios" };
+  f.store.set("discovery", { environmentId: "native", projects: [calendar, other] });
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const bot = actAs.recipient("project:project");
+  const project = nativeProjection({ thread: nativeThread(botThreadId, { creationSource: "server" }) });
+  f.projections.set(botThreadId, project);
+  actAs.bindThread(bot.id, botThreadId);
+  f.store.set(`act-as-thread-project:${botThreadId}`, "project");
+  f.store.set(`act-as-project-thread:${bot.id}:project`, botThreadId);
+  let callOpen = true;
+  let endDuringSnapshot = false;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    if (endDuringSnapshot) callOpen = false;
+    return { threads: [f.parent.thread, project.thread] };
+  });
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => delivery.close());
+  actAs.delivery = delivery;
+  const saved: { messageId: string; text: string; role?: string }[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact: (typeof saved)[number], assertCurrent: () => void) => {
+    assertCurrent();
+    saved.push(fact);
+    return { messageId: fact.messageId };
+  });
+  let response: "accept" | "reject" | "unknown" = "accept";
+  const commands: Extract<ChatCommand, { type: "message.dispatch" }>[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    if (command.type !== "message.dispatch") throw Error("Unexpected command");
+    commands.push(command);
+    if (response === "reject")
+      throw Object.assign(Error("The project bot's queue is held."), { publicTag: "OrchestrationV2DispatchCommandError" });
+    if (response === "unknown") throw Error("Native command acceptance timed out.");
+    return { sequence: commands.length };
+  });
+
+  const voice = mainVoiceChat(f.chat)!;
+  const request = (text: string, id: string) => voice.projectRequest!(text, id, () => callOpen);
+  const text = "Please ask Calendar Web to fix the date picker.";
+  assert.deepEqual(await request("Which projects are registered?", "list-projects"),
+    { answer: "The registered projects are Calendar and Calendar." });
+  assert.deepEqual(await request("Ask Calendar to fix the date picker.", "ambiguous-project"),
+    { answer: "I found more than one project with that name. Did you mean calendar-web or calendar-ios?" });
+  assert.equal(request("If I ask Calendar Web to fix it, what would it do?", "hypothetical"), null);
+  assert.equal(request("Ask Scope to fix the date picker.", "unregistered-bot-or-persona"), null);
+  assert.deepEqual(await request("Ask the Scope project to fix the date picker.", "unregistered-project"),
+    { answer: "I couldn’t match that name to a registered project. What’s it called in Channels?" });
+  assert.equal(request("Ask Calendar Web to do that again.", "contextual-request"), null);
+  assert.equal(request("Ask Calendar Web to fix login and tell Calendar iOS to fix logout.", "two-requests"), null);
+  assert.equal(saved.length + commands.length, 0);
+
+  const now = performance.now();
+  assert.deepEqual(await request(text, "explicit-voice-request"), { id: "explicit-voice-request" });
+  const acceptedAt = performance.now();
+  assert.deepEqual(saved.map(({ messageId, text, role }) => [messageId, text, role]),
+    [["explicit-voice-request", text, "user"]]);
+  assert.deepEqual(commands.map(({ threadId, text }) => [threadId, text]), [[botThreadId, text]]);
+  assert.match(String(commands[0]?.context?.totProjectContext), /use Tot’s built-in delegate_task/);
+  const accepted = voice.reply("explicit-voice-request")!;
+  const messageId = commands[0]!.messageId;
+  assert.deepEqual(accepted.handoffs, [{ id: messageId, bot: "Calendar", result: null }]);
+  assert.deepEqual(await request(text, "explicit-voice-request"), { id: "explicit-voice-request" });
+  assert.equal(commands.length, 1, "a replay reuses the accepted request");
+  if (process.env.TOT_VOICE_FIXTURE_TIMING === "1") console.log(JSON.stringify({
+    phase: "explicit_fixture_host_to_receipt", ms: Math.round((acceptedAt - now) * 100) / 100,
+    projectDispatches: 1, mainDispatches: 0,
+  }));
+
+  response = "reject";
+  await request("Send a message to Calendar Web: check the date picker.", "blocked-voice-request");
+  assert.equal(voice.reply("blocked-voice-request")?.handoffs, undefined);
+  assert.equal(voice.reply("blocked-voice-request")?.messages[0]?.text, "The project bot's queue is held.");
+  response = "unknown";
+  await request(text, "unconfirmed-voice-request");
+  assert.match(voice.reply("unconfirmed-voice-request")?.messages[0]?.text ?? "", /couldn’t confirm.*Check the project chat/);
+  assert.equal(voice.reply("unconfirmed-voice-request")?.handoffs, undefined);
+  await request(text, "unconfirmed-voice-request");
+  assert.equal(commands.length, 3, "lost acceptance is never retried as a new send");
+
+  f.store.set(`chat-automation:${f.session.id}`, { at: new Date().toISOString(), paused: true });
+  assert.match((await request(text, "stopped-voice-request") as { answer: string }).answer, /Tot is stopped/);
+  f.store.delete(`chat-automation:${f.session.id}`);
+  endDuringSnapshot = true;
+  await request(text, "ended-voice-request");
+  assert.equal(voice.reply("ended-voice-request")?.messages[0]?.text, "The call ended before I could send that.");
+  assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
+});
+
+test("a new voice adapter resumes only saved exchanges from the exact Main Tot session", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  t.mock.method(f.chat, "recordFact", async ({ messageId }: { messageId: string }) => ({ messageId }));
+  const first = mainVoiceChat(f.chat)!;
+  const opened = Date.now() - 100;
+  first.liveStarted!(opened);
+  await first.record!({ id: "call", caller: "Did my build pass?", tot: "It passed locally." });
+  const next = mainVoiceChat(f.chat)!;
+  assert.equal(next.lastLiveStart!(), opened);
+  const [exchange] = next.recent!();
+  assert.equal(exchange?.caller, "Did my build pass?");
+  assert.equal(exchange?.tot, "It passed locally.");
+  assert.ok(exchange!.at! >= opened);
+
+  f.store.set("chat-session:session", { ...f.session, epoch: "different-epoch" });
+  assert.deepEqual(next.recent!(), []);
+  const replacement = mainVoiceChat(f.chat)!;
+  assert.deepEqual(replacement.recent!(), []);
+  assert.equal(replacement.lastLiveStart!(), undefined);
+});
+
 test("Live Voice queues in main chat and confirms only an accepted project bot handoff", async (t) => {
   const mainThreadId = "tot-chat:session";
   const f = fixture(t, mainThreadId);
@@ -1071,8 +1192,9 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.deepEqual(voice.reply(id), { status: "running", messages: [{
     text: "I sent that to Calendar.", done: false,
   }], handoffs: [{ id: accepted.messageId, bot: "Calendar", result: "The title is fixed locally." }] });
-  assert.deepEqual(voice.recent!(), [{ caller: "Also check the date selector." }],
-    "a new call anchors only on this session's last exchange");
+  assert.deepEqual(voice.recent!(), [{
+    caller: "Also check the date selector.", at: Date.parse(f.chat.work(next)!.created_at),
+  }], "a new call anchors only on this session's last exchange");
 
   // A run that waits on tools is not a question for the caller; only a request on this exact run is.
   const waiting = nativeRun("voice-run", mainThreadId, "waiting", {
@@ -1764,6 +1886,195 @@ function signedWorkerFixture(t: test.TestContext) {
     f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
   return { ...f, botId, call };
 }
+
+function workerQuestionFixture(t: test.TestContext) {
+  const f = signedWorkerFixture(t);
+  const threadId = "asking-worker";
+  const requestId = "request:async-question";
+  const taskId = "delegation";
+  const workerRun = nativeRun("worker-run", threadId, "running", { rootNodeId: "worker-root" });
+  const question: ChatProjection["runtimeRequests"][number] = {
+    id: requestId, nodeId: "worker-root", providerTurnId: null, nativeRequestRef: null,
+    kind: "user_input", status: "pending", responseCapability: { type: "message" },
+    createdAt: "2026-10-20T00:00:00Z", resolvedAt: null,
+  };
+  const target = { threadId, requestId };
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [workerRun],
+    runtimeRequests: [question],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, projectId: "project",
+    originId: "input", route: "child", taskId, dispatch: `project-bot-delegate:${taskId}`,
+  });
+  const bot = f.projections.get(f.botId)!;
+  bot.subagents.push({
+    id: taskId, origin: "app_owned", threadId: f.botId, childThreadId: threadId,
+    runId: "bot-run", status: "running",
+  } as ChatSubagent);
+  const wake = nativeMessage(`message:delegated-task-question:${f.botId}:${requestId}`, {
+    threadId: f.botId, runId: "question-wake", createdBy: "agent", creationSource: "server",
+    notification: {
+      source: { kind: "delegated_task", taskIds: [taskId], childThreadId: threadId },
+      outcome: "updated", summary: "The delegated task has a question",
+    },
+  });
+  const startWake = () => {
+    bot.runs[0]!.status = "completed";
+    bot.messages.push(wake);
+    bot.runs.push(nativeRun("question-wake", f.botId, "running", {
+      ordinal: 2, userMessageId: wake.id, providerThreadId: "bot-provider",
+    }));
+  };
+  let nativeRespondAvailable = true;
+  const questions = [{ id: "url", header: "Site", question: "Which URL should I open?", options: [] }];
+  const client = f.chat.nativeMcp.client({});
+  t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      const result = await client.rpc(...params);
+      if (params[0] === "tools/list")
+        return nativeRespondAvailable ? result : {
+          ...result, tools: result.tools.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
+        };
+      const operation = isRecord(params[1]) ? params[1].name : undefined;
+      if (operation === "t3_pending_request_read")
+        return { structuredContent: { requestId, questions } };
+      if (operation === "t3_pending_request_respond") {
+        question.status = "resolved";
+        return { structuredContent: { sequence: 42 } };
+      }
+      return result;
+    },
+  }));
+  return { ...f, bot, target, worker, question, wake, startWake, questions,
+    disableNativeResponse: () => { nativeRespondAvailable = false; } };
+}
+
+test("a server question wake reads the exact worker question under the original request", async (t) => {
+  const f = workerQuestionFixture(t);
+  f.startWake();
+  const read = () => f.call("t3_pending_request_read", f.target);
+  const opened = await read();
+  assert.deepEqual(opened.result.structuredContent, {
+    requestId: f.target.requestId, questions: f.questions,
+  }, opened.result.content?.[0]?.text);
+
+  const notice = f.wake.notification!;
+  f.wake.notification = { ...notice, source: { ...notice.source, childThreadId: "other-worker" } };
+  assert.match((await read()).result.content[0].text, /original request is unavailable/);
+  f.wake.notification = notice;
+  f.wake.creationSource = "mcp";
+  assert.match((await read()).result.content[0].text, /original request is unavailable/);
+  f.wake.creationSource = "server";
+  f.store.set("stopped-run:bot-run", { stopMode: "pause" });
+  assert.match((await read()).result.content[0].text, /original request is unavailable, stopped or held/);
+  f.store.delete("stopped-run:bot-run");
+  f.store.set("ordered-work", { items: [{ workId: "input", gate: "check", title: "Hold" }] });
+  assert.match((await read()).result.content[0].text, /original request is unavailable, stopped or held/);
+  assert.equal(f.nativeCalls.length, 1);
+});
+
+test("opening an asking Project team worker finds and answers its native question without a legacy work row", async (t) => {
+  const f = workerQuestionFixture(t);
+  const { threadId, requestId } = f.target;
+  const questions = [
+    { id: "scope", header: "Scope", question: "Which scope?", options: [{ label: "Narrow", value: "narrow" }], allowCustomAnswer: false },
+    ...f.questions,
+  ];
+  const replies: unknown[] = [];
+  const t3 = {
+    connection: () => ({ environmentId: "native" }),
+    call: async (name: string, input: { threadId: string; requestId: string; answers?: unknown }) => {
+      assert.equal(input.threadId, threadId);
+      assert.equal(input.requestId, requestId);
+      if (name === "t3_pending_request_read") return { requestId, questions };
+      assert.equal(name, "t3_pending_request_respond");
+      replies.push(input.answers);
+      f.question.status = "resolved";
+      return { sequence: 42 };
+    },
+  } as unknown as T3;
+  const pending = new PendingInputs(f.store, t3, undefined, (environment, thread) =>
+    projectWorkerQuestions(f.chat, environment, thread));
+  assert.ok(!pending.targets().some((target) => target.threadId === threadId));
+  assert.deepEqual(await pending.refreshThread("another-worker"), []);
+  assert.equal(await projectWorkerQuestions(f.chat, "another-host", threadId), null);
+  const [card] = await pending.refreshThread(threadId);
+  assert.equal(card?.requestId, requestId);
+  assert.equal(card.nativeRunId, "worker-run");
+  assert.deepEqual(card.questions, questions);
+  assert.deepEqual(pending.view().map((item) => item.threadId), [threadId]);
+  const response = { key: card.key, schemaHash: card.schemaHash!, answers: { scope: "narrow", url: "https://example.com/" } };
+
+  f.store.set("stopped-run:worker-run", { stopMode: "pause" });
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.store.delete("stopped-run:worker-run");
+  f.question.kind = "command";
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.question.kind = "user_input";
+  f.question.nodeId = "other-run";
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.question.nodeId = "worker-root";
+  assert.deepEqual(replies, []);
+  assert.deepEqual(await pending.respond(response), { status: "answered", sequence: 42 });
+  assert.deepEqual(structuredClone(replies), [response.answers]);
+  assert.deepEqual(await pending.refreshThread(threadId), []);
+});
+
+test("the project bot can answer its pending worker question without exposing raw mutations", async (t) => {
+  const f = workerQuestionFixture(t);
+  const name = "t3_pending_request_respond";
+  const list = async () => (await f.invoke(undefined, {}, {
+    threadId: f.botId, runtimeProviderSessionId: "bot-session",
+  })).result.tools.map((tool: { name: string }) => tool.name);
+  const args = { ...f.target, answers: { url: "https://example.com/" } };
+  const send = await f.call("t3_thread_send", { threadId: f.target.threadId, message: args.answers.url });
+  assert.match(send.result.content[0].text, /pending decision/);
+  assert.ok((await list()).includes(name), "project bot catalog advertises the backend question response");
+  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === name));
+  assert.match((await f.invoke(name, args)).result.content[0].text, /unavailable through this gateway/);
+  f.startWake();
+  const answer = () => f.call(name, args);
+  assert.deepEqual((await answer()).result.structuredContent, { sequence: 42 });
+  assert.deepEqual(f.nativeCalls.map(({ name, arguments: input }) => ({ name, input })), [{ name, input: args }]);
+
+  const checkDenied = async (pattern: RegExp) =>
+    assert.match((await answer()).result.content[0].text, pattern);
+  await checkDenied(/pending user question/);
+  f.question.status = "pending";
+  f.question.kind = "command";
+  await checkDenied(/pending user question/);
+  f.question.kind = "user_input";
+  const lineage = f.worker.thread.lineage;
+  f.worker.thread.lineage = { ...lineage, parentThreadId: "different-bot" };
+  await checkDenied(/owned worker/);
+  f.worker.thread.lineage = lineage;
+  f.store.set("stopped-run:worker-run", { stopMode: "pause" });
+  await checkDenied(/stopped, held or unavailable/);
+  f.store.delete("stopped-run:worker-run");
+
+  f.bot.runs.at(-1)!.status = "completed";
+  f.bot.runs.push(nativeRun("answer-run", f.botId, "running", {
+    ordinal: 3, userMessageId: "new-input", providerThreadId: "bot-provider",
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: f.botId, messageId: "new-input",
+    projectId: "project", originId: "answer", route: "persona", dispatch: "answer",
+  });
+  f.store.set(`persona-request-kind:${f.botId}:new-input`, "routine");
+  await checkDenied(/only questions from its own assignment/);
+  f.store.set(`persona-request-kind:${f.botId}:new-input`, "user");
+  assert.deepEqual((await answer()).result.structuredContent, { sequence: 42 });
+  f.question.status = "pending";
+  f.disableNativeResponse();
+  assert.ok(!(await list()).includes(name));
+  await checkDenied(/does not advertise/);
+  assert.equal(f.nativeCalls.length, 2);
+});
 
 test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
   const f = signedWorkerFixture(t);
@@ -3059,6 +3370,53 @@ test("persona handoff can recover with a quote from the current user message", a
   assert.equal(delivered.mock.callCount(), 1);
 });
 
+test("a persona instruction save keeps exact same-run evidence after a read-only steer", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const saved = actAs.save({
+    id: "fantasy", name: "Fantasy Manager", description: "Reviews rosters.",
+    instructions: "Use Sleeper.", capabilities: ["Fantasy football"],
+  });
+  const request = "Use Covers for player stats. Keep using Sleeper.";
+  f.store.put("work", { ...f.chat.work("input")!, request });
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  observeRequest(f.store, f.session, "input", "run");
+  f.parent.messages.push(
+    nativeMessage("input", { runId: "run", text: request }),
+    nativeMessage("steer", { runId: "run", text: "What are the full instructions?", createdAt: "2026-10-20T00:00:01Z" }),
+  );
+  const change = {
+    action: "save", id: saved.id, name: saved.name, description: saved.description,
+    instructions: "Use Sleeper and Covers.", evidence: request,
+  };
+
+  await f.invoke("tot_act_as", { action: "get", id: saved.id });
+  assert.equal(f.chat.requireSession().activeInputId, "steer");
+  const result = await f.invoke("tot_act_as", change);
+  assert.notEqual(result.result.isError, true, result.result.content[0].text);
+  assert.equal(actAs.get(saved.id).instructions, change.instructions);
+  assert.deepEqual(actAs.get(saved.id).capabilities, saved.capabilities);
+
+  for (const input of [
+    { ...change, evidence: "Use Covers for team stats." },
+    { ...change, id: "new-persona" },
+    { ...change, name: "Renamed persona" },
+    { ...change, apps: [] },
+    { ...change, action: "delete" },
+  ]) {
+    assert.equal((await f.invoke("tot_act_as", input)).result.isError, true, JSON.stringify(input));
+  }
+  const original = f.parent.messages[0]!;
+  f.parent.messages[0] = { ...original, runId: "previous-run" };
+  const differentRun = { ...change, instructions: "Do not save." };
+  assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
+  f.parent.messages[0] = original;
+  f.store.set("stop:input", { requestedAt: "now" });
+  assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
+  assert.equal(actAs.get(saved.id).instructions, change.instructions);
+});
+
 test("a rewritten project handoff retains its verified user wording for worker control", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
@@ -3329,6 +3687,52 @@ test("registered personas have native browser tools with exact per-request devic
   projection.thread.projectId = "scratch";
   actAs.delete("fantasy");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+});
+
+test("a scheduled persona keeps its stale browser until explicitly rebound to the Linux host", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "reviewer", name: "Reviewer", instructions: "Read the fixture page." });
+  const threadId = "tot-persona:reviewer";
+  actAs.bindThread("reviewer", threadId);
+  const run = nativeRun("routine-run", threadId, "running", {
+    userMessageId: "routine-input", providerThreadId: "persona-provider",
+  });
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", creationSource: "server" }),
+    runs: [run],
+    providerThreads: [
+      { id: "persona-provider", providerInstanceId: "fixture-provider", providerSessionId: "persona-session" },
+    ] as ChatProjection["providerThreads"],
+  }));
+  const claims = { threadId, providerInstanceId: "fixture-provider", runtimeProviderSessionId: "persona-session" };
+  const browsers = f.chat.nativeMcp.browsers = new DesktopBrowsers(f.store, f.chat, true);
+  const host = browsers.register({
+    instanceId: "11111111-1111-4111-8111-111111111111", label: "Linux host", hosting: true, engine: "rune-webkit",
+  }, {}, true);
+  browsers.register({
+    instanceId: "22222222-2222-4222-8222-222222222222", label: "Paired Mac", engine: "rune-webkit",
+  }, { device: { deviceId: "mac" } } as never);
+  t.mock.method(browsers, "call", async (clientId: string, _thread: string, action: string, { url }: { url: string }) => {
+    assert.equal(action, "preview_open");
+    const page = { device: browsers.client(clientId).label, url };
+    return { content: [{ type: "text", text: JSON.stringify(page) }], structuredContent: page };
+  });
+  const source = { clientId: "old-window", bootId: "old-boot", browserClientId: "retired-linux-electron" };
+  f.store.set("work-client:original-schedule", source);
+  f.store.set(`persona-request-kind:${threadId}:routine-input`, "routine");
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "routine-input", "original-schedule");
+  const url = "https://example.test/routine";
+  const open = async () => (await f.invoke("tot_browser_open", { url }, claims)).result;
+  assert.match((await open()).content[0].text, /not registered with the host/);
+
+  run.userMessageId = "rebound-occurrence";
+  f.store.set(`persona-request-kind:${threadId}:rebound-occurrence`, "routine");
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "rebound-occurrence", "original-schedule", host.clientId);
+  assert.deepEqual((await open()).structuredContent, { device: "Linux host", url });
+  assert.deepEqual(f.store.get("work-client:original-schedule"), source);
+  run.userMessageId = "routine-input";
+  assert.match((await open()).content[0].text, /not registered with the host/);
 });
 
 test(
@@ -3724,6 +4128,23 @@ test("disconnected regular T3 blocks project work while Tot native research rema
   });
   assert.notEqual(research.result.isError, true);
   assert.equal(research.result.structuredContent.taskId, "task");
+});
+
+test("an unready Tot project backend does not blame external T3 Code", async (t) => {
+  const f = fixture(t);
+  const { Connections } = await import("../src/connections.ts");
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  f.chat.worker.roles = new Connections(f.chat.store, { ownedProjects: true });
+  f.chat.workerMcp = new WorkerMcp(f.chat);
+  const launch = await f.invoke("worker_t3_thread_launch", {
+    projectId: "project",
+    message: "Do work",
+  });
+  assert.equal(launch.result.isError, true);
+  assert.equal(
+    launch.result.content[0].text,
+    "Tot’s project backend is not ready. Check Tot on the host and try again.",
+  );
 });
 
 const full = (revision: string) => ({ providers: ["codex", "claude"], revision });

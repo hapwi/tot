@@ -122,7 +122,9 @@ if (activity) {
       projectActivity: [],
     },
   });
+  const loadAgents = shell.loadAgents;
   shell.loadAgents = async () => {};
+  Object.assign(window, { refreshFixtureAgents: loadAgents });
   shell.refresh = async () => {};
 }
 Object.assign(shell.getState(), {

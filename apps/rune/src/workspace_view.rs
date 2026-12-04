@@ -2774,10 +2774,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.grow(1.).h_full().child(stage);
     }
 
-    if !compact && let Some(error) = &s.history_error {
-        if crate::desktop_surfaces::fleet::disconnected(error) {
-            body = body.child(label(s.surfaces.reconnect_message(), META, c.secondary).w(column).py(6.));
-        } else {
+    if !compact && let Some(super::HistoryNotice::Reconnecting) = &s.history_error {
+        body = body.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
+            .key("history-reconnecting").role("status").w(column).py(6.));
+    }
+    if !compact && let Some(super::HistoryNotice::Failed(error)) = &s.history_error {
         body = body.child(
             row()
                 .w(column)
@@ -2786,9 +2787,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(8.)
                 .fill(c.waiting_bg)
                 .border(1., c.waiting.alpha(0.3))
+                .role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()),
         );
-        }
     }
 
     if !compact {

@@ -448,12 +448,19 @@ export class WorkerMcp {
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
+    const owned = chat.worker.roles?.ownedProjects || chat.worker.connection()?.owner === "tot";
     if (!this.catalogClients().some((client) => client.connection()))
       throw new Error(
-        "T3 Code is not connected. Project work is unavailable until it reconnects; Tot chat and research remain available.",
+        owned
+          ? "Tot’s project backend is not ready. Check Tot on the host and try again."
+          : "T3 Code is not connected. Project work is unavailable until it reconnects; Tot chat and research remain available.",
       );
     if (!(await this.tools()).some((tool) => tool.name === name))
-      throw new Error("This tool is not advertised by the connected T3 instance.");
+      throw new Error(
+        owned
+          ? "This tool is not available on Tot’s project backend."
+          : "This tool is not advertised by the connected T3 instance.",
+      );
     const args: Record<string, unknown> = { ...input };
     // Tot keeps the user's remaining steps; the worker never sees them.
     const then = typeof args.then === "string" ? args.then.trim().slice(0, 500) : "";
@@ -484,7 +491,11 @@ export class WorkerMcp {
     delete args.environmentId;
     const environmentId = worker.connection()?.environmentId;
     if (!environmentId || !store.get(worker.discoveryKey)?.projects)
-      throw new Error("Connect the regular T3 project environment first.");
+      throw new Error(
+        worker.connection()?.owner === "tot"
+          ? "Tot’s project list is not ready. Try again after the host finishes loading."
+          : "Connect the regular T3 project environment first.",
+      );
     const projectRoutine = projectRoutineScope(store, sourceWorkId);
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;

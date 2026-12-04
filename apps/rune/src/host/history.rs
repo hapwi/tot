@@ -1,10 +1,30 @@
 use super::{Host, Message, ThreadItem};
+use reqwest::StatusCode;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryCursor {
     Main(String),
     Thread(u64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HistoryError {
+    BackendUnavailable,
+    Other(String),
+}
+
+impl From<String> for HistoryError {
+    fn from(message: String) -> Self { Self::Other(message) }
+}
+
+impl HistoryError {
+    fn message(self) -> String {
+        match self {
+            Self::BackendUnavailable => "Tot’s conversation backend is temporarily unavailable.".into(),
+            Self::Other(message) => message,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -50,13 +70,13 @@ impl Host {
     pub(crate) fn history_in_environment(
         &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>, environment: Option<&str>,
     ) -> Result<HistoryPage, String> {
-        self.history_with_receipt(thread, project, before, environment, None)
+        self.history_with_receipt(thread, project, before, environment, None).map_err(HistoryError::message)
     }
 
     pub(crate) fn history_with_receipt(
         &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>,
         environment: Option<&str>, message_id: Option<&str>,
-    ) -> Result<HistoryPage, String> {
+    ) -> Result<HistoryPage, HistoryError> {
         let page = if let Some(id) = thread {
             let request = self
                 .client
@@ -67,13 +87,31 @@ impl Host {
             // before paging so a tool-heavy turn cannot use up the opening window.
             let request = request.query(&[("view", "messages")]);
             let request = request.query(&[("trackMessageId", message_id)]);
-            let window: ThreadWindow = self.execute(match before {
+            let response = self.send_request(match before {
                 None => request.query(&[("window", "recent")]),
                 Some(HistoryCursor::Thread(position)) => {
                     request.query(&[("beforePosition", position)])
                 }
-                _ => return Err("This history cursor belongs to Tot chat.".into()),
-            })?;
+                _ => return Err(HistoryError::Other("This history cursor belongs to Tot chat.".into())),
+            }.header("accept", "application/json"))?;
+            let window: ThreadWindow = if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                && self.instance_matches(&response) {
+                let body: serde_json::Value = response.json()
+                    .map_err(|_| "The Tot host returned HTTP 503.".to_owned())?;
+                if body["code"] == "conversation-backend-unavailable" {
+                    return Err(HistoryError::BackendUnavailable);
+                }
+                let detail = body["error"].as_str().map(str::trim).filter(|text| !text.is_empty())
+                    .unwrap_or("The Tot host returned HTTP 503.");
+                return Err(HistoryError::Other(if detail.chars().count() > 360 {
+                    format!("{}…", detail.chars().take(359).collect::<String>())
+                } else {
+                    detail.into()
+                }));
+            } else {
+                self.validate_response(response)?.json()
+                    .map_err(|_| "The host returned an unreadable response.".to_owned())?
+            };
             HistoryPage {
                 tracked_send: window.tracked_send,
                 messages: window
@@ -96,7 +134,7 @@ impl Host {
                 None => request,
                 Some(HistoryCursor::Main(cursor)) => request.query(&[("before", cursor)]),
                 _ => {
-                    return Err("This history cursor belongs to a worker or project thread.".into());
+                    return Err(HistoryError::Other("This history cursor belongs to a worker or project thread.".into()));
                 }
             })?;
             HistoryPage {
@@ -109,7 +147,7 @@ impl Host {
             }
         };
         if before.is_some() && before == page.older.as_ref() {
-            return Err("The host returned the same history page. Try again.".into());
+            return Err(HistoryError::Other("The host returned the same history page. Try again.".into()));
         }
         Ok(page)
     }

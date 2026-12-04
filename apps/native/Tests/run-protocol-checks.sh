@@ -4,6 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+if [[ "${1:-}" == "--dictation-wake-lock" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/dictation-wake-lock-checks" \
+    Shared/Features/Chat/DictationWakeLock.swift Tests/DictationWakeLockChecks.swift
+  "$out/dictation-wake-lock-checks"
+  exit
+fi
 checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
 if [[ "${1:-}" == "--chat-readiness" ]]; then
   checks=(Tests/ChatReadinessChecks.swift)
@@ -13,7 +19,7 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
   Shared/Domain/SendAvailability.swift Shared/Domain/ComposerDraft.swift Shared/Domain/MarkdownDocument.swift \
-  Shared/Domain/ComposerState.swift Shared/Domain/DraftWriter.swift Shared/Domain/BrowserAddress.swift Shared/Domain/DroppedAttachment.swift \
+  Shared/Domain/ComposerState.swift Shared/Domain/DraftWriter.swift Shared/Domain/BrowserAddress.swift Shared/Domain/DroppedAttachment.swift Shared/Connection/ImagePreparation.swift \
   Shared/Domain/ComposerConfiguration.swift \
   Shared/Domain/Agent.swift Shared/Domain/ProjectFolders.swift Shared/Domain/ProjectActivity.swift Shared/Domain/PersonaActivity.swift Shared/Domain/Lossy.swift Shared/Domain/Photo.swift Shared/Domain/ChatMessage.swift \
   Shared/Domain/WorkerResult.swift Shared/Domain/TotResultCard.swift Shared/Domain/ConversationVisual.swift Shared/Domain/ConversationRow.swift Shared/Domain/ConversationHistory.swift Shared/Domain/ConversationSnapshot.swift Shared/Domain/ConnectionIssue.swift \

@@ -130,7 +130,7 @@ import { ShipmentSettlement } from "./shipment-settlement.ts";
 import { ShipmentCleanup } from "./shipment-cleanup.ts";
 import { TaskLifecycle, taskRows } from "./task-lifecycle.ts";
 import { recordReleaseCoverage } from "./release-coverage.ts";
-import { localExecutables } from "./t3.ts";
+import { localExecutables, TotProjectBackendUnavailable } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
@@ -158,7 +158,7 @@ import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
-import { controlProjectWorker, dismissProjectWorker } from "./chat/project-worker-control.ts";
+import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
@@ -299,7 +299,9 @@ const engine = new Engine(store, t3, notify, {
   hapstackManager: hapstackUpdates,
   workArea,
 });
-const pendingInputs = new PendingInputConnections(store, connections, notify);
+const pendingInputs = new PendingInputConnections(store, connections, notify, (environmentId, threadId) =>
+  projectWorkerQuestions(chatProvider, environmentId, threadId),
+);
 const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
 const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
@@ -496,6 +498,7 @@ workerGateway.routines = routines;
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
+routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
 const voiceKey = new VoiceKey(dataDir);
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
@@ -3113,6 +3116,14 @@ const server = createServer(async (req, res) => {
       return json(res, 200, result);
     }
     if (url.pathname === "/api/pending-input") {
+      const threadId = url.searchParams.get("threadId");
+      const environmentId = url.searchParams.get("environmentId");
+      if (threadId !== null || environmentId !== null) {
+        if (!threadId || threadId.length > 1000 || !environmentId || environmentId.length > 1000)
+          throw new Error("Choose the exact worker thread and computer.");
+        const requests = await pendingInputs.refreshThread(environmentId, threadId);
+        return json(res, 200, { requests });
+      }
       await pendingInputs.refresh();
       return json(res, 200, { requests: pendingInputs.view() });
     }
@@ -3356,7 +3367,15 @@ const server = createServer(async (req, res) => {
               : url.searchParams.has("afterPosition")
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},
-      );
+      ).catch((error: unknown) => {
+        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
+        return null;
+      });
+      if (!data)
+        return json(res, 503, {
+          code: "conversation-backend-unavailable",
+          error: "Tot’s conversation backend is temporarily unavailable.",
+        });
       const projectVisible = client.catalog()?.projects.some((p) => p.id === data.thread.projectId);
       // Persona roots live in the host's private chat project, outside the project picker.
       const connection = client.connection();

@@ -422,7 +422,7 @@ fn ambiguous_approval_requires_explicit_check_status_before_retry() {
     assert!(!state.is_submitting(&id));
 
     // Explicit Check status verifies it is still live & pending, then allows explicit approval.
-    state.retry_or_check(&id);
+    state.check_status(&id);
     poll_until(&mut state, &catalog, |s| {
         !s.is_refreshing() && s.items[0].availability == DecisionAvailability::Actionable
     });
@@ -929,6 +929,101 @@ fn headless_fixture_layouts_align_cleanly_in_light_dark_desktop_and_narrow() {
                 found.rect
             );
         }
+    }
+}
+
+#[test]
+fn drawer_choice_and_multiline_draft_wait_for_explicit_send() {
+    let catalog = sample_catalog();
+    let id = DecisionId::worker("wk-key-1");
+    for (width, height) in [(720., 600.), (360., 520.)] {
+        let narrow = width < 500.;
+        let mut request = worker_question_request("pending", Some("hash-1"));
+        request.questions.truncate(1);
+        let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+        state.apply_snapshot(
+            DecisionsSnapshot {
+                pending_inputs: Ok(vec![request]),
+                coordinator: Ok(CoordinatorStatus::default()),
+            },
+            &catalog,
+        );
+
+        let view = |s: &DecisionState, cx: &mut rune::Cx<DecisionState>| {
+            let width = cx.window_size().0;
+            decision_drawer(
+                s,
+                DrawerScope::MainChat,
+                width,
+                width >= 500.,
+                width < 500.,
+                |s: &mut DecisionState| s,
+                None::<fn(&mut DecisionState, &DecisionTarget)>,
+            ).unwrap()
+        };
+        let mut rt = Runtime::new(state, view, (width, height), Env::default());
+        let click = |rt: &mut Runtime<DecisionState>, key: &str| {
+            let [x, y, w, h] = rt.elements().into_iter()
+                .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(0.);
+        };
+        let field_key = "input/worker:wk-key-1/q-branch";
+        let bounds = |rt: &Runtime<DecisionState>, key: &str| {
+            rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect
+        };
+        rt.frame(0.);
+        let single_line_height = bounds(&rt, field_key)[3];
+        let radio = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("opt/worker:wk-key-1/q-branch/0")).unwrap();
+        assert_eq!(radio.role, "radio", "Rune should expose single choices as radios");
+        assert!(!rt.state.can_submit_question(&id));
+        click(&mut rt, "opt/worker:wk-key-1/q-branch/0");
+        assert!(rt.state.is_option_selected(&id, "q-branch", "main"));
+        assert!(rt.state.can_submit_question(&id));
+        assert!(!rt.state.is_submitting(&id));
+
+        if narrow {
+            click(&mut rt, field_key);
+            for key in [rune::Key::Text("Use staging.".into()), rune::Key::Enter, rune::Key::Text("Check the preview first.".into())] {
+                rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+                rt.frame(0.);
+            }
+            assert_eq!(rt.state.custom_input(&id, "q-branch").text, "Use staging.\nCheck the preview first.");
+            assert!(!rt.state.is_submitting(&id));
+            assert_eq!(
+                rt.state.build_answers_payload(&rt.state.items[0]),
+                Some(json!({"q-branch": "Use staging.\nCheck the preview first."})),
+            );
+        }
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        if narrow {
+            let [_, field_top, _, field_height] = bounds(&rt, field_key);
+            let [_, body_top, _, body_height] = bounds(&rt, "decision-body/worker:wk-key-1");
+            let [_, button_top, _, button_height] = bounds(&rt, "decision-submit/worker:wk-key-1");
+            assert!(field_height > single_line_height * 1.8, "second answer line must expand the editor");
+            assert!(field_top + field_height <= body_top + body_height + 1., "both lines should fit above the footer");
+            assert!(button_top >= body_top + body_height && button_top + button_height <= height, "submit stays visible outside the scroller");
+        }
+        if let Some(dir) = std::env::var_os("TOT_RUNE_QUESTION_EVIDENCE_DIR") {
+            let (width_px, height_px, rgba) = rt.capture_subtree_pixels("decision/worker:wk-key-1")
+                .unwrap().to_rgba().unwrap();
+            let png = rune::FramePixels { width: width_px, height: height_px, scale: 1., rgba: rgba.into() }
+                .to_png().unwrap();
+            std::fs::write(std::path::PathBuf::from(dir).join(format!("rune-question-{width}.png")), png).unwrap();
+        }
+
+        click(&mut rt, "drawer-collapse");
+        assert!(rt.state.is_drawer_collapsed());
+        click(&mut rt, "drawer-bar/worker:wk-key-1");
+        assert!(rt.state.can_submit_question(&id));
+        assert!(!rt.state.is_submitting(&id));
+        click(&mut rt, "decision-submit/worker:wk-key-1");
+        assert!(rt.state.is_submitting(&id));
+        assert!(!rt.state.can_submit_question(&id));
     }
 }
 

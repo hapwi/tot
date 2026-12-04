@@ -8,8 +8,8 @@ use crate::{
     icons,
 };
 use rune::{
-    Color, Cursor, El, Latest, Shadow, TextEdit, TextStyle, Waker, col, el, icon, row, text,
-    text_input,
+    Color, Cursor, El, Latest, ScrollSpec, TextEdit, TextStyle, Waker, auto_grow, col, el, icon,
+    row, text, text_input,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -1050,22 +1050,9 @@ impl DecisionState {
         self.submissions.insert(id.clone(), job);
     }
 
-    /// Triggers an explicit host verification check for an uncertain/unverified decision,
-    /// or retries a clean retryable question error.
-    pub fn retry_or_check(&mut self, id: &DecisionId) {
-        let is_retryable_question = self
-            .items
-            .iter()
-            .find(|c| &c.id == id)
-            .is_some_and(|c| c.kind == DecisionKind::Question && c.availability.is_actionable())
-            && self.submit_errors.get(id).is_some_and(|e| !e.ambiguous)
-            && !self.uncertain.contains_key(id);
-        if is_retryable_question {
-            self.submit_question(id);
-        } else {
-            self.reconcile_requested.insert(id.clone());
-            self.refresh();
-        }
+    pub fn check_status(&mut self, id: &DecisionId) {
+        self.reconcile_requested.insert(id.clone());
+        self.refresh();
     }
 
     fn finish_submission(&mut self, id: DecisionId, outcome: SubmissionResult) {
@@ -1389,41 +1376,6 @@ fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
     icon(i, size).color(color)
 }
 
-fn well(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.well)
-        .radius(radius)
-        .continuous_corners()
-        .border_gradient(1., c.well_top, c.well_rim)
-        .box_shadow(Shadow {
-            x: 0.,
-            y: 1.5,
-            blur: 3.,
-            spread: 0.,
-            color: c.well_shade,
-            inset: true,
-        })
-        .box_shadow(Shadow {
-            x: 0.,
-            y: 0.,
-            blur: 2.,
-            spread: 0.,
-            color: c.well_side,
-            inset: true,
-        })
-}
-
-fn selected_fill(node: El, c: &ThemeColors) -> El {
-    if c.dark {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_top, c.edge)
-            .shadow(1., 2., c.shadow.alpha(0.3))
-    } else {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_soft, c.edge)
-            .shadow(1., 2., c.shadow.alpha(0.03))
-    }
-}
-
 fn secondary_button<S>(
     key: impl Into<String>,
     label_text: &str,
@@ -1462,23 +1414,6 @@ where
             .on_press(on_press);
     }
     btn
-}
-
-fn identity_tooltip(target: &DecisionTarget) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(env) = &target.environment_id {
-        parts.push(format!("env {}", short_id(env)));
-    }
-    if let Some(tid) = &target.thread_id {
-        parts.push(format!("thread {}", short_id(tid)));
-    }
-    if let Some(rid) = &target.run_id {
-        parts.push(format!("run {}", short_id(rid)));
-    }
-    if !target.request_id.is_empty() {
-        parts.push(format!("req {}", short_id(&target.request_id)));
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn render_notice_bar<S, A>(
@@ -1988,7 +1923,7 @@ where
             card,
             c,
             narrow,
-            false,
+            None,
             access,
             on_open_thread.clone(),
         ));
@@ -2096,6 +2031,7 @@ where
     let total = matching.len();
 
     if state.drawer_collapsed {
+        let preview = current.questions.first().map_or(current.title.as_str(), |q| &q.question);
         let icon_color = if current.availability.is_live_pending() {
             c.waiting
         } else if matches!(current.availability, DecisionAvailability::Uncertain(_)) {
@@ -2119,12 +2055,12 @@ where
             .hover_fill(c.hover)
             .cursor(Cursor::Pointer)
             .role("button")
-            .label(format!("Expand {} — {}", current.badge_label(), current.title))
+            .label(format!("Show request: {preview}"))
             .focusable(true)
             .on_press(move |s: &mut S| access(s).set_drawer_collapsed(false))
             .child(glyph(&icons::STATUS_WAITING, 13., icon_color))
             .child(
-                lbl(&current.title, LABEL, c.text)
+                lbl(preview, LABEL, c.text)
                     .grow(1.)
                     .shrink()
                     .min_w(0.)
@@ -2133,31 +2069,12 @@ where
         if total > 1 {
             bar = bar.child(lbl(&format!("{}/{}", pos + 1, total), META, c.muted));
         }
-        bar = bar.child(
-            row()
-                .gap(4.)
-                .items_center()
-                .child(lbl("Show", META, c.secondary))
-                .child(glyph(&icons::CHEVRON_UP, 12., c.muted)),
-        );
+        bar = bar.child(glyph(&icons::CHEVRON_UP, 12., c.muted));
         return Some(drawer.child(bar));
     }
 
     // Expanded compact drawer header bar (paging + collapse) above the card
-    let mut chrome = row()
-        .w_full()
-        .px(2.)
-        .gap(6.)
-        .items_center()
-        .child(lbl(
-            if total == 1 {
-                "Pending decision"
-            } else {
-                "Pending decisions"
-            },
-            SECTION,
-            c.muted,
-        ));
+    let mut chrome = row().gap(4.).items_center();
     if total > 1 {
         let prev_scope = scope.clone();
         let next_scope = scope.clone();
@@ -2198,7 +2115,7 @@ where
                     .on_press(move |s: &mut S| access(s).select_drawer_relative(&next_scope, 1)),
             );
     }
-    chrome = chrome.child(el().grow(1.)).child(
+    chrome = chrome.child(
         row()
             .key("drawer-collapse")
             .min_h(hit_h)
@@ -2213,7 +2130,6 @@ where
             .role("button")
             .label("Collapse decision drawer")
             .focusable(true)
-            .child(lbl("Hide", BADGE, c.secondary))
             .child(glyph(&icons::CHEVRON_DOWN, 11., c.muted))
             .on_press(move |s: &mut S| access(s).set_drawer_collapsed(true)),
     );
@@ -2225,12 +2141,12 @@ where
         on_open_thread
     };
 
-    drawer = drawer.child(chrome).child(render_decision_card(
+    drawer = drawer.child(render_decision_card(
         state,
         current,
         c,
         narrow,
-        true,
+        Some(chrome),
         access,
         open_cb,
     ));
@@ -2242,7 +2158,7 @@ fn render_decision_card<S, A, O>(
     card: &DecisionCard,
     c: &ThemeColors,
     narrow: bool,
-    compact: bool,
+    chrome: Option<El>,
     access: A,
     on_open_thread: Option<O>,
 ) -> El
@@ -2252,6 +2168,8 @@ where
     O: Fn(&mut S, &DecisionTarget) + Clone + 'static,
 {
     let hit_h = if narrow { 44. } else { 32. };
+    let compact = chrome.is_some();
+    let is_question = card.kind == DecisionKind::Question;
     let actionable = card.availability.is_actionable();
     let live_pending = card.availability.is_live_pending();
 
@@ -2294,18 +2212,26 @@ where
     if !live_pending {
         status = status.child(lbl(pill_text, BADGE, pill_fg));
     }
-    let mut header = row().w_full().gap(8.).items_center().child(status);
-    if let Some(project) = &card.target.project_title {
-        header = header.child(
-            lbl(project, META, c.secondary)
-                .shrink()
-                .min_w(0.)
-                .max_lines(1),
-        );
-    }
-    header = header.child(el().grow(1.));
-    if let Some(tip) = identity_tooltip(&card.target) {
-        header = header.help(tip);
+    let source = if is_question && card.id.owner == DecisionOwner::WorkerQuestion && !is_generic_title(&card.title) {
+        match &card.target.project_title {
+            Some(project) if project != &card.title => format!("{project} · {}", card.title),
+            _ => card.title.clone(),
+        }
+    } else {
+        card.target.project_title.clone().unwrap_or_else(|| {
+            if card.id.owner == DecisionOwner::Coordinator { "Tot".into() } else { "Project work".into() }
+        })
+    };
+    let mut header = row().w_full().gap(7.).items_center().child(if is_question {
+        glyph(&icons::STATUS_WAITING, 13., if live_pending { c.waiting } else { c.muted })
+    } else {
+        status
+    });
+    header = header.child(
+        lbl(&source, META, c.secondary).grow(1.).shrink().min_w(0.).max_lines(1),
+    );
+    if let Some(chrome) = chrome {
+        header = header.child(chrome);
     }
 
     let top_edge = if matches!(card.availability, DecisionAvailability::Uncertain(_)) {
@@ -2328,22 +2254,16 @@ where
         .shadow(1., 3., c.shadow)
         .child(header);
 
-    // Show card title unless it's a generic fallback on a question card that already has real prompts.
-    let suppress_title = card.kind == DecisionKind::Question
-        && !card.questions.is_empty()
-        && (is_generic_title(&card.title)
-            || card.questions.len() == 1 && card.questions[0].question.trim() == card.title.trim());
-    if !suppress_title {
-        body = body.child(lbl(&card.title, TITLE, c.text).w_full().wrap());
+    let mut prompts = col().w_full().gap(10.);
+    if !is_question || card.questions.is_empty() {
+        prompts = prompts.child(lbl(&card.title, TITLE, c.text).w_full().wrap());
     }
-
     if let Some(summary) = &card.summary
         && summary.trim() != card.title.trim()
-        && !(card.kind == DecisionKind::Question
-            && !card.questions.is_empty()
-            && is_boilerplate_summary(summary))
+        && !(is_question && (is_boilerplate_summary(summary)
+            || card.questions.iter().any(|q| q.question.trim() == summary.trim())))
     {
-        body = body.child(lbl(summary, BODY, c.prose).w_full().wrap().selectable(true));
+        prompts = prompts.child(lbl(summary, BODY, c.prose).w_full().wrap().selectable(true));
     }
 
     if card.schema_changed {
@@ -2373,28 +2293,30 @@ where
         );
     }
 
-    if card.kind == DecisionKind::Question {
-        let shown_title = (!suppress_title).then_some(card.title.as_str());
+    if is_question {
         for question in &card.questions {
-            body = body.child(render_question(
-                state,
-                &card.id,
-                question,
-                shown_title,
-                actionable,
-                c,
-                narrow,
-                access,
+            prompts = prompts.child(render_question(
+                state, &card.id, question, actionable, c, narrow, access,
             ));
         }
+        if compact {
+            prompts = col()
+                .key(format!("decision-body/{}", card.id.stable_key()))
+                .w_full()
+                .max_h(if narrow { 200. } else { 260. })
+                .min_h(0.)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(prompts);
+        }
     }
+    body = body.child(prompts);
 
     // Status / scope / error notes
     match &card.availability {
         DecisionAvailability::MissingScope => {
             body = body.child(
                 lbl(
-                    "Read-only connection — answering requires approvals:answer.",
+                    "This connection can view requests but can’t answer them.",
                     META,
                     c.muted,
                 )
@@ -2427,9 +2349,7 @@ where
                     ),
             );
         }
-        DecisionAvailability::Responding => {
-            body = body.child(lbl("Sending response to host…", META, c.secondary).w_full().wrap());
-        }
+        DecisionAvailability::Responding => {}
         DecisionAvailability::Actionable => {
             if let Some(err) = card.host_error.as_deref() {
                 body = body.child(
@@ -2443,6 +2363,7 @@ where
 
     if let Some(err) = state.error_for(&card.id)
         && !matches!(&card.availability, DecisionAvailability::Uncertain(_))
+        && card.host_error.as_deref() != Some(err.message.as_str())
     {
         body = body.child(
             row()
@@ -2468,9 +2389,10 @@ where
 
     // Action bar
     let mut actions = row().w_full().gap(8.).items_center();
+    let can_open = card.target.thread_id.is_some() && card.target.project_id.is_some();
+    let has_open = on_open_thread.is_some() && can_open;
     if let Some(open) = on_open_thread
-        && card.target.thread_id.is_some()
-        && card.target.project_id.is_some()
+        && can_open
     {
         let target = card.target.clone();
         actions = actions.child(secondary_button(
@@ -2504,7 +2426,7 @@ where
             hit_h,
             refreshing,
             c,
-            move |s: &mut S| access(s).retry_or_check(&id),
+            move |s: &mut S| access(s).check_status(&id),
         ));
     } else if card.kind == DecisionKind::Approval {
         for choice in [
@@ -2554,15 +2476,16 @@ where
             }
             actions = actions.child(btn);
         }
-    } else {
+    } else if !matches!(card.availability, DecisionAvailability::MissingScope) {
         let ready = state.can_submit_question(&card.id);
         let id = card.id.clone();
-        let button_text = if state.is_submitting(&card.id) {
+        let sending = matches!(card.availability, DecisionAvailability::Responding);
+        let button_text = if sending {
             "Sending…"
         } else if has_retryable_err {
-            "Retry"
+            "Retry answer"
         } else {
-            "Submit answer"
+            "Send answer"
         };
         let mut submit = row()
             .key(format!("decision-submit/{}", card.id.stable_key()))
@@ -2577,10 +2500,10 @@ where
             .disabled(!ready);
         if ready {
             submit = submit
-                .fill(c.action)
-                .gradient(c.action_top, c.action)
+                .fill(c.text)
+                .hover_fill(c.text.alpha(0.88))
                 .cursor(Cursor::Pointer)
-                .child(lbl(button_text, LABEL, c.on_action))
+                .child(lbl(button_text, LABEL, c.card))
                 .on_press(move |s: &mut S| access(s).submit_question(&id));
         } else {
             submit = submit
@@ -2588,10 +2511,17 @@ where
                 .border_gradient(1., c.edge_top, c.edge)
                 .child(lbl(button_text, LABEL, c.muted));
         }
+        if sending {
+            submit = submit.role("status");
+        }
         actions = actions.child(submit);
     }
 
-    body.child(actions)
+    if is_question && matches!(card.availability, DecisionAvailability::MissingScope) && !has_open {
+        body
+    } else {
+        body.child(actions)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2599,7 +2529,6 @@ fn render_question<S, A>(
     state: &DecisionState,
     decision_id: &DecisionId,
     question: &DecisionQuestion,
-    shown_card_title: Option<&str>,
     enabled: bool,
     c: &ThemeColors,
     narrow: bool,
@@ -2614,50 +2543,38 @@ where
         .w_full()
         .gap(7.);
 
-    if let Some(header) = question.header.as_deref().filter(|h| !h.trim().is_empty())
-        && shown_card_title.is_none_or(|t| t.trim() != header.trim())
-    {
-        block = block.child(lbl(header, SECTION, c.muted));
-    }
-    block = block.child(
-        lbl(&question.question, BODY, c.text)
-            .w_full()
-            .wrap()
-            .selectable(true),
-    );
+    block = block.child(lbl(&question.question, TITLE, c.text).w_full().wrap().selectable(true));
+    let edit = state.custom_input(decision_id, &question.id);
+    let typing = question.allows_custom() && if question.initial_answer.is_some() {
+        !edit.text.is_empty()
+    } else {
+        !edit.text.trim().is_empty()
+    };
 
     if !question.options.is_empty() {
-        let mut opts = well(col(), c, 10.).w_full().padding(4.).gap(3.);
+        if question.is_multi_select() {
+            block = block.child(lbl("Select all that apply.", META, c.secondary));
+        }
+        let mut opts = col().w_full().gap(1.);
         for (idx, option) in question.options.iter().enumerate() {
             let value = option.answer_value().to_owned();
-            let selected = state.is_option_selected(decision_id, &question.id, &value);
+            let selected = !typing && state.is_option_selected(decision_id, &question.id, &value);
             let multi = question.is_multi_select();
             let id = decision_id.clone();
             let qid = question.id.clone();
             let val_for_click = value.clone();
 
-            let indicator = el()
-                .mt(2.)
-                .size(14., 14.)
-                .radius(if multi { 4. } else { 7. })
-                .border(
-                    1.5,
-                    if selected {
-                        c.action
-                    } else {
-                        c.muted.alpha(0.75)
-                    },
-                )
-                .center()
-                .child(
-                    el().size(6., 6.)
-                        .radius(if multi { 2. } else { 3. })
-                        .fill(if selected {
-                            c.action
-                        } else {
-                            c.well.alpha(0.0)
-                        }),
-                );
+            let indicator = if selected {
+                el().size(14., 14.)
+                    .radius(if multi { 4. } else { 7. })
+                    .center()
+                    .fill(c.text)
+                    .child(glyph(&icons::CHECK, 10., c.card))
+            } else {
+                el().size(14., 14.)
+                    .radius(if multi { 4. } else { 7. })
+                    .border(1., c.muted)
+            }.mt(2.);
 
             let mut copy = col()
                 .grow(1.)
@@ -2673,12 +2590,6 @@ where
                 copy = copy.child(lbl(desc, META, c.secondary).w_full().wrap());
             }
 
-            let a11y_label = if selected {
-                format!("{} (selected)", option.label)
-            } else {
-                option.label.clone()
-            };
-
             let mut opt_row = row()
                 .key(format!(
                     "opt/{}/{}/{}",
@@ -2687,21 +2598,22 @@ where
                     idx
                 ))
                 .w_full()
-                .min_h(if narrow { 44. } else { 36. })
-                .px(10.)
-                .py(7.)
-                .gap(10.)
+                .min_h(if narrow { 44. } else { 30. })
+                .px(8.)
+                .py(5.)
+                .gap(8.)
                 .items_start()
                 .radius(8.)
                 .continuous_corners()
-                .role("button")
-                .label(a11y_label)
+                .role(if multi { "checkbox" } else { "radio" })
+                .checked(selected)
+                .label(option.label.clone())
                 .focusable(true)
                 .disabled(!enabled)
                 .child(indicator)
                 .child(copy);
             if selected {
-                opt_row = selected_fill(opt_row, c);
+                opt_row = opt_row.fill(c.active);
             }
             if enabled {
                 opt_row = opt_row
@@ -2717,51 +2629,52 @@ where
     }
 
     if question.allows_custom() {
-        let edit = state.custom_input(decision_id, &question.id);
         let id = decision_id.clone();
         let qid = question.id.clone();
-        let placeholder = if question.options.is_empty() {
-            "Type your answer…"
+        let enter_id = id.clone();
+        let enter_qid = qid.clone();
+        let placeholder = if !question.options.is_empty() {
+            "Or type your own answer"
+        } else if question.is_required() {
+            "Your answer"
         } else {
-            "Or type your own answer…"
+            "Your answer (optional)"
         };
         let input_box = row()
             .w_full()
-            .min_h(if narrow { 44. } else { 38. })
-            .px(12.)
+            .min_h(if narrow { 44. } else { 34. })
+            .px(9.)
+            .py(6.)
             .items_center()
-            .radius(10.)
+            .radius(8.)
             .continuous_corners()
             .fill(c.composer)
             .border_gradient(1., c.edge_top, c.edge)
             .child(
-                text_input(edit, BODY)
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.)
-                    .h(36.)
-                    .py(7.)
+                auto_grow(text_input(edit, BODY)
+                    .w_full()
+                    .wrap_anywhere()
                     .key(format!("input/{}/{}", decision_id.stable_key(), question.id))
                     .label(format!("Answer to {}", question.question))
                     .color(c.text)
                     .placeholder(placeholder, c.muted)
                     .disabled(!enabled)
+                    .max_len(MAX_ANSWER_CHARS)
+                    .on_submit(move |s: &mut S, _| {
+                        if enabled {
+                            access(s).custom_input_mut(&enter_id, &enter_qid).insert("\n");
+                        }
+                    })
                     .on_edit(move |s: &mut S| access(s).custom_input_mut(&id, &qid)),
+                    1, 4,
+                )
+                .grow(1.)
+                .min_w(0.),
             );
         block = block.child(input_box);
     }
 
     block
-}
-
-fn short_id(id: &str) -> String {
-    let trimmed = id.trim();
-    if trimmed.chars().count() <= 12 {
-        trimmed.to_owned()
-    } else {
-        let head: String = trimmed.chars().take(8).collect();
-        format!("{head}…")
-    }
 }
 
 #[cfg(test)]

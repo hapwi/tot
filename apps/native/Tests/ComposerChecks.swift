@@ -2,25 +2,131 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension ProtocolChecks {
-    static func sentPhotoProjection() throws {
-        let uploaded = Photo(id: "upload", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
-        let stored = Photo(id: "native-image", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
-        let echo = ChatMessage(id: "message", role: "user", text: "Look", work_id: nil, run_id: nil,
-                               created_at: "2026-11-26T10:00:00Z", photos: [uploaded], localEcho: true)
+    static func droppedAttachments() async throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
+        let picked = try ImagePreparation.attachment(png, name: "Photo")
+        check(picked.name == "Photo.jpg" && picked.mime == "image/jpeg")
+        check(picked.data.starts(with: [0xff, 0xd8, 0xff]), "A screenshot picked from Photos must not send PNG bytes as JPEG.")
+        let image: DroppedAttachment
+        do { image = try await DroppedAttachment(importing: png, contentType: .png) }
+        catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
+        check(image.data == png && image.file == nil, "A screenshot PNG must import as image data.")
+        let prepared = try image.preparedForUpload(imageName: "Dropped image")
+        check(prepared.name == "Dropped image.jpg" && prepared.mime == "image/jpeg")
+        check(prepared.data.starts(with: [0xff, 0xd8, 0xff]), "Image bytes must match the upload MIME.")
+
+        let jpeg = try await DroppedAttachment(importing: prepared.data, contentType: .jpeg)
+        let jpegUpload = try jpeg.preparedForUpload(imageName: "Another image")
+        check(jpegUpload.mime == "image/jpeg" && jpegUpload.data.starts(with: [0xff, 0xd8, 0xff]))
+
+        let photoFile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        try png.write(to: photoFile)
+        defer { try? FileManager.default.removeItem(at: photoFile) }
+        let pickedFile = try ImagePreparation.attachment(fileAt: photoFile)
+        check(pickedFile.name == photoFile.deletingPathExtension().lastPathComponent + ".jpg")
+        check(pickedFile.mime == "image/jpeg" && pickedFile.data.starts(with: [0xff, 0xd8, 0xff]))
+        let fileImage = try await DroppedAttachment(importing: photoFile, contentType: .item)
+        defer { fileImage.discardCopy() }
+        let fileImageUpload = try fileImage.preparedForUpload(imageName: "Dropped image")
+        check(fileImageUpload.name.hasSuffix(".jpg"))
+        check(fileImageUpload.mime == "image/jpeg" && fileImageUpload.data.starts(with: [0xff, 0xd8, 0xff]))
+
+        let input = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
+        try Data("A dropped local file".utf8).write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let file: DroppedAttachment
+        do { file = try await DroppedAttachment(importing: input, contentType: .plainText) }
+        catch { throw TotError.message("Local file transfer failed: \(error)") }
+        check(file.file != input && file.data == nil, "A file drop must retain its own copy after the provider releases it.")
+        if let copy = file.file {
+            let preparedFile = try file.preparedForUpload(imageName: "Unused")
+            check(preparedFile.name == input.lastPathComponent && preparedFile.mime == "text/plain")
+            check(preparedFile.data == Data("A dropped local file".utf8))
+            file.discardCopy()
+            check(!FileManager.default.fileExists(atPath: copy.path) && FileManager.default.fileExists(atPath: input.path))
+        }
+        print("Picked and dropped photos stay image attachments with matching bytes and MIME. A local text file stays a file and only its temporary copy is removed.")
+    }
+
+    @MainActor static func sentPhotoProjection() throws {
+        let uploaded = Photo(id: "upload", type: "image", name: "One.jpg", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
+        let second = Photo(id: "upload-two", type: "image", name: "Two.jpg", mimeType: "image/jpeg", sizeBytes: 9, url: "/api/photo?id=upload-two")
+        let stored = Photo(id: "native-image", type: "image", name: "One.jpg", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
+        let storedTwo = Photo(id: "native-two", type: "image", name: "Two.jpg", mimeType: "image/jpeg", sizeBytes: 9, url: "", threadAttachment: true)
+        let echo = ChatMessage(id: "message", role: "user", text: "Keep this caption", work_id: nil, run_id: nil,
+                               created_at: "2026-11-26T10:00:00Z", photos: [uploaded, second], localEcho: true)
         var saved = echo
         saved.photos = []; saved.localEcho = nil
         func project(_ local: [String: ChatMessage], _ recent: [ChatMessage], _ thread: [ChatMessage]) -> [ChatMessage] {
             ConversationInput(optimistic: local, older: [], recent: recent, replies: [], thread: thread, activity: [:]).project().messages
         }
-        check(project([echo.id: echo], [saved], [saved]).first?.photos == [uploaded], "A text-only update must not erase the upload preview.")
-        var live = saved
-        live.photos = [stored]
-        let confirmed = project([:], [saved], [live])
-        check(confirmed.count == 1 && confirmed.first?.photos == [stored] && confirmed.first?.localEcho != true)
-        live.text = ""
-        check(project([:], [], [live]).first?.photos == [stored], "An image-only native row survives reopening history.")
-        check(try JSONDecoder().decode(Photo.self, from: JSONEncoder().encode(stored)) == stored)
-        print("Sent photos survive text-only updates, native acknowledgement and image-only history")
+        check(project([echo.id: echo], [saved], [saved]).first?.photos == [uploaded, second])
+        saved.photos = [stored]; saved.text = ""
+        check(!saved.hasUserContent(from: echo))
+        let partial = project([echo.id: echo], [saved], [saved])
+        check(partial.count == 1 && partial[0].photos == [uploaded, second] && partial[0].text == "Keep this caption")
+        saved.photos = [stored, storedTwo]; saved.text = echo.text
+        check(saved.hasUserContent(from: echo))
+        let confirmed = project([echo.id: echo], [], [saved])
+        check(confirmed.count == 1 && confirmed[0].photos == [stored, storedTwo] && confirmed[0].localEcho != true)
+        saved.text = ""
+        check(project([:], [], [saved]).first?.photos == [stored, storedTwo])
+        check(try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(saved)) == saved)
+
+        let json = """
+            {"items":[
+                {"itemId":"sent","clientRequestId":"stable-send","type":"user_message","position":0,"text":"Keep this caption",
+                 "attachments":[{"id":"native+one","name":"One.jpg","type":"image","mimeType":"image/jpeg","sizeBytes":8},
+                                {"id":"native-two","name":"Two.png","type":"image","mimeType":"image/png","sizeBytes":9}]},
+                {"itemId":"read","type":"command_execution","position":1,"runId":"run","text":"Check"},
+                {"itemId":"received","type":"assistant_message","position":2,"runId":"run","text":"",
+                 "attachments":[{"id":"received-png","name":"Received.png","type":"image","mimeType":"image/png","sizeBytes":10}]}
+            ]}
+            """
+        let page = try JSONDecoder().decode(WorkerTranscript.Page.self, from: Data(json.utf8))
+        let outgoing = WorkerTranscript.Echo(id: "stable-send", text: echo.text, photos: [uploaded, second])
+        var receipt = page.items[0]
+        receipt.attachments = receipt.attachments.map { Array($0.prefix(1)) }
+        check(!outgoing.isAcknowledged(by: receipt), "A partial page cannot clear the outstanding previews.")
+        receipt = page.items[0]; receipt.text = nil
+        check(!outgoing.isAcknowledged(by: receipt), "An attachment-only receipt cannot clear the caption.")
+        check(outgoing.isAcknowledged(by: page.items[0]))
+        check(!outgoing.isAcknowledged(by: page.items[2]))
+
+        let reloaded = try JSONDecoder().decode(WorkerTranscript.Page.self, from: JSONEncoder().encode(page))
+        let worker = WorkerReference(threadId: "project:thread", environmentId: "exact-host", title: "", status: "")
+        let previews = reloaded.items[0].previews(in: worker)
+        check(previews.map(\.mimeType) == ["image/jpeg", "image/png"])
+        check(previews.first?.url == "/api/agent?threadId=project:thread&itemId=sent&attachmentId=native%2Bone&environmentId=exact-host")
+        let rows = WorkerTranscript.rows(reloaded.items, runs: [], activeRunId: nil)
+        check(rows.compactMap { if case .message(let item) = $0 { item.id } else { nil } } == ["sent", "received"],
+              "An image-only reply stays out of the collapsed work log.")
+        print("Mixed sends preserve both images and text until confirmation; image-only history and typed attachment URLs survive reload.")
+    }
+
+    static func unreadBoundary() {
+        var replies = UnreadReplyBoundary()
+        replies.observe(["existing"])
+        check(replies.first == nil)
+        replies.observe(["old history", "existing", "first arrival", "second arrival"])
+        check(replies.first == "first arrival")
+        replies.observe(["old history", "existing"])
+        replies.observe(["earliest history", "old history", "existing", "first arrival", "second arrival"])
+        check(replies.first == "first arrival", "Reload and paging must not move the marker to another reply.")
+        replies.setActive(true)
+        check(replies.first == nil)
+        replies.observe(["existing", "first arrival", "second arrival", "while focused"])
+        replies.setActive(false)
+        replies.observe(["existing", "first arrival", "second arrival", "while focused"])
+        check(replies.first == nil)
+        replies.observe(["while focused", "after focus"])
+        check(replies.first == "after focus")
+        replies.markRead()
+        replies.observe(["while focused", "after focus"])
+        check(replies.first == nil)
+        replies.observe(["new window one", "new window two"])
+        check(replies.first == "new window one")
+        print("Unread boundary handles ordered arrivals, history insertion, focus, scroll-to-latest and bounded-window catch-up.")
     }
 
     @MainActor static func directSteeringReceipts() throws {
@@ -188,24 +294,8 @@ extension ProtocolChecks {
         for other in ["https://tot.example", "http://127.0.0.1", "tel:15555550123", "mailto:tot@example.com", "app-settings:root=WIFI", "app-settings://prefs", "javascript:alert(1)", "file:///etc/passwd"] {
             check(URL(string: other).map(BrowserAddress.isPairingSettingsURL) != true, "Only the pairing scanner settings URL can leave the app.")
         }
-        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
-        let image: DroppedAttachment
-        do { image = try await DroppedAttachment(importing: png, contentType: .png) }
-        catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
-        check(image.data == png && image.file == nil, "A screenshot PNG must import as image data.")
-        let input = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
-        try Data("A dropped local file".utf8).write(to: input)
-        defer { try? FileManager.default.removeItem(at: input) }
-        let file: DroppedAttachment
-        do { file = try await DroppedAttachment(importing: input, contentType: .plainText) }
-        catch { throw TotError.message("Local file transfer failed: \(error)") }
-        check(file.file != input && file.data == nil, "A file drop must retain its own copy after the provider releases it.")
-        if let copy = file.file {
-            check(try String(contentsOf: copy, encoding: .utf8) == "A dropped local file")
-            try FileManager.default.removeItem(at: copy.deletingLastPathComponent())
-        }
+        try await droppedAttachments()
         print("Composer recovery, subsequent typing, legacy migration, ordered draft persistence and browser address safety: passed")
-        print("Native Transferable screenshot PNG and file drop import: passed")
 
         let status = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"reasoning-1","type":"reasoning","title":"Working","status":"running","workId":"work-1"}"#.utf8))
         let progress = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"tool-1","type":"dynamic_tool","title":"tot_progress","status":"completed","workId":"work-1","text":"Build verified"}"#.utf8))

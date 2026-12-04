@@ -78,10 +78,12 @@ function migrationCommands(
 
 function CoordinatorControls({
   coordinator,
+  usesExternalWorkerEvents,
   busy,
   coordinatorAction,
 }: {
   coordinator: CoordinatorStatus;
+  usesExternalWorkerEvents: boolean;
   busy: boolean;
   coordinatorAction: CoordinatorAction;
 }) {
@@ -89,10 +91,10 @@ function CoordinatorControls({
   const authenticated = coordinator.workerStream?.authenticated;
   return (
     <>
-      {!authenticated && (
+      {usesExternalWorkerEvents && !authenticated && (
         <SettingsRow
-          title="Worker events"
-          description="Disconnected. Chat still works. Paste a read-only T3 pairing credential."
+          title="T3 Code worker events"
+          description="Pair your separate T3 Code instance to read its worker events."
         >
           <div className="flex gap-2">
             <Input
@@ -222,6 +224,7 @@ export function TotChatSettings({
       {ownsConversation && coordinator && (
         <CoordinatorControls
           coordinator={coordinator}
+          usesExternalWorkerEvents={meta.projectExecution !== "tot" && Boolean(coordinator.workerStream)}
           busy={busy}
           coordinatorAction={coordinatorAction}
         />

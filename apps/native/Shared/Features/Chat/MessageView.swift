@@ -47,7 +47,6 @@ struct UserMessageView: View {
             }
             if !images.isEmpty {
                 MessageAttachments(photos: images, trailingImages: true)
-                    .frame(maxWidth: images.count == 1 ? 210 : 320, alignment: .trailing)
                     .padding(.leading, Self.leadingClearance)
                     .modifier(sendContext)
             }
@@ -476,27 +475,34 @@ struct MessageAttachments: View {
 
     var body: some View {
         if !photos.isEmpty {
-            let columns = published || (trailingImages && photos.count == 1)
-                ? GridItem.Size.flexible() : .adaptive(minimum: 120)
-            LazyVGrid(columns: [GridItem(columns, spacing: 8)], alignment: trailingImages ? .trailing : .leading, spacing: 8) {
+            VStack(alignment: trailingImages ? .trailing : .leading, spacing: 8) {
                 ForEach(photos) { photo in
                     Button { preview = photo } label: {
-                        if compact || photo.type == "file" {
+                        if compact || photo.isFile {
                             Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
-                                .padding(.horizontal, 10).frame(minHeight: 36)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 10).frame(minHeight: 44)
                                 .background(theme.card, in: .rect(cornerRadius: 10))
                                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
                         } else {
-                            AttachmentImage(photo: photo, edge: published ? 1200 : 400, linkedImage: linkedImage)
-                                .frame(height: published ? 240 : trailingImages && photos.count == 1 ? 200 : 140)
-                                .clipShape(.rect(cornerRadius: 12))
-                                .frame(maxWidth: .infinity, alignment: trailingImages ? .trailing : .center)
+                            AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, linkedImage: linkedImage)
+                                .frame(maxWidth: published ? 320 : 220)
+                                .frame(height: published ? 220 : 180)
+                                .background(theme.muted)
+                                .clipShape(.rect(cornerRadius: 14))
+                                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
+                                .contentShape(.rect(cornerRadius: 14))
                         }
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Open \(photo.name)")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(photo.name)")
+                    .accessibilityIdentifier("tot.attachment.\(photo.id)")
                 }
             }
-            .sheet(item: $preview) { photo in NavigationStack { AttachmentViewer(photo: photo, linkedImage: linkedImage) }.sheetSizing() }
+            .frame(maxWidth: .infinity, alignment: trailingImages ? .trailing : .leading)
+            .sheet(item: $preview) { photo in
+                NavigationStack { AttachmentViewer(photo: photo, linkedImage: linkedImage) }.sheetSizing()
+            }
         }
     }
 }

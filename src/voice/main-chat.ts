@@ -1,9 +1,18 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
+import type { ChatProviderSession } from "../shared/settings.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
+import { automationPaused } from "../chat/automation-pause.ts";
 import { projectIdentity } from "../chat/specialist-routing.ts";
-import type { VoiceChat, VoiceHandoff, VoicePending } from "./live-voice.ts";
+import type { VoiceChat, VoiceExchange, VoiceHandoff, VoicePending } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
+import { spokenProjectName, spokenProjectRequest } from "./project-request.ts";
+
+const liveHistory = new WeakMap<T3ChatCoordinator, {
+  session: Pick<ChatProviderSession, "id" | "epoch" | "environmentId" | "threadId">;
+  startedAt?: number;
+  exchange?: VoiceExchange & { at: number };
+}>();
 
 export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   const session = chat.session();
@@ -14,6 +23,39 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
     return chat.active() && live?.id === id && live.epoch === epoch &&
       live.environmentId === environmentId && live.threadId === threadId;
   };
+  const assertCurrent = () => {
+    if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+  };
+  const history = () => {
+    const saved = liveHistory.get(chat);
+    if (saved?.session.id === id && saved.session.epoch === epoch &&
+        saved.session.environmentId === environmentId && saved.session.threadId === threadId)
+      return saved;
+    const next = { session: { id, epoch, environmentId, threadId } };
+    liveHistory.set(chat, next);
+    return liveHistory.get(chat)!;
+  };
+  const remember = (caller: string, tot?: string) => {
+    if (current()) history().exchange = {
+      caller: caller.slice(-320), ...(tot ? { tot: tot.slice(0, 320) } : {}), at: Date.now(),
+    };
+  };
+  const assertHandoffAllowed = (mayDispatch: () => boolean) => {
+    assertCurrent();
+    const live = chat.requireSession();
+    if (!mayDispatch()) throw new Error("The call ended before I could send that.");
+    const active = live.activeInputId ? chat.store.get(`provider-input:${live.activeInputId}`) : null;
+    if (automationPaused(chat.store, live) || (live.activeRunId && chat.store.get(`stopped-run:${live.activeRunId}`)) ||
+        (active && chat.store.get(`stop:${active.workId}`)))
+      throw new Error("Tot is stopped. Resume Tot before sending that request.");
+    if (chat.blockingPending().length)
+      throw new Error("Answer the pending question or permission request in Tot chat first.");
+    if (!chat.synchronized || live.nativeChildGate || live.state === "unverified" ||
+        chat.store.get("chat-t3-runtime")?.environmentId !== environmentId)
+      throw new Error("Tot is reconnecting. I couldn’t send that to the project yet.");
+    return true;
+  };
+  const direct = new Map<string, { error?: string }>();
   const ours = (workId: string | null) => {
     const source = workId ? chat.store.get(`work-source:${workId}`) : null;
     return source?.sessionId === id && source.epoch === epoch &&
@@ -42,8 +84,11 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
         } catch {
           return [];
         }
-        const { messageId, persona } = (receipt ?? {}) as { messageId?: unknown; persona?: unknown };
-        if (!botId || messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
+        const { messageId, persona, threadId } = (receipt ?? {}) as {
+          messageId?: unknown; persona?: unknown; threadId?: unknown;
+        };
+        if (!botId || typeof threadId !== "string" || !threadId ||
+            messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
         const result = chat.store.get<{ text?: unknown; delivered?: unknown }>(`act-as-result:${messageId}`);
         return [{
           id: messageId,
@@ -55,6 +100,80 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   const finished = (messageId: string) =>
     chat.store.get<{ streaming?: boolean }>(`message-source:${messageId}`)?.streaming !== true;
   return {
+    lastLiveStart: () => current() ? history().startedAt : undefined,
+    liveStarted(at) {
+      if (current()) history().startedAt = at;
+    },
+    projectRequest(text, messageId, mayDispatch) {
+      const request = spokenProjectRequest(text);
+      if (!request) return null;
+      if (direct.has(messageId)) return Promise.resolve({ id: messageId });
+      const registry = chat.store.get("connection");
+      const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
+        chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
+      const bots = available ? chat.actAs?.projectBots() : undefined;
+      if (request.kind === "inventory") {
+        const names = bots?.map((bot) => bot.name);
+        const answer = !names ? "I can’t see the registered projects on this host right now."
+          : !names.length ? "There aren’t any projects registered in Channels."
+          : names.length > 8
+            ? `There are ${names.length} registered projects. The first eight are ${names.slice(0, 8).join(", ")}. The rest are in Channels.`
+            : `The registered projects are ${new Intl.ListFormat("en").format(names)}.`;
+        return Promise.resolve({ answer });
+      }
+      const find = (normalized: string) => bots?.filter((bot) => [bot.name, bot.projectIdentity?.folder]
+        .some((name) => name && spokenProjectName(name) === normalized)) ?? [];
+      const normalized = spokenProjectName(request.name);
+      const explicitProject = normalized.endsWith(" project");
+      let matches = find(normalized);
+      if (!matches.length && explicitProject)
+        matches = find(normalized.replace(/^the /, "").slice(0, -" project".length));
+      if (matches.length > 1) {
+        const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
+        return Promise.resolve({ answer: folders.length === matches.length && folders.length <= 4
+          ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
+          : "I found more than one project with that name. Which checkout did you mean?" });
+      }
+      const bot = matches[0];
+      const delivery = chat.actAs?.delivery;
+      if (!bot) return explicitProject
+        ? Promise.resolve({ answer: bots ? "I couldn’t match that name to a registered project. What’s it called in Channels?"
+          : "I can’t see the registered projects on this host right now." })
+        : null;
+      if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
+      return (async () => {
+        const assertAllowed = () => assertHandoffAllowed(mayDispatch);
+        let callerSaved = false;
+        try {
+          assertAllowed();
+          if (!await chat.recordFact({ messageId, text, attempt: 1, role: "user" }, assertAllowed))
+            throw new Error("I couldn’t save the request in Tot chat. Nothing was sent to the project.");
+          callerSaved = true;
+          remember(text);
+          assertAllowed();
+        } catch (error) {
+          return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project.",
+            ...(callerSaved ? { saved: true as const } : {}) };
+        }
+        const sourceMessageId = `project-bot:${messageId}:${bot.id}`;
+        const entry: { error?: string } = {};
+        direct.set(messageId, entry);
+        try {
+          await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
+            fromTot: true, mayDispatch: assertAllowed,
+          });
+          if (!handoffs(messageId).length) entry.error = `I couldn’t confirm that ${bot.name} got the request.`;
+        } catch (error) {
+          const pending = chat.store.get<{ sourceMessageId?: string }[]>(`act-as-pending:${bot.id}`) ?? [];
+          const message = error instanceof Error ? error.message.slice(0, 200) : "";
+          const rejected = error instanceof Error && "publicTag" in error && error.publicTag === "OrchestrationV2DispatchCommandError";
+          entry.error = !rejected && pending.some((item) => item.sourceMessageId === sourceMessageId)
+            ? `I couldn’t confirm that ${bot.name} got the request. Check the project chat before trying again.`
+            : message || `I couldn’t send the request to ${bot.name}.`;
+        }
+        return { id: messageId };
+      })();
+    },
     async runningWork(projectName) {
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
       const view = await chat.readProjectWork(session);
@@ -103,22 +222,22 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       });
     },
     async record({ id: recordId, caller, tot }) {
-      // A native GPT-Live exchange is saved as facts: no Main Tot run starts for it.
-      const assertCurrent = () => {
-        if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
-      };
       assertCurrent();
       const saved = await chat.recordFact({ messageId: `${recordId}:caller`, text: caller, attempt: 1, role: "user" }, assertCurrent);
       if (!saved) throw new Error("Tot chat isn’t available.");
       if (tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
         throw new Error("Tot chat isn’t available.");
+      remember(caller, tot);
     },
     recent() {
-      // Only the last exchange of this exact session; older history stays with Main Tot's tools.
+      // Only the last exchange of this exact session. GPT-Live decides whether it is fresh.
       if (!current()) return [];
       const asked = chat.store
         .all("messages", "project_id='__workspace__' AND role='user' ORDER BY created_at DESC, rowid DESC LIMIT 20")
         .find((message) => message.text.trim() && ours(message.work_id));
+      const spoken = history().exchange;
+      const at = asked ? Date.parse(asked.created_at) : -Infinity;
+      if (spoken && spoken.at >= at) return [spoken];
       if (!asked) return [];
       const answer = chat.store
         .all("messages", "work_id=? AND role='assistant'", asked.work_id)
@@ -126,10 +245,17 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
         .sort((a, b) => a.created_at.localeCompare(b.created_at))
         .at(-1);
       const tot = answer ? speechUnits(answer.text, true).join(" ") : "";
-      return [{ caller: asked.text, ...(tot ? { tot } : {}) }];
+      return [{ caller: asked.text, ...(tot ? { tot } : {}), at }];
     },
     reply(workId) {
       if (!current()) return null;
+      const project = direct.get(workId);
+      if (project) {
+        const accepted = handoffs(workId);
+        return accepted.length
+          ? { status: "waiting_for_workers", messages: [], handoffs: accepted }
+          : { status: "failed", messages: project.error ? [{ text: project.error, done: true }] : [] };
+      }
       const source = chat.store.get(`work-source:${workId}`);
       const work = chat.work(workId);
       if (!work || !chat.owns(work) || source?.sessionId !== id || source.epoch !== epoch ||

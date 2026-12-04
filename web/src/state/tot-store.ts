@@ -970,7 +970,7 @@ export class TotStore {
           this.applyAgents(data, resumeRevision);
         } while (this.agentsAgain);
       } catch (e) {
-        const message = e instanceof Error ? e.message : "T3 agents could not be refreshed.";
+        const message = e instanceof Error ? e.message : "Could not refresh project activity.";
         if (this.state.agentsError !== message) this.set({ agentsError: message });
       } finally {
         this.agentsInflight = null;

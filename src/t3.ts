@@ -113,6 +113,8 @@ export class T3Error extends Error {
   nonAccepted?: boolean;
   rpcCode?: number;
 }
+export class TotProjectBackendUnavailable extends Error {}
+
 export class T3 {
   readonly role: string;
   /** Set for an additional worker environment: the one HTTPS origin the host authorized for it. */
@@ -194,6 +196,8 @@ export class T3 {
     path: string | URL,
     options: RequestInit & { timeout?: number } = {},
   ): Promise<T> {
+    const connection = this.connection();
+    const owned = connection?.owner === "tot" && connection.endpoint === String(endpoint);
     let response;
     try {
       response = await this.fetch(new URL(path, endpoint), {
@@ -201,9 +205,15 @@ export class T3 {
         redirect: "error",
         signal: AbortSignal.timeout(options.timeout ?? 15000),
       });
-    } catch {
+    } catch (cause) {
+      if (owned)
+        throw new TotProjectBackendUnavailable(
+          "Tot’s project backend did not answer. Check Tot on the host and try again.",
+          { cause },
+        );
       throw new Error(
         "T3 did not answer. Check that T3 Code is running and the local server address is correct.",
+        { cause },
       );
     }
     const value: unknown = await response.json().catch(() => null);
@@ -211,7 +221,9 @@ export class T3 {
     if (!response.ok) {
       if (response.status === 401 || response.status === 403)
         throw new Error(
-          "T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.",
+          owned
+            ? "Tot’s project backend did not authorize this request. Check Tot on the host."
+            : "T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.",
         );
       throw new Error(
         `T3 refused the request (${response.status}): ${data?.error_description ?? data?.message ?? data?.error ?? "unsupported response"}`,
@@ -385,7 +397,9 @@ export class T3 {
     if (!c) throw new Error("Connect T3 Code to continue.");
     if (c.expiresAt <= Date.now())
       throw new Error(
-        "T3 authorization expired. Reconnect in settings; your conversation and work references are saved.",
+        c.owner === "tot"
+          ? "Tot’s project backend authorization expired. Check Tot on the host. Your conversation and work references are saved."
+          : "T3 authorization expired. Reconnect in settings; your conversation and work references are saved.",
       );
     if (this.authorizedEndpoint && c.endpoint !== this.authorizedEndpoint)
       throw new Error("This worker environment is no longer authorized for its saved address.");
@@ -482,9 +496,15 @@ export class T3 {
         method,
         params,
       }),
-    }).catch(() => {
+    }).catch((cause: unknown) => {
+      if (c.owner === "tot")
+        throw new TotProjectBackendUnavailable(
+          "The connection to Tot’s project backend was interrupted. Saved work will be reconciled before retrying.",
+          { cause },
+        );
       throw new Error(
         "T3 connection was interrupted. Saved work will be reconciled before retrying.",
+        { cause },
       );
     });
     // T3 answers 404 when the presented MCP session died with the process. Start a new one with the same credential.
@@ -497,11 +517,14 @@ export class T3 {
       await response.body?.cancel?.().catch(() => {});
       if (response.status === 401 || response.status === 403)
         throw new Error(
-          "T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.",
+          c.owner === "tot"
+            ? "Tot’s project backend did not authorize this request. Check Tot on the host."
+            : "T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.",
         );
-      throw new Error(
-        `T3 connection returned ${response.status}. Saved work will be reconciled before retrying.`,
-      );
+      const message = `${c.owner === "tot" ? "Tot’s project backend" : "T3 connection"} returned ${response.status}. Saved work will be reconciled before retrying.`;
+      if (c.owner === "tot" && [502, 503, 504].includes(response.status))
+        throw new TotProjectBackendUnavailable(message);
+      throw new Error(message);
     }
     if (response.headers.get("mcp-session-id"))
       this.sessionId = response.headers.get("mcp-session-id");

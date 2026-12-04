@@ -31,7 +31,7 @@ pub use desktop_surfaces::hosting::start_host_update_controller;
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
-use host::{Catalog, HistoryCursor, HistoryPage, Host};
+use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
 mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
 use std::{
@@ -60,12 +60,19 @@ enum History {
     Unavailable,
 }
 
+#[derive(PartialEq, Eq)]
+enum HistoryNotice {
+    Retrying,
+    Reconnecting,
+    Failed(String),
+}
+
 struct CachedHistory {
     target: History,
     messages: Vec<Message>,
     earlier: Vec<Message>,
     cursor: Option<HistoryCursor>,
-    job: Latest<Result<HistoryPage, String>>,
+    job: Latest<Result<HistoryPage, HistoryError>>,
     prefetch_started_at: Option<std::time::Instant>,
     loaded: bool,
     scroll_y: Option<f32>,
@@ -177,9 +184,9 @@ struct State {
     embedded: bool,
     can_chat: bool,
     catalog_error: Option<String>,
-    history_error: Option<String>,
+    history_error: Option<HistoryNotice>,
     refresh: Latest<Result<Catalog, String>>,
-    history: Latest<Result<HistoryPage, String>>,
+    history: Latest<Result<HistoryPage, HistoryError>>,
     wake: Option<rune::Waker>,
     next_read: f64,
     /// Native Settings and Usage, and the appearance the whole view draws with.
@@ -242,7 +249,7 @@ impl State {
                 self.messages.clear();
                 self.forget_earlier();
                 self.history_error = (target == History::Unavailable)
-                    .then(|| "This project channel is unavailable.".into());
+                    .then(|| HistoryNotice::Failed("This project channel is unavailable.".into()));
             }
         }
     }
@@ -367,7 +374,7 @@ impl State {
         let job = Latest::default();
         if let Some(wake) = &self.wake { job.set_waker(wake.clone()); }
         let host = self.host.clone();
-        job.request(thread, move |id| host.history_page(Some(&id), project, None));
+        job.request(thread, move |id| host.history_with_receipt(Some(&id), project, None, None, None));
         // Keep prefetched pages behind conversations the reader actually visited.
         self.recent.push_front(CachedHistory {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
@@ -1376,8 +1383,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 changed |= s.reconcile();
             }
             Err(error) => {
-                changed |= s.history_error.as_deref() != Some(&error);
-                s.history_error = Some(error);
+                let notice = match error {
+                    HistoryError::BackendUnavailable if s.history_loaded && !matches!(
+                        s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)
+                    ) => HistoryNotice::Retrying,
+                    HistoryError::BackendUnavailable => HistoryNotice::Reconnecting,
+                    HistoryError::Other(error) => HistoryNotice::Failed(error),
+                };
+                changed |= s.history_error.as_ref() != Some(&notice);
+                s.history_error = Some(notice);
             }
         }
     }
@@ -1389,7 +1403,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 s.prefetch_history();
             }
             Err(error) => {
-                s.history_error = Some(format!("Couldn’t load earlier messages. {error}"));
+                if !matches!(s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)) {
+                    s.history_error = Some(HistoryNotice::Failed(format!("Couldn’t load earlier messages. {error}")));
+                }
                 if let Some(UnreadVisit::Waiting { lookback, .. }) = &mut s.unread_visit { *lookback = 0; }
             }
         }

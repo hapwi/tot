@@ -144,7 +144,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         for path in paths {
             if list.len() >= MAX_ATTACHMENTS {
                 note = Some(format!(
-                    "T3 accepts up to {MAX_ATTACHMENTS} attachments per message."
+                    "Tot accepts up to {MAX_ATTACHMENTS} attachments per message."
                 ));
                 break;
             }
@@ -186,7 +186,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
     ) -> Option<String> {
         let list = self.pages.entry(page).or_default();
         if list.len() >= MAX_ATTACHMENTS {
-            return Some(format!("T3 accepts up to {MAX_ATTACHMENTS} attachments per message."));
+            return Some(format!("Tot accepts up to {MAX_ATTACHMENTS} attachments per message."));
         }
         let size = bytes.len() as u64;
         let source = Source::Screenshot { name: name.into(), bytes: std::sync::Arc::new(bytes) };

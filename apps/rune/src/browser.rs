@@ -97,7 +97,7 @@ pub fn capability() -> Capability {
 /// Linux: call first in `main`, while the process is single-threaded and before the Rune event
 /// loop starts. When both displays exist it makes the Rune window an X11 one (XWayland) so
 /// WebKitGTK can embed in it, and turns off WebKit's DMA-BUF renderer, which can't allocate GBM
-/// buffers for a child of an XWayland window (pages render black). Returns the result.
+/// buffers for a child of an XWayland window (pages render black).
 pub fn prepare_process() -> Capability {
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
@@ -111,7 +111,24 @@ pub fn prepare_process() -> Capability {
             }
         }
     }
-    capability()
+    let browser = capability();
+    #[cfg(target_os = "linux")]
+    if needs_nvidia_implicit_sync(
+        &browser,
+        std::path::Path::new("/sys/module/nvidia_drm").is_dir(),
+        std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_some(),
+    ) {
+        // GTK3 can commit a shared-memory buffer after NVIDIA EGL enables explicit sync
+        // on the same Wayland surface. The compositor disconnects Tot (WebKit bug 324551).
+        // SAFETY: prepare_process runs on the main thread before other threads start.
+        unsafe { std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1") };
+    }
+    browser
+}
+
+#[cfg(target_os = "linux")]
+fn needs_nvidia_implicit_sync(browser: &Capability, nvidia_drm: bool, has_override: bool) -> bool {
+    matches!(browser, Capability::NativeWindow) && nvidia_drm && !has_override
 }
 
 pub(crate) struct Tab {
@@ -1249,6 +1266,18 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
 #[cfg(test)]
 mod tests {
     use super::resolve;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nvidia_implicit_sync_defaults_only_for_native_wayland() {
+        use super::{Capability, needs_nvidia_implicit_sync};
+
+        assert!(needs_nvidia_implicit_sync(&Capability::NativeWindow, true, false));
+        assert!(!needs_nvidia_implicit_sync(&Capability::NativeWindow, false, false));
+        assert!(!needs_nvidia_implicit_sync(&Capability::NativeWindow, true, true));
+        assert!(!needs_nvidia_implicit_sync(&Capability::Embedded, true, false));
+        assert!(!needs_nvidia_implicit_sync(&Capability::Unsupported(String::new()), true, false));
+    }
     use crate::browser_engine::allowed;
 
     #[test]

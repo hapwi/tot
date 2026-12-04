@@ -11,5 +11,6 @@ struct WorkerReference: Hashable, Identifiable {
     var model: String?
     var reasoningLabel: String?
     var projectTitle: String?
+    var expectsQuestion = false
     var id: String { "\(environmentId ?? ""):\(threadId)" }
 }

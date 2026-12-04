@@ -144,7 +144,7 @@ export class T3ChatClient {
       url.protocol !== "http:" ||
       url.pathname !== "/"
     )
-      throw new Error("Provision the isolated Tot T3 backend first.");
+      throw new Error("Provision the isolated Tot chat backend first.");
     if (
       runtime.environmentId === this.store.get("connection")?.environmentId &&
       this.store.get("connection")?.owner !== "tot"
@@ -160,7 +160,7 @@ export class T3ChatClient {
     });
     const value = response.ok && (await response.json());
     if (value?.environmentId !== runtime.environmentId || value.orchestrationProtocolVersion !== 2)
-      throw new Error("The dedicated Tot T3 environment identity changed.");
+      throw new Error("The dedicated Tot chat environment identity changed.");
     return value;
   }
   authorized() {
@@ -177,7 +177,7 @@ export class T3ChatClient {
     const runtime = this.runtime();
     await this.descriptor();
     if (digest(await readFile(runtime.executable)) !== runtime.executableSha256)
-      throw new Error("The owned T3 runtime executable does not match its recorded digest.");
+      throw new Error("The Tot backend executable does not match its recorded digest.");
     const args = [
       "auth",
       "pairing",
@@ -223,7 +223,7 @@ export class T3ChatClient {
       !(result.expires_in > 0) ||
       result.scope.split(" ").sort().join(" ") !== [...scopes].sort().join(" ")
     )
-      throw new Error("The dedicated T3 backend did not authorize its exact chat scopes.");
+      throw new Error("The Tot chat backend did not authorize its exact chat scopes.");
     this.store.set("chat-t3-auth", {
       environmentId: runtime.environmentId,
       endpoint: runtime.endpoint,
@@ -356,7 +356,7 @@ export class T3ChatClient {
     await new Promise<void>((resolve, reject) => {
       let opened = false;
       const timer = setTimeout(() => {
-        reject(new Error("The Tot T3 backend did not open its stream."));
+        reject(new Error("The Tot chat backend did not open its stream."));
         socket.close();
       }, 15000);
       socket.addEventListener(
@@ -372,7 +372,7 @@ export class T3ChatClient {
         "error",
         () => {
           clearTimeout(timer);
-          reject(new Error("The Tot T3 connection failed."));
+          reject(new Error("The Tot chat connection failed."));
           socket.close();
         },
         { once: true },
@@ -389,8 +389,8 @@ export class T3ChatClient {
           request.reject(
             new Error(
               request.mutation
-                ? "T3 command acceptance is uncertain. Reconcile its exact command/message IDs before retrying."
-                : "The Tot T3 stream disconnected.",
+                ? "Chat command acceptance is uncertain. Reconcile its exact command/message IDs before retrying."
+                : "The Tot chat stream disconnected.",
             ),
           );
         }
@@ -402,7 +402,7 @@ export class T3ChatClient {
     try {
       // Native projections have their own bounds. Do not disconnect every worker and
       // command receipt when a valid conversation history grows beyond a client-only cap.
-      if (typeof event.data !== "string") throw new Error("Invalid Tot T3 frame.");
+      if (typeof event.data !== "string") throw new Error("Invalid Tot chat frame.");
       const frame = JSON.parse(event.data) as RpcFrame;
       if (frame._tag === "Ping") {
         socket.send(JSON.stringify({ _tag: "Pong" }));
@@ -433,7 +433,7 @@ export class T3ChatClient {
             failure?.message ??
               failure?.detail ??
               failure?.reason ??
-              `The Tot T3 backend rejected ${request.tag}. Reconcile its saved command before retrying.`,
+              `The Tot chat backend rejected ${request.tag}. Reconcile its saved command before retrying.`,
           )
             .split(/\r?\n/)[0]
             .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
@@ -477,7 +477,7 @@ export class T3ChatClient {
     signal?.throwIfAborted();
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN)
-      throw new Error("The Tot T3 stream disconnected before the request was sent.");
+      throw new Error("The Tot chat stream disconnected before the request was sent.");
     const id = String(++this.counter);
     const abort = () => {
       const pending = this.requests.get(id);
@@ -501,8 +501,8 @@ export class T3ChatClient {
             reject(
               new Error(
                 mutation
-                  ? "T3 command acceptance timed out. Reconcile its exact command/message IDs; do not resend."
-                  : "The Tot T3 request timed out.",
+                  ? "Chat command acceptance timed out. Reconcile its exact command/message IDs; do not resend."
+                  : "The Tot chat request timed out.",
               ),
             );
             // Release the server-side RPC fiber too. A mutation's acceptance remains unknown.
@@ -535,11 +535,11 @@ export class T3ChatClient {
   async config() {
     const config = await this.request("server.getConfig", {});
     if (config.environment?.environmentId !== this.runtime().environmentId)
-      throw new Error("The chat catalog belongs to a different T3 environment.");
+      throw new Error("The chat catalog belongs to a different backend environment.");
     return {
       ...config,
       providers: config.providers.map((provider) => {
-        if (!provider) throw new Error("The Tot T3 provider catalog is incomplete.");
+        if (!provider) throw new Error("The Tot chat provider catalog is incomplete.");
         return provider;
       }),
     };

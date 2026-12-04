@@ -39,7 +39,7 @@ import {
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
-import { PanelRightOpenIcon, XIcon } from "@/components/icons";
+import { LayoutGridIcon, XIcon } from "@/components/icons";
 
 import { getJson, type Agent, type ChatMessage, type Project } from "@/lib/api";
 import {
@@ -1464,7 +1464,7 @@ function ShellHeader({
                 aria-expanded={false}
                 aria-keyshortcuts="Control+B Meta+B"
               >
-                <PanelRightOpenIcon />
+                <LayoutGridIcon />
               </Button>
             </TooltipTrigger>
             <TooltipContent>

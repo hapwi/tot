@@ -29,6 +29,7 @@ final class TotStore {
     private(set) var draft = ComposerState()
     private(set) var busy = false
     private(set) var uploading = false
+    private(set) var importingAttachments = false
     @ObservationIgnored private var threadProjection: ConversationProjection?
     @ObservationIgnored private var snapshotPayload: Data?
     @ObservationIgnored private var feedID = UUID()
@@ -148,7 +149,7 @@ final class TotStore {
     }
 
     #if DEBUG
-    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false) {
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false) {
         // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
         let pending: [[String: Any]] = question ? [[
             "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
@@ -168,6 +169,22 @@ final class TotStore {
         var snapshot = payload
         if ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1", let fact = messages.first(where: { WorkerResult($0) != nil }) {
             snapshot["coordinator"] = ["pending": pending, "workerResults": [["messageId": fact.sourceID, "environmentId": "fixture", "threadId": "fixture", "runId": "fixture"]]]
+        }
+        if teamQuestion, var request = pending.first {
+            request["key"] = "fixture-team-question"
+            request["title"] = "Question worker"
+            request["threadId"] = "fixture-asking-worker"
+            request["environmentId"] = "fixture"
+            snapshot["pendingInputs"] = [request]
+            snapshot["coordinator"] = [:]
+            snapshot["agents"] = ["agents": [
+                ["threadId": "fixture-asking-worker", "title": "Question worker", "status": "waiting",
+                 "runId": "asking-run", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture",
+                 "environmentId": "fixture", "attention": "question"],
+                ["threadId": "fixture-other-worker", "title": "Read-only worker", "status": "running",
+                 "runId": "other-run", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture",
+                 "environmentId": "fixture"]
+            ]]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
         if ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1" {
@@ -480,14 +497,16 @@ final class TotStore {
         guard let id else { return nil }
         return workByID[id]
     }
-    /// Truthful connection state for the transcript: nil while live and current.
-    var reconnectingConversation: Bool {
-        guard state != nil, connection != nil else { return false }
-        switch phase {
-        case "Paused", "Disconnected", "Pairing required": return false
-        default: return !(restoredSnapshot && chatWriteReady) && (phase != "Connected" || restoredSnapshot || connectionIssue != nil)
-        }
+    var conversationConnectionTitle: String? {
+        guard state != nil, connection != nil,
+              !["Paused", "Disconnected", "Pairing required"].contains(phase) else { return nil }
+        return ConnectionIssue.conversationTitle(
+            threadCurrent: threadCurrent, hasThreadWindow: threadWindow != nil,
+            hostConnected: phase == "Connected", restoredSnapshot: restoredSnapshot,
+            writeReady: chatWriteReady, issue: connectionIssue
+        )
     }
+    var reconnectingConversation: Bool { conversationConnectionTitle != nil }
     var restoringHostUpdate: Bool { hostUpdate?.phase == .completed }
     var hostUpdateTitle: String? {
         guard let update = hostUpdate, phase != "Pairing required" else { return nil }
@@ -994,7 +1013,9 @@ final class TotStore {
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
+                    if !self.streamReceiving {
+                        self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
+                    }
                     self.refreshNeeded = true
                     do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
                     retryDelay = min(retryDelay * 2, 30)
@@ -1192,9 +1213,10 @@ final class TotStore {
         guard !optimistic.isEmpty else { return }
         for message in messages where message.hasContent {
             guard let echo = optimistic[message.id] else { continue }
-            // A text-only state receipt can arrive before the native thread publishes the images.
-            if echo.photos?.contains(where: { !$0.isFile }) == true,
-               message.photos?.contains(where: { !$0.isFile }) != true { continue }
+            guard message.hasUserContent(from: echo) else { continue }
+            if let api, let uploaded = echo.photos, let saved = message.photos {
+                AttachmentImage.carryPreviews(from: uploaded, to: saved, api: api)
+            }
             optimistic.removeValue(forKey: message.id)
         }
     }
@@ -1653,37 +1675,36 @@ final class TotStore {
 
     private func accepted() { draft.acceptSubmission(); persist(immediately: true) }
 
-    func upload(data: Data, name: String, mime: String) async {
-        guard let api, connection?.canChat == true, !uploading, draft.pending == nil,
-              draft.photos.count < 100 else { return }
-        uploading = true; defer { uploading = false }
-        do {
-            guard data.count <= 50 * 1024 * 1024 else { throw TotError.message("Choose a file smaller than 50 MiB.") }
-            let prepared: Data
-            let type: String
-            let filename: String
-            if mime.hasPrefix("image/") {
-                prepared = try await Task.detached(priority: .userInitiated) { try ImagePreparation.jpeg(data) }.value
-                type = "image/jpeg"; filename = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent + ".jpg"
-            } else { prepared = data; type = mime; filename = name }
-            guard !type.hasPrefix("image/") || draft.photos.filter({ $0.type != "file" }).reduce(prepared.count, { $0 + $1.sizeBytes }) <= 80 * 1024 * 1024 else {
-                throw TotError.message("Images in one message must total at most 80 MiB.")
-            }
-            let photo = try await api.upload(prepared, name: filename, mime: type)
-            guard self.api === api else { return }
-            draft.photos.append(photo); persist()
-        } catch { self.error = error.localizedDescription }
+    func importAttachments(_ action: (BackendClient) async -> Void) async {
+        guard let api, connection?.canChat == true, !uploading, draft.pending == nil else { return }
+        uploading = true
+        importingAttachments = true
+        defer {
+            importingAttachments = false
+            uploading = false
+        }
+        await action(api)
     }
 
-    func upload(fileAt url: URL) async {
-        let granted = url.startAccessingSecurityScopedResource()
-        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+    func uploadAttachment(using api: BackendClient,
+                          prepare: @escaping @Sendable () throws -> ImagePreparation.Attachment) async {
         do {
-            let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-            guard (values.fileSize ?? Int.max) <= 50 * 1024 * 1024 else { throw TotError.message("Choose a file smaller than 50 MiB.") }
-            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-            await upload(data: data, name: url.lastPathComponent, mime: values.contentType?.preferredMIMEType ?? "application/octet-stream")
-        } catch { self.error = error.localizedDescription }
+            guard self.api === api else { return }
+            guard draft.photos.count < 100 else { throw TotError.message("Attach up to 100 files per message.") }
+            let prepared = try await Task.detached(priority: .userInitiated, operation: prepare).value
+            guard self.api === api else { return }
+            guard !prepared.mime.hasPrefix("image/") ||
+                draft.photos.filter({ !$0.isFile }).reduce(prepared.data.count, { $0 + $1.sizeBytes }) <= 80 * 1024 * 1024 else {
+                throw TotError.message("Images in one message must total at most 80 MiB.")
+            }
+            let photo = try await api.upload(prepared.data, name: prepared.name, mime: prepared.mime)
+            await AttachmentImage.rememberUpload(prepared.data, photo: photo, api: api)
+            guard self.api === api else { return }
+            draft.photos.append(photo)
+            persist()
+        } catch {
+            if self.api === api { self.error = error.localizedDescription }
+        }
     }
 
     func remove(_ photo: Photo) async {

@@ -1256,7 +1256,70 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return view;
   }
 
+  private async saveSteeredPersonaInstructions(
+    sessionId: string,
+    args: Record<string, unknown>,
+    projection: ChatProjection,
+  ) {
+    const actAs = this.actAs;
+    if (
+      !actAs ||
+      args.action !== "save" ||
+      typeof args.id !== "string" ||
+      typeof args.instructions !== "string" ||
+      typeof args.evidence !== "string" ||
+      !args.evidence.trim() ||
+      Object.keys(args).some((key) => !["action", "id", "name", "description", "instructions", "evidence"].includes(key))
+    ) return;
+    const session = this.requireSession(sessionId);
+    const input = this.store.get(`provider-input:${session.activeInputId}`);
+    const current = input && this.work(input.workId);
+    const runId = current?.run_id;
+    const evidence = args.evidence.trim();
+    if (
+      input?.kind !== "user" || !input.nativeClient || input.phase !== "accepted" ||
+      !current || !runId || current.request.includes(evidence) ||
+      this.store.get(`report-only:${current.id}`) ||
+      this.store.get(`work-kind:${current.id}`)?.endsWith("control")
+    ) return;
+    const matches = projection.messages.flatMap((message) => {
+      if (
+        message.role !== "user" || message.createdBy !== "user" ||
+        !["web", "mobile"].includes(message.creationSource ?? "") ||
+        message.threadId !== session.threadId || message.runId !== runId ||
+        message.createdAt >= current.created_at
+      ) return [];
+      const id = this.store.get(`chat-message-work:${session.id}:${message.id}`);
+      const owner = id && this.work(id);
+      return owner && owner.request.includes(evidence) ? [owner.id] : [];
+    });
+    if (matches.length !== 1) return;
+    const ownerId = matches[0]!;
+    const allowed = () => {
+      const request = this.store.get(`chat-retained-request:${ownerId}`);
+      return request?.runId === runId && request.status === "pending" &&
+        !requestGate(this.store, session, request);
+    };
+    if (!allowed()) return;
+    const authority = this.source({ workId: ownerId, sourceWorkId: current.id, coordinatorRunId: runId });
+    await authority.verify(projection);
+    authority.assertCurrent();
+    if (!allowed() || this.requireSession(sessionId).activeInputId !== input.id)
+      throw new Error("The original persona instruction request is no longer current.");
+
+    const persona = actAs.list().find((item) => item.id === args.id);
+    if (!persona || (args.name !== undefined && args.name !== persona.name) ||
+        (args.description !== undefined && args.description !== persona.description)) return;
+    return actAs.command({
+      action: "save", id: persona.id, name: persona.name, instructions: args.instructions,
+    }, ownerId);
+  }
+
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (name === "tot_act_as" && projection && isRecord(args)) {
+      const updated = await this.saveSteeredPersonaInstructions(sessionId, args, projection);
+      if (updated !== undefined) return updated;
+    }
     if (name === "tot_context" && isRecord(args) && args.kind === "active-workers") {
       const session = this.requireSession(sessionId);
       const view = await this.readProjectWork(session);
@@ -4288,14 +4351,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));
-        const binding = projectBotBinding(
-          this.store,
-          session.environmentId,
-          childProjection,
-          owner.run.id,
-        );
-        const canContinue = () => Boolean(binding &&
-          !binding.stopped && !this.store.get(`stop:${binding.originId}`) && !continuationGate(this.store, binding.originId));
+        const canContinue = () => {
+          const binding = projectBotBinding(this.store, session.environmentId, childProjection, owner.run.id);
+          return Boolean(binding && !binding.stopped && !continuationGate(this.store, binding.originId));
+        };
         const readStoredResult = resultRead && !canContinue();
         const invocation = assertInvocation;
         assertInvocation = () => {

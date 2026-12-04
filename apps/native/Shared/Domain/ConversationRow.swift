@@ -191,9 +191,8 @@ struct ConversationInput: Sendable {
     func project() -> Projection {
         var items = optimistic
         for var message in older + recent + replies {
-            if message.role == "user" && items[message.id] != nil && !message.hasContent { continue }
-            if message.role == "user", message.photos?.isEmpty != false {
-                message.photos = items[message.id]?.photos
+            if message.role == "user", let previous = items[message.id] {
+                message.preserveUserContent(from: previous)
             }
             items[message.id] = message
         }
@@ -201,13 +200,13 @@ struct ConversationInput: Sendable {
             let saved = items[message.id]
             message.artifacts = saved?.artifacts
             message.reply_to_message_id = saved?.reply_to_message_id
-            if let savedPhotos = saved?.photos, !savedPhotos.isEmpty {
-                // Prefer already-loaded upload previews, but keep native images if the saved row only has files.
-                if let nativePhotos = message.photos, savedPhotos.allSatisfy(\.isFile) {
-                    message.photos = nativePhotos + savedPhotos
-                } else { message.photos = savedPhotos }
+            if let saved {
+                if message.role == "user" {
+                    message.preserveUserContent(from: saved)
+                } else if let photos = saved.photos, !photos.isEmpty {
+                    message.photos = photos
+                }
             }
-            if message.role == "user" && saved != nil && !message.hasContent { continue }
             items[message.id] = message
         }
         var next = items.values.filter(\.hasContent).map { (at: NativeTimestampParser.parse($0.created_at) ?? .distantPast, message: $0) }
@@ -231,6 +230,30 @@ struct ConversationInput: Sendable {
         let slots = messages.indices.filter { rank[messages[$0].id] != nil }
         let placed = slots.map { messages[$0] }.sorted { rank[$0.id, default: 0] < rank[$1.id, default: 0] }
         for (slot, message) in zip(slots, placed) { messages[slot] = message }
+    }
+}
+
+/// Tracks confirmed arrivals beyond the last observed history, not older pages inserted above it.
+struct UnreadReplyBoundary {
+    private var initialized = false
+    private var seen: Set<String> = []
+    private var reading = false
+    private(set) var first: String?
+
+    mutating func setActive(_ active: Bool) {
+        reading = active
+        if active { markRead() }
+    }
+
+    mutating func markRead() { first = nil }
+
+    mutating func observe(_ ordered: [String]) {
+        if initialized, !reading, first.map({ !ordered.contains($0) }) ?? true {
+            let boundary = ordered.lastIndex(where: { seen.contains($0) }).map { $0 + 1 } ?? 0
+            if let arrival = ordered.dropFirst(boundary).first { first = arrival }
+        }
+        initialized = true
+        seen.formUnion(ordered)
     }
 }
 
