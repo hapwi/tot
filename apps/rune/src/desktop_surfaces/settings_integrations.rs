@@ -7,8 +7,9 @@ use super::models::{
     valid_https_url,
 };
 use super::ui::{
-    BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
-    external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
+    BODY, LABEL, META, META_ON, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
+    external_url_button, input_field, picker_heading, picker_row, primary_button, secondary_button,
+    segment, segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use crate::browser::Capability;
@@ -1218,6 +1219,43 @@ fn lead_model_section<S: 'static>(
         8.,
     );
 
+    let open = s.lead_model_picker_open && !picker_disabled;
+    let model_button = super::ui::inset_control(
+        row()
+            .key("lead-model-picker-toggle")
+            .h(30.)
+            .pl(10.)
+            .pr(9.)
+            .gap(7.)
+            .items_center()
+            .radius(8.)
+            .continuous_corners(),
+        open,
+        picker_disabled,
+        c,
+    )
+    .role("button")
+    .label(format!("Lead model: {current_label}"))
+    .help(if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
+    .focusable(true)
+    .disabled(picker_disabled)
+    .cursor(if picker_disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+    .children(super::ui::provider_brand_mark(active_driver, 14., c))
+    .child(
+        txt(&current_label, META_ON, if picker_disabled { c.muted } else { c.text })
+            .max_lines(1)
+            .shrink()
+            .min_w(0.),
+    )
+    .child(
+        rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
+            .color(c.muted),
+    )
+    .on_press(move |root: &mut S| write(root).toggle_lead_model_picker())
+    .max_w(300.)
+    .shrink()
+    .min_w(0.);
+
     let mut card = col()
         .key("lead-model-card")
         .w_full()
@@ -1248,84 +1286,177 @@ fn lead_model_section<S: 'static>(
                                 .child(txt(&subtitle, META, c.secondary).w_full().wrap()),
                         ),
                 )
-                .child(secondary_button(
-                    "lead-model-picker-toggle".into(),
-                    &current_label,
-                    s.lead_model_picker_open,
-                    picker_disabled,
-                    c,
-                    move |root: &mut S| write(root).toggle_lead_model_picker(),
-                )),
+                .child(model_button),
         );
 
-    if s.lead_model_picker_open && !picker_disabled {
-        let query = s.lead_model_search.text.trim().to_lowercase();
-        let mut picker_box = col()
-            .key("lead-model-picker-list")
-            .w_full()
-            .padding(10.)
-            .gap(8.)
-            .child(input_field(
-                "lead-model-search",
-                &s.lead_model_search,
-                "Find a model",
-                "Filter models…",
-                c,
-                move |root: &mut S| &mut write(root).lead_model_search,
-            ));
+    if open {
+        card = card.child(lead_model_list(s, write, c, busy, &ready));
+    }
 
-        let mut any_opt = false;
-        for provider in &ready {
-            let matching: Vec<_> = provider
-                .models
-                .iter()
-                .filter(|m| {
-                    query.is_empty()
-                        || m.id.to_lowercase().contains(&query)
-                        || m.display_label().to_lowercase().contains(&query)
-                        || provider.title().to_lowercase().contains(&query)
-                        || provider.driver_kind.to_lowercase().contains(&query)
-                })
-                .collect();
-            if matching.is_empty() {
-                continue;
-            }
-            any_opt = true;
-            let mut group = col()
-                .w_full()
-                .gap(4.)
-                .child(txt(provider.title(), META, c.muted));
-            let mut chips = row().w_full().flex_wrap().gap(6.).items_center();
-            for model in matching {
-                let is_current = lm.selection.as_ref().is_some_and(|sel| {
-                    sel.provider_id == provider.provider_instance_id && sel.model_id == model.id
-                });
-                let pid = provider.provider_instance_id.clone();
-                let mid = model.id.clone();
-                let lbl = model.display_label().to_owned();
-                let lbl_click = lbl.clone();
-                chips = chips.child(secondary_button(
-                    format!("lead-model-opt-{}-{}", provider.provider_instance_id, model.id),
-                    &lbl,
-                    is_current,
-                    busy,
-                    c,
-                    move |root: &mut S| {
-                        write(root).choose_lead_model(pid.clone(), mid.clone(), lbl_click.clone());
-                    },
-                ));
-            }
-            group = group.child(chips);
-            picker_box = picker_box.child(group);
-        }
-        if !any_opt {
-            picker_box = picker_box.child(txt("No models found.", META, c.muted));
-        }
-        card = card.child(well_box(picker_box, c, 8.));
+    if let Some((_, model)) = lm.current_model().filter(|_| s.pending_model.is_none()) {
+        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some(), model));
     }
 
     section = section.child(card_box(card, c, 10.));
     section
+}
+
+/// The ready models in one inset well, grouped by provider, in the composer picker's rows.
+fn lead_model_list<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    busy: bool,
+    ready: &[&super::models::LeadModelProvider],
+) -> El {
+    let Some(lm) = &s.lead_model_data else { return el() };
+    let query = s.lead_model_search.text.trim().to_lowercase();
+    let mut list = col().w_full().gap(1.).padding(4.);
+    let mut any = false;
+    for provider in ready {
+        let matching: Vec<_> = provider
+            .models
+            .iter()
+            .filter(|m| {
+                query.is_empty()
+                    || m.id.to_lowercase().contains(&query)
+                    || m.display_label().to_lowercase().contains(&query)
+                    || provider.title().to_lowercase().contains(&query)
+                    || provider.driver_kind.to_lowercase().contains(&query)
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        list = list.child(picker_heading(provider.title(), c).pt(if any { 8. } else { 4. }));
+        any = true;
+        for model in matching {
+            let current = lm.selection.as_ref().is_some_and(|sel| {
+                sel.provider_id == provider.provider_instance_id && sel.model_id == model.id
+            });
+            let (pid, mid, label) = (
+                provider.provider_instance_id.clone(),
+                model.id.clone(),
+                model.display_label().to_owned(),
+            );
+            list = list.child(
+                picker_row(
+                    format!("lead-model-opt-{pid}-{mid}"),
+                    if current { format!("{label}, current") } else { label.clone() },
+                    &label,
+                    super::ui::provider_brand_mark(&provider.driver_kind, 14., c),
+                    current,
+                    busy,
+                    true,
+                    c,
+                )
+                .on_press(move |root: &mut S| {
+                    write(root).choose_lead_model(pid.clone(), mid.clone(), label.clone());
+                }),
+            );
+        }
+    }
+    if !any {
+        list = list.child(txt("No models found.", META, c.muted).padding(8.));
+    }
+    let search = row()
+        .key("lead-model-search-row")
+        .w_full()
+        .h(36.)
+        .px(10.)
+        .gap(8.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(rune::icon(&crate::icons::SEARCH, 13.).color(c.muted))
+        .child(
+            text_input(&s.lead_model_search, BODY)
+                .single_line()
+                .key("lead-model-search")
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .h(32.)
+                .align_y(rune::Align::Center)
+                .color(c.text)
+                .label("Find a model")
+                .placeholder("Find a model…", c.muted)
+                .on_edit(move |root: &mut S| &mut write(root).lead_model_search),
+        );
+    well_box(
+        col()
+            .key("lead-model-picker-list")
+            .w_full()
+            .child(search)
+            .child(
+                col()
+                    .w_full()
+                    .max_h(320.)
+                    .min_h(0.)
+                    .scroll(rune::ScrollSpec { stick_bottom: false })
+                    .child(list),
+            ),
+        c,
+        10.,
+    )
+    .clip_rounded(10.)
+}
+
+/// The selected model's reasoning for Tot's next main conversation turn: the model's own
+/// advertised choices in an inset track, or a plain note when it has none.
+fn lead_reasoning<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    locked: bool,
+    model: &super::models::LeadModelOption,
+) -> El {
+    let locked = locked || s.composer_model_switching;
+    let current = s.lead_model_data.as_ref().and_then(|lm| lm.current_reasoning());
+    let mut copy = col().grow(1.).shrink().min_w(0.).gap(2.).child(txt("Reasoning", LABEL, c.text));
+    let control = match current {
+        Some((setting, value)) => {
+            copy = copy.child(
+                txt("Used from Tot’s next main conversation turn. The composer changes the same setting.", META, c.secondary)
+                    .w_full()
+                    .wrap(),
+            );
+            let mut track = segment_track("lead-reasoning", c).flex_wrap();
+            for choice in &setting.options {
+                let choice_value = serde_json::Value::String(choice.id.clone());
+                let selected = value.as_ref() == Some(&choice_value);
+                track = track.child(
+                    segment(
+                        format!("lead-reasoning/{}", choice.id),
+                        &choice.label,
+                        selected,
+                        locked,
+                        c,
+                        move |root: &mut S| write(root).choose_lead_reasoning(choice_value.clone()),
+                    )
+                    .h(26.)
+                    .px(10.),
+                );
+            }
+            Some(track)
+        }
+        None => {
+            copy = copy.child(
+                txt(&format!("{} doesn’t offer a reasoning setting.", model.display_label()), META, c.muted)
+                    .key("lead-reasoning-none")
+                    .w_full()
+                    .wrap(),
+            );
+            None
+        }
+    };
+    col()
+        .key("lead-reasoning-row")
+        .w_full()
+        .gap(8.)
+        .pt(10.)
+        .border_sides([1., 0., 0., 0.], c.edge_soft)
+        .child(copy)
+        .children(control)
 }
 
 // ---------------------------------------------------------------------------
@@ -1711,6 +1842,11 @@ pub fn settings_browser_body<S: 'static>(
         Capability::Embedded => (
             "Ready",
             "Native embedded WebKit browser is available in this Rune desktop session.".to_owned(),
+            true,
+        ),
+        Capability::NativeWindow => (
+            "Ready",
+            "On Wayland, Tot opens pages in a separate native WebKit window.".into(),
             true,
         ),
         Capability::Unsupported(reason) => ("Unavailable", reason, false),

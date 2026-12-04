@@ -2003,7 +2003,9 @@ fn simulator_view<S: 'static>(
         .scroll(ScrollSpec::default());
 
     if sim.loading && sim.devices.is_empty() {
-        body = body.child(txt("Checking simulator availability…", BODY, c.muted));
+        body = body.items_center().child(simulator::waiting(
+            "simulator-checking", "iOS Simulator", "", "Checking simulator availability…", None, c,
+        ));
     } else if sim.source == SimulatorSource::Unsupported {
         body = body.child(
             col()

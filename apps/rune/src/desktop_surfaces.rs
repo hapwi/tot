@@ -24,6 +24,8 @@ mod usage;
 
 pub use client::{AccessScopes, DesktopClient};
 pub use models::DesktopSurface;
+#[cfg(test)]
+pub(crate) use models::SettingsTab;
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
 use models::*;
@@ -167,6 +169,8 @@ pub struct DesktopSurfacesState {
     favorite_save: Latest<Result<(), String>>,
     pub(crate) saving_favorites: Option<Vec<FavoriteModel>>,
     pub(crate) composer_provider_filter: Option<String>,
+    /// A narrow picker shows one pane at a time: models, or the selected model's options.
+    pub(crate) composer_model_options_pane: bool,
     pub(crate) provider_editing_id: Option<String>,
     pub(crate) provider_edit_name: TextEdit,
     pub(crate) provider_edit_binary: TextEdit,
@@ -251,6 +255,7 @@ pub struct DesktopSurfacesState {
     pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
     pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
     pub(crate) client_update_check: Latest<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    client_download_after_check: Option<(self_update::ClientUpdateOffer, bool)>,
     pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
 
@@ -379,6 +384,7 @@ impl DesktopSurfacesState {
             favorite_save: Latest::default(),
             saving_favorites: None,
             composer_provider_filter: None,
+            composer_model_options_pane: false,
             provider_editing_id: None,
             provider_edit_name: TextEdit::new(""),
             provider_edit_binary: TextEdit::new(""),
@@ -451,6 +457,7 @@ impl DesktopSurfacesState {
             host_devices_load: Latest::default(),
             updates_load: Latest::default(),
             client_update_check: Latest::default(),
+            client_download_after_check: None,
             client_update_download: Latest::default(),
             client_update_install: Latest::default(),
             mutation: Latest::default(),
@@ -900,7 +907,40 @@ impl DesktopSurfacesState {
             if result.is_ok() {
                 self.clear_check_feedback();
             }
+            let download = self.client_download_after_check.take();
             match result {
+                Ok(Some(offer)) if download.is_some() => {
+                    let (previous, exact) = download.unwrap();
+                    if exact && offer.version != previous.version {
+                        self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                            context: self_update::ErrorContext::Download,
+                            message: format!(
+                                "Tot v{} is now available. Review the new update plan to continue.",
+                                offer.version,
+                            ),
+                            retained_offer: Some(offer),
+                            retained_staged: None,
+                        };
+                    } else {
+                        self.begin_client_update_download(offer);
+                    }
+                }
+                Ok(None) if download.as_ref().is_some_and(|(_, exact)| *exact) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message: "The version in this update plan is no longer offered. Check for updates and review the plan again.".into(),
+                        retained_offer: None,
+                        retained_staged: None,
+                    };
+                }
+                Err(message) if download.is_some() => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message: format!("Couldn't confirm the latest update. {message}"),
+                        retained_offer: download.map(|(offer, _)| offer),
+                        retained_staged: None,
+                    };
+                }
                 Ok(Some(offer)) => {
                     let already_ready = match &self.client_update_phase {
                         self_update::ClientUpdatePhase::Ready { staged, .. }
@@ -2200,6 +2240,7 @@ impl DesktopSurfacesState {
         }
         self.composer_model_error = None;
         self.composer_model_open = true;
+        self.composer_model_options_pane = false;
         self.composer_model_search = TextEdit::new("");
         self.refresh_model_picker();
     }
@@ -2235,6 +2276,26 @@ impl DesktopSurfacesState {
             self.composer_model_error = Some(reason.to_owned());
             return;
         }
+        self.write_lead_option(id, value);
+    }
+
+    /// Settings › Providers: the reasoning Tot's next main conversation turn uses, written as
+    /// the selected model's own advertised option value through the composer's path.
+    pub(crate) fn choose_lead_reasoning(&mut self, value: serde_json::Value) {
+        if self.mutation.is_pending() || self.composer_model_switching { return; }
+        if let Some(reason) = self.lead_model_lock() {
+            self.settings_error = Some(reason.to_owned());
+            return;
+        }
+        let Some(id) = self.lead_model_data.as_ref()
+            .and_then(|lm| lm.current_reasoning())
+            .filter(|(setting, current)| setting.accepts(&value) && current.as_ref() != Some(&value))
+            .map(|(setting, _)| setting.id.clone()) else { return };
+        self.settings_error = None;
+        self.write_lead_option(&id, value);
+    }
+
+    fn write_lead_option(&mut self, id: &str, value: serde_json::Value) {
         let Some(snapshot) = &self.lead_model_data else { return };
         let Some((selection, model)) = snapshot.current_model() else { return };
         let Some(setting) = model.options.iter().find(|o| o.id == id && o.accepts(&value)) else { return };
@@ -2354,6 +2415,14 @@ impl DesktopSurfacesState {
             return;
         }
         let use_tot_t3 = lm.is_tot_t3();
+        // Keep the configured reasoning across a switch when the new model offers that exact
+        // value; otherwise the host applies the new model's own default.
+        let options = lm.selection.as_ref().and_then(|from| {
+            let target = lm.providers.iter().find(|p| p.provider_instance_id == provider_id)?
+                .models.iter().find(|m| m.id == model_id)?;
+            let previous = lm.current_model().map(|(_, m)| m);
+            target.options_carrying_reasoning(from, previous)
+        });
         self.settings_error = None;
         self.pending_model = Some((provider_id.clone(), label.clone()));
         self.composer_model_switching = true;
@@ -2361,7 +2430,7 @@ impl DesktopSurfacesState {
         self.settings_notice = Some(format!("Switching lead model to {label}…"));
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            let selection = client.select_lead_model(&provider_id, &model_id, use_tot_t3)?;
+            let selection = client.write_lead_selection(&provider_id, &model_id, use_tot_t3, options, None)?;
             Ok(MutationOutcome::LeadModelSelected(format!("Lead model set to {label}."), selection))
         });
     }
@@ -2857,7 +2926,11 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn request_client_update_download(&mut self) {
-        // A cached offer stays visible during a re-check, but nothing acts on it until it lands.
+        self.check_before_client_update_download(false);
+    }
+
+    fn check_before_client_update_download(&mut self, exact_fleet_version: bool) {
+        // Keep the last offer visible while refreshing, but don't authorize any asset yet.
         if self.client_update_env.manual_reason.is_some() || self.update_check_pending() {
             return;
         }
@@ -2870,6 +2943,12 @@ impl DesktopSurfacesState {
             } => offer.clone(),
             _ => return,
         };
+        self.cancel_background_update_discovery();
+        self.client_download_after_check = Some((offer, exact_fleet_version));
+        self.request_client_update_check();
+    }
+
+    fn begin_client_update_download(&mut self, offer: self_update::ClientUpdateOffer) {
         self.client_update_confirm_install = false;
         self.client_update_last_notice = None;
         self.client_update_progress

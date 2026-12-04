@@ -113,7 +113,7 @@ export const workerTools = [
   {
     name: "tot_routine",
     description:
-      "Manage Tot routines (scheduled or event-driven jobs) for this assignment's project, when the user's request asks for it. list/history read this project's routines and any your task created. create makes a routine for this project (Tot fills projectId). update changes an existing routine's title, prompt, schedule, timeZone or apps; pause, resume and delete act on one. Every change needs evidence: the user's exact words from this assignment that ask for it. Keep clientRequestId stable on retry. Routines owned by Tot or a persona are outside your scope; report them in your handoff for Tot. Scheduling grants no extra authority.",
+      "Manage Tot routines (scheduled or event-driven jobs) for this assignment's project, when the user's request asks for it. list/history read this project's routines. create makes a routine for this project (Tot fills projectId). update changes an existing routine's title, prompt, schedule, timeZone or apps; pause, resume and delete act on one. Every change needs evidence: the user's exact words from this assignment that ask for it. Keep clientRequestId stable on retry. Routines owned by Tot, another project or a persona are outside your scope; report them in your handoff for Tot. Scheduling grants no extra authority.",
     inputSchema: {
       type: "object",
       properties: {
@@ -265,9 +265,7 @@ export class WorkerGateway {
     const scheduler = this.routines;
     if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
     if (!projectId) throw new Error("This assignment has no project for routines.");
-    const inScope = (routine: { projectId?: string; sourceWorkId: string }) =>
-      routine.projectId === projectId || routine.sourceWorkId === workId;
-    const owned = scheduler.list().filter(inScope);
+    const owned = scheduler.list().filter((routine) => routine.projectId === projectId && !routine.actAs);
     const action = String(args.action);
     if (action === "list") return { projectId, total: owned.length, routines: owned.slice(0, 20) };
     if (args.id !== undefined && !owned.some((routine) => routine.id === args.id))

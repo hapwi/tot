@@ -903,6 +903,19 @@ pub struct ModelSettingChoice {
 }
 
 impl ModelSetting {
+    /// The provider's reasoning choice, including the ACP thought-level option.
+    pub fn is_reasoning(&self) -> bool {
+        let name = format!("{} {}", self.id, self.label).to_lowercase();
+        self.kind == "select" && !self.options.is_empty()
+            && (name.contains("effort") || name.contains("reason")
+                || matches!(self.id.as_str(), "thought_level" | "thinkingLevel" | "thinking_level"))
+    }
+
+    pub fn choice_label(&self, value: &Value) -> Option<&str> {
+        let id = value.as_str()?;
+        self.options.iter().find(|c| c.id == id).map(|c| c.label.as_str())
+    }
+
     pub fn accepts(&self, value: &Value) -> bool {
         match self.kind.as_str() {
             "boolean" => value.is_boolean(),
@@ -943,6 +956,26 @@ impl LeadModelOption {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.id)
+    }
+
+    pub fn reasoning(&self) -> Option<&ModelSetting> {
+        self.options.iter().find(|o| o.is_reasoning())
+    }
+
+    /// Options to send when switching to this model: the reasoning value carried over only when
+    /// this exact model advertises it, otherwise the host's own defaults (each option's
+    /// advertised current value). `None` when nothing carries, so the host picks as before.
+    pub fn options_carrying_reasoning(&self, from: &LeadModelSelection, previous: Option<&LeadModelOption>) -> Option<serde_json::Map<String, Value>> {
+        let reasoning = self.reasoning()?;
+        let carried = previous
+            .and_then(|m| m.reasoning())
+            .and_then(|r| r.value(&from.options))
+            .filter(|v| reasoning.accepts(v))?;
+        let mut options: serde_json::Map<_, _> = self.options.iter()
+            .filter_map(|o| Some((o.id.clone(), o.current_value.clone().filter(|v| o.accepts(v))?)))
+            .collect();
+        options.insert(reasoning.id.clone(), carried);
+        Some(options)
     }
 }
 
@@ -1029,6 +1062,13 @@ impl LeadModelSnapshot {
             .find(|p| p.provider_instance_id == selection.provider_id && p.is_ready())?;
         let model = provider.models.iter().find(|m| m.id == selection.model_id)?;
         Some((selection, model))
+    }
+
+    /// The selected model's reasoning setting and the value Tot's next main turn uses.
+    pub fn current_reasoning(&self) -> Option<(&ModelSetting, Option<Value>)> {
+        let (selection, model) = self.current_model()?;
+        let reasoning = model.reasoning()?;
+        Some((reasoning, reasoning.value(&selection.options)))
     }
 
     pub fn is_tot_t3(&self) -> bool {

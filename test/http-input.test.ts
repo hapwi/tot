@@ -179,6 +179,7 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
       windowKey: "12345678-1234-4234-8234-123456789abc", browserClientId: "unknown-browser",
     } }],
     ["/api/message", { id: "ordered-test-message", text: "hello", orderedDelivery: true, afterMessageId: "ordered-test-message" }],
+    ["/api/persona-chat/message", { id: "reviewer", messageId: "ordered-persona-input", threadId: 42, text: "hello", orderedDelivery: true }],
     ["/api/pending-input/answer", { key: 42 }],
     ["/api/work/route", { ...route, intent: "create-unbound" }],
     ["/api/projects", {}],

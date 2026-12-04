@@ -2,9 +2,46 @@
 
 ## Unreleased
 
-- The attachment and send controls stay in the bottom corners as the composer grows.
+- Agent prompts in project and worker threads show who sent them. Long handoffs start collapsed so your own messages are easier to spot.
 
+- Unread dots line up with the pin on projects that aren’t pinned or showing activity.
+- Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
+- Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
+- Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
+- On Mac, starting Live Voice asks for microphone access before connecting. If access was denied, Tot tells you where to enable it.
+- Ending a call keeps the waveform and controls in place until the whole card closes.
+- Live Voice lets the current audio finish before speaking a new update, keeps the caller’s words separate from Tot’s reply, and skips repeated “I heard you” phrases.
+- The Mac desktop build can request microphone access for Live Voice.
+- The Live Voice card keeps its layout while connecting. The waveform is ready from the start, and a spinner gives way to the call timer.
+- Live Voice keeps talking through coughs, taps and other short noises on desktop, and keeps your first words when you do talk over it. Mute now silences only your microphone, so Tot finishes what it was saying.
+- Live Voice talks as Tot in short, friendly first-person replies. It answers a greeting with your saved name, says it's working only when a request takes a moment, and recaps each new result once, with the project bot's exact name. A new call picks up from your last exchange without reading old history aloud.
+- Project bots check a public endpoint, such as the production version, with a direct read when web search returns nothing. They no longer report the site as inaccessible because search or the browser couldn't reach it, and they name the route that failed.
+- Opening Work area keeps the current conversation or page. It opens alongside it when there’s room, and Mini Chat keeps the current conversation instead of switching to Tot chat.
+- The browser waits for the page and its viewport before showing it, so pages don’t flash over other parts of the app while opening or closing.
+- On Linux desktops without a usable X11 connection, pages open in Tot’s native WebKit window instead of blocking search and navigation.
+- The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
+- Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
+- Agent access to simulators is a separate switch that stays off until you turn it on.
+- Work area lists projects once, in the searchable Projects section below the tool shortcuts.
+- The floating chat matches the main conversation’s colour. Soft shadows separate it and the Agent terminals and Project changes popovers from the workspace behind them.
+- Work area stays visibly selected while open, with a lighter raised treatment beside chat. The resize grip keeps its shape and brightens on hover or keyboard focus.
+- Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
+- The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
+- Project bot chats show how many workers are still in progress, even after the bot has finished replying.
+- Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
+- Tot rechecks for the latest desktop release when you choose Download update. If a fleet update confirms a specific version and a newer one appears, Tot asks you to review the updated plan.
+- The attachment and send controls stay in the bottom corners as the composer grows.
 - Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
+
+## 1.7.0 - 2026-12-04
+
+GitHub published release `468745659` as Latest stable from `3cae2bc9f935e85fea0041ff23262bda4ed5334e` with twelve verified assets. [Tot 1.7.0](https://github.com/hapwi/tot/releases/tag/v1.7.0)
+
+Choose how Main Tot thinks and which model leads each project, right from chat or Settings.
+
+- Project bot chats have a model picker. Follow Tot uses Main Tot’s current model and reasoning. Choose another model to override it for just that project.
+- The composer’s model picker puts Reasoning and Access beside the model list and shows your current reasoning next to the model name. In a narrow window, switch between Models and Options to give each one more room.
+- In Settings › Providers, find models in a searchable list and set the reasoning Main Tot uses for its next turn. The composer shows the same setting, and model changes keep your reasoning level when the new model supports it.
 
 ## 1.6.0 - 2026-12-04
 
