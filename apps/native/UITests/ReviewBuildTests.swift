@@ -129,6 +129,10 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertTrue(flight.waitForExistence(timeout: 8))
             XCTAssertFalse(activity.isHittable)
             XCTAssertFalse(flight.buttons["Refresh"].exists)
+            if app.staticTexts["No work in flight"].isHittable {
+                XCTAssertGreaterThan(flight.frame.minY, app.frame.height * 0.3,
+                                     "An empty In flight drawer should start at its medium detent")
+            }
             capture("in-flight-open-\(cycle)")
             if cycle == 1 { flight.buttons["Done"].tap() }
             else {
