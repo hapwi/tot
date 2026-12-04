@@ -14,6 +14,7 @@ struct ConversationView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
+    @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
     /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
@@ -101,7 +102,8 @@ struct ConversationView: View {
                 ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
             let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
-            ScrollView {
+            PhoneTranscriptViewport(position: $position, scroller: scroller,
+                                    followsLatest: tail.following && !userScrolling) {
                 VStack(spacing: 0) {
                     history(firstRow: rows.first?.id, start: start)
                     // An empty saved copy is not an empty conversation; keep loading visible until
@@ -128,17 +130,12 @@ struct ConversationView: View {
                     }
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
+                    if !rows.isEmpty { Color.clear.frame(height: rowSpacing).accessibilityHidden(true) }
                     ForEach(rows) { row in
-                        if let first = newReplies.first, row.contains(message: first) {
-                            NewMessageDivider().padding(.horizontal, 16).padding(.bottom, 12)
-                        }
-                        transcriptRow(row, isLatest: row.id == rows.last?.id)
-                            .transition(.identity)
+                        transcriptRow(row, isLatest: row.id == rows.last?.id).transition(.identity)
                     }
                     Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
                 }
-                .scrollTargetLayout()
-                .background(TranscriptScrollerLocator(scroller: scroller))
             }
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
             // offset is placed at the end of real rows instead of carried over from no content.
@@ -150,8 +147,6 @@ struct ConversationView: View {
             .overlay {
                 if !historyReady { ProgressView().accessibilityLabel("Loading conversation") }
             }
-            .scrollEdgeEffectHidden(true, for: .bottom)
-            .scrollEdgeEffectHidden(true, for: .top)
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG
             // Fixture-only probe: separates a missing store row from one the lazy stack never rendered.
@@ -163,13 +158,6 @@ struct ConversationView: View {
                 let visibleIDs = Set(visible)
                 lastVisibleRow = rows.first { visibleIDs.contains($0.id) }?.id
             }
-            .scrollPosition($position, anchor: .bottom)
-            .scrollIndicators(.hidden)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
-            // Keep the actual bottom visible as the composer resizes and replies gain height.
-            // While reading history, leave size changes anchored to the reader instead.
-            .defaultScrollAnchor(tail.following && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: TranscriptEnd.Changes.self) { geometry in
                 TranscriptEnd(geometry).changes(dragStart: dragStartOffset)
             } action: { previous, next in
@@ -299,8 +287,6 @@ struct ConversationView: View {
                       initial: true) { _, ids in
                 if let ids { newReplies.observe(ids) }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .scrollEdgeEffectStyle(.soft, for: .top)
         }
     }
 
@@ -393,10 +379,12 @@ struct ConversationView: View {
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
+            .modifier(TranscriptUnreadMarker(visible: newReplies.first.map { row.contains(message: $0) } == true,
+                                             spacing: rowSpacing, horizontalInset: 16))
             .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) {
                 if isLatest { $0.latest = $1 }
             }
-            .padding(.bottom, TranscriptEnd.rowSpacing)
+            .padding(.bottom, rowSpacing)
             .background {
                 GeometryReader { geometry in
                     Color.clear.onChange(of: geometry.size.height) { old, new in
@@ -528,6 +516,40 @@ private struct TranscriptRowContent: View, Equatable {
         case .workLog(let workId): WorkLogRowView(workId: workId)
         case .visual(_, let card): ConversationVisualView(card: card)
         }
+    }
+}
+
+/// The same native viewport hosts Tot, project, Persona and worker histories.
+/// Each route supplies its rows. Chrome and a composer, when present, sit outside it.
+struct PhoneTranscriptViewport<Content: View>: View {
+    @Binding var position: ScrollPosition
+    let scroller: TranscriptScroller
+    let followsLatest: Bool
+    var horizontalInset: CGFloat = 0
+    var maxContentWidth: CGFloat? = nil
+    var topInset: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            content()
+                .scrollTargetLayout()
+                .frame(maxWidth: maxContentWidth)
+                .frame(maxWidth: .infinity)
+                .padding(.top, topInset)
+                .background { TranscriptScrollerLocator(scroller: scroller) }
+        }
+        .contentMargins(.horizontal, horizontalInset, for: .scrollContent)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.always)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectHidden(true, for: .bottom)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .scrollPosition($position, anchor: .bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .alignment)
+        // Follow resizes only while reading the newest reply, not while browsing history.
+        .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
     }
 }
 
@@ -801,7 +823,33 @@ struct UnreadReplyBoundary {
     }
 }
 
-struct NewMessageDivider: View {
+/// Paint in the existing gap before the row. Marking messages read must not remove a
+/// layout row or make the scroll view re-anchor while the keyboard is opening.
+struct TranscriptUnreadMarker: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let visible: Bool
+    let spacing: CGFloat
+    var horizontalInset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            ZStack {
+                if visible {
+                    NewMessageDivider()
+                        .padding(.horizontal, horizontalInset)
+                        .transition(.opacity)
+                }
+            }
+            .frame(height: spacing)
+            .offset(y: -spacing)
+            .allowsHitTesting(false)
+            .accessibilityHidden(!visible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: visible)
+        }
+    }
+}
+
+private struct NewMessageDivider: View {
     var body: some View {
         HStack(spacing: 8) {
             Rectangle().fill(Color.blue.opacity(0.4)).frame(height: 1)

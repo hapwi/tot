@@ -39,6 +39,7 @@ struct ConversationTheme {
     var foreground: Color { color("text", TotPalette.foreground) }
     var mutedForeground: Color { color("mutedForeground", TotPalette.mutedForeground) }
     var muted: Color { color("messageSurface", TotPalette.muted) }
+    var transcriptBubble: Color { drawsOnDrawer ? activityHeader : muted }
     var card: Color { color("surface", TotPalette.card) }
     var activityPanel: Color { activity.isEmpty ? canvas : Color(hex: activity[0]) }
     var activityWell: Color { activity.isEmpty ? card : Color(hex: activity[1]) }

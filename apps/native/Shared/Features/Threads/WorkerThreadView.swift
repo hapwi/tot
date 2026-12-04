@@ -10,6 +10,7 @@ struct WorkerThreadView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
     let worker: WorkerReference
     var requestKey: String? = nil
     var channel: TotStore.PhoneChannel? = nil
@@ -77,6 +78,8 @@ struct WorkerThreadView: View {
                 .preference(key: FullHeightDetail.self, value: true)
                 .navigationTitle(title).inlineNavigationTitle()
                 .toolbar { workerHeader }
+                .toolbarBackground(theme.background, for: .navigationBar)
+                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         }
     }
 
@@ -158,42 +161,31 @@ struct WorkerThreadView: View {
         ScrollViewReader { proxy in
             let start = firstDisplayedID.flatMap { id in rows.firstIndex { $0.id == id } }
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
-            ScrollView {
+            PhoneTranscriptViewport(position: $position, scroller: scroller,
+                                    followsLatest: following && !userScrolling,
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: 8) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
+                    if !rows.isEmpty { Color.clear.frame(height: rowSpacing).accessibilityHidden(true) }
                     ForEach(rows[start...]) { row in
-                        transcriptRow(row).padding(.bottom, TranscriptEnd.rowSpacing)
+                        transcriptRow(row).padding(.bottom, rowSpacing)
                     }
                     ForEach(outgoing.filter { echo in !items.contains { $0.clientRequestId == echo.id } }) { echo in
                         ChannelMessageBubble(id: echo.id, text: echo.text, motion: sendMotion)
-                            .padding(.bottom, TranscriptEnd.rowSpacing)
+                            .padding(.bottom, rowSpacing)
                     }
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
-                            .padding(.bottom, TranscriptEnd.rowSpacing)
+                            .padding(.bottom, rowSpacing)
                     }
                     Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
                         .onScrollVisibilityChange(threshold: 0.5) { visible in
                             latestReadable = visible
                         }
                 }
-                .scrollTargetLayout()
-                .frame(maxWidth: 736).frame(maxWidth: .infinity)
-                .padding(.top, 8)
-                .background { TranscriptScrollerLocator(scroller: scroller) }
             }
             .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
-            .contentMargins(.horizontal, 16, for: .scrollContent)
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.always)
-            .scrollDismissesKeyboard(.interactively)
-            .scrollEdgeEffectHidden(true, for: .bottom)
-            .scrollEdgeEffectHidden(true, for: .top)
-            .scrollPosition($position, anchor: .bottom)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
-            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .task(id: rows.isEmpty) {
                 guard !rows.isEmpty else { return }
                 if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
@@ -234,9 +226,10 @@ struct WorkerThreadView: View {
         }
     }
 
-    @ViewBuilder private func transcriptRow(_ row: WorkerTranscript.Row) -> some View {
-        if row.id == newReplies.first { NewMessageDivider() }
-        rowView(row).id(row.id)
+    private func transcriptRow(_ row: WorkerTranscript.Row) -> some View {
+        rowView(row)
+            .modifier(TranscriptUnreadMarker(visible: row.id == newReplies.first, spacing: rowSpacing))
+            .id(row.id)
     }
 
     @ToolbarContentBuilder
@@ -351,7 +344,7 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if item.isUser, channel != nil, !item.isTaskUpdate, item.nextTextOffset == nil, !text.isEmpty {
+        if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil, !text.isEmpty {
             ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: text, motion: sendMotion)
         } else if item.isUser, !text.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
@@ -372,7 +365,7 @@ struct WorkerThreadView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(theme.muted, in: .rect(cornerRadius: 12))
+                    .background(theme.transcriptBubble, in: .rect(cornerRadius: 12))
                 }
             }
         } else if item.isAssistant {
@@ -949,8 +942,8 @@ private struct ChannelMessageBubble: View {
                                  sendDestination: flight.map { ($0, id) })
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background {
-                if let flight { SentBubbleSurface(fill: theme.muted, motion: flight, messageID: id) }
-                else { RoundedRectangle(cornerRadius: 12).fill(theme.muted) }
+                if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }
+                else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
             }
             .padding(.leading, 48)
             .frame(maxWidth: .infinity, alignment: .trailing)

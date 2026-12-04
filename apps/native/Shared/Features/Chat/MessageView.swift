@@ -77,9 +77,9 @@ struct UserMessageView: View {
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background {
                     if animates {
-                        SentBubbleSurface(fill: theme.muted, motion: sendMotion, messageID: message.id)
+                        SentBubbleSurface(fill: theme.transcriptBubble, motion: sendMotion, messageID: message.id)
                     } else {
-                        RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                        RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble)
                     }
                 }
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
