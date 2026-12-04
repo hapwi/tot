@@ -549,6 +549,18 @@ function codexNativeItemRef(nativeItemId: string) {
   };
 }
 
+const browserCompletionPrefix = '::browser-complete{title="';
+
+function isBrowserCompletionControl(text: string, completed: boolean): boolean {
+  const line = text.trim();
+  if (!completed && line.length > 0 && browserCompletionPrefix.startsWith(line)) {
+    return true;
+  }
+  if (!line.startsWith(browserCompletionPrefix)) return false;
+  const title = line.slice(browserCompletionPrefix.length);
+  return completed ? /^[^"\r\n]*"\}$/.test(title) : /^[^"\r\n]*(?:"\}?)?$/.test(title);
+}
+
 function trimText(value: string | null | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
@@ -3537,6 +3549,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const finalAnswerItem = (yield* Ref.get(finalAnswerItemIdsByTurn))
                 .get(update.turnId)
                 ?.has(update.itemId);
+              if (!finalAnswerItem && isBrowserCompletionControl(update.text, update.completed)) {
+                return;
+              }
               if (finalAnswerItem) {
                 const finalAnswerItemIds = (yield* Ref.get(finalAnswerItemIdsByTurn)).get(
                   update.turnId,

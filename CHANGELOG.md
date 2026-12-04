@@ -4,6 +4,7 @@
 
 ### Host
 
+- Chat no longer shows internal browser completion markers in Codex progress updates.
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
