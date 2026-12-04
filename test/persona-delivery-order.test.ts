@@ -223,6 +223,9 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
   const assignment = JSON.stringify(f.messages[0]?.context);
   assert.match(assignment, /dispatch the full requested outcome to its project worker now/);
+  assert.match(assignment, /delegate_task with role implementation/);
+  assert.match(assignment, /opens a Tot project worker thread in Team, not a coding-session helper subagent/);
+  assert.match(assignment, /report the actual blocker and keep the assignment pending/);
   assert.match(assignment, /Dispatch unblocked work before asking the user/);
   assert.match(assignment, /t3_thread_send on that same worker/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);

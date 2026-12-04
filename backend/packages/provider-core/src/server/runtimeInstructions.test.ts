@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
-import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+import { buildRuntimeInstructions, totChatApplicationInstructions } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("separates default project workers from optional helper subagents", () => {
+    const instructions = totChatApplicationInstructions(null, "tot-project-bot:fixture");
+    expect(instructions).toContain("Default for every requested implementation, including a small fix");
+    expect(instructions).toContain("delegate_task with role implementation");
+    expect(instructions).toContain("do not require a second request to start the project worker");
+    expect(instructions).toContain("Do not edit the project in this coordination thread as a fallback");
+    expect(instructions).toContain("Do not add optional provider or coding-session helper subagents");
+  });
+
   it("requires explicit registration of every PR and stack layer", () => {
     const instructions = buildRuntimeInstructions({ harness: "Codex" });
     expect(instructions).toContain("When the t3-code MCP server exposes link_pull_request");
