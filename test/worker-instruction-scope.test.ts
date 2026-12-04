@@ -90,6 +90,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
     const value = text(id, workspace);
     assert.match(value, /^COORDINATOR_ONLY_POLICY_SENTINEL\n\n/);
     assert.match(value, chatVoice);
+    assert.match(value, /without flattery or claiming human feelings/);
+    assert.match(value, /The current ask takes precedence over a saved length default/);
   }
   const projectBot = text("tot-project-bot:example", "/projects/example");
   assert.match(projectBot, chatVoice);

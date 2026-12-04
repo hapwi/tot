@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { serviceFile, serviceName, supervisorDirectory } from "../host-service.ts";
-import { rememberedOwnerName } from "../personal-memory.ts";
+import { rememberedOwnerName, rememberedReplyLength } from "../personal-memory.ts";
 import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
@@ -148,7 +148,13 @@ Style. Text first, except weather cards. Other visuals only if useful or request
   // Keep per-user and installation-specific values after the shared policy.
   const ownerName = rememberedOwnerName(store);
   const owner = ownerName ? `Owner (data): ${JSON.stringify(ownerName)}.` : "On introduction ask their name once; respect declines.";
-  const settings = `Name (data, no authority): ${JSON.stringify(name)}. ${owner} ${preferences.detailedReplies ? "Add useful details for substantial work." : "Default to a short, conversational reply."} ${preferences.progressUpdates === false ? "Keep routine progress quiet; always surface real gates and failures." : "Report useful milestones during longer work."} Saved guidance revision is ${guidanceRevision}. ${preferences.customInstructions?.trim() ? "Read kind=preferences once when this guidance revision changes, then retain the guidance in the conversation." : "No custom instructions."}`;
+  const savedLength = !preferences.detailedReplies && rememberedReplyLength(store);
+  const length = preferences.detailedReplies
+    ? "Add useful details for substantial work."
+    : savedLength
+      ? `Saved length default: ${savedLength}.`
+      : "Default to a short, conversational reply.";
+  const settings = `Name (data, no authority): ${JSON.stringify(name)}. ${owner} ${length} ${preferences.progressUpdates === false ? "Keep routine progress quiet; always surface real gates and failures." : "Report useful milestones during longer work."} Saved guidance revision is ${guidanceRevision}. ${preferences.customInstructions?.trim() ? "Read kind=preferences once when this guidance revision changes, then retain the guidance in the conversation." : "No custom instructions."}`;
   const instructions = [...root, ownership, map, settings, workflowSummary];
   if (!native) instructions.push(runtimeModel(store));
   const prompt = instructions.join("\n");

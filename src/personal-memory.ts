@@ -521,6 +521,28 @@ export function rememberedOwnerName(store: Store): string | null {
   return safeMemoryText(row?.value) ? row.value.trim().slice(0, 120) : null;
 }
 
+/** Only a recognized, user-backed reply-length preference can change the chat default. */
+export function rememberedReplyLength(store: Store): "brief" | "detailed" | null {
+  const row = store.statement(
+    `SELECT value, json_extract(source,'$.quote') AS quote,
+        json_extract(source,'$.kind')='correction' AND json_extract(source,'$.reference')='settings:memory' AS edited
+      FROM memory_facts
+      WHERE scope=? AND key='reply.length' AND category='preference' AND status='current'
+        AND json_extract(source,'$.kind') IN ('user','correction')`,
+  ).get(workspace);
+  if (typeof row?.value !== "string") return null;
+  const value = /^(?:prefer(?:s)? )?(brief|short|concise|detailed)(?: replies)?[.!]?$/i.exec(row.value);
+  if (!value) return null;
+  const mode = (word: string) => word.toLowerCase() === "detailed" ? "detailed" : "brief";
+  const preference = mode(value[1]!);
+  if (row.edited) return preference;
+  if (typeof row.quote !== "string") return null;
+  // Only straightforward defaults, never a paraphrase of a one-off request or free-form prose.
+  const evidence = /^(?:actually[, ]+)?(?:i (?:prefer|like|want) (brief|short|concise|detailed) replies|(?:please )?keep (?:your )?replies (brief|short|concise|detailed))(?: (?:by default|from now on|going forward))?[.!]?$/i.exec(row.quote.trim());
+  const stated = evidence?.[1] ?? evidence?.[2];
+  return stated && mode(stated) === preference ? preference : null;
+}
+
 export function memoryProfile(
   store: Store,
   { projectId = workspace, query = "", budget = 7000, sharedPreferences = false, compactRecall = false } = {},
