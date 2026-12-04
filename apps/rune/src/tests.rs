@@ -951,6 +951,42 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
 }
 
 #[test]
+fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
+    for size in [(1440., 884.), (1180., 760.), (980., 620.)] {
+        let mut tot = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
+        tot.set_titlebar_inset(76.);
+        settle(&mut tot);
+        press(&mut tot, "sidebar-toggle");
+        settle(&mut tot);
+        let tot_chat = find(&tot, "sidebar-toggle").unwrap();
+
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.personas.push(serde_json::from_value(json!({
+            "id": "odds", "name": "NFL Odds Analyst", "threadId": "persona-thread"
+        })).unwrap());
+        s.page = Page::Persona { id: "odds".into(), thread: None };
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.set_titlebar_inset(76.);
+        settle(&mut rt);
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        assert!(rt.state.rail_hidden);
+        let toggle = find(&rt, "sidebar-toggle").unwrap();
+        let pane = find(&rt, "conversation-pane").unwrap();
+        assert_eq!(toggle, tot_chat, "{size:?}: the Persona dock shares Tot chat's corner");
+        assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
+        let heading = find(&rt, "conversation-heading").unwrap();
+        assert!((toggle[1] + toggle[3] / 2. - heading[1] - heading[3] / 2.).abs() <= 1., "{size:?}: aligned with the header");
+        assert!(!overlaps(toggle, heading));
+        let title = find(&rt, "conversation-title").unwrap();
+        assert!(title[0] - toggle[0] - toggle[2] > 40. || size.0 < 1000., "{size:?}: no longer hangs beside the name");
+        // The header stays centered in the conversation, as it was with the rail open.
+        let column_mid = heading[0] + heading[2] / 2.;
+        assert!((column_mid - pane[0] - pane[2] / 2.).abs() <= 1., "{size:?}: header stays centered");
+    }
+}
+
+#[test]
 fn sidebar_dock_leads_the_project_identity_without_the_team_pane() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());

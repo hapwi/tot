@@ -2163,9 +2163,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // leading corner, so it never sits between the two panes.
     let chat_docked = docked && !full_work_area && !split;
     let column_edge = (panel_width - column) / 2.;
-    // A conversation with a header holds the closed toggle just before its identity, so it
-    // reads as a header control rather than a stray corner button. Tot chat has no header.
-    let hang = if s.page == Page::Main { SIDEBAR_DOCK_INSET }
+    // A project conversation holds the closed toggle just before its leading identity, so it
+    // reads as a header control. Tot chat and a Persona's centered header keep it at the
+    // window's leading corner rather than floating it into the conversation.
+    let hang = if matches!(s.page, Page::Main | Page::Persona { .. }) { SIDEBAR_DOCK_INSET }
         else { column_edge.max(SIDEBAR_DOCK_CLEARANCE) - SIDEBAR_DOCK_ROOM };
     let chat_dock = if split { dock } else {
         [inset + hang, if narrow && in_worker && project.is_some() { NARROW_CHAT_HEADER_TOP } else { dock[1] }]
