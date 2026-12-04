@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Mac desktop build can request microphone access for Live Voice.
+- The Live Voice card keeps its layout while connecting. The waveform is ready from the start, and a spinner gives way to the call timer.
+
 - Live Voice keeps talking through coughs, taps and other short noises on desktop, and keeps your first words when you do talk over it. Mute now silences only your microphone, so Tot finishes what it was saying.
 - Live Voice talks as Tot in short, friendly first-person replies. It answers a greeting with your saved name, says it's working only when a request takes a moment, and recaps each new result once, with the project bot's exact name. A new call picks up from your last exchange without reading old history aloud.
 - Project bots check a public endpoint, such as the production version, with a direct read when web search returns nothing. They no longer report the site as inaccessible because search or the browser couldn't reach it, and they name the route that failed.

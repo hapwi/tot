@@ -300,13 +300,17 @@ fn timer(seconds: u64) -> String {
     }
 }
 
-/// One inset audio-responsive waveform, shown only while connected. Tot's voice draws in the
-/// accent colour and the caller's in green; muting rests the caller's bars without hiding Tot.
+/// The inset waveform starts at rest and responds to audio once connected.
+/// Tot's voice draws in the accent colour. Muting rests only the caller's bars.
 fn waveform(shown: &Snapshot, c: &Colors) -> El {
     let idle_fill = c.muted.alpha(if shown.muted { 0.22 } else { 0.38 });
     let mut bars = inset(row().key("voice-waveform"), c, 10.)
         .role("image")
-        .label(if shown.phase == Phase::Speaking { "Tot’s voice" } else { "Your voice" })
+        .label(match shown.phase {
+            Phase::Connecting => "Connecting audio",
+            Phase::Speaking => "Tot’s voice",
+            _ => "Your voice",
+        })
         .w_full()
         .h(40.)
         .px(12.)
@@ -340,14 +344,7 @@ pub(super) fn overlay(
     let width = 256_f32.min((win_width - left - right - 16.).max(0.));
     let height = match &s.voice {
         Some((_, shown)) => {
-            let connected = shown.elapsed_seconds.is_some() && shown.phase != Phase::Closing;
-            let base = if shown.phase == Phase::Closing {
-                44.
-            } else if connected {
-                142.
-            } else {
-                88.
-            };
+            let base = if shown.phase == Phase::Closing { 44. } else { 142. };
             base
                 + if shown.phase == Phase::NeedsInput { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
@@ -365,7 +362,7 @@ pub(super) fn overlay(
     })
 }
 
-fn header(c: &Colors, orb: El, elapsed: Option<u64>, bounds: Option<OverlayBounds>) -> El {
+fn header(c: &Colors, orb: El, elapsed: Option<u64>, connecting: bool, bounds: Option<OverlayBounds>) -> El {
     let mut bar = row()
         .key("voice-header")
         .w_full()
@@ -374,14 +371,14 @@ fn header(c: &Colors, orb: El, elapsed: Option<u64>, bounds: Option<OverlayBound
         .items_center()
         .child(orb)
         .child(label("Tot bot", LABEL, c.text).grow(1.).min_w(0.).single_line());
-    if let Some(seconds) = elapsed {
-        bar = bar.child(
-            inset(row().key("voice-timer"), c, 6.)
-                .h(22.)
-                .px(7.)
-                .items_center()
-                .child(label(&timer(seconds), TIMER, c.text).single_line()),
-        );
+    if connecting || elapsed.is_some() {
+        let content = if let Some(seconds) = elapsed {
+            label(&timer(seconds), TIMER, c.text).single_line()
+        } else {
+            glyph(&icons::IN_FLIGHT, 14., c.secondary).key("voice-connecting-spinner")
+                .looping(LoopSpec::rotation(0.9))
+        };
+        bar = bar.child(inset(el().key("voice-timer"), c, 6.).size(64., 22.).center().child(content));
     }
     if let Some(bounds) = bounds {
         bar = bar
@@ -418,7 +415,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         let notice = s.voice_notice.as_deref()?;
         return Some(
             shell(c, floating)
-                .child(header(c, orb(None, "Live Voice stopped"), None, bounds))
+                .child(header(c, orb(None, "Live Voice stopped"), None, false, bounds))
                 .child(label(notice, META, c.error).role("alert").w_full().wrap_anywhere().max_lines(4))
                 .child(
                     row()
@@ -435,9 +432,11 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     let closing = shown.phase == Phase::Closing;
     let connected = shown.elapsed_seconds.is_some() && !closing;
     let level = connected.then(|| shown.speaker[METER_BARS - 1].max(if shown.muted { 0 } else { shown.mic[METER_BARS - 1] }));
-    let mut body = shell(c, floating).child(header(c, orb(level, call_state(shown)), shown.elapsed_seconds, bounds));
+    let mut body = shell(c, floating).child(header(
+        c, orb(level, call_state(shown)), shown.elapsed_seconds, shown.phase == Phase::Connecting, bounds,
+    ));
 
-    if connected {
+    if !closing {
         body = body.child(waveform(shown, c));
     }
     // Tot waits on an approval or answer in the chat; the call can't go on without it.
@@ -456,25 +455,17 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         );
     }
     if !closing {
-        let mut actions = row().w_full().gap(8.).items_center();
-        if connected {
-            // Talking over Tot stops it, so the call needs only Mute and End.
-            let (mute_label, accessible, mute_icon, mute_tone) = if shown.muted {
-                ("Unmute", "Unmute microphone", &icons::MIC_OFF, ControlTone::Held)
-            } else {
-                ("Mute", "Mute microphone", &icons::MIC, ControlTone::Plain)
-            };
-            actions = actions.child(
-                control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
-                    .grow(1.)
-                    .min_w(0.).w(0.),
-            );
-        }
-        actions = actions.child(
-            control(c, "voice-end", Some("End"), "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, end)
-                .grow(1.)
-                .min_w(0.).w(0.),
-        );
+        // Keep both controls in place from the start, including the option to mute before Tot joins.
+        let (mute_label, accessible, mute_icon, mute_tone) = if shown.muted {
+            ("Unmute", "Unmute microphone", &icons::MIC_OFF, ControlTone::Held)
+        } else {
+            ("Mute", "Mute microphone", &icons::MIC, ControlTone::Plain)
+        };
+        let actions = row().w_full().gap(8.).items_center()
+            .child(control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
+                .grow(1.).min_w(0.).w(0.))
+            .child(control(c, "voice-end", Some("End"), "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, end)
+                .grow(1.).min_w(0.).w(0.));
         body = body.child(actions);
     }
     Some(body)
