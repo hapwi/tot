@@ -364,26 +364,30 @@ export function projectBotBinding(
   });
   if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
 
-  // Native worker reports have a server-stamped sender. Derive their scope from
-  // the exact accepted delegation, never from the report text or another live request.
+  // Server question notices identify their worker in notification metadata,
+  // while native worker reports have a stamped sender.
   const input = projection.messages.find((message) => message.id === origin.userMessageId);
-  if (input?.createdBy !== "agent" || !input.senderThreadId)
-    return null;
+  if (input?.createdBy !== "agent") return null;
   const source = input.notification?.source;
   if (
     (input.creationSource === "server" || input.creationSource === "mcp") &&
-    source?.kind === "delegated_task" && "taskIds" in source
+    source?.kind === "delegated_task" && Array.isArray(source.taskIds)
   ) {
+    const childThreadId = input.senderThreadId ??
+      (input.creationSource === "server" && input.notification?.outcome === "updated" &&
+        source.taskIds.length === 1 ? source.childThreadId : undefined);
+    if (!childThreadId) return null;
     const task = projection.subagents.find((candidate) =>
       candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
-      candidate.threadId === target.threadId && candidate.childThreadId === input.senderThreadId,
+      candidate.threadId === target.threadId && candidate.childThreadId === childThreadId &&
+      candidate.completionDelivery?.state !== "disposed",
     );
     const parent = projection.runs.find((run) => run.id === task?.runId);
     if (!parent || parent.ordinal >= origin.ordinal || store.get(`stopped-run:${parent.id}`))
       return null;
     return projectBotBinding(store, environmentId, projection, parent.id);
   }
-  if (input.creationSource !== "mcp") return null;
+  if (input.creationSource !== "mcp" || !input.senderThreadId) return null;
   const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
   if (
     owner?.route !== "child" ||

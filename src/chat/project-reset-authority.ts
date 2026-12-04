@@ -89,6 +89,23 @@ function userRequestText(
     submittedText === text ? text : null;
 }
 
+export function projectDecisionRunId(
+  projection: ChatProjection,
+  request: ChatProjection["runtimeRequests"][number],
+) {
+  // Requests name execution nodes. The provider turn or a legacy run ID can
+  // still identify the owner when the node is no longer in the projection.
+  const node = projection.nodes?.find((item) => item.id === request.nodeId);
+  const legacyRun = Reflect.get(request, "runId");
+  const turn = request.providerTurnId &&
+    projection.providerTurns?.find((item) => item.id === request.providerTurnId);
+  const attempt = turn && projection.attempts?.find((item) => item.id === turn.runAttemptId);
+  return node?.runId ?? projection.runs?.find((run) =>
+    run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
+    (attempt ? attempt.runId : null) ??
+    (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
+}
+
 export function hasPendingProjectDecision(
   projection: ChatProjection,
   ...runIds: (string | null | undefined)[]
@@ -97,17 +114,7 @@ export function hasPendingProjectDecision(
   const scope = new Set(runIds.filter((id): id is string => typeof id === "string" && !!id));
   return projection.runtimeRequests.some((request) => {
     if (request.status !== "pending") return false;
-    // Native requests are keyed by an execution node, not a run. Old completed
-    // executions can retain pending entries even when they don't own this release.
-    const node = projection.nodes?.find((item) => item.id === request.nodeId);
-    const legacyRun = Reflect.get(request, "runId");
-    const turn = request.providerTurnId &&
-      projection.providerTurns?.find((item) => item.id === request.providerTurnId);
-    const attempt = turn && projection.attempts?.find((item) => item.id === turn.runAttemptId);
-    const owner = node?.runId ?? projection.runs?.find((run) =>
-      run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
-      (attempt ? attempt.runId : null) ??
-      (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
+    const owner = projectDecisionRunId(projection, request);
     // An unidentified request still fails closed. Only proven unrelated runs are ignored.
     return !owner || scope.has(owner);
   });

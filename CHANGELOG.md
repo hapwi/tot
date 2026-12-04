@@ -6,6 +6,7 @@ Candidate: 1.11.3
 
 ### Host
 
+- Project bots can read and answer their workers’ pending questions without sending a separate message to the worker.
 - Tot can finish saving a persona’s instructions when you ask to see them while the save is still in progress.
 
 ### iPhone development build

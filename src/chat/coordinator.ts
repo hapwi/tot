@@ -4351,14 +4351,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));
-        const binding = projectBotBinding(
-          this.store,
-          session.environmentId,
-          childProjection,
-          owner.run.id,
-        );
-        const canContinue = () => Boolean(binding &&
-          !binding.stopped && !this.store.get(`stop:${binding.originId}`) && !continuationGate(this.store, binding.originId));
+        const canContinue = () => {
+          const binding = projectBotBinding(this.store, session.environmentId, childProjection, owner.run.id);
+          return Boolean(binding && !binding.stopped && !continuationGate(this.store, binding.originId));
+        };
         const readStoredResult = resultRead && !canContinue();
         const invocation = assertInvocation;
         assertInvocation = () => {

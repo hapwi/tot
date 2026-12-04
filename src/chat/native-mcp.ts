@@ -2,7 +2,7 @@ import { checkoutDevCommand } from "./project-files-tool.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectDevServerTool } from "./project-dev-server-tool.ts";
 import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
-import { resolveResetAuthority, hasPendingProjectDecision } from "./project-reset-authority.ts";
+import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { ownerRequestId } from "../request-owner.ts";
@@ -64,7 +64,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, discardWorkerCandidates, pausedForDiscard, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
+import { controlProjectWorker, discardWorkerCandidates, pausedForDiscard, projectWorkerControlTool, workerControlEvidence, workerOwner } from "./project-worker-control.ts";
 
 type Invocation = {
   claims: unknown;
@@ -79,6 +79,7 @@ type Invocation = {
 export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 // Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
 const INPUT_LINK_WAIT_MS = 6_000;
+const RESPOND_TO_WORKER_QUESTION = "t3_pending_request_respond";
 const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
   tool === "device_open" || tool === "device_list" ? 240_000 :
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
@@ -241,6 +242,9 @@ export class NativeMcp {
       projectResetTool,
       projectWorkerControlTool,
       ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)),
+      ...tools.filter((tool) => tool.name === RESPOND_TO_WORKER_QUESTION).map((tool) => ({
+        ...tool, description: "Answer an exact pending question from an owned worker with its threadId, requestId and answers. Use only answers supported by the assignment or supplied by the user. This cannot grant approvals.",
+      })),
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
         .map((tool) => {
@@ -736,7 +740,8 @@ export class NativeMcp {
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !workerControl && !previewCommand && !reset)
+    const answerQuestion = projectBot && name === RESPOND_TO_WORKER_QUESTION;
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !workerControl && !previewCommand && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -766,6 +771,45 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (answerQuestion && activeRun) {
+      const { threadId, requestId, answers } = args;
+      if (typeof threadId !== "string" || !threadId || typeof requestId !== "string" ||
+          !requestId || !isRecord(answers))
+        throw new Error("Provide the exact worker thread, pending question and answers.");
+      if (!(await this.tools(claims)).some((tool) => tool.name === name))
+        throw new Error("This provider session does not advertise pending question responses.");
+      assertCurrent();
+      const { store, rpc } = this.chat;
+      const { environmentId } = this.chat.requireSession();
+      const worker = await rpc.request("orchestration.getThreadProjection", { threadId });
+      assertCurrent();
+      const latest = worker.runs.findLast((run) => run.status !== "queued");
+      const target = latest && workerOwner(this.chat, environmentId, worker.thread, latest.id, projection.thread.id);
+      if (!target || !latest || worker.thread.id !== threadId)
+        throw new Error("Choose an owned worker in this project.");
+      const request = worker.runtimeRequests.find((item) => item.id === requestId &&
+        item.kind === "user_input" && item.status === "pending");
+      if (!request || projectDecisionRunId(worker, request) !== latest.id ||
+          request.responseCapability.type === "not_resumable")
+        throw new Error("Choose a pending user question on the worker's current run.");
+      if (target.stopped || store.get(`stopped-run:${latest.id}`) ||
+          continuationGate(store, target.originId) ||
+          worker.runs.some((run) => run.status === "queued" && run.queueHeld) ||
+          (terminalRunStatuses.has(latest.status) &&
+            !(latest.status === "completed" && request.responseCapability.type === "message")))
+        throw new Error("The worker's assignment is stopped, held or unavailable.");
+      const sender = projectBotBinding(store, environmentId, projection, activeRun.id);
+      const input = sender?.messageId;
+      const userTurn = input && (input === activeRun.userMessageId ||
+        projection.messages.some((message) => message.id === input && message.runId === activeRun.id)) &&
+        store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+      if (!sender || sender.stopped || continuationGate(store, sender.originId) ||
+          (!userTurn && ownerRequestId(store, sender.originId) !== ownerRequestId(store, target.originId)))
+        throw new Error("A background response can answer only questions from its own assignment.");
+      return this.client(claims).rpc("tools/call", {
+        name, arguments: { threadId, requestId, answers },
+      }, nativeTimeout(args));
+    }
     if (projectBot && name === "t3_thread_wait")
       throw new Error(
         "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",

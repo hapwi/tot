@@ -107,7 +107,7 @@ async function waitForWorkerPause(chat: T3ChatCoordinator, threadId: string, run
   return terminal;
 }
 
-function workerOwner(
+export function workerOwner(
   chat: T3ChatCoordinator,
   environmentId: string,
   thread: Pick<
