@@ -7,5 +7,9 @@ struct WorkerReference: Hashable, Identifiable {
     let environmentId: String?
     let title: String
     let status: String
+    var driverKind: String?
+    var model: String?
+    var reasoningLabel: String?
+    var projectTitle: String?
     var id: String { "\(environmentId ?? ""):\(threadId)" }
 }

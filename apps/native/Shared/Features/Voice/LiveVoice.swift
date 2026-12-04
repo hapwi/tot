@@ -1,7 +1,9 @@
 #if os(iOS)
 import AVFAudio
+import AudioToolbox
 import Foundation
 import Observation
+import UIKit
 
 /// A Live Voice call with the main Tot chat. The Tot host runs the call: it hears the caller
 /// through OpenAI, hands off requests that need tools and reads the results back. The phone
@@ -46,6 +48,7 @@ final class LiveVoice {
     @ObservationIgnored private var urlSession: URLSession?
     @ObservationIgnored private var audio: LiveVoiceAudio?
     @ObservationIgnored private var connected = false
+    @ObservationIgnored private var playedConnectionTone = false
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -66,6 +69,7 @@ final class LiveVoice {
         muted = false
         resultReady = false
         endedReason = nil
+        playedConnectionTone = false
         observeAudioSession()
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
@@ -170,6 +174,10 @@ final class LiveVoice {
                 guard phase != .closing else { return }
                 if let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
                     phase = next
+                    if !playedConnectionTone && next != .connecting && next != .closing && next != .snoozed {
+                        playedConnectionTone = true
+                        Self.connectionFeedback()
+                    }
                 }
                 let words = (event["caption"] as? [String: Any]).flatMap { $0["text"] as? String } ?? ""
                 let nextCaption: Caption? = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
@@ -211,6 +219,26 @@ final class LiveVoice {
         guard let socket, let data = try? JSONSerialization.data(withJSONObject: command),
               let text = String(data: data, encoding: .utf8) else { return }
         socket.send(.string(text)) { _ in }
+    }
+
+    /// Reuse one process-lifetime System Sound ID. No audio-thread callback can enter this actor.
+    private static let connectionSound: SystemSoundID? = {
+        guard let url = Bundle.main.url(forResource: "CallConnected", withExtension: "wav") else { return nil }
+        var sound: SystemSoundID = 0
+        guard AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr else { return nil }
+        var userInterfaceSound: UInt32 = 1
+        guard AudioServicesSetProperty(kAudioServicesPropertyIsUISound,
+            UInt32(MemoryLayout<SystemSoundID>.size), &sound,
+            UInt32(MemoryLayout<UInt32>.size), &userInterfaceSound) == noErr else {
+            AudioServicesDisposeSystemSoundID(sound)
+            return nil
+        }
+        return sound
+    }()
+
+    private static func connectionFeedback() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+        if let connectionSound { AudioServicesPlaySystemSound(connectionSound) }
     }
 
     private func stop(reason: String?) {

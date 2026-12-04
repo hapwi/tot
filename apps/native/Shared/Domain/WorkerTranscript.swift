@@ -15,6 +15,7 @@ enum WorkerTranscript {
         let runId: String?
         let position: Int?
         var nextTextOffset: Int?
+        var clientRequestId: String?
         var id: String { itemId ?? "position:\(position ?? 0)" }
 
         var isUser: Bool { type == "user_message" || createdBy == "user" }

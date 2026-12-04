@@ -2,16 +2,22 @@
 
 ## Unreleased
 
-Candidate: 1.10.1
+Candidate: 1.10.2
 
-Tot answers current work questions from the live host activity feed, in chat and on calls.
+Tot plays a short connection chime when a Live Voice call is ready.
 
-### Host
+### Desktop
 
-- Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
+- Live Voice plays the same quiet connection chime as iPhone, once per call.
 
 ### iPhone development build
 
+- Project and Persona chats use Tot's native text editor and show sent messages immediately while the host confirms delivery.
+- Project chats have a translucent header and a centered project icon above a glass name label.
+- Worker drawers keep their transcript and navigation bar on the same canvas, with provider and model details retained after work ends.
+- A swipe on the Channels drawer dismisses it without opening a project or Persona row.
+- The orb starts with a full-size frame from the live renderer, so it no longer grows out of a flat placeholder.
+- A quiet connection chime follows iPhone sound settings and is accompanied by a light haptic tap. Ending a minimized call dismisses the pill without yanking the composer upward.
 - Channels slides out while the destination opens. Its inset project list fades at the edges while more projects are offscreen.
 - The Team icon turns green for the same active project work shown in its drawer. Project chats start loading as Channels closes and show a loading state instead of a blank transcript on a cold open.
 - Settings and other iPhone drawers share their Rune surface color with the content inside, including when opening a detail view.
@@ -31,6 +37,16 @@ Tot answers current work questions from the live host activity feed, in chat and
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.1 - 2026-12-04
+
+GitHub published release `469191474` as Latest stable from `d9bef14f77839c160c78df45c3cd428484e70702` with 12 verified assets. [Tot 1.10.1](https://github.com/hapwi/tot/releases/tag/v1.10.1)
+
+Tot answers current work questions from the live host activity feed, in chat and on calls.
+
+### Host
+
+- Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
 
 ## 1.10.0 - 2026-12-04
 

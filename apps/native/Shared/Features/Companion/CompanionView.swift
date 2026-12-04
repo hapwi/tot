@@ -9,18 +9,17 @@ extension EnvironmentValues {
 struct CompanionView: View {
     @Environment(\.companionMood) private var sharedMood
     @Environment(\.companionMoves) private var moving
+    @State private var rendered = false
     var working = false
     var waiting = false
     var motionPaused = false
 
     var body: some View {
         let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
-        OrbCanvas(mood: mood, moving: moving && !motionPaused)
+        OrbCanvas(mood: mood, moving: moving && !motionPaused, onRendered: { rendered = $0 })
             .background {
-                // Keep something on screen before WebKit renders its first local frame.
-                Circle().fill(RadialGradient(colors: [Color(hex: 0xCAB1FB), Color(hex: 0x7556A8), Color(hex: 0x2A1E40)],
-                                             center: UnitPoint(x: 0.38, y: 0.32), startRadius: 0, endRadius: 25))
-                    .scaleEffect(0.82)
+                Image("TotOrb-" + mood)
+                    .resizable().scaledToFit().opacity(rendered ? 0 : 1)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -72,6 +71,7 @@ private struct OrbCanvas: UIViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let mood: String
     let moving: Bool
+    let onRendered: (Bool) -> Void
     private static let script: String? = Bundle.main.url(forResource: "orb", withExtension: "js", subdirectory: "HostPanels")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     private static let html = """
@@ -85,6 +85,7 @@ private struct OrbCanvas: UIViewRepresentable {
         var ready = false
         var reduceMotion = false
         var mood = "idle", moving = false
+        var onRendered: (Bool) -> Void = { _ in }
 
         func apply(_ web: WKWebView) {
             guard ready else { return }
@@ -94,17 +95,27 @@ private struct OrbCanvas: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            ready = true
-            apply(webView)
-            webView.callAsyncJavaScript("await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;",
-                                        arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
-                guard let self, ready, let webView, case .success = result else { return }
-                UIView.animate(withDuration: reduceMotion ? 0 : 0.20) { webView.alpha = 1 }
+            let renderedMood = mood
+            webView.callAsyncJavaScript("""
+                TotOrb.update(mood, false);
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return document.querySelector('canvas').width > 1;
+                """, arguments: ["mood": renderedMood], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+                guard let self, let webView, webView.navigationDelegate === self,
+                      case .success(let value) = result, value as? Bool == true else { return }
+                guard mood == renderedMood else { self.webView(webView, didFinish: navigation); return }
+                UIView.animate(withDuration: reduceMotion ? 0 : 0.16) { webView.alpha = 1 } completion: { [weak self, weak webView] _ in
+                    guard let self, let webView, webView.navigationDelegate === self else { return }
+                    ready = true
+                    onRendered(true)
+                    apply(webView)
+                }
             }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             ready = false
+            onRendered(false)
             webView.alpha = 0
             webView.loadHTMLString(OrbCanvas.html, baseURL: nil)
         }
@@ -126,6 +137,7 @@ private struct OrbCanvas: UIViewRepresentable {
     }
     func updateUIView(_ web: WKWebView, context: Context) {
         let current = context.coordinator
+        current.onRendered = onRendered
         current.reduceMotion = reduceMotion
         guard current.mood != mood || current.moving != moving else { return }
         current.mood = mood; current.moving = moving; current.apply(web)
