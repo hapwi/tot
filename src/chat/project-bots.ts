@@ -381,62 +381,76 @@ export function projectBotBinding(
   projection: ChatProjection,
   runId: string,
 ): ReturnType<typeof actingFor> {
-  const origin = projectBotOriginRun(projection, runId);
-  if (!origin?.userMessageId) return null;
   const target = { environmentId, threadId: projection.thread.id };
-  const latest = projection.messages.findLast(
-    (message) =>
-      message.role === "user" &&
-      (message.runId === runId || message.runId === origin.id) &&
-      !message.delegatedCompletion &&
-      actingFor(store, { ...target, messageId: message.id }),
-  );
-  const binding = actingFor(store, {
-    ...target,
-    messageId: latest?.id ?? origin.userMessageId,
-  });
-  if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
+  const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
+  let run = projection.runs.find((candidate) => candidate.id === runId);
+  while (run?.userMessageId && !store.get(`stopped-run:${run.id}`)) {
+    const current = run;
+    const input = current.userMessageId ? messagesById.get(current.userMessageId) : undefined;
+    const isBoundInput = (message: ChatProjection["messages"][number] | undefined) =>
+      message?.role === "user" && message.runId === current.id && !message.delegatedCompletion &&
+      actingFor(store, { ...target, messageId: message.id });
+    let latestItem: { id: string; ordinal: number } | undefined;
+    for (const item of projection.turnItems) {
+      if (item.type === "user_message" && item.runId === current.id &&
+          (!latestItem || item.ordinal > latestItem.ordinal) && isBoundInput(messagesById.get(item.messageId)))
+        latestItem = { id: item.messageId, ordinal: item.ordinal };
+    }
+    const messageId = latestItem?.id ?? projection.messages.findLast(isBoundInput)?.id ?? current.userMessageId;
+    const binding = actingFor(store, { ...target, messageId });
+    if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
 
-  // Server question notices identify their worker in notification metadata,
-  // while native worker reports have a stamped sender.
-  const input = projection.messages.find((message) => message.id === origin.userMessageId);
-  if (input?.createdBy !== "agent") return null;
-  const source = input.notification?.source;
-  if (
-    (input.creationSource === "server" || input.creationSource === "mcp") &&
-    source?.kind === "delegated_task" && Array.isArray(source.taskIds)
-  ) {
-    const childThreadId = input.senderThreadId ??
-      (input.creationSource === "server" && input.notification?.outcome === "updated" &&
-        source.taskIds.length === 1 ? source.childThreadId : undefined);
-    if (!childThreadId) return null;
-    const task = projection.subagents.find((candidate) =>
-      candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
-      candidate.threadId === target.threadId && candidate.childThreadId === childThreadId &&
-      candidate.completionDelivery?.state !== "disposed",
-    );
-    const parent = projection.runs.find((run) => run.id === task?.runId);
-    if (!parent || parent.ordinal >= origin.ordinal || store.get(`stopped-run:${parent.id}`))
-      return null;
-    return projectBotBinding(store, environmentId, projection, parent.id);
-  }
-  if (input.creationSource !== "mcp" || !input.senderThreadId) return null;
-  const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
-  if (
-    owner?.route !== "child" ||
-    owner.projectId !== projection.thread.projectId ||
-    !projection.subagents.some(
-      (task) =>
-        task.origin === "app_owned" &&
-        task.threadId === target.threadId &&
-        task.childThreadId === input.senderThreadId &&
-        task.runId &&
-        !store.get(`stopped-run:${task.runId}`) &&
-        owner.dispatch === `project-bot-delegate:${task.id}`,
+    let parentId = input?.delegatedCompletion?.parentRunId ?? current.restartContinuationOfRunId;
+    const source = input?.notification?.source;
+    if (
+      !parentId &&
+      input?.createdBy === "agent" &&
+      (input.creationSource === "server" || input.creationSource === "mcp") &&
+      source?.kind === "delegated_task" && source.taskIds.length === 1
+    ) {
+      const childThreadId = input.senderThreadId ??
+        (input.creationSource === "server" && input.notification?.outcome === "updated"
+          ? source.childThreadId : undefined);
+      if (!childThreadId) return null;
+      const task = projection.subagents.find((candidate) =>
+        candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
+        candidate.threadId === target.threadId && candidate.childThreadId === childThreadId &&
+        candidate.completionDelivery?.state !== "disposed",
+      );
+      if (!task?.runId) return null;
+      const parent = projection.runs.find((candidate) => candidate.id === task.runId &&
+        candidate.ordinal < current.ordinal);
+      if (!parent || store.get(`stopped-run:${parent.id}`)) return null;
+      const assignment = actingFor(store, { environmentId, threadId: childThreadId });
+      if (assignment?.route === "child" && assignment.projectId === projection.thread.projectId &&
+          assignment.dispatch === `project-bot-delegate:${task.id}`)
+        return assignment;
+      parentId = parent.id;
+    }
+    if (parentId) {
+      run = projection.runs.find((candidate) => candidate.id === parentId && candidate.ordinal < current.ordinal);
+      continue;
+    }
+    if (input?.createdBy !== "agent") return null;
+    if (input.creationSource !== "mcp" || !input.senderThreadId) return null;
+    const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
+    if (
+      owner?.route !== "child" ||
+      owner.projectId !== projection.thread.projectId ||
+      !projection.subagents.some(
+        (task) =>
+          task.origin === "app_owned" &&
+          task.threadId === target.threadId &&
+          task.childThreadId === input.senderThreadId &&
+          task.runId &&
+          !store.get(`stopped-run:${task.runId}`) &&
+          owner.dispatch === `project-bot-delegate:${task.id}`,
+      )
     )
-  )
-    return null;
-  return owner;
+      return null;
+    return owner;
+  }
+  return null;
 }
 
 export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {

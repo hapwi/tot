@@ -43,15 +43,9 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
       })).messages
     : [];
   const reportTaskIds = [...new Set(recent.messages.flatMap((message) => {
-    if (message.createdBy !== "agent" ||
-        (message.creationSource !== "mcp" && message.creationSource !== "server") ||
-        (!recoverCompletions && (message.runId === null || !activeRuns.has(message.runId))))
-      return [];
-    const source = message.notification?.source;
-    return source?.kind === "delegated_task" && source.taskIds.length === 1 &&
-      (message.senderThreadId ||
-        (message.creationSource === "server" && message.notification?.outcome === "updated" && source.childThreadId))
-      ? source.taskIds : [];
+    if (!recoverCompletions && (message.runId === null || !activeRuns.has(message.runId))) return [];
+    const report = workerReportSource(message);
+    return report ? [report.taskId] : [];
   }).slice(-32))];
   const reportTasks = reportTaskIds.length
     ? (yield* readRecords(threadId, ["subagents"], { subagentIds: reportTaskIds })).subagents
@@ -63,7 +57,8 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
       message.delegatedCompletion ? [message.delegatedCompletion.parentRunId] : [],
     ),
   ])];
-  if (!parentRunIds.length) return bounded;
+  if (!parentRunIds.length)
+    return yield* includeActiveOrigins(recent, bounded, readRecords);
 
   const deliveries = (yield* readRecords(threadId, ["messages"], {
     messageRoles: ["user"],
@@ -105,12 +100,77 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
     .sort(byTime).map((message) => [message.runId, message]));
   const merge = <T extends { readonly id: string }>(base: readonly T[], extra: readonly T[]) =>
     [...new Map([...extra, ...base].map((row) => [row.id, row])).values()];
-  return {
+  return yield* includeActiveOrigins(recent, {
     ...bounded,
     runs: merge(bounded.runs, records.runs).sort((a, b) => a.ordinal - b.ordinal),
     subagents: merge(bounded.subagents, [...reportTasks, ...records.subagents]),
     contextTransfers: merge(bounded.contextTransfers, records.contextTransfers),
     messages: merge(bounded.messages, [...anchors, ...inputs, ...recentDeliveries, ...deliveries, ...latestReplies.values()])
       .sort(byTime),
+  }, readRecords);
+});
+
+function workerReportSource(message: OrchestrationV2ThreadProjection["messages"][number] | undefined) {
+  if (message?.createdBy !== "agent" ||
+      (message.creationSource !== "mcp" && message.creationSource !== "server")) return;
+  const source = message.notification?.source;
+  const childThreadId = message.senderThreadId ??
+    (message.creationSource === "server" && message.notification?.outcome === "updated" &&
+      source?.kind === "delegated_task" ? source.childThreadId : undefined);
+  if (childThreadId && source?.kind === "delegated_task" && source.taskIds.length === 1 && source.taskIds[0])
+    return { childThreadId, taskId: source.taskIds[0] };
+}
+
+const includeActiveOrigins = Effect.fnUntraced(function* (
+  recent: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ThreadProjection,
+  readRecords: ThreadManagementServiceShape["getThreadRecords"],
+) {
+  const threadId = projection.thread.id;
+  if (!threadId.startsWith("tot-project-bot:")) return projection;
+  const runs = new Map(projection.runs.map((run) => [run.id, run]));
+  const messages = new Map(projection.messages.map((message) => [message.id, message]));
+  const tasks = new Map(projection.subagents.map((task) => [task.id, task]));
+  const availableMessages = new Map(recent.messages.map((message) => [message.id, message]));
+
+  for (const active of recent.runs) {
+    if (!["preparing", "starting", "running", "waiting"].includes(active.status)) continue;
+    let run: typeof active | undefined = active;
+    while (run) {
+      const messageId = run.userMessageId;
+      const input = messageId === null ? undefined : messages.get(messageId) ?? availableMessages.get(messageId) ??
+        (yield* readRecords(threadId, ["messages"], { messageIds: [messageId] })).messages
+          .find((message) => message.id === messageId);
+      if (input) messages.set(input.id, input);
+
+      let parentId = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
+      const report = parentId == null ? workerReportSource(input) : undefined;
+      if (report) {
+        const task = tasks.get(report.taskId) ?? (yield* readRecords(threadId, ["subagents"], {
+          subagentIds: [report.taskId],
+        })).subagents.find((candidate) => candidate.id === report.taskId);
+        if (task?.origin === "app_owned" && task.threadId === threadId &&
+            task.childThreadId === report.childThreadId && task.completionDelivery?.state !== "disposed") {
+          tasks.set(task.id, task);
+          parentId = task.runId;
+        }
+      }
+      if (parentId == null) break;
+      const childOrdinal: number = run.ordinal;
+      run = runs.get(parentId) ??
+        (yield* readRecords(threadId, ["runs"], { runIds: [parentId] })).runs
+          .find((candidate) => candidate.id === parentId);
+      if (!run || run.ordinal >= childOrdinal) break;
+      runs.set(run.id, run);
+    }
+  }
+  if (runs.size === projection.runs.length && messages.size === projection.messages.length &&
+      tasks.size === projection.subagents.length) return projection;
+  return {
+    ...projection,
+    runs: [...runs.values()].sort((a, b) => a.ordinal - b.ordinal),
+    messages: [...messages.values()].sort((a, b) =>
+      DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id)),
+    subagents: [...tasks.values()],
   };
 });

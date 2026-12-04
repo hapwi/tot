@@ -115,10 +115,12 @@ it("skips historical handoff reads for an ordinary project-bot tool call", async
   const recent = {
     thread: { id: "tot-project-bot:calendar" },
     runs: [
-      { id: "current-run", status: "running" },
+      { id: "current-run", userMessageId: "current-input", status: "running" },
       { id: "old-report", status: "completed" },
     ],
+    subagents: [],
     messages: [
+      { id: "current-input", runId: "current-run" },
       {
         id: "old-handoff", runId: "old-report",
         delegatedCompletion: { parentRunId: "old-parent" },
@@ -144,7 +146,8 @@ it("restores exact ancestor inputs when a live report follows an older report ou
   const second = { id: "second-report", ordinal: 40, userMessageId: "second-report-input", status: "running" };
   const input = { id: origin.userMessageId, runId: origin.id, role: "user", createdAt };
   const report = (run: typeof first, taskId: string, senderThreadId: string) => ({
-    id: run.userMessageId, runId: run.id, role: "user", createdAt,
+    id: run.userMessageId, runId: run.id, role: "user",
+    createdAt: DateTime.add(createdAt, { seconds: run.ordinal }),
     createdBy: "agent", creationSource: "server", senderThreadId,
     notification: { source: { kind: "delegated_task", taskIds: [taskId] }, outcome: "updated" },
   });

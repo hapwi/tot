@@ -57,8 +57,11 @@ it.effect.each(
         (timing !== "without native steering" &&
           timing !== "with interrupting native steering" &&
           timing !== "settled only"),
-    ),
-)("delivers $label when completion wins $timing", ({ mailbox, timing }) =>
+    ).map((scenario) => ({ ...scenario, projectHandoff: false }))
+    .concat((["after delivery", "during delivery"] as const).map((timing) => ({
+      mailbox: false, timing, label: "direct project follow-up", projectHandoff: true,
+    }))),
+)("delivers $label when completion wins $timing", ({ mailbox, timing, projectHandoff }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace(`steering-completion-${timing.replaceAll(" ", "-")}`);
@@ -166,7 +169,7 @@ it.effect.each(
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const threadId = ThreadId.make("thread:steering-completion");
+        const threadId = ThreadId.make(projectHandoff ? "tot-project-bot:steering" : "thread:steering-completion");
         const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
           orchestrator.streamDomainEvents.pipe(
             Stream.filter(predicate),
@@ -195,9 +198,14 @@ it.effect.each(
           messageId: MessageId.make("message:first"),
           text: "first",
           attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
+          dispatchMode: { type: projectHandoff ? "queue_after_active" : "start_immediately" },
+          createdBy: projectHandoff ? "agent" : "user",
+          creationSource: projectHandoff ? "server" : "web",
+          ...(projectHandoff ? { notification: {
+            source: { kind: "delegated_task", taskIds: [NodeId.make("task:reporting-worker")] },
+            outcome: "updated",
+            summary: "Worker message",
+          } } : {}),
         });
         const running = yield* watch(
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
@@ -278,9 +286,12 @@ it.effect.each(
               sizeBytes: 10,
             },
           ],
-          dispatchMode: mailbox
-            ? { type: "queue_after_active" }
-            : { type: "steer_active", targetRunId: first.runId },
+          dispatchMode: projectHandoff
+            ? { type: "start_immediately" }
+            : mailbox
+              ? { type: "queue_after_active" }
+              : { type: "steer_active", targetRunId: first.runId },
+          ...(projectHandoff ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
           createdBy: mailbox ? "agent" : "user",
           creationSource: mailbox ? "server" : "web",
           ...(mailbox
@@ -294,7 +305,24 @@ it.effect.each(
             : {}),
         });
         if (timing !== "before dispatch") yield* dispatchSteer;
-        if (timing === "after delivery") yield* worker.drain();
+        if (timing === "after delivery") {
+          if (projectHandoff) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("rapid-follow-up"),
+              threadId,
+              messageId: MessageId.make("message:rapid-follow-up"),
+              text: "also keep the existing labels",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              deliveryIntent: "auto",
+              preserveActiveModel: true,
+              createdBy: "user",
+              creationSource: "server",
+            });
+          }
+          yield* worker.drain();
+        }
         const delivery =
           timing === "during delivery" ? yield* worker.runOnce.pipe(Effect.forkScoped) : null;
         if (delivery !== null) yield* Deferred.await(steerEntered);
@@ -331,8 +359,15 @@ it.effect.each(
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
         if (timing === "after delivery") {
-          assert.equal(steerCalls, 1);
+          assert.equal(steerCalls, projectHandoff ? 2 : 1);
           assert.equal(started.length, 1);
+          if (projectHandoff) {
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            for (const id of [messageId, MessageId.make("message:rapid-follow-up")]) {
+              assert.deepEqual(projection.messages.filter((message) => message.id === id)
+                .map((message) => message.runId), [first.runId]);
+            }
+          }
           if (mailbox) {
             const delivered = yield* orchestrator.getThreadProjection(threadId);
             assert.equal(delivered.subagents[0]?.completionDelivery?.state, "delivered");

@@ -2203,6 +2203,17 @@ test("a later project-bot worker report can steer and stop only its owned, unhel
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
   assert.ok(!(await stop()).result.isError);
   assert.equal(f.nativeCalls.at(-1)?.name, "task_cancel");
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: senderThreadId, projectId: "project",
+    originId: "reporting-assignment", route: "child", taskId: "sender-task",
+    dispatch: "project-bot-delegate:sender-task",
+  });
+  f.store.set("stop:input", true);
+  assert.equal((await steer()).result.isError, undefined, "the report retains its worker's exact request");
+  f.store.delete("stop:input");
+  f.store.set("stop:reporting-assignment", true);
+  assert.match((await steer()).result.content[0].text, /original request was stopped/);
+  f.store.delete("stop:reporting-assignment");
   const before = f.nativeCalls.length;
   const deniesBoth = async (pattern: RegExp) => {
     assert.match((await steer()).result.content[0].text, pattern);
@@ -2220,6 +2231,47 @@ test("a later project-bot worker report can steer and stop only its owned, unhel
   f.store.delete("ordered-work");
   f.store.set("stopped-run:report-wake", { stopMode: "stop" });
   await deniesBoth(/stopped|no longer active/);
+});
+
+test("a new exact project input controls its worker during a handoff with missing old history", async (t) => {
+  const f = workerQuestionFixture(t);
+  f.startWake();
+  f.bot.runs.shift();
+  const send = () => f.call("t3_thread_send", {
+    threadId: f.target.threadId, message: "Keep the current checkout.", afterCurrent: true,
+  });
+  f.question.status = "resolved";
+  assert.match((await send()).result.content[0].text, /original request is unavailable/);
+
+  for (const [index, originId] of ["first-correction", "second-correction"].entries()) {
+    const messageId = `input:${originId}`;
+    f.bot.messages.push(nativeMessage(messageId, {
+      threadId: f.botId, runId: "question-wake", createdBy: "user",
+      creationSource: "server", createdAt: "2026-10-20T00:00:01Z",
+    }));
+    f.bot.turnItems.push({
+      type: "user_message", runId: "question-wake", messageId, ordinal: index + 1,
+    } as ChatProjection["turnItems"][number]);
+    bindActingFor(f.store, {
+      environmentId: "native", threadId: f.botId, messageId,
+      projectId: "project", originId, route: "persona", dispatch: messageId,
+    });
+    f.store.set(`persona-request-kind:${f.botId}:${messageId}`, "user");
+  }
+  f.bot.messages.reverse();
+  f.store.set("stop:first-correction", true);
+  const accepted = (await send()).result.structuredContent;
+  assert.equal(accepted?.delivery, "queued");
+  assert.equal(actingFor(f.store, {
+    environmentId: "native", threadId: f.target.threadId, runId: accepted.runId,
+  })?.originId, "second-correction");
+
+  f.store.set("ordered-work", { items: [{ workId: "second-correction", gate: "check", title: "Waiting" }] });
+  assert.match((await send()).result.content[0].text, /original request is unavailable, stopped or held/);
+  f.store.delete("ordered-work");
+  f.store.set("stop:input", true);
+  assert.match((await send()).result.content[0].text, /worker's assignment is stopped/);
+  assert.equal(f.nativeCalls.filter((call) => call.name === "t3_thread_send").length, 1);
 });
 
 test("a later project chat message can queue a next step on its existing worker", async (t) => {
