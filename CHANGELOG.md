@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.9.3
-
-Long chats are more responsive, browser labels fit, and Live Voice gives clearer transcripts and project updates.
-
-### Desktop
-
-- Typing is more responsive in long chats.
-- Long names and addresses stay inside the browser’s Recent pages, Favorites and Live pages rows.
-- In an open chat, new replies are marked with a blue divider until you return to the composer.
-
 ### iPhone development build
 
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
@@ -23,6 +13,18 @@ Long chats are more responsive, browser labels fit, and Live Voice gives clearer
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.9.3 - 2026-12-04
+
+GitHub published release `469035016` as Latest stable from `1c7ef326038c16d1902cb9ee1f58e5adf28dde9b` with 12 verified assets. [Tot 1.9.3](https://github.com/hapwi/tot/releases/tag/v1.9.3)
+
+Long chats are more responsive, browser labels fit, and Live Voice gives clearer transcripts and project updates.
+
+### Desktop
+
+- Typing is more responsive in long chats.
+- Long names and addresses stay inside the browser’s Recent pages, Favorites and Live pages rows.
+- In an open chat, new replies are marked with a blue divider until you return to the composer.
 
 ### Live Voice
 
