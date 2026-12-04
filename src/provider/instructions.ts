@@ -6,6 +6,7 @@ import { serviceFile, serviceName, supervisorDirectory } from "../host-service.t
 import { rememberedOwnerName } from "../personal-memory.ts";
 import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
+import type { WorkflowPin } from "../shared/settings.ts";
 import { isRecord } from "../shared/json.ts";
 import { previewGuidance } from "../chat/preview-guidance.ts";
 import { CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE } from "../../backend/packages/shared/src/totProjectGuidance.ts";
@@ -34,7 +35,7 @@ function runtimeModel(store: Store) {
   return `In case you're asked: you are running ${title && title !== model ? `${JSON.stringify(title)} (model slug ${JSON.stringify(model)})` : JSON.stringify(model)}${provider ? ` through the ${JSON.stringify(provider)} provider instance` : ""}${effort ? ` with ${JSON.stringify(effort)} reasoning effort` : ""}. Answer model questions from this line; do not guess. Composer model switches apply next turn.`;
 }
 
-export function providerInstructions(store: Store) {
+export function providerInstructions(store: Store, workerGuideWorkflow?: WorkflowPin) {
   const preferences = store.get("preferences", {});
   const name = botName(store);
   const native = store.get("coordinator-backend") === "tot-t3";
@@ -76,7 +77,7 @@ Style. Text first, except weather cards. Other visuals only if useful or request
   const workflow = effectiveWorkflow(store);
   // Workers receive the full workflow guidance at dispatch. Chat only needs its state and pin.
   const workflowSummary = workflow.enabled
-    ? `Hapstack is ON for engineering work: ${workflow.bundle.version} at ${workflow.bundle.commit}, ${workflow.bundle.entryPath}. Read that entry and its references/runtime.md automatically; use the applicable playbook.`
+    ? `Hapstack is ON for engineering. Default ${workflow.bundle.version} ${workflow.bundle.commit} ${workflow.bundle.entryPath}. Continuing? tot_context kind=workflow. Read entry and references/runtime.md, then its playbook.`
     : "Hapstack is OFF. Skip optional workflows.";
 
   const formatting =
@@ -118,7 +119,7 @@ Style. Text first, except weather cards. Other visuals only if useful or request
     guides.workers +=
       "\nPrivate delegation. Inherited delegation needs no catalog lookup; discover only missing explicit targets. Tot private execution uses delegate_task even on the same provider, not spawn_agent. Send [] or {} only when the user asked to clear settings. Bound briefs. For authorized host/SSH checks, use delegate_task mode async with a shell-capable child; no project needed. Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access. Children get native tools only and execute their own assigned work; they do not inherit your coordinator role. Never substitute worker_delegate_task.";
   }
-  guides.workers += "\n" + workflowGuidance(workflow);
+  guides.workers += "\n" + workflowGuidance(workerGuideWorkflow ?? workflow);
   guides.workers +=
     "\nAssignment quality. Give one worker the cohesive outcome. Split only independently verifiable work when doing so saves time; assign each piece and its integration once. Preserve the user's design references, requested removals and exact copy in the brief. For UI work, give observable acceptance criteria for the affected screen and include a scoped rendered check when possible. Check the exact handoff against those criteria. If evidence is missing or the result misses the brief, steer the same usable owner with the specific gap. A Hapstack dispatch receipt proves delivery. Treat the worker's account of which workflow it used and what it changed as self-reported evidence.";
   guides.workers +=

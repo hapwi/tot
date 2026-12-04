@@ -751,6 +751,12 @@ export interface Settings {
   "hapstack-effective": HapstackBundle;
   [key: `work-hapstack:${string}`]: HapstackBundle;
   [key: `work-hapstack-state:${string}`]: WorkflowPin;
+  [key: `project-worker-workflow-supplied:${string}`]: {
+    environmentId: string;
+    threadId: string;
+    version: string;
+    suppliedAt: string;
+  };
   "chat-handoff": ChatHandoffRecord;
   "managed-runtime": ManagedRuntimeRecord;
   "chat-t3-runtime": ChatRuntimeRecord;

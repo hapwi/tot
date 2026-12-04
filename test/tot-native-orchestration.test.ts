@@ -7,6 +7,9 @@ import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+import { effectiveWorkflow } from "../src/hapstack-context.ts";
+import { HapstackUpdates } from "../src/hapstack-updates.ts";
+import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
@@ -270,6 +273,80 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     directory,
   };
 }
+
+test("a continued engineering request gets the same pin from workflow, guide and actual skill reads", async (t) => {
+  const f = fixture(t);
+  const prior = effectiveWorkflow(f.store);
+  assert.ok(prior.enabled);
+  f.store.set("work-hapstack-state:accepted-original", prior);
+  associateRequest(f.store, "input", "accepted-original");
+  const root = join(f.directory, "new-bundle");
+  const entryPath = join(root, "skills/hap-mode/SKILL.md");
+  const next = { ...prior.bundle, source: "app-managed" as const, root, entryPath, version: "0.7.0", commit: "b".repeat(40) };
+  for (const file of ["SKILL.md", "references/runtime.md", "playbooks/bug-fix.md"]) {
+    const path = join(root, "skills/hap-mode", file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, `Contents of the new pin's ${file}`);
+  }
+  f.store.set("hapstack-effective", next);
+  // The latest input could already have observed the new install before its owner was linked.
+  f.store.set("work-hapstack-state:input", { enabled: true, bundle: next });
+  const context = async (kind: string, query?: string) => {
+    const response = await f.invoke("tot_context", { kind, ...(query ? { query } : {}) });
+    return JSON.parse(response.result.content[0].text);
+  };
+  const read = async (file?: string) =>
+    (await f.invoke("tot_skills", { action: "read", id: "hapstack:hap-mode", ...(file ? { file } : {}) })).result;
+  const entry = await read();
+  const runtime = await read("references/runtime.md");
+  const playbook = await read("playbooks/bug-fix.md");
+  const workflow = await context("workflow");
+  const guide = await context("guide", "workers");
+  assert.deepEqual(
+    [...[entry, runtime, playbook].map((result) => result.structuredContent?.revision), workflow.commit],
+    Array(4).fill(prior.bundle.commit),
+  );
+  assert.equal(entry.structuredContent.path, prior.bundle.entryPath);
+  assert.match(runtime.content[1].text, /project/i);
+  assert.match(playbook.content[1].text, /reproduc/i);
+  assert.ok(guide.guidance.includes(prior.bundle.commit));
+  assert.ok(!guide.guidance.includes(next.commit));
+  assert.ok(providerInstructions(f.store).text.includes(next.commit));
+
+  f.store.set("preferences", { hapstack: false });
+  assert.equal((await context("workflow")).enabled, false);
+  assert.match((await context("guide", "workers")).guidance, /Hapstack is OFF/);
+  assert.equal((await read()).isError, true);
+  assert.equal((await f.invoke("tot_skills", { action: "read", id: "builtin:shadcn" })).result.structuredContent.id, "builtin:shadcn");
+
+  f.store.set("preferences", { hapstack: true });
+  f.store.delete("request-association:input");
+  assert.equal((await context("workflow")).commit, next.commit, "independent input uses its own pin");
+  assert.equal((await read()).content[1].text, "Contents of the new pin's SKILL.md");
+
+  f.store.put("work", { ...f.chat.work("input")!, id: "accepted-original", status: "completed" });
+  f.store.set("work-source:accepted-original", {
+    ...f.store.get("work-source:input")!, runId: "previous-run", messageId: "accepted-original",
+  });
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
+  f.store.set("chat-retained-request:accepted-original", {
+    workId: "accepted-original",
+    sessionId: f.session.id,
+    epoch: f.session.epoch,
+    threadId: f.session.threadId,
+    runId: "previous-run",
+    retained: true,
+    status: "pending",
+    revision: 1,
+  });
+  const focus = await f.invoke("tot_requests", { action: "focus", workId: "accepted-original", revision: 1 });
+  assert.ok(!focus.result.isError, JSON.stringify(focus.result));
+  assert.equal(JSON.parse(focus.result.content[0].text).focused, true);
+  assert.equal((await context("workflow")).commit, prior.bundle.commit);
+  assert.equal((await read()).structuredContent.revision, prior.bundle.commit);
+  f.store.set("stop:accepted-original", true);
+  assert.equal((await read()).isError, true);
+});
 
 test("Tot and its native workers recall only findings in their own conversation", async (t) => {
   const f = fixture(t);
@@ -1432,6 +1509,11 @@ test("a project bot delegates in its project and keeps authority when the native
   } finally {
     nativeClient.mock.restore();
   }
+  const usage = () => new HapstackUpdates(f.store, f.directory).view().usage;
+  const delivered = usage();
+  assert.equal(delivered.workerCount, jobs.length, "count accepted project-bot dispatches");
+  assert.ok(delivered.lastSuppliedAt);
+  assert.ok(delivered.lastVersion);
   const correction = await f.invoke(
     "t3_thread_send",
     { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
@@ -1445,6 +1527,28 @@ test("a project bot delegates in its project and keeps authority when the native
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
   assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
+  assert.equal(usage().workerCount, jobs.length + 1, "guidance on the same worker does not inflate the count");
+  const countBeforeRefusal = usage();
+  const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      if (params[0] === "tools/call" && isRecord(params[1]) && params[1].name === "delegate_task")
+        return { isError: true, content: [{ type: "text", text: "Native refusal" }] };
+      return invokeNative(...params);
+    },
+  }) as typeof client);
+  try {
+    assert.equal((await f.invoke("delegate_task", {
+      task: "Try a read-only investigation.", role: "research",
+    }, claims)).result.isError, true);
+    assert.deepEqual(usage(), countBeforeRefusal);
+  } finally {
+    refuse.mock.restore();
+  }
+  f.store.set("preferences", { hapstack: false });
+  await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
+  assert.match((f.nativeCalls.at(-1)?.arguments as {message: string}).message, /Hapstack is OFF/);
+  assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
+  f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {

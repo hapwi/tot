@@ -2430,7 +2430,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     const workflow =
       session.workflow ??
-      requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
+      requestWorkflow(this.store, work.id, (ownerId) => this.engine?.bundleFor(ownerId));
     this.store.set(`work-hapstack-state:${work.id}`, workflow);
     if (workflow.enabled) this.store.set(`work-hapstack:${work.id}`, workflow.bundle);
     this.store.put("messages", {
@@ -4419,9 +4419,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (owner && owner.stopped) throw new Error("This request has been stopped.");
           const requestId = child
             ? consultation?.sourceWorkId || (owner && owner.originId) || run?.userMessageId || run?.id
-            : invocationInput?.workId ?? session.activeInputId;
+            : invocationInput?.assignmentWorkId ?? invocationInput?.workId ?? session.activeInputId;
           if (!requestId) throw new Error("Shared skills need an active Tot request.");
           assertInvocation();
+          if (!child && invocationInput?.assignmentWorkId && invocationInput.assignmentWorkId !== invocationInput.workId) {
+            if (!invocationInput.runId) throw new Error("Shared skills need an active Tot run.");
+            this.source({
+              workId: invocationInput.assignmentWorkId,
+              sourceWorkId: invocationInput.workId,
+              coordinatorRunId: invocationInput.runId,
+            }).assertCurrent();
+          }
           result = callSharedSkill(this.store, requestId, params.arguments ?? {});
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }

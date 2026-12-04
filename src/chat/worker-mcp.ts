@@ -1172,8 +1172,8 @@ export class WorkerMcp {
         priorReceipt.environmentId === environmentId
           ? priorReceipt.workflow
           : undefined;
-      dispatchWorkflow = requestWorkflow(store, workflowWorkId, () =>
-        chat.engine?.bundleFor(workflowWorkId),
+      dispatchWorkflow = requestWorkflow(store, workflowWorkId, (ownerId) =>
+        chat.engine?.bundleFor(ownerId),
       );
       args.message = workerWorkflowContext(
         content,

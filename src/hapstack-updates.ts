@@ -298,7 +298,14 @@ export class HapstackUpdates {
         AND json_extract(value, '$.phase') = 'accepted'
         AND json_extract(value, '$.workflow.enabled') = 1
         AND json_extract(value, '$.accepted.threadId') IS NOT NULL
-      ORDER BY json_extract(value, '$.createdAt') DESC
+      UNION ALL
+      SELECT json_extract(value, '$.environmentId'),
+        json_extract(value, '$.threadId'),
+        json_extract(value, '$.suppliedAt'),
+        json_extract(value, '$.version')
+      FROM settings
+      WHERE key GLOB 'project-worker-workflow-supplied:*'
+      ORDER BY suppliedAt DESC
     `)
       .all();
     return {

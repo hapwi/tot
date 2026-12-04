@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Host
+
+- Continued engineering tasks read the Hapstack version they started with. Hapstack Settings now counts accepted project-bot worker handoffs that supplied workflow guidance.
+
 ### iPhone development build
 
 - Working cards open a drawer for just that project, with its bot chat and worker threads. The drawer and In flight use the same Rune theme colors.
