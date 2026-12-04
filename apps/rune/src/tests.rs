@@ -933,38 +933,41 @@ fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
 }
 
 #[test]
-fn sidebar_dock_leads_the_project_identity_without_the_team_pane() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
-    let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
-    settle(&mut rt);
-    press(&mut rt, "sidebar-toggle");
-    settle(&mut rt);
-    let toggle = find(&rt, "sidebar-toggle").unwrap();
-    let pane = find(&rt, "conversation-pane").unwrap();
-    let heading = find(&rt, "conversation-heading").unwrap();
-    assert!(toggle[0] > pane[0] + 12. && toggle[1] == pane[1] + 10.);
-    assert_eq!(toggle[0] + toggle[2] + 8., heading[0], "the toggle leads the project identity");
-    assert_eq!(toggle[1] + toggle[3] / 2., heading[1] + heading[3] / 2.);
-    assert!(!overlaps(toggle, heading));
+fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
+    for worker in [false, true] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = if worker {
+            Page::Worker { project: "project".into(), thread: "worker".into() }
+        } else {
+            Page::Project("project".into())
+        };
+        let mut rt = Runtime::new(s, view, (1440., 760.), Env::new(true, 1.));
+        rt.set_titlebar_inset(76.);
+        settle(&mut rt);
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
 
-    // Without the team pane, a worker's project-back control stays clear beside the toggle.
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Worker { project: "project".into(), thread: "worker".into() };
-    let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
-    settle(&mut rt);
-    let open_toggle = find(&rt, "sidebar-toggle").unwrap();
-    let main = find(&rt, "main").unwrap();
-    let back = find(&rt, "open-project").unwrap();
-    assert_eq!([open_toggle[1], open_toggle[3]], [back[1], back[3]]);
-    assert_eq!(open_toggle[1] + open_toggle[3] / 2., main[1] + main[3] / 2.);
-    press(&mut rt, "sidebar-toggle");
-    settle(&mut rt);
-    let toggle = find(&rt, "sidebar-toggle").unwrap();
-    let back = find(&rt, "open-project").unwrap();
-    assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
-    assert_eq!([toggle[1], toggle[3]], [back[1], back[3]]);
-    assert!(!overlaps(toggle, back));
+        let start = find(&rt, "sidebar-toggle").unwrap();
+        for width in [1440., 1180., 1000., 999., 980., 760., 495., 999., 1000., 1440.] {
+            rt.set_viewport((width, 760.), 1.);
+            settle(&mut rt);
+            let toggle = find(&rt, "sidebar-toggle").unwrap();
+            let split = width >= 1000.;
+            assert_eq!(find(&rt, "project-team").is_some(), split, "width {width}");
+            let left_pane = find(&rt, if split { "project-team" } else { "conversation-pane" }).unwrap();
+            assert_eq!(toggle[0], left_pane[0] + 12., "width {width}: dock against the left pane");
+            if width >= 760. {
+                assert_eq!(toggle, start, "width {width}: the button must not move as the Team pane appears or disappears");
+            }
+
+            let header_key = if worker && !split { "open-project" } else { "conversation-heading" };
+            let header = find(&rt, header_key).unwrap();
+            assert!(!overlaps(toggle, header), "width {width}: the dock must leave the header clickable");
+            if (980.0..1000.0).contains(&width) {
+                assert!(header[0] - toggle[0] - toggle[2] > 8., "width {width}: the button must not follow the centered header");
+            }
+        }
+    }
 }
 
 #[test]
