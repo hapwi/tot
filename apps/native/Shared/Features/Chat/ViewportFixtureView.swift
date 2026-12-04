@@ -39,8 +39,16 @@ struct ViewportFixtureView: View {
     }
 
     var body: some View {
+        if let count = ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"].flatMap(Int.init) {
+            RootView().onAppear { store.installViewportFixture(messages, activity: false, activityCount: count) }
+        } else {
+            viewport
+        }
+    }
+
+    private var viewport: some View {
         NavigationStack {
-            ConversationView()
+            ConversationView(openActivity: {})
                 .toolbar {
                     if workerQuestionScenario {
                         ToolbarItemGroup(placement: .bottomBar) {

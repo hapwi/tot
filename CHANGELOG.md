@@ -11,7 +11,7 @@
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
 - The new-message marker stays in the gap between messages as it appears or clears, so it doesn’t move the transcript.
-- Tot, project and persona chats show current work in a compact glass card above the composer. Tap the worker count to see who is still working.
+- A compact spinner and live worker count sit above the iPhone composer. The count stays visible while Tot is also working. Tap the count in Tot chat to open In flight, or in project chat to open Project team.
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.

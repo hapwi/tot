@@ -41,6 +41,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         }
         var id: String { threadId }
         var isWorking: Bool { ProjectActivity.activeStates.contains(status) }
+        var isInFlight: Bool { isWorking || status == "in_progress" || paused == true || attention == "question" || attention == "approval" }
     }
 
     let id: String

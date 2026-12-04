@@ -325,8 +325,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
         XCTAssertEqual(activity.label, "Working")
         app.buttons["Activity"].tap()
-        XCTAssertTrue(app.buttons["tot.composer-activity"].label.contains("Working"))
-        XCTAssertTrue(app.buttons["tot.composer-activity"].label.contains("1 worker"))
+        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress, Working")
         XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
 
         card.buttons["Open thread for Native cards"].tap()
@@ -337,6 +336,66 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress")
         XCTAssertTrue(card.exists, "Finishing the conversation turn must not remove the worker result")
         capture("native-thread-and-project-cards")
+    }
+
+    func testComposerActivityOpensInFlight() {
+        continueAfterFailure = false
+        for count in [2, 1, 0] {
+            let app = XCUIApplication()
+            app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+            app.launchEnvironment["TOT_UI_ACTIVITY_COUNT"] = String(count)
+            app.launch()
+            let status = app.buttons["tot.composer-activity"]
+            if count > 0 {
+                XCTAssertTrue(status.waitForExistence(timeout: 10))
+                XCTAssertEqual(status.label, count == 1 ? "1 worker in progress" : "2 workers in progress")
+                XCTAssertGreaterThanOrEqual(status.frame.height, 44)
+                XCTAssertLessThan(status.frame.width, app.frame.width * 0.75)
+                capture("composer-activity-\(count)")
+                status.tap()
+            } else {
+                XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
+                XCTAssertFalse(status.exists)
+                app.totChannels.tap()
+                app.buttons["tot.channels.in-flight"].tap()
+            }
+            let flight = app.navigationBars["In flight"]
+            XCTAssertTrue(flight.waitForExistence(timeout: 5))
+            if count > 0 {
+                XCTAssertTrue(app.staticTexts["Calendar"].exists)
+                let worker = app.buttons.containing(.staticText, identifier: "Check the iPhone layout").firstMatch
+                XCTAssertTrue(worker.exists)
+                XCTAssertEqual(app.staticTexts["Review the export"].exists, count == 2)
+                capture("in-flight-\(count)")
+                worker.tap()
+                XCTAssertTrue(app.navigationBars["Check the iPhone layout"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.textViews["tot.composer"].isHittable)
+                app.navigationBars["Check the iPhone layout"].buttons.firstMatch.tap()
+                XCTAssertTrue(flight.waitForExistence(timeout: 5))
+                if count == 2 {
+                    app.buttons.containing(.staticText, identifier: "Calendar").firstMatch.tap()
+                    let projectStatus = app.buttons["tot.composer-activity"]
+                    XCTAssertTrue(projectStatus.waitForExistence(timeout: 5))
+                    XCTAssertEqual(projectStatus.label, "1 worker in progress")
+                    projectStatus.tap()
+                    let team = app.navigationBars["Project team"]
+                    XCTAssertTrue(team.waitForExistence(timeout: 5))
+                    XCTAssertTrue(app.staticTexts["Check the iPhone layout"].exists)
+                    XCTAssertFalse(app.staticTexts["Review the export"].exists)
+                    capture("composer-project-team")
+                    team.buttons["Done"].tap()
+                    XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+                    app.terminate()
+                    continue
+                }
+            } else {
+                XCTAssertTrue(app.staticTexts["No work in flight"].exists)
+                capture("in-flight-empty")
+            }
+            flight.buttons["Done"].tap()
+            XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+            app.terminate()
+        }
     }
 
     func testWorkerResultCard() {

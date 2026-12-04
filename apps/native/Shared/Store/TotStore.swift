@@ -138,6 +138,11 @@ final class TotStore {
         #if DEBUG
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer", "agents:operate"])
+            if ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"] != nil {
+                connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043",
+                                              origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "",
+                                              expiresAt: 4102444800000, scopes: ["read"])
+            }
             // Every fixture launch starts from an empty draft so one UI test never inherits another's text.
             draft = ComposerState(ComposerDraft())
             phase = ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" ? "Reconnecting" : "Connected"
@@ -155,7 +160,7 @@ final class TotStore {
     }
 
     #if DEBUG
-    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false, extraProjectQuestion: Bool = false) {
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false, extraProjectQuestion: Bool = false, activityCount: Int? = nil) {
         // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
         let pending: [[String: Any]] = question ? [[
             "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
@@ -206,6 +211,23 @@ final class TotStore {
                  "runId": "other-run", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture",
                  "environmentId": "fixture"]
             ]]
+        }
+        if let activityCount {
+            let workers = (0..<activityCount).map { index in
+                ActivityWorker(threadId: "fixture-worker-\(index)", rootThreadId: index == 0 ? "fixture-project" : "fixture",
+                               title: index == 0 ? "Check the iPhone layout" : "Review the export")
+            }
+            snapshot["coordinator"] = ["session": ["id": "fixture", "state": "idle", "environmentId": "fixture"]]
+            activityWorkers = workers
+            let projectWorkers = workers.prefix(1).map { worker in
+                PersonaActivity.Worker(threadId: worker.threadId, title: worker.title, status: "running",
+                                       driverKind: "codex", model: "gpt-6", reasoningLabel: nil,
+                                       startedAt: nil, attention: nil, paused: nil, timing: nil)
+            }
+            projectBotActivities = ["fixture": PersonaActivity(id: "fixture-bot", name: "Calendar",
+                mainProjectThreadId: "fixture-project",
+                threads: [.init(threadId: "fixture-project", title: "Calendar", working: nil, attention: nil)],
+                workers: projectWorkers)]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
         activityCatalogCurrent = true
@@ -374,17 +396,23 @@ final class TotStore {
     }
 
     var phoneFlightProjects: [PersonaActivity] {
-        projectBotActivities.values.filter { $0.isWorking || $0.needsInput }.sorted {
+        projectBotActivities.values.filter { $0.isWorking || $0.needsInput || $0.workers.contains(where: \.isInFlight) }.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
 
     var phoneFlightWorkers: [Agent] {
-        localWorkers.filter { $0.isExecuting || $0.attention == "approval" || $0.attention == "question" }
+        guard phase == "Connected", !restoredSnapshot, let environment = personaEnvironment else { return [] }
+        return agents.filter { agent in
+            agent.environmentId == environment && agent.ownedByTot == true &&
+                (ProjectActivity.activeStates.contains(agent.status) || agent.isExecuting ||
+                 agent.attention == "approval" || agent.attention == "question" ||
+                 (agent.resumable == true && agent.stopMode != "stop"))
+        }
     }
 
     var phoneFlightIsEmpty: Bool {
-        phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
+        composerActivity().count == 0 && phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
             (phoneFlightProjects.isEmpty && !personaActivity.contains { persona in
                 persona.visibleThreads.contains { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }
             }))

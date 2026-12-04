@@ -9,8 +9,10 @@ struct ComposerActivity {
     var count: Int { workers.count + children.count }
     var visible: Bool { working || sending || count > 0 }
     var workerCount: String { "\(count) \(count == 1 ? "worker" : "workers")" }
-    var title: String { working ? "Working" : sending ? "Sending…" : "\(workerCount) in progress" }
-    var detail: String? { count > 0 && (working || sending) ? workerCount : nil }
+    var title: String { count > 0 ? "\(workerCount) in progress" : turnStatus ?? "" }
+    var detail: String? { count > 0 ? turnStatus : nil }
+    var accessibilityTitle: String { detail.map { "\(title), \($0)" } ?? title }
+    private var turnStatus: String? { working ? "Working" : sending ? "Sending…" : nil }
 }
 
 struct AgentsBar: View {
@@ -21,8 +23,8 @@ struct AgentsBar: View {
     var channel: TotStore.PhoneChannel? = nil
     var threadId: String? = nil
     var submitting = false
-    var openProject: ((ProjectActivity) -> Void)? = nil
-    @ScaledMetric(relativeTo: .footnote) private var cardHeight: CGFloat = 44
+    var openActivity: (() -> Void)? = nil
+    @ScaledMetric(relativeTo: .footnote) private var touchHeight: CGFloat = 44
     @State private var showDetails = false
 
     var body: some View {
@@ -33,11 +35,12 @@ struct AgentsBar: View {
             Group {
                 if activity.count > 0 {
                     Button {
-                        if let openProject, let group = soleProject(for: activity) { openProject(group) }
-                        else { showDetails = true }
+                        if let openActivity { openActivity() } else { showDetails = true }
                     } label: { content(activity) }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Shows active workers")
+                        .accessibilityLabel(activity.accessibilityTitle)
+                        .accessibilityHint(channel == nil ? "Opens In flight" :
+                                           channel?.projectId != nil ? "Opens Project team" : "Shows this chat’s workers")
                 } else {
                     content(activity)
                         .accessibilityElement(children: .ignore)
@@ -45,44 +48,24 @@ struct AgentsBar: View {
                 }
             }
             .accessibilityIdentifier("tot.composer-activity")
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sheet(isPresented: $showDetails) {
             NavigationStack {
-                List {
-                    if activity.count == 0 {
-                        Text("No workers in progress").foregroundStyle(theme.mutedForeground)
-                    }
-                    ForEach(activity.workers) { worker in
-                        NavigationLink(value: worker) {
-                            Text(worker.title).font(.tot(.subheadline))
-                        }
-                    }
-                    ForEach(activity.children) { child in
-                        if let id = child.childThreadId, let environment = store.personaEnvironment {
-                            NavigationLink(value: WorkerReference(threadId: id, environmentId: environment,
-                                                                  title: child.title, status: child.status)) {
-                                Text(child.title).font(.tot(.subheadline))
-                            }
-                        } else {
-                            Text(child.title).font(.tot(.subheadline))
-                        }
-                    }
-                    let active = Set(activity.workers.map(\.id))
-                    let groups = channel == nil ? store.projectActivity.filter { group in
-                        group.agents.contains { active.contains($0.reference.id) } ||
-                            group.bot?.workers.contains { worker in
-                                activity.workers.contains { $0.threadId == worker.id && $0.environmentId == group.environmentId }
-                            } == true
-                    } : []
-                    if !groups.isEmpty {
-                        Section("Projects") {
-                            ForEach(groups) { group in
-                                NavigationLink(group.project ?? "Project") { ProjectActivityView(group: group) }
+                ActivityDrawerContent {
+                    if activity.workers.isEmpty {
+                        ContentUnavailableView("No work in flight", systemImage: "circle.dotted")
+                    } else {
+                        ActivityDrawerCard {
+                            ForEach(activity.workers) { worker in
+                                NavigationLink(value: worker) {
+                                    ActivityDrawerRow { ProjectWorkerRow(worker) }
+                                }.buttonStyle(.plain)
                             }
                         }
                     }
                 }
-                .phoneListSurface().navigationTitle("Workers in progress").inlineNavigationTitle()
+                .navigationTitle("In flight").inlineNavigationTitle()
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showDetails = false } } }
             }
@@ -90,50 +73,59 @@ struct AgentsBar: View {
         }
     }
 
-    private func soleProject(for activity: ComposerActivity) -> ProjectActivity? {
-        guard channel == nil, activity.children.isEmpty else { return nil }
-        return store.projectActivity.first { group in
-            activity.workers.allSatisfy { worker in
-                worker.environmentId == group.environmentId &&
-                    (group.agents.contains { $0.threadId == worker.threadId } ||
-                     group.bot?.workers.contains { $0.id == worker.threadId } == true)
-            }
-        }
-    }
-
     private func content(_ activity: ComposerActivity) -> some View {
-        HStack(spacing: 8) {
+        let active = activity.working || activity.count > 0
+        let animate = active && motion && !reduceMotion
+        return HStack(spacing: 7) {
             Group {
-                if activity.working || activity.count > 0 {
-                    if reduceMotion || !motion {
-                        Image(systemName: "circle.dotted").font(.system(size: 15, weight: .semibold))
-                    } else {
-                        ProgressView().controlSize(.small).tint(theme.settled)
-                    }
+                if animate {
+                    ProgressView().controlSize(.mini).tint(theme.settled)
+                } else if active {
+                    TotIcon.inFlight.image(13).foregroundStyle(theme.settled)
                 } else {
-                    Image(systemName: "arrow.up").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.mutedForeground)
                 }
             }
-            .foregroundStyle(activity.working || activity.count > 0 ? theme.settled : theme.mutedForeground)
-            .frame(width: 20).accessibilityHidden(true)
-            Text(activity.title)
-                .font(.tot(.footnote, weight: .semibold))
-                .lineLimit(1)
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+            ActivityShimmer(title: activity.title, animate: animate)
                 .layoutPriority(1)
-            Spacer(minLength: 2)
             if let detail = activity.detail {
-                Text(detail).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+                Text(detail).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(2)
             }
             if activity.count > 0 {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(theme.mutedForeground).accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: cardHeight)
-        .contentShape(.rect)
-        .glassEffect(activity.count > 0 ? .regular.interactive() : .regular, in: .rect(cornerRadius: 15))
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 8)
+        .frame(minWidth: 44, minHeight: max(44, touchHeight), alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ActivityShimmer: View {
+    @Environment(\.conversationTheme) private var theme
+    let title: String
+    let animate: Bool
+
+    private var label: some View {
+        Text(title).font(.tot(.footnote, weight: .semibold))
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        if animate {
+            TimelineView(.animation(minimumInterval: 1.0 / 24)) { frame in
+                let x = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.6) / 2.6 * 1.8 - 0.4
+                let base = theme.foreground.opacity(0.82)
+                label.foregroundStyle(LinearGradient(colors: [base, theme.foreground, base],
+                    startPoint: UnitPoint(x: x - 0.22, y: 0.5), endPoint: UnitPoint(x: x + 0.22, y: 0.5)))
+            }
+        } else {
+            label.foregroundStyle(theme.foreground)
+        }
     }
 }
 

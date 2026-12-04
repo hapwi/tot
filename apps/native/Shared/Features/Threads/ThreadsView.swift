@@ -6,6 +6,7 @@ struct ThreadsView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
     @State private var flightReadError: String?
+    @State private var workerAction: Agent?
     var inFlightOnly = false
     var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
 
@@ -30,14 +31,18 @@ struct ThreadsView: View {
             }
         }
         .overlay {
-            if (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) && flightReadError == nil && store.localWorkerError == nil {
-                ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers", systemImage: "person.2")
+            if inFlightOnly && (store.phase != "Connected" || store.restoredSnapshot) {
+                ContentUnavailableView("Activity unavailable", systemImage: "circle.dotted",
+                                       description: Text("Waiting for the Tot host."))
+            } else if (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) && flightReadError == nil && store.localWorkerError == nil {
+                ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers",
+                                       systemImage: inFlightOnly ? "circle.dotted" : "person.2")
             }
         }
         .preference(key: FullHeightDetail.self, value: !inFlightOnly)
         .navigationTitle(inFlightOnly ? "In flight" : "Workers")
         .task(id: scene) {
-            guard scene == .active else { return }
+            guard scene == .active, store.api != nil else { return }
             await refresh()
             while inFlightOnly && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
@@ -46,6 +51,7 @@ struct ThreadsView: View {
             }
         }
         .refreshable { await refresh() }
+        .workerActionDialog(action: $workerAction)
         .toolbar {
             if !inFlightOnly {
                 PhoneToolbarActions {
@@ -59,10 +65,21 @@ struct ThreadsView: View {
 
     private var flightList: some View {
         let projects = projectFlight
-        let grouped = Set(projects.flatMap { project in
-            project.workers.filter(\.isWorking).map(\.id) + project.threads.map(\.id)
-        })
+        let environment = store.personaEnvironment
         let agentsById = Dictionary(grouping: workers, by: \.threadId)
+        let grouped = Set(projects.flatMap { project in
+            project.workers.filter(\.isInFlight).map(\.id) + project.threads.map(\.id)
+        } + store.personaActivity.flatMap { $0.visibleThreads.filter(isActive).map(\.id) })
+        let extraAgents = workers.filter { !grouped.contains($0.threadId) }
+        let activity = store.composerActivity()
+        let extraWorkers = activity.workers.filter { worker in
+            !extraAgents.contains { $0.reference.id == worker.id } &&
+                (worker.environmentId != environment || !grouped.contains(worker.threadId))
+        }
+        let listed = Set(workers.map { $0.reference.id } + activity.workers.map(\.id))
+        let children = activity.children.filter { child in
+            child.childThreadId.map { !listed.contains("\(environment ?? ""):\($0)") && !grouped.contains($0) } ?? true
+        }
         return ActivityDrawerContent {
             if let error = store.localWorkerError {
                 Text(error).foregroundStyle(theme.destructive)
@@ -72,11 +89,12 @@ struct ThreadsView: View {
                     ForEach(persona.visibleThreads.filter(isActive)) { thread in
                         if let openChannel, let channel = store.phonePersonas.first(where: { $0.id == persona.id }),
                            store.phoneThread(for: channel)?.threadId == thread.id {
-                            Button { openChannel(channel) } label: { flightRow(persona.name, status: thread.statusLabel) }
-                                .buttonStyle(.plain)
+                            Button { openChannel(channel) } label: {
+                                ActivityDrawerRow { flightRow(persona.name, status: thread.statusLabel) }
+                            }.buttonStyle(.plain)
                         } else {
                             NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
-                                flightRow(persona.name, status: thread.statusLabel)
+                                ActivityDrawerRow { flightRow(persona.name, status: thread.statusLabel) }
                             }.buttonStyle(.plain)
                         }
                     }
@@ -85,10 +103,22 @@ struct ThreadsView: View {
                     projectGroup(project, environment: environment, agentsById: agentsById)
                 }
             }
-            ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
-                NavigationLink(value: agent.reference) {
-                    ActivityDrawerRow { ProjectWorkerRow(agent) }
-                }.buttonStyle(.plain)
+            if !extraAgents.isEmpty || !extraWorkers.isEmpty || !children.isEmpty {
+                ActivityDrawerCard {
+                    ForEach(extraAgents) { agent in agentRow(agent) }
+                    ForEach(extraWorkers) { worker in workerLink(worker) { ProjectWorkerRow(worker) } }
+                    ForEach(children) { child in
+                        if let environment, let threadId = child.childThreadId {
+                            let worker = WorkerReference(threadId: threadId, environmentId: environment,
+                                                         title: child.title, status: child.status)
+                            workerLink(worker) { ProjectWorkerRow(worker) }
+                        } else {
+                            flightRow(child.title, status: "Working")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal, 10)
+                        }
+                    }
+                }
             }
             if let flightReadError {
                 Text(flightReadError).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
@@ -102,15 +132,14 @@ struct ThreadsView: View {
 
     private func projectGroup(_ project: PersonaActivity, environment: String, agentsById: [String: [Agent]]) -> some View {
         let channel = store.phoneChannel(forProjectBot: project.id)
-        let activeWorkers = project.workers.filter(\.isWorking)
+        let activeWorkers = project.workers.filter(\.isInFlight)
         let otherThreads = project.visibleThreads.filter { $0.id != project.mainProjectThreadId && isActive($0) }
         let mainThread = project.mainProjectThread
-        let count = activeWorkers.count + otherThreads.count + (mainThread.map {
-            $0.isWorking || $0.needsInput ? 1 : 0
-        } ?? 0)
+        let count = activeWorkers.count + otherThreads.count
+        let showLeadStatus = !activeWorkers.contains { $0.statusLabel == mainThread?.statusLabel }
         let canOpen = (channel != nil && openChannel != nil) || mainThread != nil
         let header = ActivityProjectHeader(projectId: channel?.projectId, title: project.name,
-                                           count: count, status: mainThread?.statusLabel,
+                                           count: count, status: showLeadStatus ? mainThread?.statusLabel : nil,
                                            running: mainThread?.isWorking == true,
                                            needsInput: mainThread?.needsInput == true, opens: canOpen)
         return ActivityDrawerCard {
@@ -127,21 +156,36 @@ struct ThreadsView: View {
                 }.buttonStyle(.plain)
             }
             ForEach(activeWorkers) { worker in
-                let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
-                                                title: worker.title, status: worker.status,
-                                                driverKind: worker.driverKind, model: worker.model,
-                                                reasoningLabel: worker.reasoningLabel, projectTitle: project.name)
-                NavigationLink(value: reference) {
-                    ActivityDrawerRow {
-                        if let agent = agentsById[worker.threadId]?.first(where: { $0.environmentId == environment }) {
-                            ProjectWorkerRow(agent)
-                        } else {
-                            ProjectWorkerRow(worker)
-                        }
-                    }
-                }.buttonStyle(.plain)
+                if let agent = agentsById[worker.threadId]?.first(where: { $0.environmentId == environment }) {
+                    agentRow(agent)
+                } else {
+                    let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
+                                                    title: worker.title, status: worker.status,
+                                                    driverKind: worker.driverKind, model: worker.model,
+                                                    reasoningLabel: worker.reasoningLabel, projectTitle: project.name,
+                                                    expectsQuestion: worker.attention == "question")
+                    workerLink(reference) { ProjectWorkerRow(worker) }
+                }
             }
         }
+    }
+
+    private func agentRow(_ agent: Agent) -> some View {
+        var reference = agent.reference
+        reference.expectsQuestion = agent.attention == "question"
+        return workerLink(reference) { ProjectWorkerRow(agent) }
+            .contextMenu {
+                if store.canControl(agent) {
+                    Button(agent.resumable == true ? "Resume work" : "Pause work",
+                           systemImage: agent.resumable == true ? "play" : "pause") { workerAction = agent }
+                }
+            }
+    }
+
+    private func workerLink<Content: View>(_ worker: WorkerReference, @ViewBuilder content: @escaping () -> Content) -> some View {
+        NavigationLink(value: worker) {
+            ActivityDrawerRow { content() }
+        }.buttonStyle(.plain)
     }
 
     private func flightRow(_ title: String, status: String) -> some View {
