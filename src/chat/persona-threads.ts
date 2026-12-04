@@ -54,6 +54,7 @@ type ThreadOptions = {
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
+  routineBrowserClientId?: string;
   continuation?: boolean;
   context?: NonNullable<ChatMessage["context"]>;
   participants?: Persona[];
@@ -447,7 +448,7 @@ export class PersonaThreads {
             source,
             run.sourceWorkId,
             [],
-            { jobKey: run.routineId, mayDispatch },
+            { jobKey: run.routineId, mayDispatch, routineBrowserClientId: run.browserClientId },
           );
         } catch (error) {
           if (mayDispatch?.() !== false && !this.pending(run.actAs!).some((item) => item.sourceMessageId === source))
@@ -1036,7 +1037,7 @@ export class PersonaThreads {
           if (options.projectConversation) this.main.store.set(`project-conversation:${messageId}`, true);
           if (options.fromTot && session.environmentId)
             this.main.store.set(`tot-handoff-sender:${session.environmentId}:${threadId}:${messageId}`, true);
-          this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
+          this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId, options.routineBrowserClientId);
           this.main.store.set(
             `persona-request-kind:${threadId}:${messageId}`,
             options.jobKey ? "routine" : options.continuation ? "continuation" : "user",

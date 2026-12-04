@@ -4,6 +4,10 @@
 
 Candidate: 1.11.4
 
+### Host
+
+- You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
+
 ### Desktop
 
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.

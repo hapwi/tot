@@ -12,6 +12,7 @@ import { HapstackUpdates } from "../src/hapstack-updates.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
@@ -3521,6 +3522,52 @@ test("registered personas have native browser tools with exact per-request devic
   projection.thread.projectId = "scratch";
   actAs.delete("fantasy");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+});
+
+test("a scheduled persona keeps its stale browser until explicitly rebound to the Linux host", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "reviewer", name: "Reviewer", instructions: "Read the fixture page." });
+  const threadId = "tot-persona:reviewer";
+  actAs.bindThread("reviewer", threadId);
+  const run = nativeRun("routine-run", threadId, "running", {
+    userMessageId: "routine-input", providerThreadId: "persona-provider",
+  });
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", creationSource: "server" }),
+    runs: [run],
+    providerThreads: [
+      { id: "persona-provider", providerInstanceId: "fixture-provider", providerSessionId: "persona-session" },
+    ] as ChatProjection["providerThreads"],
+  }));
+  const claims = { threadId, providerInstanceId: "fixture-provider", runtimeProviderSessionId: "persona-session" };
+  const browsers = f.chat.nativeMcp.browsers = new DesktopBrowsers(f.store, f.chat, true);
+  const host = browsers.register({
+    instanceId: "11111111-1111-4111-8111-111111111111", label: "Linux host", hosting: true, engine: "rune-webkit",
+  }, {}, true);
+  browsers.register({
+    instanceId: "22222222-2222-4222-8222-222222222222", label: "Paired Mac", engine: "rune-webkit",
+  }, { device: { deviceId: "mac" } } as never);
+  t.mock.method(browsers, "call", async (clientId: string, _thread: string, action: string, { url }: { url: string }) => {
+    assert.equal(action, "preview_open");
+    const page = { device: browsers.client(clientId).label, url };
+    return { content: [{ type: "text", text: JSON.stringify(page) }], structuredContent: page };
+  });
+  const source = { clientId: "old-window", bootId: "old-boot", browserClientId: "retired-linux-electron" };
+  f.store.set("work-client:original-schedule", source);
+  f.store.set(`persona-request-kind:${threadId}:routine-input`, "routine");
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "routine-input", "original-schedule");
+  const url = "https://example.test/routine";
+  const open = async () => (await f.invoke("tot_browser_open", { url }, claims)).result;
+  assert.match((await open()).content[0].text, /not registered with the host/);
+
+  run.userMessageId = "rebound-occurrence";
+  f.store.set(`persona-request-kind:${threadId}:rebound-occurrence`, "routine");
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "rebound-occurrence", "original-schedule", host.clientId);
+  assert.deepEqual((await open()).structuredContent, { device: "Linux host", url });
+  assert.deepEqual(f.store.get("work-client:original-schedule"), source);
+  run.userMessageId = "routine-input";
+  assert.match((await open()).content[0].text, /not registered with the host/);
 });
 
 test(

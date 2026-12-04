@@ -9,16 +9,18 @@ const {
   projectId: _projectId,
   ...properties
 } = routineTools[0]!.inputSchema.properties;
+const { useHostBrowser: _useHostBrowser, ...projectProperties } = properties;
 export const personaRoutineTool: McpTool = {
   ...routineTools[0]!,
   description:
-    "Check or manage your persona’s own routines and reminders. For questions about whether, when, or why a routine ran, use action=list to find it and action=history with its id to read the recorded outcome. Runs may happen in a separate thread, so do not infer their status from this chat. Reads need no scheduling instruction. To create or change a routine, quote the user’s current scheduling instruction in evidence and keep clientRequestId stable on retry. For a one-time reminder use schedule:{type:'once',runAt:'ISO timestamp with UTC offset'} and the user's IANA timeZone. Tot derives your identity; do not supply actAs or projectId. Jobs retain existing account permissions. Report the saved timezone and nextRunAt.",
+    "Check or manage your persona’s own routines and reminders. For questions about whether, when, or why a routine ran, use action=list to find it and action=history with its id to read the recorded outcome. Runs may happen in a separate thread, so do not infer their status from this chat. Reads need no scheduling instruction. To create or change a routine, quote the user’s current scheduling instruction in evidence and keep clientRequestId stable on retry. To repair an old browser binding, use action=update with useHostBrowser=true only if the user explicitly asks to use the host browser. This affects future runs only and does not copy sign-ins. For a one-time reminder use schedule:{type:'once',runAt:'ISO timestamp with UTC offset'} and the user's IANA timeZone. Tot derives your identity; do not supply actAs or projectId. Jobs retain existing account permissions. Report the saved timezone and nextRunAt.",
   inputSchema: { ...routineTools[0]!.inputSchema, properties },
 };
 export const projectBotRoutineTool: McpTool = {
   ...personaRoutineTool,
   description:
     "Check or manage your own project’s routines. Use action=list to find the schedule and action=history with its id to verify when and why it ran. Runs happen separately from this chat. Reads do not need a scheduling instruction. To create, update, pause, resume or delete a routine, quote the user’s current scheduling instruction in evidence. Keep clientRequestId stable on retry. Tot derives your registered project; do not supply projectId or actAs. Project occurrences run with the saved project and its existing approvals, not in this chat.",
+  inputSchema: { ...routineTools[0]!.inputSchema, properties: projectProperties },
 };
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const result = (value: unknown): McpResult => ({
@@ -36,7 +38,8 @@ export async function personaRoutine(
   assertCurrent();
   const scheduler = chat.routines;
   if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
-  if (Object.keys(args).some((key) => !Object.hasOwn(properties, key)))
+  const scopeProperties = projection.thread.id.startsWith("tot-project-bot:") ? projectProperties : properties;
+  if (Object.keys(args).some((key) => !Object.hasOwn(scopeProperties, key)))
     throw new Error(
       "Use only the routine fields; Tot derives the owner and source request.",
     );
