@@ -34,6 +34,8 @@ test("released host source loads host links without the development checkout", a
   }
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
+  const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
+  assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
   const skill = await callShadcnTool("tot_shadcn_skill", {});
   assert.match(skill.content[0].text, /name: shadcn/);
