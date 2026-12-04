@@ -705,7 +705,7 @@ fn tot_chat_row_opens_main_and_every_project_uses_its_own_mark() {
 }
 
 #[test]
-fn sidebar_toggles_by_button_and_chord_below_the_titlebar() {
+fn sidebar_toggles_by_button_and_chord() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
@@ -717,8 +717,7 @@ fn sidebar_toggles_by_button_and_chord_below_the_titlebar() {
     settle(&mut rt);
     let (rail, _) = rt.presented("channels").unwrap();
     assert!(rt.state.rail_hidden && rail[0] + rail[2] <= 0.5);
-    let [x, ..] = find(&rt, "sidebar-toggle").unwrap();
-    assert_eq!(x, 8.);
+    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [20., 64., 32., 24.]);
     rt.key(chord('b'));
     settle(&mut rt);
     assert!(!rt.state.rail_hidden && find(&rt, "channels").is_some());
@@ -743,7 +742,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(titlebar.height(), 52.);
     assert_eq!(titlebar.traffic_lights_origin(), Some((16., 19.)));
 
-    // Simulate the native AppKit lights. Desktop's sidebar control belongs to the body.
+    // Simulate the native AppKit lights. The open control sits in the sidebar's first row.
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
@@ -768,9 +767,10 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     let closed = toggle_nodes(&rt);
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
-    let collapsed = [8., rect[1], rect[2], rect[3]];
-    assert_eq!(closed[0].rect, collapsed, "collapsed toggle sits in the leading gutter");
-    assert!(!overlaps(closed[0].rect, find(&rt, "conversation-pane").unwrap()));
+    let pane = find(&rt, "conversation-pane").unwrap();
+    assert_eq!(pane[0], 8., "the conversation reclaims the leading gutter");
+    let collapsed = [pane[0] + 12., pane[1] + 12., rect[2], rect[3]];
+    assert_eq!(closed[0].rect, collapsed, "the control docks inside the conversation");
 
     // Open Work area with sidebar closed.
     rt.state.open_work_area();
@@ -780,6 +780,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(work_closed.len(), 1);
     assert_eq!(work_closed[0].label.as_deref(), Some("Show sidebar"));
     assert_eq!(work_closed[0].rect, collapsed, "Work area must not move the collapsed toggle");
+    assert_eq!(find(&rt, "conversation-pane").unwrap()[0], 8.);
 
     // Reopen sidebar while Work area is open.
     press(&mut rt, "sidebar-toggle");
@@ -790,7 +791,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(work_open[0].label.as_deref(), Some("Hide sidebar"));
     assert_eq!(work_open[0].rect, rect, "toggle must not shift when sidebar reopens in Work area");
 
-    // Native titlebar controls do not affect body geometry.
+    // The dock point is unaffected by native titlebar controls.
     let mut non_mac = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     non_mac.on_key = Some(on_key);
     non_mac.set_titlebar_inset(0.);
@@ -800,7 +801,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     settle(&mut non_mac);
     assert_eq!(toggle_nodes(&non_mac)[0].rect, collapsed);
 
-    // Narrow desktop window: single toggle at the exact same x/y across sidebar closed & open.
+    // Narrow desktop window: the same control leaves the titlebar for the conversation.
     let mut narrow_rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 760.), Env::new(true, 1.));
     narrow_rt.on_key = Some(on_key);
     narrow_rt.set_titlebar_inset(76.);
@@ -808,15 +809,15 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     let narrow_closed = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_closed.len(), 1);
     assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
-    let compact = [86., 14., rect[2], rect[3]];
-    assert_eq!(narrow_closed[0].rect, compact);
+    let compact_pane = find(&narrow_rt, "conversation-pane").unwrap();
+    assert_eq!(narrow_closed[0].rect, [compact_pane[0] + 12., compact_pane[1] + 12., rect[2], rect[3]]);
     press(&mut narrow_rt, "sidebar-toggle");
     settle(&mut narrow_rt);
     assert!(narrow_rt.state.sidebar);
     let narrow_open = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_open.len(), 1);
     assert_eq!(narrow_open[0].label.as_deref(), Some("Hide sidebar"));
-    assert_eq!(narrow_open[0].rect, compact, "narrow navigation has no rail edge to follow");
+    assert_eq!(narrow_open[0].rect, [86., 14., rect[2], rect[3]], "narrow navigation keeps its titlebar trigger");
 
     // Embedded iPhone layout must not render the desktop sidebar toggle.
     let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
@@ -833,7 +834,7 @@ fn many_projects(n: usize) -> State {
 }
 
 #[test]
-fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
+fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
     for reduced in [false, true] {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
@@ -844,8 +845,9 @@ fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
         settle(&mut rt);
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
-        let collapsed_x = 8.;
-        let collapsed_pane_x = 44.;
+        let collapsed_x = 20.;
+        let collapsed_y = 64.;
+        let collapsed_pane_x = 8.;
         for close in [true, false] {
             press(&mut rt, "sidebar-toggle");
             let mut last_x = find(&rt, "conversation-pane").unwrap()[0];
@@ -855,7 +857,7 @@ fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
                 let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
                 assert_eq!(toggles.len(), 1, "frame {frame}: exactly one sidebar toggle");
                 let [toggle_x, toggle_y, w, h] = toggles[0].rect;
-                assert_eq!([toggle_y, w, h], [toggle[1], toggle[2], toggle[3]]);
+                assert_eq!([w, h], [toggle[2], toggle[3]]);
                 let panes: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("conversation-pane")).collect();
                 assert_eq!(panes.len(), 1, "frame {frame}: the pane moves, it is never remounted or cross-faded");
                 let [x, y, ..] = panes[0].rect;
@@ -866,6 +868,7 @@ fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
                     // Reduce Motion: all three land at once, without a crossfade.
                     assert!((x - panes[0].target[0]).abs() <= 0.5, "frame {frame}: reduced motion lands the pane");
                     assert!((toggle_x - toggles[0].target[0]).abs() <= 0.5);
+                    assert!((toggle_y - toggles[0].target[1]).abs() <= 0.5);
                 }
                 let (rail, alpha) = rt.presented("channels").unwrap();
                 assert_eq!(alpha, 1., "frame {frame}: rail stays opaque for the entire slide");
@@ -875,7 +878,9 @@ fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
                 assert!((seam - x).abs() <= 1.5, "frame {frame}: rail and pane travel together");
                 let progress = (x - collapsed_pane_x) / (pane[0] - collapsed_pane_x);
                 let expected_toggle_x = collapsed_x + progress * (toggle[0] - collapsed_x);
+                let expected_toggle_y = collapsed_y + progress * (toggle[1] - collapsed_y);
                 assert!((toggle_x - expected_toggle_x).abs() <= 1.5, "frame {frame}: the toggle follows the rail");
+                assert!((toggle_y - expected_toggle_y).abs() <= 1.5, "frame {frame}: the toggle docks on the same spring");
             }
             settle(&mut rt);
             assert_eq!(rt.state.rail_hidden, close);
@@ -888,10 +893,165 @@ fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
             for _ in 0..5 { rt.frame(1. / 60.); }
             let mid = find(&rt, "sidebar-toggle").unwrap();
             assert!(mid[0] > collapsed_x && mid[0] < toggle[0]);
+            assert!(mid[1] < collapsed_y && mid[1] > toggle[1]);
             press(&mut rt, "sidebar-toggle");
-            assert!((find(&rt, "sidebar-toggle").unwrap()[0] - mid[0]).abs() <= 1.);
+            let reversed = find(&rt, "sidebar-toggle").unwrap();
+            assert!((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.);
             settle(&mut rt);
             assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
+        }
+    }
+}
+
+#[test]
+fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+    rt.set_titlebar_inset(76.);
+    settle(&mut rt);
+    rt.state.open_work_area();
+    rt.invalidate();
+    settle(&mut rt);
+    press(&mut rt, "work-area-size-toggle");
+    settle(&mut rt);
+
+    // The dock sits inside the expanded panel without covering the tools or native content.
+    for close in [true, false] {
+        press(&mut rt, "sidebar-toggle");
+        for _ in 0..40 {
+            rt.frame(1. / 60.);
+            let toggle = find(&rt, "sidebar-toggle").unwrap();
+            let terminals = find(&rt, "chrome-agent-terminals").unwrap();
+            assert!(!overlaps(toggle, terminals));
+        }
+        assert_eq!(rt.state.rail_hidden, close);
+        if close {
+            let pane = find(&rt, "work-area-page").unwrap();
+            let toggle = find(&rt, "sidebar-toggle").unwrap();
+            let content = find(&rt, "work-area-content").unwrap();
+            assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 12.]);
+            assert!(toggle[1] + toggle[3] < content[1]);
+        }
+    }
+
+    press(&mut rt, "work-area-close");
+    press(&mut rt, "settings");
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    let panel = find(&rt, "desktop-surface").unwrap();
+    let toggle = find(&rt, "sidebar-toggle").unwrap();
+    assert_eq!(panel[0], 8.);
+    let back = find(&rt, "settings-close").unwrap();
+    assert!(toggle[0] > panel[0] && toggle[1] > panel[1]);
+    assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
+    assert_eq!(toggle[1] + toggle[3] / 2., back[1] + back[3] / 2.);
+}
+
+#[test]
+fn sidebar_dock_leads_the_project_identity_without_the_team_pane() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    let toggle = find(&rt, "sidebar-toggle").unwrap();
+    let pane = find(&rt, "conversation-pane").unwrap();
+    let heading = find(&rt, "conversation-heading").unwrap();
+    assert!(toggle[0] > pane[0] + 12. && toggle[1] == pane[1] + 12.);
+    assert_eq!(toggle[0] + toggle[2] + 8., heading[0], "the toggle leads the project identity");
+    assert_eq!(toggle[1] + toggle[3] / 2., heading[1] + heading[3] / 2.);
+    assert!(!overlaps(toggle, heading));
+
+    // Without the team pane, a worker's project-back control stays clear beside the toggle.
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "worker".into() };
+    let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    let toggle = find(&rt, "sidebar-toggle").unwrap();
+    let back = find(&rt, "open-project").unwrap();
+    assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
+    assert!(!overlaps(toggle, back));
+}
+
+#[test]
+fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
+    // Beside the project team, the closed toggle leads the team's header: the window's leading
+    // corner, where Tot chat docks it too. It slides there with the rail and never reaches the
+    // team's title or the conversation, whichever way it moves.
+    for (size, reduced) in [((1440., 884.), false), ((1180., 760.), false), ((1020., 640.), false), ((1180., 760.), true)] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(76.);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+        }
+        settle(&mut rt);
+        let open = find(&rt, "sidebar-toggle").unwrap();
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        let tot_chat = find(&rt, "sidebar-toggle").unwrap();
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        press(&mut rt, "project/project");
+        settle(&mut rt);
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open, "{size:?}: the open toggle stays in the rail");
+        let check = |rt: &Runtime<State>, at: &str| {
+            let elements = rt.elements();
+            let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
+            assert_eq!(toggles.len(), 1, "{size:?} {at}: exactly one sidebar toggle");
+            let (toggle, alpha) = rt.presented("sidebar-toggle").unwrap();
+            assert_eq!(alpha, 1., "{size:?} {at}: the toggle never fades");
+            let team = find(rt, "project-team").unwrap();
+            let pane = find(rt, "conversation-pane").unwrap();
+            assert!(!overlaps(toggle, pane), "{size:?} {at}: {toggle:?} stays out of the conversation {pane:?}");
+            assert!(toggle[0] + toggle[2] <= team[0] + 44.5, "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
+            toggle
+        };
+        for close in [true, false] {
+            press(&mut rt, "sidebar-toggle");
+            for frame in 0..40 {
+                rt.frame(1. / 60.);
+                check(&rt, &format!("{} frame {frame}", if close { "closing" } else { "opening" }));
+            }
+            settle(&mut rt);
+            assert_eq!(rt.state.rail_hidden, close);
+            let toggle = check(&rt, "settled");
+            if close {
+                let team = find(&rt, "project-team").unwrap();
+                assert_eq!(toggle, [team[0] + 12., team[1] + 12., 32., 24.], "{size:?}: leads the team header");
+                assert_eq!(toggle, tot_chat, "{size:?}: the same corner as Tot chat");
+            } else {
+                assert_eq!(toggle, open);
+            }
+        }
+
+        // Reverse mid-slide in both directions: it retargets from where it is.
+        for _ in 0..2 {
+            press(&mut rt, "sidebar-toggle");
+            for _ in 0..5 { rt.frame(1. / 60.); }
+            let mid = check(&rt, "before reversal");
+            press(&mut rt, "sidebar-toggle");
+            let reversed = check(&rt, "reversal");
+            assert!(reduced || ((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.), "{size:?}: {mid:?} -> {reversed:?}");
+            for frame in 0..40 {
+                rt.frame(1. / 60.);
+                check(&rt, &format!("reversed frame {frame}"));
+            }
+            settle(&mut rt);
+            assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open);
+        }
+
+        // Closed, moving between Tot chat and the project leaves the toggle where it is.
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        for (page, key) in [("Tot chat", "main"), ("project", "project/project")] {
+            press(&mut rt, key);
+            for frame in 0..30 {
+                rt.frame(1. / 60.);
+                assert_eq!(rt.presented("sidebar-toggle").unwrap(), (tot_chat, 1.), "{size:?} to {page} frame {frame}");
+            }
         }
     }
 }
@@ -977,7 +1137,8 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
         assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
-        assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[y, w, h]);
+        let after_y = if expected_hidden { 64. } else { 56. };
+        assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[after_y, w, h]);
     }
 
     // Repeated close/reopen clicks work at the button's current center.

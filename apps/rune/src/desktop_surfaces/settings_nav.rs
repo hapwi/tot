@@ -59,6 +59,11 @@ const TITLE: TextStyle = TextStyle::new(18., 600.).lh(24.);
 const NAV_WIDTH: f32 = 214.;
 const NAV_GAP: f32 = 36.;
 const SHELL_WIDTH: f32 = 1080.;
+const NARROW_SIDE: f32 = 16.;
+const NARROW_TOP: f32 = 14.;
+const WIDE_SIDE: f32 = 26.;
+const WIDE_TOP: f32 = 24.;
+const BACK_HEIGHT: f32 = 34.;
 
 macro_rules! glyph {
     ($name:literal, $body:literal) => {
@@ -102,7 +107,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 
 
 fn back_to_app<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    row().key("settings-close").h(34.).px(7.).gap(8.).items_center()
+    row().key("settings-close").h(BACK_HEIGHT).px(7.).gap(8.).items_center()
         .radius(7.).hover_fill(c.hover).focus_fill(c.hover).focus_ring(1., 0., c.secondary)
         .role("button").label("Back to app").focusable(true).cursor(Cursor::Pointer)
         .child(icon(&BACK, 15.).color(c.secondary))
@@ -177,6 +182,18 @@ fn directory<S: 'static>(
 }
 
 impl DesktopSurfacesState {
+    /// Leading edge and centerline of the Settings navigation's Back row.
+    pub(crate) fn settings_sidebar_dock(&self, width: f32, narrow: bool, button_height: f32) -> Option<[f32; 2]> {
+        if self.active != Some(super::DesktopSurface::Settings)
+            || (self.settings_tab == SettingsTab::Projects && self.project_inspection.is_some())
+        {
+            return None;
+        }
+        let [left, top] = if narrow { [NARROW_SIDE, NARROW_TOP] }
+            else { [WIDE_SIDE + (width - SHELL_WIDTH).max(0.) / 2., WIDE_TOP] };
+        Some([left, top + (BACK_HEIGHT - button_height) / 2.])
+    }
+
     /// The Appearance sync confirmation as a window overlay: centered on the whole window
     /// (whatever the sidebar, split or narrow layout) just below the chrome band at `top`.
     /// It drops in and lifts out; with reduced motion it only fades. Its lifetime stays the
@@ -230,6 +247,7 @@ pub fn settings_view<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
+    dock_room: f32,
 ) -> El {
     if s.settings_tab == SettingsTab::Projects && let Some(insp) = &s.project_inspection {
         return super::settings_workspace::remove_dialog(s, insp, write, c);
@@ -289,18 +307,18 @@ pub fn settings_view<S: 'static>(
                 state.settings_directory_open = !show_directory;
                 if show_directory { state.settings_search = TextEdit::new(""); }
             });
-        return col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).px(16.).pt(14.).gap(12.)
-            .child(row().key("settings-nav-narrow").w_full().items_center().child(back_to_app(write, c)).child(el().grow(1.)).child(browse))
+        return col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
+            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center().child(back_to_app(write, c)).child(el().grow(1.)).child(browse))
             .child(search(s, write, c))
             .child(if show_directory { directory(s, write, c) } else { page });
     }
 
     let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.).gap(14.).items_start()
-        .child(back_to_app(write, c))
+        .child(row().pl(dock_room).child(back_to_app(write, c)))
         .child(search(s, write, c))
         .child(directory(s, write, c));
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).items_center()
-        .child(row().key("settings-layout").w_full().max_w(SHELL_WIDTH).h_full().min_h(0.).px(26.).pt(24.).gap(NAV_GAP)
+        .child(row().key("settings-layout").w_full().max_w(SHELL_WIDTH).h_full().min_h(0.).px(WIDE_SIDE).pt(WIDE_TOP).gap(NAV_GAP)
             .child(nav)
             .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.).pt(4.).child(page)))
 }

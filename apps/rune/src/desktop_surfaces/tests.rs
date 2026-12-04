@@ -424,7 +424,7 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (900., 900.),
         Env::new(false, 1.),
@@ -583,7 +583,7 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -669,7 +669,7 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 900.),
         Env::new(false, 1.),
@@ -865,7 +865,7 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -1023,7 +1023,7 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 1400.),
         Env::new(false, 1.),
@@ -1262,7 +1262,7 @@ fn own_device_pairing_qr_expiry_redaction_and_tailscale_network_mode() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -1388,7 +1388,7 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
         },
         (1100., 1200.),
         Env::new(false, 1.),
