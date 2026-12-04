@@ -11,8 +11,11 @@ import { spokenProjectName, spokenProjectRequest } from "./project-request.ts";
 const liveHistory = new WeakMap<T3ChatCoordinator, {
   session: Pick<ChatProviderSession, "id" | "epoch" | "environmentId" | "threadId">;
   startedAt?: number;
-  exchange?: VoiceExchange & { at: number };
+  exchanges: SavedExchange[];
 }>();
+
+type SavedExchange = VoiceExchange & { id: string; at: number };
+const RECENT_EXCHANGES = 3;
 
 export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   const session = chat.session();
@@ -31,14 +34,16 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
     if (saved?.session.id === id && saved.session.epoch === epoch &&
         saved.session.environmentId === environmentId && saved.session.threadId === threadId)
       return saved;
-    const next = { session: { id, epoch, environmentId, threadId } };
+    const next = { session: { id, epoch, environmentId, threadId }, exchanges: [] };
     liveHistory.set(chat, next);
     return liveHistory.get(chat)!;
   };
-  const remember = (caller: string, tot?: string) => {
-    if (current()) history().exchange = {
-      caller: caller.slice(-320), ...(tot ? { tot: tot.slice(0, 320) } : {}), at: Date.now(),
-    };
+  const remember = (messageId: string, caller: string, tot?: string) => {
+    if (!current()) return;
+    const latest = history();
+    latest.exchanges = [...latest.exchanges.filter((entry) => entry.id !== messageId), {
+      id: messageId, caller: caller.slice(-320), ...(tot ? { tot: tot.slice(0, 320) } : {}), at: Date.now(),
+    }].slice(-RECENT_EXCHANGES);
   };
   const assertHandoffAllowed = (mayDispatch: () => boolean) => {
     assertCurrent();
@@ -149,7 +154,7 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
           if (!await chat.recordFact({ messageId, text, attempt: 1, role: "user" }, assertAllowed))
             throw new Error("I couldn’t save the request in Tot chat. Nothing was sent to the project.");
           callerSaved = true;
-          remember(text);
+          remember(messageId, text);
           assertAllowed();
         } catch (error) {
           return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project.",
@@ -227,25 +232,35 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       if (!saved) throw new Error("Tot chat isn’t available.");
       if (tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
         throw new Error("Tot chat isn’t available.");
-      remember(caller, tot);
+      remember(recordId, caller, tot);
     },
     recent() {
-      // Only the last exchange of this exact session. GPT-Live decides whether it is fresh.
       if (!current()) return [];
       const asked = chat.store
         .all("messages", "project_id='__workspace__' AND role='user' ORDER BY created_at DESC, rowid DESC LIMIT 20")
-        .find((message) => message.text.trim() && ours(message.work_id));
-      const spoken = history().exchange;
-      const at = asked ? Date.parse(asked.created_at) : -Infinity;
-      if (spoken && spoken.at >= at) return [spoken];
-      if (!asked) return [];
-      const answer = chat.store
-        .all("messages", "work_id=? AND role='assistant'", asked.work_id)
-        .filter((message) => finished(message.id))
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .at(-1);
-      const tot = answer ? speechUnits(answer.text, true).join(" ") : "";
-      return [{ caller: asked.text, ...(tot ? { tot } : {}), at }];
+        .filter((message) => message.text.trim() && ours(message.work_id))
+        .slice(0, RECENT_EXCHANGES);
+      const typed = asked.toReversed().map((question): SavedExchange => {
+        const answer = chat.store
+          .all("messages", "work_id=? AND role='assistant'", question.work_id)
+          .filter((message) => finished(message.id))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .at(-1);
+        const tot = answer ? speechUnits(answer.text, true).join(" ").slice(0, 320) : "";
+        return {
+          id: question.id, caller: question.text.slice(-320), ...(tot ? { tot } : {}),
+          at: Date.parse(question.created_at),
+        };
+      });
+      return [...new Map([...typed, ...history().exchanges].map((entry) => [entry.id, entry])).values()]
+        .sort((a, b) => a.at - b.at)
+        .slice(-RECENT_EXCHANGES)
+        .map(({ id: messageId, caller, tot, at }) => {
+          const workId = asked.find((question) => question.id === messageId)?.work_id ?? messageId;
+          const delivered = handoffs(workId).findLast((handoff) => handoff.result !== null);
+          const answer = delivered?.result ? speechUnits(delivered.result, true).join(" ").slice(0, 320) : tot;
+          return { caller, ...(answer ? { tot: answer } : {}), at };
+        });
     },
     reply(workId) {
       if (!current()) return null;

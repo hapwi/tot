@@ -1193,8 +1193,10 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
     text: "I sent that to Calendar.", done: false,
   }], handoffs: [{ id: accepted.messageId, bot: "Calendar", result: "The title is fixed locally." }] });
   assert.deepEqual(voice.recent!(), [{
+    caller: spoken, tot: "The title is fixed locally.", at: Date.parse(f.chat.work(id)!.created_at),
+  }, {
     caller: "Also check the date selector.", at: Date.parse(f.chat.work(next)!.created_at),
-  }], "a new call anchors only on this session's last exchange");
+  }], "a new call gets the posted answer as well as the pending follow-up, without unrelated project news");
 
   // A run that waits on tools is not a question for the caller; only a request on this exact run is.
   const waiting = nativeRun("voice-run", mainThreadId, "waiting", {

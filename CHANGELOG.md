@@ -7,6 +7,11 @@
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
+### Live Voice
+
+- Tot waits for the verified answer to a project lookup instead of filling the pause. If voice misses a reply, it stays in chat and can be read when you wake the call.
+- Quick returns and Wake use the latest exchanges from the same Tot chat, including posted project replies.
+
 ### iPhone development build
 
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
