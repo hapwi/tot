@@ -451,6 +451,8 @@ export class LiveVoiceCall {
   /** Caller words heard while Tot's audio was still queued on the client. */
   private overlap: { since: number; words: string[] } | null = null;
   private submissions: Promise<void> = Promise.resolve();
+  private repliesDirty = false;
+  private repliesReadAt = -Infinity;
   private readonly timers = new Map<"connect" | "finish" | "idle", NodeJS.Timeout>();
   private readonly ticker: NodeJS.Timeout;
   private readonly unsubscribe: () => void;
@@ -493,8 +495,10 @@ export class LiveVoiceCall {
     this.identity = options.identity ?? null;
     this.safetyIdentifier = options.safetyIdentifier;
     this.onClose = options.onClose;
-    this.unsubscribe = chat.subscribe(() => this.tick());
-    this.ticker = setInterval(() => this.tick(), this.timing.tickMs);
+    // Audio and store notifications can arrive in bursts. Coalesce synchronous
+    // reply reads on the host ticker instead of doing them inside either callback.
+    this.unsubscribe = chat.subscribe(() => { this.repliesDirty = true; });
+    this.ticker = setInterval(() => this.tick(true), this.timing.tickMs);
     this.ticker.unref();
     client.on("message", (data, binary) => this.clientMessage(data, binary));
     client.on("error", () => client.terminate());
@@ -856,6 +860,7 @@ export class LiveVoiceCall {
         await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
       }
     }
+    this.repliesDirty = true;
     this.tick();
   }
 
@@ -895,15 +900,22 @@ export class LiveVoiceCall {
     return this.phase === "open" && up?.started === true && up.mode === "full" && !up.closing ? up : null;
   }
 
-  private tick() {
+  private tick(readReplies = false) {
     if (this.phase === "closed") return;
     const live = this.live;
     if (live) {
       this.commit();
       this.yieldCheck();
     }
-    if (this.phase === "open" || this.phase === "snoozed")
-      for (const dispatch of this.dispatches) this.follow(dispatch);
+    if (readReplies && this.dispatches.length && (this.phase === "open" || this.phase === "snoozed")) {
+      const now = this.now();
+      // Keep a slow reconciliation for missed notifications and time-based progress.
+      if (this.repliesDirty || now - this.repliesReadAt >= 1_000) {
+        this.repliesDirty = false;
+        this.repliesReadAt = now;
+        for (const dispatch of this.dispatches) this.follow(dispatch);
+      }
+    }
     if (live) {
       this.flushOutbox(live);
       this.snoozeCheck();

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice no longer scans host settings on incoming audio. Project replies still reach the call, including after snooze, without starving chat requests on other devices.
+
 - On iPhone, Rune keeps the desktop sidebar order and Hugeicons, with Usage and Settings opening native sheets. Liquid Glass call controls stay alongside Rune without switching chats.
 - On desktop and iPhone, GPT-Live snoozes automatically. A waiting result can briefly wake the speaker without opening the mic. The call card keeps Wake and End without a manual Snooze button.
 - Live Voice uses GPT-Live’s default Marin voice, acknowledges real handoffs once, and keeps routine spoken updates short. Earlier spoken turns stay out of new project requests.
