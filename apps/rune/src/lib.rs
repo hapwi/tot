@@ -163,6 +163,7 @@ struct State {
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
+    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
@@ -502,7 +503,9 @@ impl State {
                 // only because the host supplied a later clock sample.
                 first_load || cleared_error
                     || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
+                    || previous.ordered_persona_delivery != self.catalog.ordered_persona_delivery
                     || previous.inline_chat_window != self.catalog.inline_chat_window
+                    || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas
@@ -685,6 +688,8 @@ impl State {
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
         self.composer_commands.reset_picker();
+        self.surfaces.close_composer_model_picker();
+        self.surfaces.composer_model_error = None;
         #[cfg(target_os = "macos")]
         { self.previous_space = None; }
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
@@ -923,8 +928,10 @@ impl State {
             text
         };
         let baseline = self.matching(&text);
-        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))
+            || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
+        self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -970,7 +977,9 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
-            Page::Persona { id, .. } => self.persona(id).is_some_and(|persona| persona.attention.is_some()),
+            Page::Persona { id, thread } => self.persona(id)
+                .and_then(|persona| persona.thread_status(thread.as_deref()))
+                .is_some_and(|status| status != "Working"),
             Page::Worker { .. } => false,
         };
         if blocked { return false; }
@@ -1331,6 +1340,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.load_next_mark();
         changed = true;
     }
+    changed |= workspace_view::project_model_poll(s);
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     if let Some(result) = s.worker_action.take() {
@@ -1530,10 +1540,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.chat_updates = None;
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        let main = !s.history.is_pending() && updates.take(host::chat_updates::MAIN);
-        let projects = !s.refresh.is_pending() && updates.take(host::chat_updates::PROJECTS);
-        if main || projects {
-            if main && s.page == Page::Main && workspace_view::conversation_shown(s) { s.load(); }
+        use host::chat_updates::{MAIN, PROJECTS, THREADS};
+        let (main, threads) = if s.history.is_pending() {
+            (false, false)
+        } else {
+            // A sidebar/catalog read must not delay a message in the open thread.
+            (updates.take(MAIN), updates.take(THREADS))
+        };
+        let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
+        if main || threads || projects {
+            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
+            if visible_thread_changed && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Main | History::Thread(..)) {
+                s.load();
+            }
             if projects { s.refresh_catalog(); }
             s.next_chat_update = now + 0.25;
         }
@@ -1640,6 +1660,7 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
         });
     }
     s.refresh.set_waker(w.clone());
+    s.project_model_save.set_waker(w.clone());
     s.history.set_waker(w.clone());
     s.loading_mark.set_waker(w.clone());
     s.earlier.set_waker(w.clone());
@@ -1820,6 +1841,7 @@ impl State {
             stash: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
+            project_model_save: Latest::default(),
             confirm_delete_worker: None,
             worker_action_error: None,
             media: Default::default(),

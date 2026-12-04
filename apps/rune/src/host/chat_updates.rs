@@ -9,6 +9,7 @@ use std::{
 
 pub(crate) const MAIN: u8 = 1;
 pub(crate) const PROJECTS: u8 = 2;
+pub(crate) const THREADS: u8 = 4;
 
 pub(crate) struct ChatUpdates(Arc<AtomicU8>);
 
@@ -31,8 +32,9 @@ impl ChatUpdates {
                         let Some(pending) = owner.upgrade() else { return };
                         let flags = match line.trim_end() {
                             "data: main" => MAIN,
-                            "data: projects" => PROJECTS,
-                            "data: ready" | "data: both" => MAIN | PROJECTS,
+                            "data: threads" => THREADS,
+                            "data: projects" => PROJECTS | THREADS,
+                            "data: ready" | "data: both" => MAIN | PROJECTS | THREADS,
                             _ => continue,
                         };
                         retry = 1;

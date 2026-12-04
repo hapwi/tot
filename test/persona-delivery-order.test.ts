@@ -257,6 +257,34 @@ test("project bot delivery stays in one project across retries, restart, and mod
   });
 });
 
+test("project model choices stay local to their bot and Follow Tot tracks the current lead model", async (t) => {
+  const f = fixture(t);
+  const calendar = ownedProjects(f);
+  const shop = f.actAs.recipient("project:shop");
+
+  f.changeLeadModel("terra");
+  assert.equal(f.threads.projectModel(calendar.id), null);
+  const first = await f.threads.send(calendar.id, "Inherited model", "cal1", "cal1");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+  const override = { providerId: "codex", modelId: "sol" };
+  assert.deepEqual(f.threads.setProjectModel(calendar.id, override), { model: override });
+  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...override, modelId: "unavailable" }), /available/);
+  assert.throws(() => f.threads.setProjectModel("reviewer", override), /registered project bot/);
+  f.restart();
+  const next = await f.threads.send(calendar.id, "Use my project model", "cal2", "cal2");
+  assert.equal(next.threadId, first.threadId);
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "sol", options: [] });
+
+  await f.threads.send(shop.id, "Keep following Tot", "shop1", "shop1");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+
+  f.store.set("preferences", { projectBotModel: override });
+  assert.deepEqual(f.threads.setProjectModel(calendar.id, null), { model: null });
+  await f.threads.send(calendar.id, "Follow Tot again", "cal3", "cal3");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+  assert.deepEqual(f.threads.projectModel(shop.id), override);
+});
+
 test("a late stopped specialist handoff keeps the original persona request until one final result", async (t) => {
   const f = fixture(t);
   const sent = await f.threads.send("reviewer", "Assess the supplied proposal.", "advice", "advice");
