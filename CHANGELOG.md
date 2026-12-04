@@ -2,13 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.11.3
-
-### Host
-
-- Project bots can read and answer their workers’ pending questions without sending a separate message to the worker.
-- Tot can finish saving a persona’s instructions when you ask to see them while the save is still in progress.
-
 ### iPhone development build
 
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
@@ -51,6 +44,15 @@ Candidate: 1.11.3
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.11.3 - 2026-12-04
+
+GitHub published release `469717543` as Latest stable from `0c363d57e073e214a1f3decca3fd70a5ba968824` with 12 verified assets. [Tot 1.11.3](https://github.com/hapwi/tot/releases/tag/v1.11.3)
+
+### Host
+
+- Project bots can read and answer their workers’ pending questions without sending a separate message to the worker.
+- Tot can finish saving a persona’s instructions when you ask to see them while the save is still in progress.
 
 ## 1.11.2 - 2026-12-04
 
