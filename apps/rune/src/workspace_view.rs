@@ -96,7 +96,7 @@ fn label(t: &str, font: TextStyle, color: Color) -> El {
 }
 
 fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
-    icon(i, size).color(color)
+    icons::steady(i, size, color)
 }
 
 /// A state as an icon alone. Its name stays available as the tooltip; rows that contain it
@@ -718,6 +718,15 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
 
+/// The phone sits before the unread dot, so the dot keeps the row's trailing edge like other
+/// rows' and stays put while the phone fades in beside it. The cluster stays when empty, so a
+/// call's start removes the phone at once rather than fading its whole cluster out.
+fn home_trailing(s: &State, c: &Colors) -> El {
+    row().items_center().gap(4.)
+        .children(voice_strip::sidebar_call_button(s, c))
+        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
+}
+
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 10. };
@@ -745,8 +754,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             if home_selected { NAV } else { NAV_ITEM },
             if home_selected { c.text } else { c.secondary },
         ).grow(1.))
-        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
-        .children(voice_strip::sidebar_call_button(s, c))
+        .child(home_trailing(s, c))
         .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
@@ -2825,7 +2833,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
                 .shadow(4., 16., c.shadow)
-                .children(attach)
+                .children(attach.map(El::self_end))
                 .child(
                     rune::auto_grow(text_input(&s.editor, BODY)
                         .w_full()
@@ -2884,7 +2892,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.scroll_to_bottom("transcript");
                             }
                         }),
-                });
+                }.self_end());
             body = body.child(
                 col()
                     .w_full()

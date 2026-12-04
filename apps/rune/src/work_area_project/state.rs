@@ -13,7 +13,15 @@ use crate::{
     work_area_client::WorkAreaClient,
 };
 use rune::{Latest, TextEdit};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often the Live pages list is reread while a New tab's start page is on screen.
+pub const LIVE_PAGES_NEW_TAB: Duration = Duration::from_millis(1500);
+/// How often it is reread while a project tab, whose header names dev links, is on screen.
+pub const LIVE_PAGES_PROJECT: Duration = Duration::from_secs(6);
+/// A failed read keeps the last verified list this long; a server is not gone because one
+/// discovery pass failed.
+const LIVE_PAGES_KEPT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
@@ -203,6 +211,8 @@ impl ProjectExtra {
 pub struct ProjectJobs {
     live_job: Latest<Result<Vec<LivePage>, String>>,
     pub live_pages: Vec<LivePage>,
+    live_verified: Option<Instant>,
+    live_due: Option<Instant>,
     reference: Option<String>,
 }
 
@@ -568,6 +578,29 @@ impl WorkAreaState {
         });
     }
 
+    /// Keeps Live pages current while a list of them is on screen: every
+    /// [`LIVE_PAGES_NEW_TAB`] for a New tab, every [`LIVE_PAGES_PROJECT`] for a project tab, and
+    /// not at all otherwise. A read still in flight is never doubled. Returns when to look again.
+    pub fn refresh_live_pages(&mut self, new_tab: bool, project: bool, now: Instant) -> Option<Duration> {
+        let every = if new_tab {
+            LIVE_PAGES_NEW_TAB
+        } else if project {
+            LIVE_PAGES_PROJECT
+        } else {
+            self.project_jobs.live_due = None;
+            return None;
+        };
+        if let Some(due) = self.project_jobs.live_due
+            && now < due
+            && due - now <= every
+        {
+            return Some(due - now);
+        }
+        self.load_live_pages();
+        self.project_jobs.live_due = Some(now + every);
+        Some(every)
+    }
+
     /// Applies landed answers. True when something on screen changed.
     pub(crate) fn poll_project_views(&mut self) -> bool {
         let mut changed = false;
@@ -682,8 +715,18 @@ impl WorkAreaState {
             self.open_pull_request_file(tab_id, Some(file));
         }
         if let Some(result) = self.project_jobs.live_job.take() {
-            // Unauthorized or unreachable hosts show no links rather than stale ones.
-            let pages = result.unwrap_or_default();
+            let jobs = &mut self.project_jobs;
+            let pages = match result {
+                Ok(pages) => {
+                    jobs.live_verified = Some(Instant::now());
+                    pages
+                }
+                Err(_) if jobs.live_verified.is_some_and(|at| at.elapsed() < LIVE_PAGES_KEPT) => {
+                    jobs.live_pages.clone()
+                }
+                // Unauthorized or unreachable hosts show no links rather than stale ones.
+                Err(_) => Vec::new(),
+            };
             if pages != self.project_jobs.live_pages {
                 self.project_jobs.live_pages = pages;
                 changed = true;

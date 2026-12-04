@@ -2770,11 +2770,19 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (860., 700.), Env::new(true, 1.));
     settle(&mut rt);
     let single = find(&rt, "composer").unwrap();
+    let controls_bottom = |rt: &Runtime<State>, [_, y, _, h]: [f32; 4]| {
+        for key in ["attach-files", "send-button"] {
+            let [_, by, _, bh] = find(rt, key).unwrap();
+            assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+        }
+    };
+    controls_bottom(&rt, single);
     press(&mut rt, "message");
     let words = "The second line must stay inside the composer. ".repeat(4);
     rt.key(KeyEvent { key: Key::Text(words.clone()), mods: Default::default() });
     settle(&mut rt);
     assert!(find(&rt, "composer").unwrap()[3] >= single[3] + 20.);
+    controls_bottom(&rt, find(&rt, "composer").unwrap());
     rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
     rt.frame(0.);
     assert!(rt.state.editor.text.ends_with('\n'));
@@ -2791,6 +2799,7 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     settle(&mut rt);
     let [_, cy, _, ch] = find(&rt, "composer").unwrap();
     let [_, vy, _, vh] = find(&rt, "composer-text-viewport").unwrap();
+    controls_bottom(&rt, [0., cy, 0., ch]);
     assert!(vh <= 7. * 22.5 + 1. && vy >= cy && vy + vh <= cy + ch);
 }
 
@@ -2943,6 +2952,84 @@ fn tot_chat_phone_stays_visible_when_hovered_directly() {
     rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
     settle(&mut rt);
     assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
+    let opacity = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
+    };
+    let centre_y = |r: [f32; 4]| r[1] + r[3] / 2.;
+    for size in [(1100., 734.), (1280., 800.), (900., 640.)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply".into());
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        let row = find(&rt, "main").unwrap();
+        let label = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
+        let toggle = find(&rt, "sidebar-toggle").unwrap();
+        let dot = find(&rt, "sidebar-unread/main").unwrap();
+        let phone = find(&rt, "main-call").unwrap();
+        let row_end = row[0] + row[2];
+        assert!(opacity(&rt, "main-call") < 0.01, "phone hidden at rest");
+        assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
+        assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
+        assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
+
+        // Hover reveals the phone beside the dot; nothing moves.
+        rt.pointer_move(row[0] + 24., centre_y(row));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot, "the dot doesn't jump on hover");
+        assert_eq!(find(&rt, "main-call").unwrap(), phone);
+        // Separate hit targets: the phone calls; the dot is not part of it.
+        rt.pointer_move(phone[0] + phone[2] / 2., centre_y(phone));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99);
+        rt.pointer_leave();
+        settle(&mut rt);
+
+        // Keyboard focus on the row reveals the same layout.
+        for _ in 0..30 {
+            if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
+                break;
+            }
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+        }
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
+        settle(&mut rt);
+        assert!(opacity(&rt, "main-call") > 0.99, "keyboard focus reveals the phone");
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
+
+        // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        assert!(find(&rt, "sidebar-unread/main").is_none());
+        let phone = find(&rt, "main-call").unwrap();
+        assert!(row_end - (phone[0] + phone[2]) <= 10., "{size:?}: phone at the trailing edge");
+        assert_eq!(find(&rt, "main").unwrap(), row);
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
+        let read_label = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
+        assert_eq!(read_label[..2], label[..2]);
+
+        // In a call the phone is gone and the dot keeps the same trailing edge.
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply".into());
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.frame(0.);
+        press(&mut rt, "main-call");
+        rt.frame(0.);
+        assert!(find(&rt, "main-call").is_none());
+        assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -3137,4 +3224,78 @@ fn local_host_startup_retries_and_opens_chat_in_the_same_runtime() {
     settle(&mut rt);
     assert!(find(&rt, "local-host-startup").is_none());
     assert!(find(&rt, "message").is_some());
+}
+
+/// Every opaque icon whose laid-out side is a whole number of device pixels, with the side its
+/// drawing covers this frame. A moving icon draws through a padded, filtered quad, so its ink is
+/// the quad less the one-texel border on each side.
+fn icon_ink(rt: &Runtime<State>, scale: f32) -> Vec<(String, f32, f32)> {
+    let glyphs: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
+    rt.elements().into_iter()
+        .filter(|e| e.role == "icon" && !e.exiting && e.opacity * e.layer_opacity > 0.99)
+        .filter_map(|e| {
+            let [x, y, w, h] = e.rect;
+            let side = w.min(h) * scale;
+            if (side - side.round()).abs() > 1e-3 { return None; }
+            let centre = [(x + w / 2.) * scale, (y + h / 2.) * scale];
+            let quad = glyphs.iter().find(|i| {
+                (i.rect[0] + i.rect[2] / 2. - centre[0]).abs() <= 1.
+                    && (i.rect[1] + i.rect[3] / 2. - centre[1]).abs() <= 1.
+                    && (i.rect[2] - side).abs() <= 3.
+            })?;
+            let ink = if quad.uv[2] > 0. { quad.rect[2] * (quad.uv[2] - 2.) / quad.uv[2] } else { quad.rect[2] };
+            Some((e.path, side, ink))
+        })
+        .collect()
+}
+
+#[test]
+fn chrome_icons_keep_their_size_while_the_sidebar_and_work_area_move() {
+    // A centred icon with a half-point gap (17 in a 32 pt toggle) drew a pixel smaller for the
+    // whole glide at 1x and grew back as it landed.
+    for scale in [1., 2.] {
+        let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(false, scale));
+        rt.on_key = Some(on_key);
+        rt.poll = Some(|s: &mut State, now, tx| s.work_area_state.reveal.poll(s.work_area, now, tx));
+        settle(&mut rt);
+        let mut checked = std::collections::BTreeSet::new();
+        let mut failed = std::collections::BTreeMap::new();
+        let mut watch = |rt: &mut Runtime<State>, label: &str, frames: usize| {
+            for frame in 0..frames {
+                rt.frame(1. / 60.);
+                for (path, side, ink) in icon_ink(rt, scale) {
+                    if (ink - side).abs() >= 0.01 {
+                        failed.entry(path.clone()).or_insert(format!("{label} frame {frame}: {ink} px for {side} px"));
+                    }
+                    checked.insert(path);
+                }
+            }
+        };
+        for label in ["sidebar close", "sidebar open"] {
+            press(&mut rt, "sidebar-toggle");
+            watch(&mut rt, label, 45);
+        }
+        press(&mut rt, "sidebar-toggle");
+        watch(&mut rt, "sidebar close, interrupted", 5);
+        press(&mut rt, "sidebar-toggle");
+        watch(&mut rt, "sidebar reversal", 45);
+        for label in ["Work area open", "Work area close"] {
+            rt.key(chord('e'));
+            watch(&mut rt, label, 45);
+        }
+        rt.key(chord('e'));
+        watch(&mut rt, "Work area open, interrupted", 5);
+        rt.key(chord('e'));
+        watch(&mut rt, "Work area reversal", 45);
+        rt.key(chord('e'));
+        watch(&mut rt, "Work area open beside the sidebar", 45);
+        press(&mut rt, "sidebar-toggle");
+        watch(&mut rt, "sidebar close beside the Work area", 45);
+        press(&mut rt, "sidebar-toggle");
+        watch(&mut rt, "sidebar open beside the Work area", 45);
+        assert!(failed.is_empty(), "{scale}x: icons changed size while moving: {failed:#?}");
+        assert!(checked.iter().any(|path| path.contains("sidebar-toggle")), "{scale}x: the toggle was measured: {checked:?}");
+        assert!(checked.iter().any(|path| path.contains("chrome-actions")), "{scale}x: the chrome actions were measured: {checked:?}");
+        assert!(checked.iter().any(|path| path.contains("work-area")), "{scale}x: the Work area controls were measured: {checked:?}");
+    }
 }

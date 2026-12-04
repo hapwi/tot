@@ -208,6 +208,11 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
+  assert.match(
+    plist,
+    /<key>NSAppTransportSecurity<\/key>\s*<dict>\s*<key>NSAllowsArbitraryLoadsInWebContent<\/key>\s*<true\/>\s*<\/dict>/,
+  );
+  assert.doesNotMatch(plist, /NSAllowsArbitraryLoads<|NSExceptionDomains|NSAllowsLocalNetworking/);
 
   const verified = await verifyReleaseAssets({
     root,

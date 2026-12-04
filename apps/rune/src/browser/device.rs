@@ -550,6 +550,7 @@ impl Browser {
             Some(Control::You) => self.set_device_control(self.active, Control::Tot),
             _ => {}
         }
+        self.settle_control_notice();
     }
 }
 
@@ -623,5 +624,56 @@ mod tests {
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
             "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["status"], "closed");
         assert_eq!(browser.tabs.len(), 2);
+    }
+
+    #[test]
+    fn take_control_notice_clears_when_control_or_the_shown_tab_changes() {
+        use crate::browser::TAKE_CONTROL_NOTICE;
+        let (session, _outgoing) = Session::fixture();
+        let mut browser = Browser::new();
+        browser.new_tab("https://local.example/");
+        let open = json!({"type":"open", "threadId":"thread", "tabId":"agent", "url":"https://page.example/"});
+        assert!(browser.device_command(&session, &open, true));
+        let bound = browser.tabs.iter().position(|tab| tab.binding.is_some()).unwrap();
+        let other = 1 - bound;
+        browser.select(bound);
+        let blocked = |browser: &mut Browser| {
+            browser.navigate("https://elsewhere.example/");
+            browser.notice.clone()
+        };
+        assert_eq!(blocked(&mut browser).as_deref(), Some(TAKE_CONTROL_NOTICE));
+
+        // Taking control replaces the instruction with "Hand back" at once, and navigation works.
+        browser.toggle_device_control();
+        assert_eq!(browser.device_control_label(), Some("Hand back"));
+        assert_eq!(browser.notice, None);
+        browser.navigate("https://elsewhere.example/");
+        assert_eq!(browser.tabs[bound].url, "https://elsewhere.example/");
+        assert!(browser.tabs[bound].loading);
+        assert_eq!(browser.notice, None);
+
+        // Handing back keeps Tot's control; changing tabs drops the notice about the other page.
+        browser.toggle_device_control();
+        assert_eq!(blocked(&mut browser).as_deref(), Some(TAKE_CONTROL_NOTICE));
+        browser.select(other);
+        assert_eq!(browser.notice, None);
+        browser.select(bound);
+        assert_eq!(browser.notice, None);
+
+        // Tot releasing the page drops it on the next frame.
+        assert_eq!(blocked(&mut browser).as_deref(), Some(TAKE_CONTROL_NOTICE));
+        assert!(!browser.settle_control_notice());
+        let release = json!({"type":"release-control", "threadId":"thread", "tabId":"agent", "releaseId":"done"});
+        assert!(browser.device_command(&session, &release, true));
+        assert_eq!(browser.device_control_label(), None);
+        assert!(browser.settle_control_notice());
+        assert_eq!(browser.notice, None);
+
+        // Unrelated notices stay through control and tab changes.
+        browser.notice = Some("Enter valid width and height in pixels.".into());
+        browser.select(other);
+        browser.select(bound);
+        assert!(!browser.settle_control_notice());
+        assert_eq!(browser.notice.as_deref(), Some("Enter valid width and height in pixels."));
     }
 }

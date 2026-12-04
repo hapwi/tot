@@ -5,6 +5,7 @@
 - Agent prompts in project and worker threads show who sent them. Long handoffs start collapsed so your own messages are easier to spot.
 
 - Unread dots line up with the pin on projects that aren’t pinned or showing activity.
+- Tot chat’s unread dot stays at the sidebar row’s trailing edge. The call button appears beside it on hover or focus without moving it.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 - Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
 - Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
@@ -31,6 +32,13 @@
 - Project bot chats show how many workers are still in progress, even after the bot has finished replying.
 - Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
 - Tot rechecks for the latest desktop release when you choose Download update. If a fleet update confirms a specific version and a newer one appears, Tot asks you to review the updated plan.
+- The attachment and send controls stay in the bottom corners as the composer grows.
+- Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
+- A New tab picks up dev servers that start while it's open, and updates Live pages every couple of seconds while it's on screen. A project tab updates its dev links less often. Updates stop when neither is visible, and a single failed check keeps the last list.
+- Live pages include a registered project's dev server that you started in your own terminal, when it already answers on your tailnet address. Tot doesn't relay it or change Tailscale settings.
+- On Mac, the Browser opens plain-HTTP pages such as tailnet dev servers instead of showing a blank page. The App Transport Security exception covers browser pages only.
+- On Mac, a page that can't load shows the reason and a Try again button instead of a blank page.
+- The “Take control to navigate this tab” notice goes away when you take control, Tot releases the page, or you switch tabs.
 
 ## 1.7.0 - 2026-12-04
 

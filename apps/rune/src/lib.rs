@@ -1627,6 +1627,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(d) = s.activity.startup_wake(now) {
         next_wake = next_wake.min(d);
     }
+    let work_area_seen = s.window_actions.visible && s.work_area;
+    let new_tab = work_area_seen && s.work_area_state.is_browser_visible() && s.browser.start_page_shown();
+    let project = work_area_seen && s.work_area_state.is_project_visible();
+    if let Some(d) = s.work_area_state.refresh_live_pages(new_tab, project, std::time::Instant::now()) {
+        next_wake = next_wake.min(d);
+    }
     tx.wake_after(next_wake);
     changed
 }
