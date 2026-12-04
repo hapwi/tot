@@ -45,6 +45,24 @@ export function activeProjectWork(
   });
 }
 
+/** Recent observed outcomes, distinct from verification that the requested work shipped. */
+export function recentProjectRuns(
+  snapshot: Pick<Awaited<ReturnType<import("./t3-client.ts").T3ChatClient["shellSnapshot"]>>, "projects" | "threads" | "archivedThreads">,
+  projectId: string,
+) {
+  const title = snapshot.projects.find((project) => project.id === projectId && !project.deletedAt)?.title;
+  if (!title) return [];
+  return [...snapshot.threads, ...(snapshot.archivedThreads ?? [])]
+    .filter((thread) => thread.projectId === projectId && !thread.deletedAt && !thread.activeRunId &&
+      thread.lineage.relationshipToParent === "subagent" && thread.latestRunId && thread.latestRunCompletedAt)
+    .sort((a, b) => String(b.latestRunCompletedAt).localeCompare(String(a.latestRunCompletedAt)))
+    .map((thread) => ({
+      threadId: thread.id, runId: thread.latestRunId, project: title, title: thread.title.slice(0, 180),
+      status: terminalRunStatuses.has(thread.status) ? thread.status : "ended",
+      endedAt: thread.latestRunCompletedAt,
+    }));
+}
+
 export function projectWorkerThreads(
   projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
   threads: readonly ShellThread[],

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ConversationView: View {
     @Environment(\.scenePhase) private var scene
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var lastVisibleRow: String?
     @State private var restoredReadingKey: String?
     @State private var readerTookControl = false
@@ -40,7 +41,9 @@ struct ConversationView: View {
 
     var body: some View {
         transcript
-            .safeAreaInset(edge: .bottom, spacing: 0) { callDock }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                callDock?.transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.voice = $1 }
+            }
             .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let returnedSince, readingKey == restoredReadingKey {
@@ -53,16 +56,18 @@ struct ConversationView: View {
                         let cards = bounds.cards.map { surface[$0] }
                         let cardTop = cards.flatMap { $0.height > 1 ? $0.minY : nil }
                         let composerTop = bounds.composer.map { surface[$0].minY } ?? surface[dock].minY
-                        let readableBottom = min(cardTop ?? composerTop, composerTop)
+                        let voiceTop = bounds.voice.map { surface[$0] }.flatMap { $0.height > 1 ? $0.minY : nil }
+                        let readableBottom = min(cardTop ?? .infinity, voiceTop ?? .infinity, composerTop)
+                        let dockTop = min(cardTop ?? .infinity, voiceTop ?? .infinity, surface[dock].minY)
                         let latestBottom = bounds.latest.map { surface[$0].maxY }
                         let latestIsReadable = latestBottom.map { $0 <= readableBottom + 2 }
-                        TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable) {
+                        TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable, scrolling: userScrolling) {
                             returnToLatest()
                         }
                         .onChange(of: latestIsReadable, initial: true) { _, readable in
                             tail.latestIsReadable = readable == true
                         }
-                        .position(x: surface.size.width / 2, y: min(cardTop ?? .infinity, surface[dock].minY) - 25)
+                        .position(x: layoutDirection == .rightToLeft ? 38 : surface.size.width - 38, y: dockTop - 25)
                     }
                 }
             }
@@ -596,13 +601,14 @@ private struct TranscriptEnd {
 private struct TranscriptJumpButton: View {
     let tail: TranscriptTail
     let latestIsReadable: Bool?
+    let scrolling: Bool
     let scroll: () -> Void
 
     var body: some View {
         // The scroll end includes reserved space that may be empty. The last row and the
         // actual dock contents tell us whether there's anything left to reveal.
         let hasContentBelow = !(latestIsReadable ?? tail.atEnd)
-        JumpToLatestButton(visible: tail.landed && !tail.following && hasContentBelow, scroll: scroll)
+        JumpToLatestButton(visible: tail.landed && !tail.following && !scrolling && hasContentBelow, scroll: scroll)
     }
 }
 
@@ -692,6 +698,7 @@ private struct TranscriptBoundsKey: PreferenceKey {
         var dock: Anchor<CGRect>?
         var composer: Anchor<CGRect>?
         var cards: Anchor<CGRect>?
+        var voice: Anchor<CGRect>?
     }
 
     static var defaultValue: Bounds { Bounds() }
@@ -702,6 +709,7 @@ private struct TranscriptBoundsKey: PreferenceKey {
         value.dock = next.dock ?? value.dock
         value.composer = next.composer ?? value.composer
         value.cards = next.cards ?? value.cards
+        value.voice = next.voice ?? value.voice
     }
 }
 

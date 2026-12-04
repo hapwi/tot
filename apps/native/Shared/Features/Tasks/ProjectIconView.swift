@@ -3,8 +3,11 @@ import SwiftUI
 /// Uses the same authenticated, project-ID-only icon endpoint as the web task rows.
 struct ProjectIconView: View {
     @Environment(TotStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.conversationTheme) private var theme
     let projectId: String?
     var size: CGFloat = 14
+    var name: String? = nil
     @State private var loadedIcon: (scope: [String], image: CGImage)?
 
     var body: some View {
@@ -15,14 +18,25 @@ struct ProjectIconView: View {
             projectId.map { [connection.instanceId, connection.origin, connection.deviceId, $0] }
         }
         let canShowIcon = projects == nil || version?.isEmpty == false
+        let shape = RoundedRectangle(cornerRadius: max(3, size * 0.27), style: .continuous)
+        let badge = name.flatMap { $0.isEmpty ? nil : $0 }
         Group {
             if canShowIcon, let loadedIcon, loadedIcon.scope == scope {
-                Image(decorative: loadedIcon.image, scale: 2).resizable().scaledToFit().clipShape(.rect(cornerRadius: 2))
+                Image(decorative: loadedIcon.image, scale: 2).resizable().scaledToFit()
+                    .clipShape(shape.inset(by: 1))
+                    .background(theme.card, in: shape)
+            } else if let badge {
+                initials(badge, in: shape)
             } else {
-                Image(systemName: "folder").resizable().scaledToFit().foregroundStyle(.secondary)
+                Image(systemName: "folder").font(.system(size: size * 0.54, weight: .medium))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(theme.mutedForeground)
+                    .background(theme.card, in: shape)
             }
         }
         .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(scheme == .dark ? 0.13 : 0.35)) }
         .accessibilityHidden(true)
         .task(id: (scope ?? []) + [version ?? "", String(canShowIcon)]) {
             guard canShowIcon, let scope, let projectId, let api = store.api else { return }
@@ -43,4 +57,25 @@ struct ProjectIconView: View {
             }
         }
     }
+    private func initials(_ name: String, in shape: RoundedRectangle) -> some View {
+        // Match desktop's initials and stable light/dark colors for projects without artwork.
+        let dark = scheme == .dark
+        let colors: [(UInt32, UInt32)] = dark
+            ? [(0x3D2F45, 0xE8C6EE), (0x283C40, 0xBBE3DD), (0x41352A, 0xF0D2AE), (0x2F354A, 0xCDD8FF)]
+            : [(0xEDE0F2, 0x5A3366), (0xDCEEEB, 0x225459), (0xF3E7D8, 0x6B4721), (0xE1E6F7, 0x2E3B66)]
+        let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % 4 }
+        let (base, ink) = colors[index]
+        let letters = name.split { !$0.isLetter && !$0.isNumber }.prefix(2).compactMap(\.first)
+        let mark = letters.isEmpty ? "•" : String(letters).uppercased()
+        return Text(mark)
+            .font(.system(size: min(13, max(7, size * 0.42)), weight: .semibold))
+            .foregroundStyle(Color(hex: ink)).lineLimit(1).minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                shape.fill(LinearGradient(colors: [Color(hex: base).mix(with: .white, by: dark ? 0.14 : 0.35),
+                                                   Color(hex: base).mix(with: .black, by: dark ? 0.18 : 0.08)],
+                                          startPoint: .top, endPoint: .bottom))
+            }
+    }
+
 }

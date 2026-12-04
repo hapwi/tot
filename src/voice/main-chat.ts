@@ -1,6 +1,7 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
-import { activeProjectWork } from "../chat/project-bots.ts";
+import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
+import { projectIdentity } from "../chat/specialist-routing.ts";
 import type { VoiceChat, VoiceHandoff, VoicePending } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 
@@ -54,15 +55,32 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   const finished = (messageId: string) =>
     chat.store.get<{ streaming?: boolean }>(`message-source:${messageId}`)?.streaming !== true;
   return {
-    async runningWork() {
+    async runningWork(projectName) {
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
       const snapshot = await chat.rpc.shellSnapshot();
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
-      const inventory = activeProjectWork(chat.store, snapshot);
+      const identity = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      const selected = projectName ? snapshot.projects.filter((project) => {
+        const named = projectIdentity(project);
+        return !project.deletedAt && [named.name, named.folder].some((name) =>
+          name && identity(name) === identity(projectName));
+      }) : [];
+      if (projectName && selected.length !== 1) return selected.length
+        ? "I found more than one matching project. Which one did you mean?"
+        : "I couldn’t identify that project in Tot. What’s its name in Channels?";
+      const project = selected[0];
+      const inventory = activeProjectWork(chat.store, snapshot, project?.id);
       const running = inventory.filter((thread) => thread.status !== "waiting");
-      if (!running.length) return inventory.length
-        ? "No project work is running right now, but some work is waiting."
-        : "There’s no project work running right now.";
+      if (!running.length) {
+        const status = inventory.length
+          ? "Nothing is running right now, but some work is waiting."
+          : project ? `Nothing is running in ${project.title} right now.` : "There’s no project work running right now.";
+        const recent = project ? recentProjectRuns(snapshot, project.id)[0] : null;
+        if (!recent) return status;
+        const outcome = recent.status === "completed" ? "completed" :
+          recent.status === "ended" ? "ended" : `ended as ${recent.status.replaceAll("_", " ")}`;
+        return `${status} The latest recorded worker run, “${recent.title},” ${outcome}.`;
+      }
       const names = [...new Set(running.map((thread) => thread.project))];
       const count = running.length === 1 ? "One project thread is" : `${running.length} project threads are`;
       const projectsSpoken = names.slice(0, 3).join(", ") + (names.length > 3 ? ", and other projects" : "");

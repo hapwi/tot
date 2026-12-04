@@ -4,13 +4,27 @@
 
 ### Desktop
 
+- Typing in long chats reuses unchanged message rows instead of rebuilding them on every keystroke.
+- Long names and addresses stay inside the browser’s Recent pages, Favorites and Live pages rows.
 - In an open chat, new replies are marked with a blue divider until you return to the composer.
 
 ### iPhone development build
 
+- The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
+- Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
+- The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.
+- The call orb moves down from the chat header when you start a call, and settles into the compact pill as it unfolds when you minimize. The waveform follows what is playing as well as what the mic hears, without repeating status text.
+- The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
+- Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill and hides while you scroll.
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+### Live Voice
+
+- Tot checks named project activity directly and distinguishes a recorded worker completion from work that is still active or waiting.
+- Short lookup preambles, repeated speaker echo and late transcript fragments no longer create as many stray chat bubbles.
+- When asked who it is, Tot introduces itself as your personal assistant and briefly says what it can help with.
 
 ## 1.9.2 - 2026-12-04
 

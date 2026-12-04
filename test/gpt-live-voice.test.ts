@@ -12,6 +12,7 @@ import {
   LiveTranscript,
   LiveVoiceCall,
   liveWorkQuestion,
+  liveWorkProject,
   liveSessionStart,
   voiceEngine,
 } from "../src/voice/gpt-live.ts";
@@ -48,6 +49,8 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.deepEqual(start.session.delegation, { type: "client", acknowledgement_delay_ms: 800 });
   assert.equal(start.session.safety_identifier, "f".repeat(64));
   assert.match(start.session.instructions, /saved name is "Pete"/);
+  assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
+  assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
   assert.equal(start.session.instructions.includes('"caller":"old"'), false, "only the last three exchanges");
   assert.equal(start.session.instructions.includes('"caller":"c"'), true);
@@ -84,6 +87,23 @@ test("transcript fragments become one bubble across a pause, a late fragment and
     { kind: "delegated", caller: "Can you check the weather in Phoenix please", tot: "", delegation: "del_1" },
   ]);
   assert.deepEqual(groups.take(now + 1_000), [], "each bubble is taken once");
+});
+
+test("lookup filler and punctuation at a handoff do not split one spoken project question", () => {
+  const groups = new LiveTranscript({ settleMs: 50, totIdleMs: 500 });
+  groups.addCaller("What's being worked on in the NFL Pick'em project right now", 200, 1_000, "c1", 1);
+  groups.addTot("I'll take a look.", 1_050, 1_150, "t1", 10);
+  assert.deepEqual(groups.take(800), [], "a preamble isn't an answer");
+  groups.delegate("d1", 1_200, 810);
+  groups.addCaller("? Like what we have been working on?", 1_230, 1_600, "c2", 820);
+  assert.deepEqual(groups.take(900), [{
+    kind: "delegated", caller: "What's being worked on in the NFL Pick'em project right now? Like what we have been working on?",
+    tot: "", delegation: "d1",
+  }]);
+  assert.deepEqual(groups.take(1_000, true), []);
+  assert.equal(liveWorkProject("All right, I'm just testing you out. So can you tell me what's being worked on in the NFL Pick'em project right now? Like what we have been working on?"), "nfl pick'em");
+  assert.equal(liveWorkProject("What's being worked on in NFL Pick’em right now?"), "nfl pick'em");
+  assert.equal(liveWorkProject("Restart the preview in NFL Pick'em."), undefined);
 });
 
 test("a real answer ends the caller's turn; a follow-up is its own bubble; overlapping speech stays apart", () => {
@@ -133,7 +153,7 @@ class FakeChat {
   records: { id: string; caller: string; tot?: string }[] = [];
   recentCalls = 0;
   replyReads = 0;
-  runningWork?: () => Promise<string>;
+  runningWork?: (project?: string) => Promise<string>;
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
   recent() {
@@ -431,6 +451,20 @@ test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async
   assert.equal(h.inbox.of("flush").length, 0);
 });
 
+test("background sound annotations don't become messages or interrupt Tot", async (t) => {
+  const h = await harness(t);
+  h.tot("Here is your update.", 100);
+  h.audio(1_000);
+  h.caller("[cough]", 500);
+  h.caller(" [background noise]", 720);
+  await wait(160);
+  assert.equal(h.inbox.of("flush").length, 0);
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended")[0], "ended");
+  assert.deepEqual(h.chat.records, []);
+  assert.deepEqual(h.chat.submits, []);
+});
+
 test("a voice status question checks live work even if GPT-Live first tries to answer from chat", async (t) => {
   const h = await harness(t);
   const ask = "Okay, is there anything running right now?";
@@ -452,6 +486,24 @@ test("a voice status question checks live work even if GPT-Live first tries to a
   }, "live work spoken");
   assert.match(update.content, /One project thread is running/);
   assert.equal(reads, 1);
+  assert.deepEqual(h.chat.submits, []);
+});
+
+test("a named project status question reads the host directly, without a project bot turn", async (t) => {
+  const h = await harness(t);
+  const names: Array<string | undefined> = [];
+  h.chat.runningWork = async (name) => {
+    names.push(name);
+    return "The latest recorded worker run completed.";
+  };
+  h.caller("What's being worked on in NFL Pick'em right now", 100, 600);
+  h.send({ type: "session.delegation.created", offset_ms: 710,
+    delegation: { id: "named", type: "delegation", target: "client" } });
+  h.caller("? Like what was being worked on?", 720, 1_000);
+  const saved = await until(() => h.chat.records[0], "named project status");
+  assert.deepEqual(names, ["nfl pick'em"]);
+  assert.equal(saved.caller, "What's being worked on in NFL Pick'em right now? Like what was being worked on?");
+  assert.equal(saved.tot, "The latest recorded worker run completed.");
   assert.deepEqual(h.chat.submits, []);
 });
 

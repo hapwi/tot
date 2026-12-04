@@ -809,6 +809,26 @@ test("Live Voice reads running project work from the current native inventory", 
   assert.equal(mock.mock.callCount(), 1);
 });
 
+test("Live Voice distinguishes a named project's completed run from active work elsewhere", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const worker = nativeThread("completed-worker", {
+    title: "Mark the current week", projectId: "pickem", status: "completed",
+    activeRunId: null, latestRunId: "done",
+    latestRunCompletedAt: "2026-12-04T09:00:00.000Z",
+    lineage: { parentThreadId: "tot-project-bot:pickem", relationshipToParent: "subagent" },
+  });
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [{ id: "pickem", title: "NFL Pick'em" }, { id: "other", title: "Other work" }],
+    threads: [worker, { ...worker, id: "other-worker", projectId: "other", activeRunId: "other-run", status: "running" }],
+  }));
+  const voice = mainVoiceChat(f.chat)!;
+  const result = await voice.runningWork!("nfl pickem");
+  assert.match(result, /Nothing is running in NFL Pick'em/);
+  assert.match(result, /“Mark the current week,” completed/);
+  assert.doesNotMatch(result, /other work|shipped|deployed/i);
+  assert.match(await voice.runningWork!("unknown"), /couldn’t identify/);
+});
+
 test("Live Voice queues in main chat and confirms only an accepted project bot handoff", async (t) => {
   const mainThreadId = "tot-chat:session";
   const f = fixture(t, mainThreadId);

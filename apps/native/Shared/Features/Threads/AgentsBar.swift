@@ -40,7 +40,7 @@ struct AgentsBar: View {
                             : group.label(connected: store.phase == "Connected")
                         card(.project(group), label: label, id: "tot.project-activity.\(group.id)",
                              hint: "Shows this project's bot and workers") {
-                            ProjectIconView(projectId: group.projectId, size: 16)
+                            ProjectIconView(projectId: group.projectId, size: 16, name: group.project)
                         }
                     }
                     ForEach(personas) { persona in

@@ -54,8 +54,9 @@ struct ThreadsView: View {
                             let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
                                                             title: worker.title, status: worker.status)
                             NavigationLink(value: reference) {
-                                if let agent = workers.first(where: { $0.threadId == worker.threadId }) { row(agent) }
-                                else { flightRow(worker.title, status: worker.status.capitalized) }
+                                if let agent = workers.first(where: { $0.threadId == worker.threadId && $0.environmentId == environment }) {
+                                    ProjectWorkerRow(agent)
+                                } else { ProjectWorkerRow(worker) }
                             }
                         }
                     } header: {
@@ -67,7 +68,7 @@ struct ThreadsView: View {
             }
             let grouped = Set(projectFlight.flatMap { $0.workers.filter(\.isWorking).map(\.id) + $0.threads.map(\.id) })
             ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
-                NavigationLink(value: agent.reference) { row(agent) }
+                NavigationLink(value: agent.reference) { ProjectWorkerRow(agent) }
             }.listRowBackground(theme.card)
             if let flightReadError {
                 Text(flightReadError).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
@@ -97,21 +98,6 @@ struct ThreadsView: View {
                 }
             }
         }
-    }
-
-    private func row(_ agent: Agent) -> some View {
-        let metadata = [agent.activityStatusLabel, agent.projectTitle, agent.model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-        return HStack(spacing: 12) {
-            ProviderMark(driver: agent.driverKind, size: 22)
-                .frame(width: 28, height: 28)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(agent.title).font(.tot(.body, weight: .medium)).lineLimit(2)
-                Text(metadata).font(.tot(.footnote)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
     }
 
     private func flightRow(_ title: String, status: String) -> some View {

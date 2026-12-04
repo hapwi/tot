@@ -107,7 +107,7 @@ const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Ru
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel"> & {
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
@@ -1138,6 +1138,7 @@ export class PersonaThreads {
       parentThreadId,
       title: thread.title || "Worker thread",
       ...(run.model ? { model: run.model } : {}),
+      ...(run.reasoningLabel ? { reasoningLabel: run.reasoningLabel } : {}),
       ...(run.timing ? { timing: run.timing } : {}),
       status,
       ...(attention ? { attention } : {}),
@@ -1145,7 +1146,7 @@ export class PersonaThreads {
       ...(heldQueueCount ? { heldQueueCount } : {}),
       runId: thread.activeRunId ?? (paused ? thread.latestRunId : null),
       startedAt: run.startedAt,
-      driverKind: this.main.store.get("chat-catalog")?.providers.find(
+      driverKind: run.driverKind ?? this.main.store.get("chat-catalog")?.providers.find(
         (provider) => provider.instanceId === thread.providerInstanceId,
       )?.driver ?? null,
     };

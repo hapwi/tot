@@ -47,6 +47,13 @@ export type VoiceExchange = { caller: string; tot?: string };
 /** Longest spoken cue the chat accepts, so the chat reply can match it exactly. */
 const CUE_LIMIT = 80;
 
+export function voiceIntroduction(assistant: string) {
+  const name = assistant.trim().slice(0, 46) || "Tot";
+  const intro = `I’m ${name}, your personal assistant.`;
+  const withRole = `${intro} I can help with your projects.`;
+  return withRole.length <= CUE_LIMIT ? withRole : intro;
+}
+
 /**
  * A short spoken reply for a bare greeting, audio check, thanks or name question, or null for real
  * requests. The caller's name comes only from the host's saved profile, where a preferred name wins.
@@ -61,10 +68,12 @@ export function conversationalReply(text: string, identity?: VoiceIdentity) {
     return match[1]!.startsWith("than") ? "You’re welcome." : greeting;
   if (cue === "are you there") return greeting;
   if (cue === "can you hear me") return "Yep, I can hear you.";
-  if (/^(who are you|what(?:'s| is) your name)$/.test(cue))
-    return `I’m ${identity?.assistant ?? "Tot"}.`.slice(0, CUE_LIMIT);
   const question = cue.replace(/^(?:hey |so |ok |okay )/, "").split(" ");
   if (names.has(question[0])) question.shift();
+  const direct = question.join(" ");
+  if (direct === "who are you") return voiceIntroduction(identity?.assistant ?? "Tot");
+  if (/^what(?:'s| is) your name$/.test(direct))
+    return `I’m ${identity?.assistant ?? "Tot"}.`.slice(0, CUE_LIMIT);
   if (/^(?:what(?:'s| is) my name|who am i|do you (?:know|remember) (?:my name|who i am)|what do you call me|what should you call me)$/.test(question.join(" "))) {
     if (identity?.caller && identity.caller.length > 40) return null;
     return caller ? `You’re ${caller}.` : "I don’t have your name saved yet. What should I call you?";
@@ -134,7 +143,7 @@ export type VoiceChat = {
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
-  runningWork?(): Promise<string>;
+  runningWork?(projectName?: string): Promise<string>;
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
   /**

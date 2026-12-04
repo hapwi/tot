@@ -7,7 +7,6 @@ struct ChannelsDrawer: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
     let close: () -> Void
-    let retry: () -> Void
     let main: () -> Void
     let inFlight: () -> Void
     let usage: () -> Void
@@ -36,22 +35,14 @@ struct ChannelsDrawer: View {
                     .accessibilityIdentifier("tot.channels.close")
             }
             if offline {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(store.hostUpdateTitle ?? "Reconnecting to your Tot host")
-                        .font(.subheadline.weight(.semibold))
-                    Text(store.connectionIssue?.guidance ??
-                        "Your saved chat and draft stay on this iPhone. Check that your hosting computer is online, then retry.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button(action: retry) { Label("Retry connection", totIcon: .refresh, size: 18) }
-                        .font(.subheadline)
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("tot.channels.retry")
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(store.hostUpdateTitle ?? "Reconnecting…")
+                        .font(.footnote).lineLimit(1)
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.card, in: .rect(cornerRadius: 12))
+                .foregroundStyle(theme.mutedForeground)
+                .padding(.horizontal, 8)
+                .accessibilityIdentifier("tot.channels.reconnecting")
             }
             VStack(alignment: .leading, spacing: 1) {
                 drawerRow(id: "tot.channels.main", action: main) {
@@ -161,7 +152,7 @@ struct ChannelsDrawer: View {
 
     private func projectLabel(_ channel: TotStore.DrawerProjectChannel) -> some View {
         HStack(spacing: 8) {
-            ProjectIconView(projectId: channel.id, size: 20)
+            ProjectIconView(projectId: channel.id, size: 22, name: channel.title)
             Text(channel.title).lineLimit(1)
             Spacer(minLength: 4)
             if channel.working {
