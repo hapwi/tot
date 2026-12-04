@@ -5,6 +5,31 @@ import ImageIO
 import UniformTypeIdentifiers
 
 nonisolated enum ImagePreparation {
+    struct Attachment: Sendable {
+        let data: Data
+        let name: String
+        let mime: String
+    }
+
+    static func attachment(_ data: Data, name: String) throws -> Attachment {
+        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+        return Attachment(data: try jpeg(data), name: stem + ".jpg", mime: "image/jpeg")
+    }
+
+    static func attachment(fileAt file: URL) throws -> Attachment {
+        let accessed = file.startAccessingSecurityScopedResource()
+        defer { if accessed { file.stopAccessingSecurityScopedResource() } }
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        guard (values.fileSize ?? Int.max) <= 50 * 1024 * 1024 else {
+            throw TotError.message("Choose a file smaller than 50 MiB.")
+        }
+        let type = values.contentType ?? UTType(filenameExtension: file.pathExtension)
+        let bytes = try Data(contentsOf: file)
+        if type?.conforms(to: .image) == true { return try attachment(bytes, name: file.lastPathComponent) }
+        return Attachment(data: bytes, name: file.lastPathComponent,
+                          mime: type?.preferredMIMEType ?? "application/octet-stream")
+    }
+
     static func jpeg(_ data: Data) throws -> Data {
         guard data.count <= 50 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),

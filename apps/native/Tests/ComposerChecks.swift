@@ -2,6 +2,52 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension ProtocolChecks {
+    static func droppedAttachments() async throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
+        let picked = try ImagePreparation.attachment(png, name: "Photo")
+        check(picked.name == "Photo.jpg" && picked.mime == "image/jpeg")
+        check(picked.data.starts(with: [0xff, 0xd8, 0xff]), "A screenshot picked from Photos must not send PNG bytes as JPEG.")
+        let image: DroppedAttachment
+        do { image = try await DroppedAttachment(importing: png, contentType: .png) }
+        catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
+        check(image.data == png && image.file == nil, "A screenshot PNG must import as image data.")
+        let prepared = try image.preparedForUpload(imageName: "Dropped image")
+        check(prepared.name == "Dropped image.jpg" && prepared.mime == "image/jpeg")
+        check(prepared.data.starts(with: [0xff, 0xd8, 0xff]), "Image bytes must match the upload MIME.")
+
+        let jpeg = try await DroppedAttachment(importing: prepared.data, contentType: .jpeg)
+        let jpegUpload = try jpeg.preparedForUpload(imageName: "Another image")
+        check(jpegUpload.mime == "image/jpeg" && jpegUpload.data.starts(with: [0xff, 0xd8, 0xff]))
+
+        let photoFile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        try png.write(to: photoFile)
+        defer { try? FileManager.default.removeItem(at: photoFile) }
+        let pickedFile = try ImagePreparation.attachment(fileAt: photoFile)
+        check(pickedFile.name == photoFile.deletingPathExtension().lastPathComponent + ".jpg")
+        check(pickedFile.mime == "image/jpeg" && pickedFile.data.starts(with: [0xff, 0xd8, 0xff]))
+        let fileImage = try await DroppedAttachment(importing: photoFile, contentType: .item)
+        defer { fileImage.discardCopy() }
+        let fileImageUpload = try fileImage.preparedForUpload(imageName: "Dropped image")
+        check(fileImageUpload.name.hasSuffix(".jpg"))
+        check(fileImageUpload.mime == "image/jpeg" && fileImageUpload.data.starts(with: [0xff, 0xd8, 0xff]))
+
+        let input = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
+        try Data("A dropped local file".utf8).write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let file: DroppedAttachment
+        do { file = try await DroppedAttachment(importing: input, contentType: .plainText) }
+        catch { throw TotError.message("Local file transfer failed: \(error)") }
+        check(file.file != input && file.data == nil, "A file drop must retain its own copy after the provider releases it.")
+        if let copy = file.file {
+            let preparedFile = try file.preparedForUpload(imageName: "Unused")
+            check(preparedFile.name == input.lastPathComponent && preparedFile.mime == "text/plain")
+            check(preparedFile.data == Data("A dropped local file".utf8))
+            file.discardCopy()
+            check(!FileManager.default.fileExists(atPath: copy.path) && FileManager.default.fileExists(atPath: input.path))
+        }
+        print("Picked and dropped photos stay image attachments with matching bytes and MIME. A local text file stays a file and only its temporary copy is removed.")
+    }
+
     static func sentPhotoProjection() throws {
         let uploaded = Photo(id: "upload", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
         let stored = Photo(id: "native-image", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
@@ -188,24 +234,8 @@ extension ProtocolChecks {
         for other in ["https://tot.example", "http://127.0.0.1", "tel:15555550123", "mailto:tot@example.com", "app-settings:root=WIFI", "app-settings://prefs", "javascript:alert(1)", "file:///etc/passwd"] {
             check(URL(string: other).map(BrowserAddress.isPairingSettingsURL) != true, "Only the pairing scanner settings URL can leave the app.")
         }
-        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
-        let image: DroppedAttachment
-        do { image = try await DroppedAttachment(importing: png, contentType: .png) }
-        catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
-        check(image.data == png && image.file == nil, "A screenshot PNG must import as image data.")
-        let input = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
-        try Data("A dropped local file".utf8).write(to: input)
-        defer { try? FileManager.default.removeItem(at: input) }
-        let file: DroppedAttachment
-        do { file = try await DroppedAttachment(importing: input, contentType: .plainText) }
-        catch { throw TotError.message("Local file transfer failed: \(error)") }
-        check(file.file != input && file.data == nil, "A file drop must retain its own copy after the provider releases it.")
-        if let copy = file.file {
-            check(try String(contentsOf: copy, encoding: .utf8) == "A dropped local file")
-            try FileManager.default.removeItem(at: copy.deletingLastPathComponent())
-        }
+        try await droppedAttachments()
         print("Composer recovery, subsequent typing, legacy migration, ordered draft persistence and browser address safety: passed")
-        print("Native Transferable screenshot PNG and file drop import: passed")
 
         let status = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"reasoning-1","type":"reasoning","title":"Working","status":"running","workId":"work-1"}"#.utf8))
         let progress = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"tool-1","type":"dynamic_tool","title":"tot_progress","status":"completed","workId":"work-1","text":"Build verified"}"#.utf8))

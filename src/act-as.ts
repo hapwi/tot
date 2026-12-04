@@ -117,7 +117,7 @@ export const actAsTools = [
         evidence: {
           type: "string",
           description:
-            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. Keep it separate from the message to the persona. If rejected, correct evidence and retry the same action before reporting a blocker.",
+            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. An instructions-only save on an existing persona can still cite the original pending request if a follow-up arrives in the same live turn. Honor any later correction or cancellation. Keep evidence separate from the message to the persona. If rejected, correct evidence and retry the same action before reporting a blocker.",
         },
         name: string,
         description: string,

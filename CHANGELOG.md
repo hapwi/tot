@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+Candidate: 1.11.3
+
+### Host
+
+- Tot can finish saving a persona’s instructions when you ask to see them while the save is still in progress.
+
 ### iPhone development build
+
+- Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
