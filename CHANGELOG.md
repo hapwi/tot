@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+Candidate: 1.9.3
+
+Long chats are more responsive, browser labels fit, and Live Voice gives clearer transcripts and project updates.
+
 ### Desktop
 
-- Typing in long chats reuses unchanged message rows instead of rebuilding them on every keystroke.
+- Typing is more responsive in long chats.
 - Long names and addresses stay inside the browser’s Recent pages, Favorites and Live pages rows.
 - In an open chat, new replies are marked with a blue divider until you return to the composer.
 
