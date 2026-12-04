@@ -74,11 +74,19 @@ test("input turns release transcripts in commit order exactly once", () => {
 
 class FakeChat {
   submits: string[][] = [];
+  cues: (string | undefined)[] = [];
+  recentCalls = 0;
+  anchor: { caller: string; tot?: string }[] = [];
   failures = 0;
+  recent() {
+    this.recentCalls++;
+    return this.anchor;
+  }
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
-  async submit(text: string, id: string) {
+  async submit(text: string, id: string, cue?: string) {
     this.submits.push([text, id]);
+    this.cues.push(cue);
     if (this.failures-- > 0) throw new Error("Tot Chat is reconnecting.");
     return { id: `work-${id}` };
   }
@@ -142,8 +150,12 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
   });
 }
 
-async function harness(options: { reject?: number; retryMs?: number; bargeMs?: number } = {}) {
+async function harness(options: {
+  reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number;
+  identity?: { assistant: string; caller: string | null }; anchor?: { caller: string; tot?: string }[];
+} = {}) {
   const chat = new FakeChat();
+  chat.anchor = options.anchor ?? [];
   const openaiHttp = createServer();
   const openai = new WebSocketServer({
     server: openaiHttp,
@@ -162,7 +174,9 @@ async function harness(options: { reject?: number; retryMs?: number; bargeMs?: n
       const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
         retryMs: options.retryMs ?? 5,
         finishMs: 400,
+        acknowledgeMs: options.acknowledgeMs ?? 60_000,
         ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
+        ...(options.identity ? { identity: options.identity } : {}),
         onClose: closed,
       });
       calls.push(call);
@@ -219,7 +233,7 @@ test("voice sockets require a fresh single-use ticket and the voice protocol", a
   client.close();
 });
 
-test("a call submits spoken turns in order exactly once and streams the reply back", async (t) => {
+test("a call submits spoken turns in order exactly once and speaks only new finished updates", async (t) => {
   const h = await harness();
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
@@ -247,17 +261,20 @@ test("a call submits spoken turns in order exactly once and streams the reply ba
   await inbox.event("state", (event) => event.phase === "thinking");
 
   const a = first![1]!;
-  h.chat.set(a, { status: "running", messages: [{ text: "The build passed. Two tests were", done: false }] });
+  h.chat.set(a, { status: "running", messages: [
+    { text: "The build passed.", done: true },
+    { text: "Two tests were provisionally marked as passing. Checking again…", done: false },
+  ] });
   const firstSpeech = await upstream.inbox.event("response.create");
   assert.equal(
-    (firstSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text,
+    JSON.parse((firstSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text).update,
     "The build passed.",
   );
   send({ type: "response.created", response: { id: "r1" } });
-  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(4800).toString("base64") });
+  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(48000).toString("base64") });
   send({ type: "response.output_audio.delta", response_id: "stale", delta: Buffer.alloc(2).toString("base64") });
   const audio = await inbox.until(() => inbox.items.find((item) => item.binary), "reply audio");
-  assert.equal((audio.data as Buffer).length, 4800);
+  assert.equal((audio.data as Buffer).length, 48000);
   await inbox.event("state", (event) => event.phase === "speaking");
 
   h.chat.set(a, {
@@ -270,12 +287,17 @@ test("a call submits spoken turns in order exactly once and streams the reply ba
     ],
   });
   send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(upstream.inbox.json().filter((event) => event.type === "response.create").length, 1,
+    "completed generation is not the same as completed playback");
+  assert.equal(inbox.json().some(({ type }) => type === "flush"), false,
+    "publishing the next reply does not interrupt audio already queued");
   const secondSpeech = await upstream.inbox.until(
     () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
     "second speech",
   );
   assert.equal(
-    (secondSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text,
+    JSON.parse((secondSpeech.response as { input: { content: { text: string }[] }[] }).input[0]!.content[0]!.text).update,
     "Two tests were flaky. Details are in the thread.",
   );
   assert.equal(
@@ -296,7 +318,7 @@ test("a call submits spoken turns in order exactly once and streams the reply ba
   );
 });
 
-test("Tot speaks from committed audio before transcription or the main chat, then relays the result", async (t) => {
+test("Tot answers a greeting once, then uses the call context and exact bot name for the next result", async (t) => {
   const h = await harness();
   t.after(h.close);
   const { inbox, upstream, send } = await h.open();
@@ -308,59 +330,115 @@ test("Tot speaks from committed audio before transcription or the main chat, the
   const calls = () => upstream.inbox.json().filter(({ type }) => type === "response.create");
   const delta = Buffer.alloc(960, 1).toString("base64");
   start("greeting");
-  const front = await upstream.inbox.until(() => calls()[0], "voice acknowledgement");
-  assert.equal(front.response.conversation, "none");
-  assert.deepEqual(front.response.input, [{ type: "item_reference", id: "greeting" }]);
-  assert.equal(h.chat.submits.length, 0);
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "greeting", transcript: "Hello, Tot!" });
+  const front = await upstream.inbox.until(() => calls()[0], "greeting");
+  assert.equal(front.response.input[0].content[0].text, "I’m here.");
   send({ type: "response.created", response: { id: "greeting-voice" } });
   send({ type: "response.output_audio.delta", response_id: "greeting-voice", delta });
-  await inbox.until(() => inbox.items.find(({ binary }) => binary), "audio before transcription");
-  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "greeting", transcript: "Hello!" });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "greeting audio");
   const [, greetingId] = await inbox.until(() => h.chat.submits[0], "durable greeting");
-  h.chat.set(greetingId!, { status: "completed", messages: [{ text: "Hello there!", done: true }] });
+  h.chat.set(greetingId!, { status: "completed", messages: [{ text: "Nice to meet you!", done: true }] });
   send({ type: "response.done", response: { id: "greeting-voice", status: "completed" } });
-  await upstream.inbox.event("conversation.item.delete", (event) => event.item_id === "greeting");
   start("request");
-  const quick = await upstream.inbox.until(() => calls()[1], "second voice acknowledgement");
-  assert.deepEqual(quick.response.input, [{ type: "item_reference", id: "request" }]);
+  const requestTranscript = {
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: "request",
+    transcript: "Ask Field Notes to check the build.",
+  };
+  send(requestTranscript);
+  send(requestTranscript);
+  const [text, id] = await inbox.until(() => h.chat.submits[1], "ordered request");
+  assert.equal(text, "Ask Field Notes to check the build.");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "I sent that to Field Notes. Field Notes accepted it.", done: true }] });
+  const recap = await upstream.inbox.until(() => calls()[1], "named handoff");
+  assert.match(recap.response.instructions, /first person as Tot/);
+  assert.match(recap.response.instructions, /exact names of project bots/);
+  assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
+    request: text,
+    recent: [{ caller: "Hello, Tot!", tot: "I’m here." }],
+    update: "I sent that to Field Notes. Field Notes accepted it.",
+    moreInChat: false,
+  });
   send({ type: "response.done", response: { id: "greeting-voice", status: "completed", metadata: front.response.metadata } });
   send({ type: "response.created", response: { id: "stale", metadata: front.response.metadata } });
   send({ type: "response.output_audio.delta", response_id: "stale", delta });
   send({ type: "response.created", response: { id: "request-voice" } });
   send({ type: "response.output_audio.delta", response_id: "request-voice", delta });
-  const requestTranscript = {
-    type: "conversation.item.input_audio_transcription.completed",
-    item_id: "request",
-    transcript: "Check the build.",
-  };
-  send(requestTranscript);
-  send(requestTranscript);
-  const [text, id] = await inbox.until(() => h.chat.submits[1], "foreground audio does not hold Main Tot");
-  assert.equal(text, "Check the build.");
+  await inbox.until(() => inbox.items.filter(({ binary }) => binary).length >= 2 ? true : undefined, "result audio");
   assert.equal(inbox.items.filter(({ binary }) => binary).length, 2, "no stale audio reached the client");
-  h.chat.set(id!, { status: "completed", messages: [{ text: "The build passed.", done: true }] });
   send({ type: "response.done", response: { id: "request-voice", status: "completed" } });
-  const recap = await upstream.inbox.until(() => calls()[2], "result recap");
-  assert.match(recap.response.instructions, /in your own words/);
-  assert.equal(recap.response.input[0].content[0].text, "The build passed.");
+  assert.equal(calls().length, 2, "one greeting, one grounded handoff, no duplicate reply");
   assert.equal(h.chat.submits.length, 2);
 });
 
-test("a rejected quick response leaves the ordinary chat reply available to speak", async (t) => {
-  const h = await harness();
+test("a fresh call stays quiet until the caller speaks, then picks up the last exchange for a follow-up", async (t) => {
+  const anchor = [{ caller: "Check the NFL pick'em deploy.", tot: "nfl-pickem is checking production now." }];
+  const h = await harness({ identity: { assistant: "Tot", caller: "Hap" }, anchor });
   t.after(h.close);
   const { inbox, upstream, send } = await h.open();
-  const item_id = "greeting";
-  send({ type: "input_audio_buffer.speech_started", item_id });
-  send({ type: "input_audio_buffer.speech_stopped", item_id });
-  send({ type: "input_audio_buffer.committed", item_id });
-  const front = await upstream.inbox.event("response.create");
-  send({ type: "error", error: { code: "invalid_request", event_id: front.event_id } });
-  send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Hello!" });
-  const [, id] = await inbox.until(() => h.chat.submits[0], "greeting submission");
-  h.chat.set(id!, { status: "completed", messages: [{ text: "Hi there!", done: true }] });
-  const reply = await upstream.inbox.event("response.create", (event) => event.event_id !== front.event_id);
-  assert.match(JSON.stringify(reply), /Hi there!/);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const update = upstream.inbox.json().find(({ type }) => type === "session.update");
+  assert.deepEqual(upstream.inbox.json().map(({ type }) => type), ["session.update"],
+    "opening a call sends no history, greeting or recap");
+  assert.doesNotMatch(JSON.stringify(update), /pick'em|Hap/);
+  assert.equal(h.chat.recentCalls, 1, "the anchor is read locally once");
+  assert.equal(h.chat.submits.length, 0);
+  assert.equal(inbox.items.some(({ binary }) => binary), false);
+
+  send({ type: "input_audio_buffer.committed", item_id: "follow-up" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "follow-up", transcript: "What happened with that?" });
+  const [text, id] = await inbox.until(() => h.chat.submits[0], "follow-up");
+  assert.equal(text, "What happened with that?", "Main Tot resolves the follow-up in its own session");
+  assert.equal(h.chat.cues[0], undefined);
+  h.chat.set(id!, { status: "completed", messages: [{ text: "I heard you asking for the version. Production is on 0.36.0 at commit 7c146ad.", done: true }] });
+  const recap = await upstream.inbox.event("response.create");
+  assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
+    assistantName: "Tot",
+    callerName: "Hap",
+    request: "What happened with that?",
+    recent: anchor,
+    update: "Production is on 0.36.0 at commit 7c146ad.",
+    moreInChat: false,
+  });
+});
+
+test("a greeting uses the caller's saved name and tells the chat what was already said", async (t) => {
+  const h = await harness({ identity: { assistant: "Rune", caller: "Hap" } });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "hi" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "hi", transcript: "Hey Rune." });
+  const cue = await upstream.inbox.event("response.create");
+  assert.equal(cue.response.input[0].content[0].text, "Hey Hap, I’m here.");
+  await inbox.until(() => h.chat.submits[0], "greeting");
+  assert.deepEqual(h.chat.cues, ["Hey Hap, I’m here."]);
+  send({ type: "input_audio_buffer.committed", item_id: "real" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "real", transcript: "Hey, check the build." });
+  await inbox.until(() => h.chat.submits[1], "request");
+  assert.equal(h.chat.cues[1], undefined, "a real request is not answered by a cue");
+});
+
+test("Tot acknowledges a slow request at most once and can hear another turn while the work runs", async (t) => {
+  const h = await harness({ acknowledgeMs: 50 });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const speech = (item_id: string, transcript: string) => {
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+  };
+  speech("slow", "Check the release.");
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  const ack = await upstream.inbox.event("response.create");
+  assert.match(JSON.stringify(ack), /I’m checking/);
+  send({ type: "response.done", response: { id: "acknowledgement", status: "completed" } });
+  speech("check", "Can you hear me?");
+  const cue = await upstream.inbox.event("response.create", (event) => event.event_id !== ack.event_id);
+  assert.match(JSON.stringify(cue), /I can hear you/);
+  send({ type: "response.done", response: { id: "audio-check", status: "completed" } });
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The release is ready.", done: true }] });
+  const result = await upstream.inbox.event("response.create",
+    (event) => event.event_id !== ack.event_id && event.event_id !== cue.event_id);
+  assert.match(JSON.stringify(result), /The release is ready/);
 });
 
 test("the app's speech interrupt holds the next reply for the caller, then resumes if none is heard", async (t) => {
@@ -396,6 +474,29 @@ test("the app's speech interrupt holds the next reply for the caller, then resum
   assert.equal(speeches().length, 2, "nothing is spoken while the caller talks");
 });
 
+test("Desktop asks for a local speech interrupt before dropping queued audio", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  client.send(JSON.stringify({ type: "desktop-barge" }));
+  send({ type: "input_audio_buffer.committed", item_id: "reply" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "reply", transcript: "What is the status?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The build is ready.", done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "voice" } });
+  const delta = Buffer.alloc(4800, 1).toString("base64");
+  send({ type: "response.output_audio.delta", response_id: "voice", delta });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "first chunk");
+  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "response.output_audio.delta", response_id: "voice", delta });
+  await inbox.until(() => inbox.items.filter(({ binary }) => binary).length === 2 ? true : undefined, "second chunk");
+  assert.equal(inbox.json().some(({ type }) => type === "flush"), false);
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await upstream.inbox.event("response.cancel");
+  await inbox.event("flush");
+});
+
 test("a needs-input pause is spoken once and replies with only cards are not read aloud", async (t) => {
   const h = await harness();
   t.after(h.close);
@@ -406,7 +507,7 @@ test("a needs-input pause is spoken once and replies with only cards are not rea
   const id = h.chat.submits[0]![1]!;
   h.chat.set(id, { status: "waiting", messages: [] });
   const ask = await upstream.inbox.event("response.create");
-  assert.match(JSON.stringify(ask), /needs your input/);
+  assert.match(JSON.stringify(ask), /need your input/);
   await inbox.event("state", (event) => event.phase === "speaking");
   send({ type: "response.created", response: { id: "r1" } });
   send({ type: "response.done", response: { id: "r1", status: "completed" } });
@@ -420,7 +521,7 @@ test("a needs-input pause is spoken once and replies with only cards are not rea
     () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
     "fallback speech",
   );
-  assert.match(JSON.stringify(done), /Tot replied in the chat/);
+  assert.match(JSON.stringify(done), /I put the details in the chat/);
   assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /"type\\":\\"work/);
 });
 
@@ -433,22 +534,18 @@ test("readback keeps sentences intact and sends excess prose to the chat", async
   const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
   const first = "The build passed.";
   const detail = `${"detail ".repeat(55).trim()}.`;
+  const other = `${"verify ".repeat(55).trim()}.`;
   const excess = `${"extra ".repeat(40).trim()}.`;
   h.chat.set(id!, {
     status: "completed",
-    messages: [{ text: [first, detail, detail, excess].join(" "), done: true }],
+    messages: [{ text: [first, detail, detail, other, excess].join(" "), done: true }],
   });
-  const readbacks: string[] = [];
-  for (let i = 0; i < 4; i++) {
-    const request = await upstream.inbox.until(
-      () => upstream.inbox.json().filter(({ type }) => type === "response.create")[i],
-      `readback ${i + 1}`,
-    );
-    readbacks.push(request.response.input[0].content[0].text);
-    send({ type: "response.done", response: { id: `r${i}`, status: "completed" } });
-  }
-  t.diagnostic(`Requested readback characters: ${readbacks.join(" ").length}`);
-  assert.deepEqual(readbacks, [first, detail, detail, "The rest is in the chat."]);
+  const calls = () => upstream.inbox.json().filter(({ type }) => type === "response.create");
+  const request = await upstream.inbox.until(() => calls()[0], "bounded recap");
+  const recap = JSON.parse(request.response.input[0].content[0].text);
+  assert.equal(recap.update, [first, detail, other].join(" "));
+  assert.equal(recap.moreInChat, true);
+  send({ type: "response.done", response: { id: "r0", status: "completed" } });
   await inbox.event("state", (event) => event.phase === "listening" && event.caption !== null);
 
   send({ type: "input_audio_buffer.committed", item_id: "oversized" });
@@ -456,14 +553,14 @@ test("readback keeps sentences intact and sends excess prose to the chat", async
   const [, nextId] = await inbox.until(() => h.chat.submits[1], "second submission");
   h.chat.set(nextId!, { status: "completed", messages: [{ text: `${detail.slice(0, -1)} ${detail.slice(0, -1)} ${excess}`, done: true }] });
   const next = await upstream.inbox.until(
-    () => upstream.inbox.json().filter(({ type }) => type === "response.create")[4],
+    () => calls()[1],
     "oversized reply fallback",
   );
   assert.equal(next.response.input[0].content[0].text, "The full reply is in the chat.");
   send({ type: "response.done", response: { id: "r4", status: "completed" } });
   await inbox.event("state", (event) =>
     event.phase === "listening" && (event.caption as { text?: string } | null)?.text === "The full reply is in the chat.");
-  assert.equal(upstream.inbox.json().filter(({ type }) => type === "response.create").length, 5);
+  assert.equal(calls().length, 2);
   assert.equal(h.chat.submits.length, 2);
 });
 
@@ -487,7 +584,7 @@ test("readback requests minimal reasoning on supported models without changing V
   const supported = await speak("reasoning");
   assert.deepEqual(supported.reasoning, { effort: "minimal" });
   assert.equal(supported.conversation, "none");
-  assert.equal(supported.input[0]?.content[0]?.text, "It's ready.");
+  assert.equal(JSON.parse(supported.input[0]!.content[0]!.text).update, "It's ready.");
   process.env.TOT_OPENAI_VOICE_MODEL = "gpt-realtime";
   const legacy = await speak("legacy");
   assert.deepEqual(legacy.input, supported.input);

@@ -179,16 +179,17 @@ fn narrow_panes_fill_the_width_without_extra_copy_or_shortcuts() {
 fn actions_and_projects_share_glyph_and_trailing_columns() {
     let rt = runtime(27, true, (960., 900.));
     let els = rt.elements();
+    assert!(!els.iter().any(|e| e.key.as_deref() == Some("launcher-project")));
     let rows: Vec<_> = els
         .iter()
         .filter(|e| {
             e.key.as_deref().is_some_and(|k| {
-                ["launcher-project", "launcher-browser", "launcher-agent", "launcher-simulator"].contains(&k)
+                ["launcher-browser", "launcher-agent", "launcher-simulator"].contains(&k)
                     || is_project_row(k)
             })
         })
         .collect();
-    assert_eq!(rows.len(), 4 + 27, "every project is listed in place");
+    assert_eq!(rows.len(), 3 + 27, "three tools and every project listed in place");
     let x0 = rows[0].rect[0];
     let w0 = rows[0].rect[2];
     for r in &rows {
@@ -238,4 +239,14 @@ fn search_filters_the_full_list_in_place_keeping_recent_order() {
     settle(&mut rt);
     assert!(project_rows(&rt).is_empty());
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launcher-projects-empty")));
+}
+
+#[test]
+fn empty_catalog_keeps_its_message_in_the_projects_section() {
+    let rt = runtime(0, true, (960., 720.));
+    let els = rt.elements();
+    let actions = rect(&els, "work-area-launcher-actions");
+    let empty = rect(&els, "launcher-projects-empty");
+    assert!(empty[1] > actions[1] + actions[3]);
+    assert!(!els.iter().any(|e| e.key.as_deref() == Some("launcher-project-search")));
 }
