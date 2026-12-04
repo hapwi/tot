@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-04T23:39:33Z	frame	Use exact SQLite-backed task history and wake reads	The Tasks route waits for a complete projection before it slices the page	docs/performance/task-history.md	Accepted, no host touched
+2026-12-04T23:39:33Z	performance	Batch wake reads without a migration	Separate CPU profile found repeated row retrieval and JSON decoding	scripts/benchmark-task-history.ts	Keep if output hashes agree
+2026-12-04T23:39:58Z	performance	Keep batched reads after alternating 7 samples per side	All 56 full outputs matched and the no-timer lookup overhead was 19 microseconds	docs/performance/task-history-results.json	Verified on generated task and timer histories
+2026-12-04T23:39:59Z	compatibility	Keep native reply links, old queue outcomes and wake records	The live Swift view still consumes chatRuns and historical stores may have legacy receipts	docs/performance/task-history.md	Product and storage contracts unchanged
