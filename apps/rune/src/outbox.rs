@@ -121,6 +121,7 @@ pub struct DeliveryCompleted<P> {
 /// Manages optimistic outgoing messages independently per conversation page.
 pub struct Outbox<P: Eq + Hash + Clone> {
     pub ordered_delivery: bool,
+    pub ordered_persona_delivery: bool,
     pages: HashMap<P, PageOutbox>,
 }
 
@@ -129,6 +130,7 @@ impl<P: Eq + Hash + Clone> Default for Outbox<P> {
         Self {
             pages: HashMap::new(),
             ordered_delivery: false,
+            ordered_persona_delivery: false,
         }
     }
 }
@@ -362,6 +364,13 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     }
 
     fn dispatch_next(&mut self, page: &P, host: &Host, wake: Option<&Waker>) {
+        let ordered_delivery = self.ordered_delivery;
+        let ordered_persona_delivery = self.ordered_persona_delivery;
+        let supports_ordering = |target: &DeliveryTarget| match target {
+            DeliveryTarget::Main | DeliveryTarget::Project(_) => ordered_delivery,
+            DeliveryTarget::Persona { .. } => ordered_persona_delivery,
+            _ => false,
+        };
         let Some(queue) = self.pages.get_mut(page) else {
             return;
         };
@@ -370,7 +379,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         }
         let Some(index) = queue.entries.iter().position(|entry| {
             entry.is_queued() || (entry.is_failed() &&
-                ((self.ordered_delivery && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_)))
+                (supports_ordering(&entry.target)
                  || (!entry.attachments.is_empty() && matches!(entry.target, DeliveryTarget::Worker { .. }))))
         }) else {
             return;
@@ -379,8 +388,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         // An unconfirmed worker attachment must be retried or edited before a later
         // follow-up overtakes it. The worker may act on those instructions immediately.
         if entry.is_failed() { return; }
-        let ordered = self.ordered_delivery && entry.attachments.is_empty()
-            && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_));
+        let ordered = entry.attachments.is_empty() && supports_ordering(&entry.target);
         let after = if let Some(last) = queue.in_flight.last() {
             if !ordered || last.ordered_target.as_ref() != Some(&entry.target) { return; }
             Some(last.id.clone())
@@ -406,7 +414,9 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                         let reply = reply.as_ref().filter(|r| r.recipient.as_deref() == Some(&to.id));
                         host.send_addressed(&to.id, &text, &req_id, &photos, reply.map(|r| r.id.as_str()))
                     }
-                    DeliveryTarget::Persona { id, thread } => host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, reply_id),
+                    DeliveryTarget::Persona { id, thread } => {
+                        host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
+                    }
                     DeliveryTarget::Project(channel) => {
                         host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
                     }

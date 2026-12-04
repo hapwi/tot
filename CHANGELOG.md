@@ -4,6 +4,8 @@
 
 - Unread dots line up with the pin on projects that aren’t pinned or showing activity.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
+- Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
+- Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
 
 ## 1.7.0 - 2026-12-04
 
