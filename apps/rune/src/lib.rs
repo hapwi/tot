@@ -1298,14 +1298,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
+        tx.quit();
+        return true;
+    }
+    if !s.embedded && s.media.viewer.is_some() {
+        return false;
+    }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
         && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
-        return true;
-    }
-    if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
-        tx.quit();
         return true;
     }
     if !s.embedded && ev.is_command(',') && !ev.mods.shift && !ev.mods.alt {
