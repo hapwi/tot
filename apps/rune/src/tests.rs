@@ -2732,6 +2732,32 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
+fn tot_chat_phone_stays_visible_when_hovered_directly() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    let opacity = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("main-call")).unwrap().opacity
+    };
+    let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
+    let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
+    assert!(opacity(&rt) < 0.01, "phone is hidden at rest");
+    rt.pointer_move(row_x + 24., row_y + row_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "hovering the row reveals the phone");
+    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "the revealed phone stays visible under the pointer");
+    rt.pointer_leave();
+    settle(&mut rt);
+    assert!(opacity(&rt) < 0.01, "leaving the row hides the phone again");
+    // A direct entry from the row below must reveal the same control.
+    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
+    settle(&mut rt);
+    assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
 fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());

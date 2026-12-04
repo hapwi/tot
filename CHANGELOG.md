@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Live Voice phone icon stays visible when you move the pointer onto it in the Tot chat row.
+
 ## 1.5.1 - 2026-12-04
 
 GitHub published release `468583810` as Latest stable from `b33f3c16e5e49f4dc506ac29b1ec442b39af0c06` with twelve verified assets. [Tot 1.5.1](https://github.com/hapwi/tot/releases/tag/v1.5.1)
