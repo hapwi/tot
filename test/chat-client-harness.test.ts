@@ -10,6 +10,8 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { prepareDeveloperBrief, trackedQuestionText } from "../src/chat/developer-brief.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
+import { nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import type { ChatProjection } from "../src/chat/contracts.ts";
 
 test("brief compiler combines accepted feedback, selects independent subsets and rejects unrelated sources, and keeps concrete criteria", (t) => {
   const { store } = coordinatorFixture(t, T3ChatCoordinator);
@@ -129,6 +131,70 @@ test("Tot exposes its native V2 catalog and retains live-source and credential c
       }),
     /unavailable/,
   );
+});
+
+test("project bots can dispatch a scoped subagent when native tool discovery fails", async (t) => {
+  const { coordinator: chat, store } = coordinatorFixture(t, T3ChatCoordinator);
+  const threadId = "tot-project-bot:catalog-fixture";
+  const claims = {
+    environmentId: "native", threadId, providerInstanceId: "parent-provider",
+    runtimeProviderSessionId: "parent-session", nativeAuthorizationHeader: "fixture",
+  };
+  const projection = nativeProjection({
+    thread: { id: threadId },
+    providerThreads: [{
+      id: "provider-thread", providerInstanceId: claims.providerInstanceId,
+      providerSessionId: claims.runtimeProviderSessionId,
+    } as ChatProjection["providerThreads"][number]],
+    runs: [nativeRun("run", threadId, "running", { providerThreadId: "provider-thread" })],
+  });
+  t.mock.method(chat, "requireSession", () => ({ environmentId: "native", threadId: "lead" }));
+  t.mock.method(chat.personaCollaboration, "owner", () => ({ run: projection.runs[0] }));
+  let lists = 0;
+  let catalogReady = false;
+  const calls: Record<string, unknown>[] = [];
+  const bridge = new NativeMcp(chat);
+  const client = {
+    rpc: async (method: string, input: Record<string, unknown>) => {
+      if (method === "tools/list") {
+        lists++;
+        if (!catalogReady) throw new Error("optional catalog unavailable");
+        return { tools: [{ name: "delegate_task", inputSchema: { type: "object", required: ["task"] } }] };
+      }
+      calls.push(input);
+      return { structuredContent: { taskId: "eval-task", childThreadId: "eval-thread" } };
+    },
+  };
+  t.mock.method(bridge, "client", (claim: typeof claims) => {
+    assert.equal(claim, claims, "forward with the exact project bot credential");
+    return client;
+  });
+  const available = await bridge.catalog(claims);
+  for (const name of ["orchestrator_capabilities", "delegate_task", "task_status", "task_cancel"])
+    assert.equal(available.filter((tool) => tool.name === name).length, 1);
+  assert.ok(!available.some((tool) => tool.name === "t3_thread_launch"));
+  assert.equal(lists, 1);
+  const invocation = { claims, projection, assertCurrent: () => {} };
+  const target = { providerInstanceId: "judge", model: "judge-model", options: { effort: "medium" } };
+  const args = { task: "Grade these anonymized diffs", role: "review", isolation: "worktree",
+    clientRequestId: "blinded-judge-evaluation", target };
+  await bridge.childCall(claims, "orchestrator_capabilities", {}, invocation);
+  const result = await bridge.childCall(claims, "delegate_task", args, invocation);
+  assert.equal((result.structuredContent as { taskId: string }).taskId, "eval-task");
+  assert.deepEqual(calls.map((call) => call.name), ["orchestrator_capabilities", "delegate_task"]);
+  const forwarded = calls[1].arguments as typeof args;
+  assert.equal(forwarded.isolation, "worktree");
+  assert.equal(forwarded.clientRequestId, args.clientRequestId);
+  assert.deepEqual(forwarded.target, target);
+  assert.equal(lists, 1, "calling built-ins must not depend on rediscovery");
+  store.set("stopped-run:run", true);
+  await assert.rejects(bridge.childCall(claims, "delegate_task", args, invocation), /no longer active/);
+  assert.equal(calls.length, 2);
+
+  catalogReady = true;
+  const restored = (await bridge.catalog(claims)).filter((tool) => tool.name === "delegate_task");
+  assert.equal(restored.length, 1);
+  assert.deepEqual(restored[0].inputSchema, { type: "object", required: ["task"] });
 });
 
 test("native input connects to its originating authorized client without dispatching; older and wrong-thread inputs are rejected", (t) => {

@@ -501,6 +501,7 @@ impl State {
                 // only because the host supplied a later clock sample.
                 first_load || cleared_error
                     || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
+                    || previous.ordered_persona_delivery != self.catalog.ordered_persona_delivery
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
@@ -924,8 +925,10 @@ impl State {
             text
         };
         let baseline = self.matching(&text);
-        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))
+            || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
+        self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -971,7 +974,9 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
-            Page::Persona { id, .. } => self.persona(id).is_some_and(|persona| persona.attention.is_some()),
+            Page::Persona { id, thread } => self.persona(id)
+                .and_then(|persona| persona.thread_status(thread.as_deref()))
+                .is_some_and(|status| status != "Working"),
             Page::Worker { .. } => false,
         };
         if blocked { return false; }
@@ -1464,7 +1469,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    changed |= workspace_view::voice_strip::poll(s);
+    changed |= workspace_view::voice_strip::poll(s, tx);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed { workspace_view::chat_media::load_visible(s); }
@@ -1517,10 +1522,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.chat_updates = None;
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        let main = !s.history.is_pending() && updates.take(host::chat_updates::MAIN);
-        let projects = !s.refresh.is_pending() && updates.take(host::chat_updates::PROJECTS);
-        if main || projects {
-            if main && s.page == Page::Main && workspace_view::conversation_shown(s) { s.load(); }
+        use host::chat_updates::{MAIN, PROJECTS, THREADS};
+        let (main, threads) = if s.history.is_pending() {
+            (false, false)
+        } else {
+            // A sidebar/catalog read must not delay a message in the open thread.
+            (updates.take(MAIN), updates.take(THREADS))
+        };
+        let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
+        if main || threads || projects {
+            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
+            if visible_thread_changed && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Main | History::Thread(..)) {
+                s.load();
+            }
             if projects { s.refresh_catalog(); }
             s.next_chat_update = now + 0.25;
         }

@@ -59,6 +59,7 @@ export function macInfoPlist(version: string, displayName = "Tot") {
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
     ["NSCameraUsageDescription", "Tot uses the camera to scan a pairing QR code from your Tot host."],
+    ["NSMicrophoneUsageDescription", "Talk with Tot in Live Voice."],
     ["NSPrincipalClass", "NSApplication"],
   ];
   const body = entries
@@ -142,6 +143,7 @@ export type PackageDesktopOptions = {
     hostDirectory: string;
     identity?: string;
     entitlements: string;
+    hostEntitlements: string;
     notary?: MacNotaryConfig;
     artifacts: string;
   }) => Promise<void>;
@@ -153,6 +155,7 @@ async function defaultSignMacBundle({
   hostDirectory,
   identity,
   entitlements,
+  hostEntitlements,
   notary,
   artifacts,
 }: {
@@ -160,6 +163,7 @@ async function defaultSignMacBundle({
   hostDirectory: string;
   identity?: string;
   entitlements: string;
+  hostEntitlements: string;
   notary?: MacNotaryConfig;
   artifacts: string;
 }) {
@@ -182,7 +186,7 @@ async function defaultSignMacBundle({
         "runtime",
         "--timestamp",
         "--entitlements",
-        entitlements,
+        hostEntitlements,
         "--sign",
         identity,
         file,
@@ -462,7 +466,8 @@ export async function packageDesktop({
         bundle,
         hostDirectory,
         identity: macIdentity,
-        entitlements: join(root, "desktop/entitlements.mac.plist"),
+        entitlements: join(root, "desktop/entitlements.mac.app.plist"),
+        hostEntitlements: join(root, "desktop/entitlements.mac.plist"),
         notary,
         artifacts,
       });
