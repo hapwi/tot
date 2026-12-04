@@ -2,12 +2,22 @@ import AVFAudio
 import Observation
 import Speech
 import SwiftUI
+import UIKit
 
 /// Apple supplies the language model. The recording is temporary and never enters the attachment queue.
 @MainActor @Observable
-final class ComposerDictation {
+final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
     enum Phase { case idle, preparing, recording, transcribing }
-    private(set) var phase = Phase.idle
+    private(set) var phase = Phase.idle {
+        didSet { updateDisplay() }
+    }
+    private static let idleTimer = DictationWakeLock.IdleTimer(
+        read: { UIApplication.shared.isIdleTimerDisabled },
+        write: { UIApplication.shared.isIdleTimerDisabled = $0 }
+    )
+    @ObservationIgnored private lazy var wakeLock = DictationWakeLock(timer: Self.idleTimer)
+    private var sceneIsActive = false
+    private var audioObservers: [NSObjectProtocol] = []
     var notice: String?
     private var operation: Task<Void, Never>?
     private var sessionID: UUID?
@@ -34,7 +44,7 @@ final class ComposerDictation {
         self.insert = insert
         notice = nil
         phase = .preparing
-        operation = Task {
+        operation = Task { [weak self] in
             do {
                 guard SpeechTranscriber.isAvailable else {
                     throw TotError.message("On-device dictation is unavailable on this iPhone.")
@@ -57,6 +67,7 @@ final class ComposerDictation {
                     try await download.downloadAndInstall()
                 }
                 try Task.checkCancellation()
+                guard let self, sessionID == id else { return }
                 let session = AVAudioSession.sharedInstance()
                 // Interrupt media while recording and let iOS route the microphone, including Bluetooth hands-free.
                 try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
@@ -76,17 +87,66 @@ final class ComposerDictation {
                     AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
                 ])
                 recorder.isMeteringEnabled = true
+                recorder.delegate = self
                 self.recorder = recorder
-                guard recorder.record() else { throw TotError.message("The microphone could not start. Try again.") }
+                guard recorder.record(forDuration: 300) else { throw TotError.message("The microphone could not start. Try again.") }
                 transcriber = module
+                observeAudioSession(session, id: id)
                 phase = .recording
-                try await Task.sleep(for: .seconds(300))
-                finish()
             } catch {
-                guard sessionID == id, !Task.isCancelled else { return }
-                cancel()
-                notice = error.localizedDescription
+                guard let self, sessionID == id, !Task.isCancelled else { return }
+                fail(error.localizedDescription)
             }
+        }
+    }
+
+    func sceneChanged(_ phase: ScenePhase) {
+        sceneIsActive = phase == .active
+        if phase == .background { cancel() }
+        else { updateDisplay() }
+    }
+
+    private func updateDisplay() {
+        wakeLock.update(recording: phase == .recording, foreground: sceneIsActive)
+    }
+
+    private func observeAudioSession(_ session: AVAudioSession, id: UUID) {
+        let center = NotificationCenter.default
+        audioObservers = [
+            center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard self?.sessionID == id else { return }
+                    self?.finish()
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard self?.sessionID == id else { return }
+                    self?.inputRouteChanged()
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard self?.sessionID == id else { return }
+                    self?.fail("Dictation stopped because iOS restarted audio. Try again.")
+                }
+            },
+        ]
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        recordingEnded(recorder.url, failure: flag ? nil : "The microphone stopped recording. Try again.")
+    }
+
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
+        recordingEnded(recorder.url, failure: error?.localizedDescription ?? "The microphone stopped recording. Try again.")
+    }
+
+    private nonisolated func recordingEnded(_ url: URL, failure: String?) {
+        Task { @MainActor [weak self] in
+            guard let self, phase == .recording, recordingURL == url else { return }
+            if let failure { fail(failure) }
+            else { finish() }
         }
     }
 
@@ -100,7 +160,7 @@ final class ComposerDictation {
         finish(emptyMessage: "No speech detected. Check the microphone and try again.")
     }
 
-    func inputRouteChanged() {
+    private func inputRouteChanged() {
         guard phase == .recording else { return }
         let session = AVAudioSession.sharedInstance()
         // If iOS switched to another usable microphone, leave the recording alone.
@@ -111,23 +171,20 @@ final class ComposerDictation {
     private func finish(emptyMessage: String) {
         guard phase == .recording, let url = recordingURL, let module = transcriber, let id = sessionID else { return }
         guard let recorder, !recorder.isRecording || recorder.currentTime >= 0.1 else {
-            cancel()
-            notice = emptyMessage
+            fail(emptyMessage)
             return
         }
-        operation?.cancel()
-        stopMicrophone()
         phase = .transcribing
-        operation = Task {
+        stopMicrophone()
+        operation = Task { [weak self] in
             do {
                 let text = try await Self.transcribe(url, with: module)
-                guard sessionID == id else { return }
+                guard let self, sessionID == id else { return }
                 complete(text)
                 if text.isEmpty { notice = emptyMessage }
             } catch {
-                guard sessionID == id, !Task.isCancelled else { return }
-                cancel()
-                notice = error.localizedDescription
+                guard let self, sessionID == id, !Task.isCancelled else { return }
+                fail(error.localizedDescription)
             }
         }
     }
@@ -162,7 +219,13 @@ final class ComposerDictation {
         } onCancel: { Task { await analyzer.cancelAndFinishNow() } }
     }
 
+    private func fail(_ message: String) {
+        cancel()
+        notice = message
+    }
+
     func cancel() {
+        phase = .idle
         sessionID = nil
         operation?.cancel()
         operation = nil
@@ -174,15 +237,41 @@ final class ComposerDictation {
         #if DEBUG
         previewText = nil
         #endif
-        phase = .idle
+    }
+
+    isolated deinit {
+        operation?.cancel()
+        stopMicrophone()
+        if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
     }
 
     private func stopMicrophone() {
+        audioObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        audioObservers.removeAll()
+        recorder?.delegate = nil
         recorder?.stop()
         recorder = nil
         if ownsAudioSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             ownsAudioSession = false
         }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatCovered = false
+}
+
+struct ComposerDictationLifecycle: ViewModifier {
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.chatCovered) private var chatCovered
+    let dictation: ComposerDictation
+    var covered = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: scene, initial: true) { _, phase in dictation.sceneChanged(phase) }
+            .onChange(of: covered || chatCovered) { _, hidden in if hidden { dictation.cancel() } }
+            .onDisappear { dictation.cancel() }
     }
 }
