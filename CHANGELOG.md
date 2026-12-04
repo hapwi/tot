@@ -62,6 +62,10 @@
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
 
+### Desktop
+
+- Photo previews stay above the sidebar toggle and block navigation until you close them.
+
 ### Host
 
 - Tasks loads faster when Tot has a long history of scheduled follow-ups. Task history and holds stay intact.
