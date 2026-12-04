@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 1.6.0
+## 1.6.0 - 2026-12-04
+
+GitHub published release `468695269` as Latest stable from `1d222d7c71b7f54d8f6bca9b371782efaa7779d4` with twelve verified assets. [Tot 1.6.0](https://github.com/hapwi/tot/releases/tag/v1.6.0)
+
+Live Voice can answer sooner, and unread conversations show you where to start.
 
 - The Live Voice phone icon stays visible when you move the pointer onto it in the Tot chat row.
 - Opening an unread conversation shows a New messages divider in the thread and takes you to the new replies.
