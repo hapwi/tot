@@ -66,6 +66,7 @@
 
 - Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.
+- Generated images appear in desktop chat. Image tiles show when they are loading or unavailable without shifting the conversation.
 
 ### Host
 

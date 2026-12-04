@@ -3281,6 +3281,9 @@ const server = createServer(async (req, res) => {
         projectModelPicker: true,
         activityWorkers: activityWorkers ?? [],
         activityWorkersCurrent: activityWorkers !== null,
+        generatingImage: chatProvider.active() && chatProvider.synchronized &&
+          chatProvider.live.threadId === chatProvider.session()?.threadId &&
+          [...chatProvider.live.activity.values()].some((item) => item.generatingImage === true),
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);

@@ -60,6 +60,8 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
+    #[serde(default, skip_serializing)]
+    pub image_generations: Vec<ImageGeneration>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub queued: bool,
@@ -345,6 +347,8 @@ pub struct Catalog {
     pub activity_workers: Option<Vec<ActivityWorker>>,
     #[serde(default, skip_serializing)]
     pub activity_workers_current: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub generating_image: bool,
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
@@ -370,7 +374,15 @@ pub struct Persona {
     #[serde(default, skip_serializing)]
     pub working: bool,
     #[serde(default, skip_serializing)]
+    pub image_generations: Vec<ImageGeneration>,
+    #[serde(default, skip_serializing)]
     pub threads: Vec<PersonaThread>,
+}
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGeneration {
+    pub thread_id: String,
+    pub status: String,
 }
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -699,18 +711,54 @@ impl Host {
     pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
         self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
     }
+    fn attachment_url(&self, item: &Attachment) -> Result<Url, String> {
+        let invalid = || "This attachment address is not supported.".to_owned();
+        match (&item.thread_id, &item.item_id, item.url.as_deref()) {
+            (Some(thread), Some(message), _) => {
+                let mut url = self.origin.join("/api/agent").unwrap();
+                url.query_pairs_mut().extend_pairs([
+                    ("threadId", thread), ("itemId", message), ("attachmentId", &item.id),
+                ]);
+                Ok(url)
+            }
+            (None, None, None) => {
+                let mut url = self.origin.join("/api/photo").unwrap();
+                url.query_pairs_mut().append_pair("id", &item.id);
+                Ok(url)
+            }
+            (None, None, Some(path)) if path.starts_with("/api/photo?") || path.starts_with("/api/media?") => {
+                let url = self.origin.join(path).map_err(|_| invalid())?;
+                let query: Vec<_> = url.query_pairs().collect();
+                let has = |key: &str, value: &str| query.iter().any(|(k, v)| k == key && v == value);
+                let supported = match url.path() {
+                    "/api/photo" => query.len() == 1 && has("id", &item.id),
+                    "/api/media" => item.is_image() && query.len() == 2 && has("attachmentId", &item.id)
+                        && query.iter().any(|(key, value)| key == "messageId" && !value.is_empty()),
+                    _ => false,
+                };
+                if url.fragment().is_some() || !supported {
+                    return Err(invalid());
+                }
+                Ok(url)
+            }
+            _ => Err(invalid()),
+        }
+    }
     pub(crate) fn attachment_bytes(&self, item: &Attachment) -> Result<Vec<u8>, String> {
         use std::io::Read;
-        let limit = if item.is_image() { 10 } else { 50 } * 1024 * 1024;
-        if item.size_bytes > limit { return Err("The attachment exceeds the download limit.".into()); }
-        let request = match (&item.thread_id, &item.item_id) {
-            (Some(thread), Some(message)) => self.client.get(self.origin.join("/api/agent").unwrap())
-                .query(&[("threadId", thread), ("itemId", message), ("attachmentId", &item.id)]),
-            (None, None) => self.client.get(self.origin.join("/api/photo").unwrap())
-                .query(&[("id", &item.id)]),
-            _ => return Err("The attachment’s conversation is unavailable.".into()),
-        };
-        let response = self.response(request)?;
+        let limit = if item.is_image() { 10 * 1024 * 1024 } else { 50 * 1024 * 1024 };
+        if item.size_bytes > limit { return Err("This attachment exceeds the download limit.".into()); }
+        let url = self.attachment_url(item)?;
+        let published = url.path() == "/api/media";
+        let response = self.response(self.client.get(url))?;
+        if published {
+            let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next());
+            if !matches!(mime, Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))
+                || mime != Some(item.mime_type.as_str()) {
+                return Err("The host returned an unexpected image format.".into());
+            }
+        }
         let mut bytes = Vec::new();
         response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "The attachment download was interrupted.")?;
         if bytes.is_empty() || bytes.len() as u64 > limit || (item.size_bytes != 0 && bytes.len() as u64 != item.size_bytes) {
@@ -1182,6 +1230,32 @@ mod tests {
         net::TcpListener,
         thread,
     };
+    #[test]
+    fn image_attachment_routes_stay_on_the_host_and_require_exact_ids() {
+        let host = Host::new(Connection {
+            endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new(),
+        }, None).unwrap();
+        let attachment = |url: &str| serde_json::from_value::<Attachment>(json!({
+            "id":"result", "type":"image", "mimeType":"image/png", "url":url,
+        })).unwrap();
+
+        let published = host.attachment_url(&attachment("/api/media?messageId=reply%3A1&attachmentId=result")).unwrap();
+        assert_eq!(published.as_str(), "http://127.0.0.1:1/api/media?messageId=reply%3A1&attachmentId=result");
+        assert_eq!(host.attachment_url(&attachment("/api/photo?id=result")).unwrap().path(), "/api/photo");
+        for invalid in [
+            "https://other.example/api/media?messageId=reply&attachmentId=result",
+            "//other.example/api/media?messageId=reply&attachmentId=result",
+            "/api/messages?messageId=reply&attachmentId=result",
+            "/api/media?messageId=&attachmentId=result",
+            "/api/media?messageId=reply&attachmentId=other",
+            "/api/media?messageId=reply&messageId=other&attachmentId=result",
+            "/api/media?src=/tmp/result.png&attachmentId=result",
+            "/api/photo?id=other",
+        ] {
+            assert!(host.attachment_url(&attachment(invalid)).is_err(), "{invalid}");
+        }
+    }
+
     #[test]
     fn project_channels_read_their_thread_and_deliver_to_the_same_bot() {
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();

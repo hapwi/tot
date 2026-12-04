@@ -1,3 +1,4 @@
+import { imageGenerationState } from "../shared/image-generation.ts";
 import { isRecord } from "../shared/json.ts";
 const titles: Record<string, string> = {
   subagent: "Subagent working",
@@ -40,6 +41,9 @@ export function publicChatActivity(
     type: item.type,
     title: tool || titles[item.type],
     status,
+    ...(imageGenerationState({ type: item.type, toolName: item.toolName, status: item.status })?.status === "running"
+      ? { generatingImage: true as const }
+      : {}),
     createdAt:
       previous?.createdAt ?? (typeof item.startedAt === "string" ? item.startedAt : observedAt),
   };

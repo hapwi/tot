@@ -234,6 +234,16 @@ impl State {
             Page::Worker { .. } => History::Unavailable,
         }
     }
+    fn generating_image(&self) -> bool {
+        if self.catalog_error.is_some() { return false; }
+        let (History::Thread(thread_id, _), generations) = (self.target(), match &self.page {
+            Page::Main => return self.catalog.generating_image,
+            Page::Project(id) | Page::Worker { project: id, .. } => self.catalog.project_bots.iter()
+                .find(|channel| &channel.id == id).map(|channel| &channel.image_generations),
+            Page::Persona { id, .. } => self.persona(id).map(|persona| &persona.image_generations),
+        }) else { return false; };
+        generations.is_some_and(|items| items.iter().any(|item| item.thread_id == thread_id && item.status == "running"))
+    }
     fn history_pending(&self) -> bool {
         self.history.is_pending() || self.worker_history.is_pending()
     }
@@ -625,6 +635,7 @@ impl State {
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.activity_workers != self.catalog.activity_workers
                     || previous.activity_workers_current != self.catalog.activity_workers_current
+                    || previous.generating_image != self.catalog.generating_image
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas
             }
@@ -1621,7 +1632,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::voice_strip::poll(s, tx);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
-    if changed || s.media.check_due() { workspace_view::chat_media::load_visible(s); }
+    if changed || s.media.check_due() { changed |= workspace_view::chat_media::load_visible(s); }
     changed |= browser_chrome && browser_changed;
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { imageGenerationState, activeImageGenerations } from "../src/shared/image-generation.ts";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
+import { publicChatActivity } from "../src/chat/activity.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 
 test("image progress recognizes native tool identity, never prose, titles or shell guesses", () => {
@@ -79,6 +80,16 @@ test("one image operation follows exact lifecycle statuses without exposing priv
     imageGenerationState({ type: "dynamic_tool", toolName: "image_gen.imagegen", status: "maybe" }),
     null,
   );
+});
+
+test("Tot's live chat activity reports generating only for a running native image tool", () => {
+  const item = { id: "tool", type: "dynamic_tool", toolName: "image_gen.imagegen", prompt: "PRIVATE" };
+  for (const status of ["pending", "running", "completed", "failed", "cancelled"]) {
+    const activity = publicChatActivity({ ...item, status }, null, "2026-12-04T00:00:00Z");
+    assert.equal(activity?.generatingImage, status === "running" ? true : undefined);
+    assert.doesNotMatch(JSON.stringify(activity), /PRIVATE/);
+  }
+  assert.equal(publicChatActivity({ ...item, toolName: "image_search", status: "running" }, null, "")?.generatingImage, undefined);
 });
 
 test("persona image metadata retains only active native operations and exact ownership", () => {
