@@ -754,7 +754,11 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
     let rect = initial[0].rect;
     let rail = find(&rt, "channels").unwrap();
-    assert!((rect[0] + rect[2] + 8. - rail[0] - rail[2]).abs() <= 0.5, "toggle aligns to the rail's trailing edge");
+    assert!(rect[0] + rect[2] < rail[0] + rail[2], "toggle stays inside the rail");
+    for key in ["project-group", "sidebar-footer"] {
+        let edge = find(&rt, key).unwrap();
+        assert!((rect[0] + rect[2] - edge[0] - edge[2]).abs() <= 0.5, "toggle shares the {key} trailing edge: {rect:?} {edge:?}");
+    }
     assert!(rect[2] >= 32. && rect[3] >= 24., "toggle hit target {:?} should stay comfortable", rect);
     let main = find(&rt, "main").unwrap();
     assert!((rect[1] + rect[3] / 2. - main[1] - main[3] / 2.).abs() <= 1.);
