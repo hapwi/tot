@@ -459,13 +459,13 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         let mut actions = row().w_full().gap(8.).items_center();
         if connected {
             // Talking over Tot stops it, so the call needs only Mute and End.
-            let (mute_label, mute_icon, mute_tone) = if shown.muted {
-                ("Unmute", &icons::MIC_OFF, ControlTone::Held)
+            let (mute_label, accessible, mute_icon, mute_tone) = if shown.muted {
+                ("Unmute", "Unmute microphone", &icons::MIC_OFF, ControlTone::Held)
             } else {
-                ("Mute", &icons::MIC, ControlTone::Plain)
+                ("Mute", "Mute microphone", &icons::MIC, ControlTone::Plain)
             };
             actions = actions.child(
-                control(c, "voice-mute", Some(mute_label), mute_label, Some(mute_icon), mute_tone, toggle_mute)
+                control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
                     .grow(1.)
                     .min_w(0.).w(0.),
             );

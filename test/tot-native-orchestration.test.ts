@@ -866,7 +866,7 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   const accepted = JSON.parse((await send(spoken)).result.content[0].text);
   assert.equal(accepted.delivered, true);
   assert.equal(accepted.threadId, botThreadId);
-  assert.equal(accepted.voiceConfirmation, "I handed that to the Calendar project bot. What else do you need?");
+  assert.equal(accepted.voiceConfirmation, "I sent that to Calendar.");
   assert.equal(accepted.messageId, commands[3]?.messageId);
   assert.equal(commands[2]?.messageId, commands[3]?.messageId, "recover the same project delivery");
   assert.equal(commands[3]?.text, spoken);
@@ -879,7 +879,7 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
     text: accepted.voiceConfirmation, streaming: true, createdAt: new Date().toISOString(),
   }));
   assert.deepEqual(voice.reply(id), { status: "running", messages: [{
-    text: "I handed that to the Calendar project bot. What else do you need?", done: false,
+    text: "I sent that to Calendar.", done: false,
   }] });
 
   f.store.set("chat-session:session", { ...f.chat.requireSession(), threadId: botThreadId });

@@ -2926,7 +2926,7 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.9);
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute microphone")));
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
     rt.key(chord('b'));
     rt.frame(1.2);
