@@ -15,6 +15,7 @@ Candidate: 1.11.4
 
 ### iPhone development build
 
+- The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 

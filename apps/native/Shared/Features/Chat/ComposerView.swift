@@ -1,7 +1,6 @@
 import SwiftUI
 import PhotosUI
 import GameController
-import AVFAudio
 import UniformTypeIdentifiers
 
 /// Web `DirectComposer` + `ComposerToolbar`: the editor on top, the model strip and the attach and
@@ -78,7 +77,7 @@ struct ComposerView: View {
 
     var body: some View {
         composerSurface
-        .onDisappear { dictation.cancel() }
+        .modifier(ComposerDictationLifecycle(dictation: dictation, covered: openTask != nil || settings))
         .task {
             // After the first frame, never on the send tap.
             await Task.yield()
@@ -86,25 +85,12 @@ struct ComposerView: View {
             UserMessageTextCache.prewarm()
         }
         .onChange(of: scene) { _, phase in
-            if phase == .background { dictation.cancel(); sendMotion.cancel() }
+            if phase == .background { sendMotion.cancel() }
         }
         .onChange(of: store.connection?.instanceId) { _, _ in dictation.cancel() }
         .onChange(of: editable) { _, allowed in if !allowed { dictation.cancel() } }
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { dictation.cancel() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
-            if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-               AVAudioSession.InterruptionType(rawValue: raw) == .began, dictation.phase == .recording {
-                dictation.finish()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
-            if let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-               let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
-               reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
-                dictation.inputRouteChanged()
-            }
         }
         .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil }, set: { if !$0 { dictation.notice = nil } })) {
             Button("OK") { dictation.notice = nil }
