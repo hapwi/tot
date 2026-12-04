@@ -365,7 +365,10 @@ test("questions, interruptions, failures and disconnects remain explicit", () =>
     assert.equal(rows[0]!.spinning, false);
   }
   const offline = backgroundActivity({ ...input, chatStatus: "disconnected", agentsLive: false });
-  assert.ok(offline.every((row) => row.label === "Connection lost" && !row.spinning));
+  assert.deepEqual(
+    offline.map((row) => [row.label, row.spinning]),
+    [["Connection lost", false], ["Activity not up to date", false]],
+  );
   const waiting = backgroundActivity({
     ...input,
     children: [],

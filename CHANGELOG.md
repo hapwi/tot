@@ -6,6 +6,7 @@ Candidate: 1.11.4
 
 ### Host
 
+- Project errors and the Codex sign-in page identify Tot when you are using Tot’s host, not a separate T3 Code instance.
 - You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
 
@@ -16,12 +17,15 @@ Candidate: 1.11.4
 
 ### Desktop
 
+- Project chat keeps its transcript and worker list on screen when a history refresh fails. If the problem persists, it shows a reconnect notice and clears it when chat updates again.
+- The activity cards say what stopped updating. Tot no longer asks you to connect T3 Code when setting up its own host or reading Tot worker events.
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
 
 ### iPhone development build
 
+- Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.

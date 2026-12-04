@@ -130,7 +130,7 @@ import { ShipmentSettlement } from "./shipment-settlement.ts";
 import { ShipmentCleanup } from "./shipment-cleanup.ts";
 import { TaskLifecycle, taskRows } from "./task-lifecycle.ts";
 import { recordReleaseCoverage } from "./release-coverage.ts";
-import { localExecutables } from "./t3.ts";
+import { localExecutables, TotProjectBackendUnavailable } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
@@ -3367,7 +3367,15 @@ const server = createServer(async (req, res) => {
               : url.searchParams.has("afterPosition")
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},
-      );
+      ).catch((error: unknown) => {
+        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
+        return null;
+      });
+      if (!data)
+        return json(res, 503, {
+          code: "conversation-backend-unavailable",
+          error: "Tot’s conversation backend is temporarily unavailable.",
+        });
       const projectVisible = client.catalog()?.projects.some((p) => p.id === data.thread.projectId);
       // Persona roots live in the host's private chat project, outside the project picker.
       const connection = client.connection();

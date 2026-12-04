@@ -3,6 +3,7 @@ pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
 pub use history::{HistoryCursor, HistoryPage};
+pub(crate) use history::HistoryError;
 use crate::transcript::{Attachment, Message, ThreadItem};
 use reqwest::{
     Url,
@@ -652,16 +653,14 @@ impl Host {
                 });
             return Err(detail.unwrap_or_else(|| format!("The host returned {status}.")));
         }
-        if !self.instance.is_empty()
-            && response
-                .headers()
-                .get("x-tot-instance")
-                .and_then(|s| s.to_str().ok())
-                != Some(&self.instance)
-        {
+        if !self.instance_matches(&response) {
             return Err("The host identity changed. Reconnect to Tot.".into());
         }
         Ok(response)
+    }
+    fn instance_matches(&self, response: &reqwest::blocking::Response) -> bool {
+        self.instance.is_empty() || response.headers().get("x-tot-instance")
+            .and_then(|value| value.to_str().ok()) == Some(self.instance.as_str())
     }
     fn execute<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
         let response = self.response(request.header("accept", "application/json"))?;
@@ -1128,7 +1127,7 @@ pub fn check_attachment_size(name: &str, mime: &str, size: u64) -> Result<(), St
     let limit = if mime.starts_with("image/") { IMAGE } else { FILE };
     if size > limit {
         return Err(format!(
-            "{name} exceeds T3’s limit (10 MiB per image, 50 MiB per file)."
+            "{name} exceeds Tot’s limit (10 MiB per image, 50 MiB per file)."
         ));
     }
     Ok(())

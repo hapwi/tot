@@ -442,7 +442,7 @@ struct ConversationView: View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.hostUpdateTitle ?? String(localized: "Reconnecting to host"))
+                Text(store.hostUpdateTitle ?? store.conversationConnectionTitle ?? "Reconnecting to Tot")
                 if store.hostUpdateTitle == nil, let synced = store.lastSynced {
                     Text("Last synced \(synced.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
                 }

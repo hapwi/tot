@@ -210,7 +210,7 @@ export function ChangelogSurface({
     return (
       <SurfaceState
         kind="error"
-        message="This project is no longer authorized. Close this tab or reconnect T3."
+        message="This project is unavailable. Check the project in Tot Settings."
       />
     );
   return (

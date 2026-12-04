@@ -1,4 +1,5 @@
-import { T3 } from "../src/t3.ts";
+import { T3, TotProjectBackendUnavailable } from "../src/t3.ts";
+import { createServer } from "node:http";
 import { Store } from "../src/store.ts";
 import type { T3ToolInput } from "../src/shared/t3-contracts.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -63,4 +64,59 @@ test("supported recent window is bounded; explicit older pages include position 
     readThreadWindow(t3, "owner", { beforePosition: -1 }),
     /Invalid thread position/,
   );
+});
+
+test("Tot project conversation history recovers after its owned MCP connection drops", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-thread-reconnect-"));
+  const store = new Store(directory);
+  let dropRead = false;
+  let successfulReads = 0;
+  const backend = createServer(async (req, res) => {
+    if (req.url === "/.well-known/t3/environment") {
+      res.end(JSON.stringify({ environmentId: "tot", orchestrationProtocolVersion: 2 }));
+      return;
+    }
+    const request = JSON.parse(await Array.fromAsync(req).then((chunks) => Buffer.concat(chunks).toString()));
+    if (request.method === "notifications/initialized") {
+      res.writeHead(202).end();
+      return;
+    }
+    if (request.method === "tools/call" && dropRead) {
+      req.socket.destroy();
+      return;
+    }
+    const result = request.method === "initialize" ? {} : {
+      structuredContent: {
+        thread: { threadId: "project-bot", itemCount: 1 },
+        items: [{ position: 0, text: `Reply ${++successfulReads}` }],
+        hasMore: false,
+      },
+    };
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
+  });
+  await new Promise<void>((resolve) => backend.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    backend.closeAllConnections();
+    backend.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const address = backend.address();
+  assert.ok(address && typeof address === "object");
+  store.set("connection", {
+    owner: "tot", endpoint: `http://127.0.0.1:${address.port}`, environmentId: "tot",
+    token: "test", expiresAt: Date.now() + 60_000, credentialId: "test",
+  });
+  const client = new T3(store);
+  const read = () => readThreadWindow(client, "project-bot", { recent: true, messagesOnly: true });
+  assert.equal((await read()).items[0]?.text, "Reply 1");
+  dropRead = true;
+  await assert.rejects(read(), (error) => {
+    assert.ok(error instanceof TotProjectBackendUnavailable);
+    assert.equal((error.cause as Error).message, "fetch failed");
+    return true;
+  });
+  dropRead = false;
+  assert.equal((await read()).items[0]?.text, "Reply 2");
 });

@@ -154,11 +154,14 @@ export function BackgroundActivity() {
       (group) => [group.id, group],
     ),
   );
-  const stale = (chat?.status === "disconnected" || agentsError) && (
-    <p role="status" className="px-2 text-ui-xs text-muted-foreground">
-      Connection lost. Showing the last reported activity.
-    </p>
+  const staleConversation = chat?.status === "disconnected";
+  const notice = (message: string) => (
+    <p role="status" className="px-2 text-ui-xs text-muted-foreground">{message}</p>
   );
+  const conversationNotice = staleConversation &&
+    notice("Reconnecting to Tot. Showing the last reported conversation activity.");
+  const workerNotice = agentsError &&
+    notice("Could not refresh project activity. Showing the last reported activity.");
   const details = (members: BackgroundActivityItem[], close: () => void) => (
     <BackgroundActivityCards
       rows={members}
@@ -186,7 +189,7 @@ export function BackgroundActivity() {
       >
         {() => (
           <>
-            {stale}
+            {conversationNotice}
             <div className="flex items-center justify-between gap-2 px-2 py-1 text-ui-xs">
               <span>{coordinator?.label ?? name}</span>
               {since && <AgentElapsed status="running" startedAt={since} />}
@@ -231,7 +234,7 @@ export function BackgroundActivity() {
           >
             {(close) => (
               <>
-                {stale}
+                {(work.workers.size > 0 || extra?.members.some((member) => member.agent)) && workerNotice}
                 {(work.active || work.roots.some((root) => root.queued)) && (
                   <PersonaActivityDetails
                     {...work}
@@ -284,7 +287,8 @@ export function BackgroundActivity() {
           >
             {(close) => (
               <>
-                {stale}
+                {members.some((member) => member.agent) && workerNotice}
+                {members.some((member) => !member.agent) && conversationNotice}
                 {details(members, close)}
               </>
             )}

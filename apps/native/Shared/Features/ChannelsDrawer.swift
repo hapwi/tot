@@ -42,7 +42,7 @@ struct ChannelsDrawer: View {
             if offline {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text(store.hostUpdateTitle ?? "Reconnecting…")
+                    Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
                         .font(.footnote).lineLimit(1)
                 }
                 .foregroundStyle(theme.mutedForeground)

@@ -537,7 +537,7 @@ export function WorkAssignment({
           className="mx-auto flex max-w-2xl flex-col"
         >
           <RequestStation work={work} mark={marks.request} />
-          <Station mark={marks.plan} title="Plan and progress" meta={`${name}, coordinating in T3`}>
+          <Station mark={marks.plan} title="Plan and progress" meta={`${name} is coordinating`}>
             <ActivityList work={work} />
           </Station>
           <Station
@@ -545,7 +545,7 @@ export function WorkAssignment({
             title="Team"
             meta={
               workers.length
-                ? `${workers.length} ${workers.length === 1 ? "thread" : "threads"} in T3`
+                ? `${workers.length} ${workers.length === 1 ? "thread" : "threads"}`
                 : undefined
             }
           >
