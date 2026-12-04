@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Desktop
+
+- Clicking anywhere in the empty space of the composer puts the cursor back in your draft.
+
 ### iPhone development build
 
 - The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
