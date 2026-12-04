@@ -132,11 +132,10 @@ struct ConversationView: View {
                     }
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
-                    if !rows.isEmpty { Color.clear.frame(height: rowSpacing).accessibilityHidden(true) }
                     ForEach(rows) { row in
                         transcriptRow(row, isLatest: row.id == rows.last?.id).transition(.identity)
                     }
-                    Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty ? 0 : rowSpacing)).accessibilityHidden(true)
                 }
             }
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
@@ -207,6 +206,7 @@ struct ConversationView: View {
                         let settled = TranscriptEnd(context.geometry)
                         tail.atEnd = settled.atEnd
                         if settled.atEnd || tail.latestIsReadable {
+                            newReplies.markRead()
                             tail.following = true
                             // Restore the semantic bottom edge after a manual scroll. Do this
                             // only at the physical end so a small drag never snaps back.
@@ -304,6 +304,7 @@ struct ConversationView: View {
     }
 
     private func returnToLatest() {
+        newReplies.markRead()
         readerTookControl = true
         returning = true
         userScrolling = false
@@ -382,12 +383,11 @@ struct ConversationView: View {
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
-            .modifier(TranscriptUnreadMarker(visible: newReplies.first.map { row.contains(message: $0) } == true,
-                                             spacing: rowSpacing, horizontalInset: 16))
             .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) {
                 if isLatest { $0.latest = $1 }
             }
-            .padding(.bottom, rowSpacing)
+            .modifier(TranscriptUnreadMarker(visible: newReplies.first.map { row.contains(message: $0) } == true,
+                                             spacing: rowSpacing, horizontalInset: 16))
             .background {
                 GeometryReader { geometry in
                     Color.clear.onChange(of: geometry.size.height) { old, new in
@@ -796,71 +796,44 @@ private struct DayMarker: View {
 }
 
 
-/// Tracks arrivals beyond the last real snapshot, not older history inserted above it.
-struct UnreadReplyBoundary {
-    private var initialized = false
-    private var last: String?
-    private var active = false
-    private(set) var first: String?
-
-    mutating func setActive(_ active: Bool) {
-        self.active = active
-        if active { first = nil }
-    }
-
-    mutating func observe(_ ordered: [String]) {
-        guard initialized else {
-            initialized = true
-            last = ordered.last
-            return
-        }
-        guard let newest = ordered.last, newest != last else { return }
-        if !active, first.map({ !ordered.contains($0) }) ?? true {
-            if let last, let index = ordered.lastIndex(of: last), index + 1 < ordered.count {
-                first = ordered[index + 1]
-            } else {
-                first = newest
-            }
-        }
-        last = newest
-    }
-}
-
-/// Paint in the existing gap before the row. Marking messages read must not remove a
-/// layout row or make the scroll view re-anchor while the keyboard is opening.
+/// The gap belongs to the row whether or not there is a marker. Neither the scroll target
+/// nor its height changes when focus clears the marker.
 struct TranscriptUnreadMarker: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let visible: Bool
     let spacing: CGFloat
     var horizontalInset: CGFloat = 0
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
-            ZStack {
-                if visible {
-                    NewMessageDivider()
-                        .padding(.horizontal, horizontalInset)
-                        .transition(.opacity)
+        VStack(spacing: 0) {
+            Color.clear.frame(height: spacing)
+                .overlay {
+                    if visible {
+                        NewMessageDivider()
+                            .padding(.horizontal, horizontalInset)
+                            .transition(.identity)
+                    }
                 }
-            }
-            .frame(height: spacing)
-            .offset(y: -spacing)
-            .allowsHitTesting(false)
-            .accessibilityHidden(!visible)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: visible)
+                .allowsHitTesting(false)
+                .accessibilityHidden(!visible)
+                .transaction { $0.animation = nil }
+            content
         }
     }
 }
 
 private struct NewMessageDivider: View {
+    @Environment(\.conversationTheme) private var theme
+
     var body: some View {
         HStack(spacing: 8) {
-            Rectangle().fill(Color.blue.opacity(0.4)).frame(height: 1)
-            Text("New messages").font(.tot(.caption2, weight: .semibold)).layoutPriority(1)
-            Rectangle().fill(Color.blue.opacity(0.4)).frame(height: 1)
+            Rectangle().fill(theme.border).frame(height: 1)
+            Text("New messages").font(.tot(.caption2, weight: .semibold)).lineLimit(1).layoutPriority(1)
+            Rectangle().fill(theme.border).frame(height: 1)
         }
-        .foregroundStyle(Color.blue)
-        .accessibilityElement(children: .combine)
+        .foregroundStyle(theme.mutedForeground)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("New messages")
+        .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("tot.unread-divider")
     }
 }

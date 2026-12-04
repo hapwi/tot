@@ -11,14 +11,15 @@ struct WorkerThreadView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
+    private static let transcriptTopInset: CGFloat = 8
     let worker: WorkerReference
     var requestKey: String? = nil
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
-    var outgoing: [ChannelMessageEcho] = []
+    var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
-    var onObservedMessages: ((Set<String>) -> Void)? = nil
+    var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
     private enum QuestionLookup: Equatable {
         case checking, noQuestion, unavailable
@@ -90,14 +91,17 @@ struct WorkerThreadView: View {
 
     private var transcript: some View {
         ZStack {
-            if loaded {
-                transcriptScroll
-                    .opacity(historyReady ? 1 : 0)
-                    .allowsHitTesting(historyReady)
-                    .accessibilityHidden(!historyReady)
-                    .animation(nil, value: historyReady)
+            if loaded || !outgoing.isEmpty {
+                let visible = historyReady || !outgoing.isEmpty
+                GeometryReader { viewport in
+                    transcriptScroll(minimumHeight: max(0, viewport.size.height - Self.transcriptTopInset))
+                }
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .animation(nil, value: visible)
             }
-            if !loaded || !historyReady {
+            if (!loaded || !historyReady) && outgoing.isEmpty {
                 ProgressView("Loading conversation…")
                     .font(.tot(.subheadline))
                     .foregroundStyle(theme.mutedForeground)
@@ -110,6 +114,7 @@ struct WorkerThreadView: View {
         .onAppear { if let requestKey { dockFocus = requestKey } }
         .overlay(alignment: .bottomTrailing) {
             JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
+                newReplies.markRead()
                 following = true
                 dragStart = nil
                 userScrolling = false
@@ -126,8 +131,9 @@ struct WorkerThreadView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         .background { theme.background.ignoresSafeArea() }
-        .onChange(of: composerActive, initial: true) { _, active in newReplies.setActive(active) }
-        .onChange(of: channel == nil || !loaded ? nil : rows.compactMap { row -> String? in
+        .onChange(of: scenePhase == .active && (channel == nil ? following && !userScrolling : composerActive),
+                  initial: true) { _, reading in newReplies.setActive(reading) }
+        .onChange(of: !fresh ? nil : rows.compactMap { row -> String? in
             if case .message(let item) = row, item.isAssistant, !item.running { return row.id }
             return nil
         }, initial: true) { _, ids in
@@ -171,42 +177,39 @@ struct WorkerThreadView: View {
     // Saved rows are measured while hidden, then shown at the final offset in one paint.
     private var historyReady: Bool { positioned || rows.isEmpty }
 
-    private var transcriptScroll: some View {
+    private func transcriptScroll(minimumHeight: CGFloat) -> some View {
         ScrollViewReader { proxy in
             let start = firstDisplayedID.flatMap { id in rows.firstIndex { $0.id == id } }
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: 8) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    if !rows.isEmpty { Color.clear.frame(height: rowSpacing).accessibilityHidden(true) }
-                    ForEach(rows[start...]) { row in
-                        transcriptRow(row).padding(.bottom, rowSpacing)
-                    }
-                    ForEach(outgoing.filter { echo in !items.contains { $0.clientRequestId == echo.id } }) { echo in
-                        ChannelMessageBubble(id: echo.id, text: echo.text, motion: sendMotion)
-                            .padding(.bottom, rowSpacing)
+                    let observed = Set(items.lazy.filter(\.isUser).compactMap(\.clientRequestId))
+                    let tail = outgoing.filter { !observed.contains($0.id) }.map(WorkerTranscript.Row.outgoing)
+                    ForEach(Array(rows[start...]) + tail) { row in
+                        transcriptRow(row)
                     }
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                             .padding(.bottom, rowSpacing)
                     }
-                    Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty && tail.isEmpty ? 0 : rowSpacing))
+                        .accessibilityHidden(true)
                         .onScrollVisibilityChange(threshold: 0.5) { visible in
                             latestReadable = visible
                         }
                 }
+                // Give a short transcript a real bottom edge instead of scrolling its last row
+                // under the title bar while SwiftUI is still placing the initial window.
+                .frame(minHeight: minimumHeight, alignment: .bottomLeading)
             }
             .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
             .task(id: rows.isEmpty) {
                 guard !rows.isEmpty else { return }
                 if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
-                guard !positioned else { return }
-                await Task.yield()
-                guard !Task.isCancelled, !positioned, !userScrolling else { return }
-                position.scrollTo(edge: .bottom)
             }
             .onChange(of: firstDisplayedID) { _, _ in
                 guard let anchor = historyAnchor else { return }
@@ -233,7 +236,10 @@ struct WorkerThreadView: View {
                 userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                 if phase == .idle {
                     dragStart = nil
-                    if wasScrolling && (end.atEnd || latestReadable) { following = true }
+                    if wasScrolling && (end.atEnd || latestReadable) {
+                        newReplies.markRead()
+                        following = true
+                    }
                 }
             }
             .refreshable { await read() }
@@ -345,6 +351,8 @@ struct WorkerThreadView: View {
     private func rowView(_ row: WorkerTranscript.Row) -> some View {
         switch row {
         case .message(let item): itemView(item)
+        case .outgoing(let echo):
+            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
         case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
@@ -379,28 +387,39 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil, !text.isEmpty {
-            ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: text, motion: sendMotion)
-        } else if item.isUser, !text.isEmpty || item.nextTextOffset != nil {
+        let echo = item.clientRequestId.flatMap { id in outgoing.first { $0.id == id } }
+        let photos = item.previews(in: worker)
+        let displayedPhotos = echo.flatMap { $0.isAcknowledged(by: item) ? nil : $0.photos } ?? photos
+        if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil {
+            let body = text.isEmpty ? echo?.text ?? "" : text
+            if !body.isEmpty || !displayedPhotos.isEmpty {
+                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos, motion: sendMotion)
+            }
+        } else if item.isUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
             VStack(alignment: .trailing, spacing: 4) {
                 if channel == nil && item.isTaskUpdate {
                     Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
-                HStack(spacing: 0) {
-                    Spacer(minLength: 48)
-                    VStack(alignment: .trailing, spacing: 10) {
-                        Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
-                            .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
-                        if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
-                            Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
-                                .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
+                if !displayedPhotos.isEmpty {
+                    MessageAttachments(photos: displayedPhotos, trailingImages: true).padding(.leading, 48)
+                }
+                if !text.isEmpty || item.nextTextOffset != nil {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 48)
+                        VStack(alignment: .trailing, spacing: 10) {
+                            Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
+                                .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
+                            if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
+                                Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
+                                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
+                            }
+                            moreText(item)
                         }
-                        moreText(item)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(theme.transcriptBubble, in: .rect(cornerRadius: 12))
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(theme.transcriptBubble, in: .rect(cornerRadius: 12))
                 }
             }
         } else if item.isAssistant {
@@ -418,11 +437,13 @@ struct WorkerThreadView: View {
                 .foregroundStyle(theme.foreground.opacity(0.85))
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
-                ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9))
+                MessageAttachments(photos: photos, published: true)
+                if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
                 moreText(item)
             }
         } else if !item.isUser {
             activityView(item, text: text)
+            MessageAttachments(photos: photos, published: true)
         }
     }
 
@@ -485,6 +506,7 @@ struct WorkerThreadView: View {
         items = cached.items; page = cached.page; before = cached.before; after = cached.after
         expanded = cached.expanded; loaded = true
         rebuildRows()
+        onObservedMessages?(items)
     }
 
     private var threadQuery: String { WorkerThreadCache.query(worker) }
@@ -536,17 +558,13 @@ struct WorkerThreadView: View {
         guard !incoming.isEmpty else { return false }
         var byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
         for var item in incoming {
-            if let existing = byID[item.id], let kept = existing.text, let fresh = item.text,
-               item.nextTextOffset != nil, kept.count > fresh.count, kept.hasPrefix(fresh) {
-                item.text = kept
-                item.nextTextOffset = existing.nextTextOffset
-            }
+            if let existing = byID[item.id] { item.preserveContent(from: existing) }
             byID[item.id] = item
         }
         let next = byID.values.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
         guard items != next else { return false }
         items = next
-        onObservedMessages?(Set(incoming.compactMap(\.clientRequestId)))
+        onObservedMessages?(incoming.compactMap { byID[$0.id] })
         return true
     }
 
@@ -591,12 +609,12 @@ struct PhoneChannelView: View {
     @State private var pendingFiles: [Photo] = []
     @State private var importing = false
     @State private var choosingPhoto = false
-    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var uploading = false
     @State private var sending = false
     @AppStorage private var savedAttempt: Data
-    @State private var outgoing: [ChannelMessageEcho] = []
+    @State private var outgoing: [WorkerTranscript.Echo] = []
     @State private var error: String?
     @State private var dictation = ComposerDictation()
     @State private var composerFocused = false
@@ -646,12 +664,12 @@ struct PhoneChannelView: View {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
                                  sentMessageRevision: sentMessageRevision, outgoing: outgoing,
                                  sendMotion: sendMotion,
-                                 onObservedMessages: { ids in outgoing.removeAll { ids.contains($0.id) } })
+                                 onObservedMessages: observeMessages)
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
                     ForEach(outgoing) { echo in
-                        ChannelMessageBubble(id: echo.id, text: echo.text, motion: sendMotion)
+                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
                     }
                         .padding(.horizontal, 16)
                 }.defaultScrollAnchor(.bottom)
@@ -717,13 +735,15 @@ struct PhoneChannelView: View {
         }
         .onChange(of: reduceMotion) { _, reduced in if reduced { sendMotion.cancel() } }
         .onChange(of: canWrite) { _, allowed in if !allowed { dictation.cancel() } }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             Task { await attach(result) }
         }
-        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .images)
-        .onChange(of: pickedPhoto) { _, photo in
-            guard let photo else { return }
-            Task { await attachPhoto(photo) }
+        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhotos, maxSelectionCount: 100,
+                      selectionBehavior: .ordered, matching: .images)
+        .onChange(of: pickedPhotos) { _, photos in
+            guard !photos.isEmpty else { return }
+            pickedPhotos = []
+            Task { await attachPhotos(photos) }
         }
         .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil },
                                                 set: { if !$0 { dictation.notice = nil } })) {
@@ -734,7 +754,7 @@ struct PhoneChannelView: View {
     }
 
     private var composer: some View {
-        let needsExpandedLayout = !text.isEmpty || !pendingFiles.isEmpty || dynamicTypeSize.isAccessibilitySize
+        let needsExpandedLayout = !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
         let expansion = needsExpandedLayout || (composerFocused && GCKeyboard.coalesced != nil)
             ? 1 : dockViewport.keyboardExpansion
         let progress = ComposerInputLayout.morphProgress(at: expansion)
@@ -746,57 +766,50 @@ struct PhoneChannelView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if let error {
                 Text(error).font(.tot(.footnote)).foregroundStyle(theme.destructive)
-                    .accessibilityAddTraits(.updatesFrequently)
+                    .lineLimit(2).accessibilityAddTraits(.updatesFrequently)
             }
-            if !pendingFiles.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(pendingFiles) { file in
-                            Button {
-                                pendingFiles.removeAll { $0.id == file.id }
-                            } label: {
-                                Label(file.name, systemImage: "xmark.circle")
-                                    .font(.tot(.caption)).lineLimit(1)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("Remove \(file.name)")
-                        }
+            VStack(alignment: .leading, spacing: 0) {
+                if !pendingFiles.isEmpty || uploading {
+                    ComposerAttachmentStrip(photos: pendingFiles, uploading: uploading,
+                                            canRemove: canWrite && !uploading && !sending) { photo in
+                        pendingFiles.removeAll { $0.id == photo.id }
                     }
-                }.scrollIndicators(.hidden)
-            }
-            ComposerInputLayout(progress: progress, actionsWidth: hasMessage ? 88 : 44) {
-                Color.clear.frame(width: 44, height: 44)
-                    .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                ComposerTextView(text: $text, focused: $composerFocused,
-                    editable: canWrite, voiceActive: voiceActive,
-                    keyboardLift: dockViewport.keyboardLift, composerCompact: progress == 0,
-                    maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: "Message \(channel.title)",
-                    pasteAttachments: pasteAttachments, editorIdentifier: "tot.channel.composer")
-                    .opacity(voiceActive ? 0 : 1)
-                    .allowsHitTesting(!voiceActive)
-                    .accessibilityHidden(voiceActive)
-                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
-                Color.clear.frame(width: 44, height: 44)
-                    .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(submission: $0) }
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                DictationWaveform(phase: dictation.phase, active: voiceActive, reveal: voiceActive ? 1 : 0,
-                                  level: { dictation.microphoneLevel() })
-                    .allowsHitTesting(false)
-                ZStack {
-                    if hasMessage && !voiceActive {
-                        Button(action: beginChannelDictation) {
-                            Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canWrite || sending || uploading)
-                        .accessibilityLabel("Continue dictating")
-                    }
+                    .padding(.top, 10)
                 }
-                Text("Message \(channel.title)")
-                    .font(.tot(.callout)).foregroundStyle(theme.mutedForeground)
-                    .lineLimit(1).opacity(text.isEmpty && !voiceActive ? 1 : 0)
-                    .allowsHitTesting(false).accessibilityHidden(true)
+                ComposerInputLayout(progress: progress, actionsWidth: hasMessage ? 88 : 44) {
+                    Color.clear.frame(width: 44, height: 44)
+                        .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    ComposerTextView(text: $text, focused: $composerFocused,
+                        editable: canWrite, voiceActive: voiceActive,
+                        keyboardLift: dockViewport.keyboardLift, composerCompact: progress == 0,
+                        maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: "Message \(channel.title)",
+                        pasteAttachments: pasteAttachments, editorIdentifier: "tot.channel.composer")
+                        .opacity(voiceActive ? 0 : 1)
+                        .allowsHitTesting(!voiceActive)
+                        .accessibilityHidden(voiceActive)
+                    Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    Color.clear.frame(width: 44, height: 44)
+                        .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(submission: $0) }
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    DictationWaveform(phase: dictation.phase, active: voiceActive, reveal: voiceActive ? 1 : 0,
+                                      level: { dictation.microphoneLevel() })
+                        .allowsHitTesting(false)
+                    ZStack {
+                        if hasMessage && !voiceActive {
+                            Button(action: beginChannelDictation) {
+                                Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canWrite || sending || uploading)
+                            .accessibilityLabel("Continue dictating")
+                        }
+                    }
+                    Text("Message \(channel.title)")
+                        .font(.tot(.callout)).foregroundStyle(theme.mutedForeground)
+                        .lineLimit(1).opacity(text.isEmpty && !voiceActive ? 1 : 0)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 26))
             .overlay {
@@ -868,15 +881,18 @@ struct PhoneChannelView: View {
         }
     }
 
-    private func attachPhoto(_ photo: PhotosPickerItem) async {
+    private func attachPhotos(_ photos: [PhotosPickerItem]) async {
         guard !uploading, !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
-        defer { uploading = false; pickedPhoto = nil }
-        do {
-            guard let data = try await photo.loadTransferable(type: Data.self) else { return }
-            await uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
-        } catch { self.error = error.localizedDescription }
+        defer { uploading = false }
+        for photo in photos {
+            guard store.api === api, canWrite else { return }
+            do {
+                let data = try await photo.attachmentData()
+                await uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
+            } catch { if store.api === api { self.error = error.localizedDescription } }
+        }
     }
 
     private func send() async {
@@ -894,7 +910,8 @@ struct PhoneChannelView: View {
         error = nil
         defer { sending = false }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
-        outgoing.append(ChannelMessageEcho(id: submission.id, text: bodyText))
+        outgoing.removeAll { $0.id == submission.id }
+        outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files))
         text = ""
         pendingFiles = []
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
@@ -917,6 +934,25 @@ struct PhoneChannelView: View {
             restoreAttempt()
             self.error = error.localizedDescription
         }
+    }
+
+    private func observeMessages(_ items: [WorkerTranscript.Item]) {
+        guard let api = store.api, let thread = reference else { return }
+        let received = Dictionary(items.compactMap { item in item.clientRequestId.map { ($0, item) } },
+                                  uniquingKeysWith: { _, next in next })
+        outgoing.removeAll { echo in
+            guard let item = received[echo.id], echo.isAcknowledged(by: item) else { return false }
+            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
+            return true
+        }
+        guard !sending, let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
+              let item = received[saved.id],
+              WorkerTranscript.Echo(id: saved.id, text: saved.text, photos: saved.files).isAcknowledged(by: item) else { return }
+        if text == saved.draftText && pendingFiles == saved.files {
+            text = ""
+            pendingFiles = []
+        }
+        savedAttempt = Data()
     }
 
     private func restoreAttempt() {
@@ -955,9 +991,7 @@ struct PhoneChannelView: View {
             for provider in providers {
                 guard store.api === api, canWrite else { return }
                 do {
-                    let item: DroppedAttachment = try await withCheckedThrowingContinuation { continuation in
-                        _ = provider.loadTransferable(type: DroppedAttachment.self) { continuation.resume(with: $0) }
-                    }
+                    let item = try await DroppedAttachment.load(from: provider)
                     defer { item.discardCopy() }
                     await uploadImportedAttachment(item, imageName: "Pasted image", api: api)
                 } catch { self.error = error.localizedDescription }
@@ -974,9 +1008,15 @@ struct PhoneChannelView: View {
         prepare: @escaping @Sendable () throws -> ImagePreparation.Attachment
     ) async {
         do {
+            guard pendingFiles.count < 100 else { throw TotError.message("Attach up to 100 files per message.") }
             let prepared = try await Task.detached(priority: .userInitiated, operation: prepare).value
             guard store.api === api, canWrite else { return }
+            guard !prepared.mime.hasPrefix("image/") ||
+                pendingFiles.filter({ !$0.isFile }).reduce(prepared.data.count, { $0 + $1.sizeBytes }) <= 80 * 1024 * 1024 else {
+                throw TotError.message("Images in one message must total at most 80 MiB.")
+            }
             let attachment = try await api.upload(prepared.data, name: prepared.name, mime: prepared.mime)
+            await AttachmentImage.rememberUpload(prepared.data, photo: attachment, api: api)
             guard store.api === api else { return }
             pendingFiles.append(attachment)
         } catch {
@@ -985,14 +1025,16 @@ struct PhoneChannelView: View {
         }
     }
 
-    private func attach(_ result: Result<URL, any Error>) async {
+    private func attach(_ result: Result<[URL], any Error>) async {
         guard !uploading, !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
         defer { uploading = false }
         do {
-            let url = try result.get()
-            await uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: url) }
+            for url in try result.get() {
+                guard store.api === api, canWrite else { return }
+                await uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: url) }
+            }
         } catch {
             guard store.api === api else { return }
             self.error = error.localizedDescription
@@ -1004,27 +1046,29 @@ private struct ChannelMessageBubble: View {
     @Environment(\.conversationTheme) private var theme
     let id: String
     let text: String
+    let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
-        SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
-                                 sendDestination: flight.map { ($0, id) })
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .background {
-                if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }
-                else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
+        VStack(alignment: .trailing, spacing: 6) {
+            MessageAttachments(photos: photos, trailingImages: true)
+            if !text.isEmpty {
+                SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
+                                         sendDestination: flight.map { ($0, id) })
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background {
+                        if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }
+                        else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
+                    }
             }
-            .padding(.leading, 48)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.leading, 48)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.channel.message.\(id)")
     }
 }
-
-struct ChannelMessageEcho: Identifiable {
-    let id: String
-    let text: String
-}
-
 
 private struct ChannelAvatar: View {
     @Environment(TotStore.self) private var store

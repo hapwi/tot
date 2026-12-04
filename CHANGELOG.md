@@ -25,6 +25,8 @@ Candidate: 1.11.4
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
+- Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
+- The new-message marker stays in the gap between messages as it appears or clears, so it doesn’t move the transcript.
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.

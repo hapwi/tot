@@ -23,6 +23,12 @@ struct DroppedAttachment: Transferable, Sendable {
         })
     }
 
+    @MainActor static func load(from provider: NSItemProvider) async throws -> Self {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: Self.self) { continuation.resume(with: $0) }
+        }
+    }
+
     func preparedForUpload(imageName: String) throws -> ImagePreparation.Attachment {
         if let data { return try ImagePreparation.attachment(data, name: imageName) }
         guard let file else { throw TotError.message("Choose a local file to attach.") }
