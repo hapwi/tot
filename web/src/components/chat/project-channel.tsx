@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { type PersonaSummary, refreshPersonas } from "@/lib/act-as";
@@ -9,18 +9,54 @@ import { useConnected, useStoreSelector } from "@/state/selectors";
 import { ThreadConversationProvider } from "./chat-context";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "./timeline";
+import type { TimelineEcho } from "@/lib/chat/timeline-order";
+import { UserMessageRow } from "./user-message";
+
+type Receipt = {
+  id: string;
+  text: string;
+  submittedAt?: string;
+  accepted?: true;
+  threadId?: string;
+};
+
+function readReceipt(key: string): Receipt | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    return typeof value?.id === "string" && typeof value.text === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function messageEcho(receipt: Receipt, phase: TimelineEcho["phase"]): TimelineEcho {
+  return {
+    command: { messageId: receipt.id, text: receipt.text, attachments: [] },
+    phase,
+    submittedAt: receipt.submittedAt,
+  };
+}
 
 function History({
   environment,
   id,
+  outgoing,
+  onObserved,
   onError,
 }: {
   environment: string;
   id: string;
+  outgoing: readonly TimelineEcho[];
+  onObserved: (ids: ReadonlySet<string>) => void;
   onError: (message: string) => void;
 }) {
   const session = useMemo(() => nativeThreadSessions.get(environment, id), [environment, id]);
   const scroll = useRef<((animated?: boolean) => void) | null>(null);
+  const latest = outgoing.at(-1);
+  const submitting = latest?.phase === "sending" ? latest.command.messageId : null;
+  useEffect(() => {
+    if (submitting) scroll.current?.(false);
+  }, [submitting]);
   useEffect(() => {
     const release = nativeThreadSessions.retain(environment, id);
     const stop = watchForeground(
@@ -33,11 +69,27 @@ function History({
       release();
     };
   }, [session, environment, id]);
+  useEffect(() => {
+    if (!outgoing.length) return;
+    const observe = () => {
+      const ids = new Set(
+        session
+          .getState()
+          .projection?.visibleTurnItems.flatMap(({ item }) =>
+            item.type === "user_message" ? [item.messageId] : [],
+          ),
+      );
+      if (outgoing.some((entry) => ids.has(entry.command.messageId))) onObserved(ids);
+    };
+    observe();
+    return session.subscribe(observe);
+  }, [session, outgoing, onObserved]);
   return (
     <ThreadConversationProvider session={session}>
       <DirectTimeline
         surface="work-area"
         openAtLatest
+        outgoing={outgoing}
         composerInset={0}
         scrollToEndRef={scroll}
         onError={onError}
@@ -48,16 +100,48 @@ function History({
 
 export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; environment: string }) {
   const key = JSON.stringify(["project-channel", environment, bot.id]);
+  const receiptKey = key + ":receipt";
+  const [outgoing, setOutgoing] = useState(() => {
+    const receipt = readReceipt(receiptKey);
+    return receipt ? [messageEcho(receipt, receipt.accepted ? "accepted" : "unconfirmed")] : [];
+  });
+  const [acceptedThread, setAcceptedThread] = useState(() => readReceipt(receiptKey)?.threadId);
   const [draft, setDraft] = useState(() => sessionStorage.getItem(key) ?? "");
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const receipt = readReceipt(receiptKey);
+    return receipt && !receipt.accepted && draft.trim() === receipt.text
+      ? "Delivery unconfirmed. Retry this message."
+      : "";
+  });
   const pending = useRef(false);
   const connected = useConnected();
   const paused = useStoreSelector((s) => s.meta?.coordinator?.backend === "paused");
-  const edit = (text: string) => {
-    setDraft(text);
-    if (text) sessionStorage.setItem(key, text);
-    else sessionStorage.removeItem(key);
+  const edit = useCallback(
+    (text: string) => {
+      setDraft(text);
+      if (text) sessionStorage.setItem(key, text);
+      else sessionStorage.removeItem(key);
+    },
+    [key],
+  );
+  const observed = useCallback(
+    (ids: ReadonlySet<string>) => {
+      setOutgoing((entries) => entries.filter((entry) => !ids.has(entry.command.messageId)));
+      const receipt = readReceipt(receiptKey);
+      if (!receipt || !ids.has(receipt.id)) return;
+      sessionStorage.removeItem(receiptKey);
+      if (!receipt.accepted && sessionStorage.getItem(key)?.trim() === receipt.text) edit("");
+      setError("");
+    },
+    [edit, key, receiptKey],
+  );
+  const setPhase = (receipt: Receipt, phase: TimelineEcho["phase"]) => {
+    setOutgoing((entries) =>
+      entries.map((entry) =>
+        entry.command.messageId === receipt.id ? messageEcho(receipt, phase) : entry,
+      ),
+    );
   };
   async function send() {
     const text = draft.trim();
@@ -65,40 +149,80 @@ export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; envi
     pending.current = true;
     setSending(true);
     setError("");
+    const previous = readReceipt(receiptKey);
+    const retry = previous?.text === text && !previous.accepted ? previous : null;
+    const receipt: Receipt = {
+      id: retry?.id ?? crypto.randomUUID(),
+      text,
+      submittedAt: retry?.submittedAt ?? new Date().toISOString(),
+    };
+    let staged = false;
     try {
-      const receiptKey = key + ":receipt";
-      const previous = JSON.parse(sessionStorage.getItem(receiptKey) ?? "null");
-      const messageId = previous?.text === text ? previous.id : crypto.randomUUID();
-      sessionStorage.setItem(receiptKey, JSON.stringify({ id: messageId, text }));
-      const result = await post<{ delivered: boolean }>(
+      sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
+      staged = true;
+      setOutgoing((entries) => [
+        ...entries.filter((entry) => entry.phase === "accepted"),
+        messageEcho(receipt, "sending"),
+      ]);
+      const result = await post<{ delivered: boolean; threadId?: string }>(
         "/api/project-chat/message",
         {
           id: bot.id,
           text,
-          messageId,
+          messageId: receipt.id,
           clientToken: await totClientToken(),
         },
         AbortSignal.timeout(30000),
       );
       if (!result.delivered) throw new Error("Delivery unconfirmed. Retry this message.");
-      if (sessionStorage.getItem(key)?.trim() === text) edit("");
-      sessionStorage.removeItem(receiptKey);
+      if (readReceipt(receiptKey)?.id === receipt.id) {
+        sessionStorage.setItem(
+          receiptKey,
+          JSON.stringify({ ...receipt, accepted: true, threadId: result.threadId }),
+        );
+        setPhase(receipt, "accepted");
+        if (sessionStorage.getItem(key)?.trim() === text) edit("");
+      }
+      if (!bot.threadId && result.threadId) setAcceptedThread(result.threadId);
       void refreshPersonas();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Message delivery failed.");
+      if (!staged || readReceipt(receiptKey)?.id === receipt.id) {
+        setPhase(receipt, "unconfirmed");
+        setError(err instanceof Error ? err.message : "Delivery unconfirmed. Retry this message.");
+      }
     } finally {
       pending.current = false;
       setSending(false);
     }
   }
+  const threadId = bot.threadId ?? acceptedThread;
   return (
     <section
       aria-label={bot.name + " channel"}
       className="flex min-h-0 flex-1 flex-col pt-[calc(3.25rem+var(--tot-safe-top))]"
     >
       <h2 className="border-b border-border px-4 py-2 text-ui font-medium">{bot.name}</h2>
-      {bot.threadId ? (
-        <History environment={environment} id={bot.threadId} onError={setError} />
+      {threadId ? (
+        <History
+          environment={environment}
+          id={threadId}
+          outgoing={outgoing}
+          onObserved={observed}
+          onError={setError}
+        />
+      ) : outgoing.length ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pt-6" aria-label="Conversation">
+          {outgoing.map(({ command, submittedAt }) => (
+            <div key={command.messageId} className="tot-thread-content-lane">
+              <UserMessageRow
+                messageId={command.messageId}
+                text={command.text}
+                attachments={[]}
+                submittedAt={submittedAt}
+              />
+            </div>
+          ))}
+        </div>
       ) : (
         <p className="flex-1 p-4 text-ui text-muted-foreground">
           Start a conversation with {bot.name}.
@@ -126,8 +250,12 @@ export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; envi
           }}
           className="min-h-10 flex-1 resize-none border-0 bg-transparent shadow-none"
         />
-        <Button type="submit" disabled={!connected || paused || !draft.trim() || sending}>
-          {sending ? "Sending…" : "Send"}
+        <Button
+          type="submit"
+          disabled={!connected || paused || !draft.trim() || sending}
+          aria-busy={sending}
+        >
+          Send
         </Button>
       </form>
       {error && (

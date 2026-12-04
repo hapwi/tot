@@ -1,6 +1,10 @@
 import type { PendingMessage } from "./session.ts";
 import type { Projection } from "./projection.ts";
 
+export type TimelineEcho = Pick<PendingMessage, "phase" | "submittedAt" | "localAttachments"> & {
+  command: Pick<PendingMessage["command"], "messageId" | "text" | "attachments" | "context">;
+};
+
 type ProjectedItem = Projection["visibleTurnItems"][number];
 
 /** Adapted from T3's anchored-message insertion (MIT; backend/LICENSE).
@@ -8,14 +12,14 @@ type ProjectedItem = Projection["visibleTurnItems"][number];
  */
 export function mergeOptimisticMessages(
   items: readonly ProjectedItem[],
-  optimistic: readonly PendingMessage[],
+  optimistic: readonly TimelineEcho[],
   messages: Projection["messages"],
-): (ProjectedItem | PendingMessage)[] {
-  const rows: (ProjectedItem | PendingMessage)[] = [...items];
+): (ProjectedItem | TimelineEcho)[] {
+  const rows: (ProjectedItem | TimelineEcho)[] = [...items];
   const visible = new Set(
     items.flatMap(({ item }) => (item.type === "user_message" ? [item.messageId] : [])),
   );
-  const sentAt = (pending: PendingMessage) =>
+  const sentAt = (pending: TimelineEcho) =>
     messages.find((message) => message.id === pending.command.messageId)?.createdAt ??
     pending.submittedAt;
   for (const pending of optimistic) {

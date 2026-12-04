@@ -11,7 +11,7 @@ import { useDirectChat, useDirectChatState } from "./chat-context";
 export function QueueControls({ onError }: { onError: (message: string) => void }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
-  const [waiting, setWaiting] = useState<Record<string, string>>({});
+  const [waiting, setWaiting] = useState<Record<string, true | string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [text, setText] = useState("");
   const runs =
@@ -21,7 +21,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
   const active = activeChatRun(state.projection);
   async function dispatch(key: string, command: ChatCommand) {
     if (waiting[key]) return;
-    setWaiting((previous) => ({ ...previous, [key]: "Sending…" }));
+    setWaiting((previous) => ({ ...previous, [key]: true }));
     try {
       await session.thread.dispatch(command);
       setWaiting((previous) => {
@@ -72,7 +72,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
         );
         const disabled = !!waiting[run.id] || state.status !== "live";
         return (
-          <div key={run.id} className="space-y-1 border-t pt-2">
+          <div key={run.id} className="space-y-1 border-t pt-2" aria-busy={waiting[run.id] === true}>
             {editing === run.id ? (
               <>
                 <Textarea
@@ -167,7 +167,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
               >
                 <XIcon />
               </Button>
-              {waiting[run.id] && (
+              {typeof waiting[run.id] === "string" && (
                 <span role="status" className="text-muted-foreground">
                   {waiting[run.id]}
                 </span>
