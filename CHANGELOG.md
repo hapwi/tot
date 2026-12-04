@@ -18,6 +18,7 @@ Candidate: 1.11.4
 
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
+- Work area uses a grid of panes to distinguish it from the sidebar toggle.
 
 ### iPhone development build
 
