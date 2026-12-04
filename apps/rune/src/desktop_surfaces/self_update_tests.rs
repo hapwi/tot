@@ -829,6 +829,7 @@ fn update_helper_rolls_back_on_relaunch_failure_and_reports_honestly() {
     // Must have rolled back to v0.80.0!
     let ver = Command::new(&old_exe).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ver.stdout).trim(), "tot-rune 0.80.0");
+    assert!(!staged.stage_dir.exists(), "rollback must remove the rejected update");
 
     match consume_last_update_result(&work_dir) {
         Some(LastUpdateOutcome::Failed(msg)) => {

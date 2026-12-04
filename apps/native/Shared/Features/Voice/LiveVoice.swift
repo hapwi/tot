@@ -176,7 +176,7 @@ final class LiveVoice {
                     phase = next
                     if !playedConnectionTone && next != .connecting && next != .closing && next != .snoozed {
                         playedConnectionTone = true
-                        Self.connectionFeedback()
+                        connectionFeedback()
                     }
                 }
                 let words = (event["caption"] as? [String: Any]).flatMap { $0["text"] as? String } ?? ""
@@ -223,22 +223,24 @@ final class LiveVoice {
 
     /// Reuse one process-lifetime System Sound ID. No audio-thread callback can enter this actor.
     private static let connectionSound: SystemSoundID? = {
-        guard let url = Bundle.main.url(forResource: "CallConnected", withExtension: "wav") else { return nil }
+        guard let url = Bundle.main.url(forResource: "CallConnectedPhone", withExtension: "wav") else { return nil }
         var sound: SystemSoundID = 0
         guard AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr else { return nil }
-        var userInterfaceSound: UInt32 = 1
-        guard AudioServicesSetProperty(kAudioServicesPropertyIsUISound,
-            UInt32(MemoryLayout<SystemSoundID>.size), &sound,
-            UInt32(MemoryLayout<UInt32>.size), &userInterfaceSound) == noErr else {
-            AudioServicesDisposeSystemSoundID(sound)
-            return nil
-        }
+        // System sounds are UI sounds by default and obey the device sound-effect settings.
         return sound
     }()
 
-    private static func connectionFeedback() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
-        if let connectionSound { AudioServicesPlaySystemSound(connectionSound) }
+    private func connectionFeedback() {
+        let callID = call
+        let tap = UIImpactFeedbackGenerator(style: .medium)
+        tap.impactOccurred()
+        if let sound = Self.connectionSound { AudioServicesPlaySystemSound(sound) }
+        tap.prepare()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(85))
+            guard let self, self.call == callID, self.active, self.phase != .closing else { return }
+            tap.impactOccurred()
+        }
     }
 
     private func stop(reason: String?) {
