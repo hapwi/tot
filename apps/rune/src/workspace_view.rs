@@ -16,6 +16,7 @@ mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
 mod composer_model;
+pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod persona_icons;
 pub(crate) mod composer_stash;

@@ -163,6 +163,7 @@ struct State {
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
+    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
@@ -503,6 +504,7 @@ impl State {
                 first_load || cleared_error
                     || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
                     || previous.inline_chat_window != self.catalog.inline_chat_window
+                    || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas
@@ -685,6 +687,8 @@ impl State {
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
         self.composer_commands.reset_picker();
+        self.surfaces.close_composer_model_picker();
+        self.surfaces.composer_model_error = None;
         #[cfg(target_os = "macos")]
         { self.previous_space = None; }
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
@@ -1331,6 +1335,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.load_next_mark();
         changed = true;
     }
+    changed |= workspace_view::project_model_poll(s);
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     if let Some(result) = s.worker_action.take() {
@@ -1640,6 +1645,7 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
         });
     }
     s.refresh.set_waker(w.clone());
+    s.project_model_save.set_waker(w.clone());
     s.history.set_waker(w.clone());
     s.loading_mark.set_waker(w.clone());
     s.earlier.set_waker(w.clone());
@@ -1820,6 +1826,7 @@ impl State {
             stash: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
+            project_model_save: Latest::default(),
             confirm_delete_worker: None,
             worker_action_error: None,
             media: Default::default(),

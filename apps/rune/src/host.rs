@@ -43,6 +43,7 @@ pub struct Channel {
     pub name: String,
     pub thread_id: Option<String>,
     pub project_id: Option<String>,
+    pub model: Option<ProjectModel>,
     #[serde(default)]
     pub last_activity_at_ms: u64,
     #[serde(default)]
@@ -63,6 +64,13 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     teams: Vec<Team>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectModel {
+    pub provider_id: String,
+    pub model_id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -318,6 +326,8 @@ pub struct Catalog {
     pub ordered_chat_delivery: bool,
     #[serde(default, skip_serializing)]
     pub inline_chat_window: bool,
+    #[serde(default, skip_serializing)]
+    pub project_model_picker: bool,
     pub latest_reply_id: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing)]

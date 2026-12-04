@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bot conversations have their own model picker. Follow Tot keeps the project on Main Tot’s model, or pick an override for that project only.
+
 - The composer's model picker groups Reasoning, Access and other options in compact wells beside the model list, with Reasoning first. In a narrow window, Models and Options each get the full height. The model button shows the current reasoning.
 - Settings › Providers lists models in the same searchable rows and adds a Reasoning control for the selected lead model. Tot's next main conversation turn uses it, and it stays in step with the composer. Switching models keeps your reasoning when the new model offers the same level.
 
