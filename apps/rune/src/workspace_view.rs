@@ -2886,6 +2886,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
                 .shadow(4., 16., c.shadow)
+                .on_background_press_tx(|s: &mut State, tx| {
+                    s.browser.composer_focused();
+                    tx.focus("message", false);
+                })
                 .children(attach.map(El::self_end))
                 .child(
                     rune::auto_grow(text_input(&s.editor, BODY)

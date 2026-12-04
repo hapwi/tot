@@ -2763,6 +2763,30 @@ fn long_chat_keeps_spaces_and_updates_the_transcript_while_typing() {
 }
 
 #[test]
+fn composer_padding_clicks_focus_the_draft_without_moving_the_caret() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.editor = TextEdit::new("keep draft");
+    s.editor.set_caret(4);
+    let mut rt = Runtime::new(s, view, (1100., 735.), Env::new(true, 1.));
+    rt.frame(0.);
+    let [x, y, w, h] = find(&rt, "composer").unwrap();
+    let [input_x, input_y, input_w, input_h] = find(&rt, "message").unwrap();
+    for (px, py) in [(input_x + input_w / 2., y + 2.), (x + 2., y + h / 2.), (x + w - 2., y + h / 2.)] {
+        assert!(px < input_x || px >= input_x + input_w || py < input_y || py >= input_y + input_h);
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.);
+        assert!(!rt.state.editor.focused);
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(0.);
+        assert!(rt.state.editor.focused, "composer background at ({px}, {py}) did not focus the draft");
+    }
+    rt.key(KeyEvent { key: Key::Text(" the".into()), mods: Default::default() });
+    rt.frame(0.);
+    assert_eq!(rt.state.editor.text, "keep the draft");
+}
+
+#[test]
 fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (860., 700.), Env::new(true, 1.));
     settle(&mut rt);
