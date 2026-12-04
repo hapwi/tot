@@ -86,8 +86,8 @@ struct RecentSend {
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
 enum UnreadVisit {
-    Waiting { after: Option<String>, lookback: u8 },
-    Placed { before: String, reveal: bool },
+    Waiting { after: Option<String>, lookback: u8, live: bool },
+    Placed { before: String, reveal: bool, live: bool },
 }
 
 struct State {
@@ -431,13 +431,34 @@ impl State {
         let Some((key, latest)) = self.sidebar_reply() else { return; };
         let after = self.read_receipts.get(key).cloned();
         if after.as_deref() != Some(latest) {
-            self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 2 });
+            self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 2, live: false });
             self.place_unread_divider();
         }
     }
 
+    fn capture_live_unread(&mut self, previous_reply: Option<String>) {
+        if self.unread_visit.is_some() || (self.editor.focused && self.window_focused) || !self.history_loaded {
+            return;
+        }
+        let Some((key, latest)) = self.sidebar_reply() else { return; };
+        let after = self.read_receipts.get(key).cloned().or(previous_reply);
+        if after.as_deref().is_some_and(|id| id != latest) {
+            // A new arrival in an already open chat never jumps a reader down the history.
+            self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 0, live: true });
+        }
+    }
+
+    fn clear_live_unread_if_active(&mut self) -> bool {
+        if self.editor.focused && self.window_focused
+            && matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: true, .. } | UnreadVisit::Placed { live: true, .. })) {
+            self.unread_visit = None;
+            return true;
+        }
+        false
+    }
+
     fn place_unread_divider(&mut self) -> bool {
-        let Some(UnreadVisit::Waiting { after, lookback }) = &self.unread_visit else { return false; };
+        let Some(UnreadVisit::Waiting { after, lookback, live }) = &self.unread_visit else { return false; };
         if !self.history_loaded { return false; }
         let Some((_, latest)) = self.sidebar_reply() else { return false; };
         let rows = || self.older_messages.iter().chain(&self.messages);
@@ -459,7 +480,8 @@ impl State {
         let before = rows().take(end + 1).skip(start)
             .filter(|message| message.role == "assistant" && !message.streaming)
             .find_map(|message| message.id.as_ref().or(message.delivery_id.as_ref()).cloned());
-        self.unread_visit = before.map(|before| UnreadVisit::Placed { before, reveal: true });
+        let live = *live;
+        self.unread_visit = before.map(|before| UnreadVisit::Placed { before, reveal: !live, live });
         true
     }
 
@@ -496,6 +518,7 @@ impl State {
                     self.load();
                 } else if previous_reply.as_deref() != self.sidebar_reply().map(|(_, reply)| reply) {
                     self.reply_changed = true;
+                    self.capture_live_unread(previous_reply);
                 }
                 self.load_next_mark();
                 // Refresh the clock anchor for live timers, without invalidating the view
@@ -1565,6 +1588,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.load();
         s.next_history_read = now + reply_interval;
     }
+    changed |= s.clear_live_unread_if_active();
     if unread_inputs_changed { changed |= s.place_unread_divider(); }
     if workspace_view::conversation_shown(s)
         && !(s.narrow.get() && s.sidebar)

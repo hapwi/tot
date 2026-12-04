@@ -24,6 +24,20 @@ enum TotIcon: String {
     case chat = "hi-message-square-text"
     case inFlight = "hi-circle-dot-dashed"
     case plus = "hi-plus"
+    case palette = "hi-palette"
+    case folder = "hi-folder"
+    case personas = "hi-mask-theater"
+    case routine = "hi-calendar-clock"
+    case layers = "hi-layers"
+    case provider = "hi-cpu"
+    case plug = "hi-plug"
+    case workflow = "hi-layout-grid"
+    case globe = "hi-globe"
+    case devices = "hi-network"
+    case updates = "hi-download"
+    case shield = "hi-shield"
+    case tuning = "hi-sliders"
+    case notifications = "hi-notification"
 
     func image(_ size: CGFloat) -> TotIconImage { TotIconImage(icon: self, size: size) }
 

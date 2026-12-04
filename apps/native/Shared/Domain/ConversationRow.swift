@@ -58,6 +58,16 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         }
     }
 
+    var confirmedReplyIDs: [String] {
+        switch self {
+        case .response(_, let messages), .routine(_, let messages):
+            messages.filter { $0.streaming != true }.map(\.id)
+        case .workerResult(let message):
+            message.streaming == true ? [] : [message.id]
+        default: []
+        }
+    }
+
     var isStreaming: Bool {
         switch self {
         case .response(_, let messages), .routine(_, let messages): messages.contains { $0.streaming == true }

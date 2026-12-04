@@ -31,6 +31,7 @@ struct ComposerView: View {
     var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
     var keyboardLift: CGFloat = 0
+    var onFocus: ((Bool) -> Void)? = nil
 
     #if DEBUG
     private static let voicePreviewEnabled = ProcessInfo.processInfo.environment["TOT_UI_VOICE_PREVIEW"] == "1"
@@ -233,7 +234,7 @@ struct ComposerView: View {
                 .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
                 .accessibilityHidden(true)
             ComposerTextView(text: $composer.composerText,
-                focused: Binding(get: { focused }, set: { focused = $0 }),
+                focused: Binding(get: { focused }, set: { focused = $0; onFocus?($0) }),
                 editable: editable, voiceActive: voiceActive,
                 keyboardLift: keyboardLift, composerCompact: progress == 0,
                 maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: recipientLabel ?? "Message",
@@ -295,6 +296,7 @@ struct ComposerView: View {
     private func focusEditor() {
         guard editable else { return }
         focused = true
+        onFocus?(true)
     }
 
     private struct TaskSheet: Identifiable { let id: String }

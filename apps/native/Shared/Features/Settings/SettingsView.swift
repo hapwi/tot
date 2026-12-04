@@ -49,31 +49,45 @@ struct SettingsView: View {
 
     private enum Destination { case limits, appearance, replies, model, notifications, workflows, browser, connection, panel(HostPanel) }
     private struct Item {
-        let title, icon, keywords: String
+        let title, keywords: String
+        let icon: TotIcon
         let destination: Destination
-        init(_ title: String, _ icon: String, _ keywords: String, _ destination: Destination) {
+        init(_ title: String, _ icon: TotIcon, _ keywords: String, _ destination: Destination) {
             self.title = title; self.icon = icon; self.keywords = keywords; self.destination = destination
         }
-        init(_ panel: HostPanel, _ keywords: String = "") { self.init(panel.title, panel.symbol, keywords, .panel(panel)) }
+        init(_ panel: HostPanel, _ keywords: String = "") {
+            let icon: TotIcon = switch panel {
+            case .projects: .folder
+            case .routines: .routine
+            case .personas: .personas
+            case .hapstack: .layers
+            case .providers: .provider
+            case .apps: .plug
+            case .devices: .devices
+            case .updates: .updates
+            case .themes: .palette
+            }
+            self.init(panel.title, icon, keywords, .panel(panel))
+        }
     }
     private struct SettingsGroup { let title: String; let rows: [Item] }
     private let groups: [SettingsGroup] = [
-        .init(title: "Chat", rows: [.init("Provider limits", "LimitsChart", "usage quota reset", .limits),
-            .init("Appearance", "circle.lefthalf.filled", "themes palettes light dark color motion", .appearance),
-            .init("Replies & instructions", "text.bubble", "name suggestions progress", .replies),
-            .init("Model & options", "slider.horizontal.3", "provider reasoning", .model),
-            .init("Notifications", "bell", "push alerts", .notifications)]),
+        .init(title: "Chat", rows: [.init("Provider limits", .usage, "usage quota reset", .limits),
+            .init("Appearance", .palette, "themes palettes light dark color motion", .appearance),
+            .init("Replies & instructions", .chat, "name suggestions progress", .replies),
+            .init("Model & options", .tuning, "provider reasoning", .model),
+            .init("Notifications", .notifications, "push alerts", .notifications)]),
         .init(title: "Projects & automation", rows: [.init(.projects, "repositories import"), .init(.personas, "act as"), .init(.routines, "schedules"), .init(.hapstack)]),
-        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", "square.grid.2x2", "", .workflows)]),
-        .init(title: "System", rows: [.init("Web browser", "globe", "", .browser), .init(.devices), .init(.updates),
-            .init("Connection & access", "lock.shield", "pair pairing permissions", .connection)])
+        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", .workflow, "", .workflows)]),
+        .init(title: "System", rows: [.init("Web browser", .globe, "", .browser), .init(.devices), .init(.updates),
+            .init("Connection & access", .shield, "pair pairing permissions", .connection)])
     ]
 
     @ViewBuilder private func row(_ item: Item) -> some View {
         switch item.destination {
-        case .browser: Button { showBrowser = true } label: { Label(item.title, systemImage: item.icon) }.accessibilityIdentifier("tot.browser")
-        case .limits: NavigationLink { UsageLimitsView() } label: { Label(item.title, image: item.icon) }
-        case .panel(let panel): NavigationLink { HostPanelView(panel: panel) } label: { Label(item.title, systemImage: item.icon) }
+        case .browser: Button { showBrowser = true } label: { settingLabel(item) }.accessibilityIdentifier("tot.browser")
+        case .limits: NavigationLink { UsageLimitsView() } label: { settingLabel(item) }
+        case .panel(let panel): NavigationLink { HostPanelView(panel: panel) } label: { settingLabel(item) }
         default:
             NavigationLink {
                 switch item.destination {
@@ -85,7 +99,20 @@ struct SettingsView: View {
                 case .connection: ConnectionView()
                 default: EmptyView()
                 }
-            } label: { Label(item.title, systemImage: item.icon) }
+            } label: { settingLabel(item) }
         }
     }
+
+    private func settingLabel(_ item: Item) -> some View {
+        Label {
+            Text(item.title)
+        } icon: {
+            item.icon.image(18)
+                .foregroundStyle(theme.foreground)
+                .frame(width: 29, height: 29)
+                .background(theme.muted, in: .rect(cornerRadius: 7))
+        }
+        .padding(.vertical, 2)
+    }
+
 }

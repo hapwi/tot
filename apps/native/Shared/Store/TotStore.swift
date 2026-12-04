@@ -91,6 +91,7 @@ final class TotStore {
     private var personaRevision: String?
     private var activePersonas: [PersonaActivity] = []
     private var projectBotActivities: [String: PersonaActivity] = [:]
+    @ObservationIgnored private var activityRefreshAPI: BackendClient?
     private var personaImages: [PersonaImageRow] = []
     var selectedPersonas: [String] = []
     var selectedComposerProject: ProjectFolder?
@@ -317,11 +318,7 @@ final class TotStore {
     var phonePersonas: [PhoneChannel] {
         personaProfiles.values.filter { $0.projectId == nil }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { profile in
-                let first = activePersonas.first { $0.id == profile.id }?.threads.first
-                return PhoneChannel(id: profile.id, title: profile.name, projectId: nil,
-                    thread: personaEnvironment.flatMap { first?.reference(title: profile.name, environment: $0) })
-            }
+            .map { PhoneChannel(id: $0.id, title: $0.name, projectId: nil, thread: nil) }
     }
 
     func phoneThread(for channel: PhoneChannel) -> WorkerReference? {
@@ -330,8 +327,32 @@ final class TotStore {
             return projectBotActivities[projectId]?.mainProjectThread?.reference(title: channel.title, environment: environment)
                 ?? channel.thread
         }
-        return allPhonePersonaActivities[channel.id]?.threads.first?.reference(title: channel.title, environment: environment)
-            ?? channel.thread
+        guard let id = personaSummaries.first(where: { $0.id == channel.id })?.threadId else { return channel.thread }
+        let thread = allPhonePersonaActivities[channel.id]?.threads.first { $0.id == id }
+        return thread?.reference(title: channel.title, environment: environment)
+            ?? WorkerReference(threadId: id, environmentId: environment, title: channel.title, status: "")
+    }
+
+    var phoneFlightProjects: [PersonaActivity] {
+        projectBotActivities.values.filter { $0.isWorking || $0.needsInput }.sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    var phoneFlightIsRunning: Bool {
+        guard phase == "Connected" else { return false }
+        return localWorkers.contains(where: \.isExecuting) || activePersonas.contains(where: \.isWorking)
+            || phoneFlightProjects.contains(where: \.isWorking)
+    }
+
+    func phoneProjectIsRunning(_ id: String) -> Bool {
+        guard phase == "Connected" else { return false }
+        return projectBotActivities[id]?.isWorking == true || localWorkers.contains { $0.projectId == id && $0.isExecuting }
+    }
+
+    func phoneChannel(forProjectBot id: String) -> PhoneChannel? {
+        guard let entry = projectBotActivities.first(where: { $0.value.id == id }) else { return nil }
+        return PhoneChannel(id: id, title: entry.value.name, projectId: entry.key, thread: nil)
     }
 
     func phoneTeam(for projectId: String) -> [WorkerReference] {
@@ -1020,72 +1041,79 @@ final class TotStore {
             finishHostUpdateIfReady()
         }
         reconcileOutbox(next.messages)
-        if readPersonas {
-            struct Persona: Decodable, Sendable {
-                let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [PersonaActivity.Thread]?
-                let icon: String?; let color: String?; let updatedAt: String?
-                let description: String?; let threadId: String?
-                let projectId: String?
-                let projectBot: Bool?
-                let pinned: Bool?
-                let lastActivityAtMs: UInt64?
-                let teams: [PersonaActivity.Team]?
-                let workers: [PersonaActivity.Worker]?
-                let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
-                var activity: PersonaActivity {
-                    var candidates = threads ?? []
-                    if let threadId, !candidates.contains(where: { $0.id == threadId }) {
-                        candidates.append(.init(threadId: threadId, title: "Main conversation", working: working, attention: attention))
-                    }
-                    return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
-                                           threads: candidates, workers: workers ?? [], teams: teams ?? [],
-                                           pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
+        if readPersonas { _ = await refreshPhoneActivity() }
+    }
+
+    /// One exact, session-bound activity snapshot backs Channels and In flight.
+    @discardableResult
+    func refreshPhoneActivity() async -> Bool {
+        guard let api, phase == "Connected" else { return false }
+        if activityRefreshAPI === api { return true }
+        activityRefreshAPI = api
+        defer { if activityRefreshAPI === api { activityRefreshAPI = nil } }
+        let revision = state?.personasRevision
+        struct Persona: Decodable, Sendable {
+            let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [PersonaActivity.Thread]?
+            let icon: String?; let color: String?; let updatedAt: String?
+            let description: String?; let threadId: String?
+            let projectId: String?
+            let projectBot: Bool?
+            let pinned: Bool?
+            let lastActivityAtMs: UInt64?
+            let teams: [PersonaActivity.Team]?
+            let workers: [PersonaActivity.Worker]?
+            let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
+            var activity: PersonaActivity {
+                var candidates = threads ?? []
+                if let threadId, !candidates.contains(where: { $0.id == threadId }) {
+                    candidates.append(.init(threadId: threadId, title: "Main conversation", working: working, attention: attention))
                 }
+                return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
+                                       threads: candidates, workers: workers ?? [], teams: teams ?? [],
+                                       pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
             }
-            struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }
-            if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
-                if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-                let recipients = catalog.personas + (catalog.projectBots ?? [])
-                allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
-                    uniquingKeysWith: { _, new in new })
-                activePersonas = catalog.personas.map(\.activity).filter { $0.isWorking || $0.needsInput }
-                projectBotActivities = Dictionary((catalog.projectBots ?? []).compactMap { bot in
-                    bot.projectId.map { ($0, bot.activity) }
-                }, uniquingKeysWith: { _, new in new })
-                personaWaiting = activePersonas.contains(where: \.needsInput) || projectBotActivities.values.contains(where: \.needsInput)
-                personaWorking = activePersonas.contains(where: \.isWorking) || projectBotActivities.values.contains(where: \.isWorking) ||
-                    recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
-                personaRevision = next.personasRevision
-                loadedPersonas = true
-                let projectAliases = (catalog.projectBots ?? []).compactMap { bot in
-                    bot.projectId.map { ("project:" + $0, bot.name) }
-                }
-                personaNames = Dictionary(recipients.map { ($0.id, $0.name) } + projectAliases, uniquingKeysWith: { _, new in new })
-                personaSummaries = catalog.personas.map {
-                    PersonaSummary(id: $0.id, name: $0.name, description: $0.description ?? "", threadId: $0.threadId)
-                }
-                let profiles = Dictionary(recipients.map {
-                    ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
-                                           color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? "",
-                                           projectId: $0.projectBot == true ? $0.projectId : nil))
-                }, uniquingKeysWith: { _, new in new })
-                if profiles != personaProfiles {
-                    personaProfiles = profiles
-                    threadProjection?.receivePersonas(Array(profiles.values))
-                    saveConversationSnapshot()
-                }
-                let images = recipients.flatMap { persona in
-                    guard persona.working == true else { return [PersonaImageRow]() }
-                    return (persona.imageGenerations ?? []).compactMap(\.value)
-                        .filter { $0.status.active }.map { PersonaImageRow(image: $0, personaName: persona.name) }
-                }
-                if images != personaImages {
-                    personaImages = images
-                    scheduleConversation()
-                }
-            }
-            guard self.api === api else { return }
         }
+        struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }
+        guard let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api, !Task.isCancelled else { return false }
+        let recipients = catalog.personas + (catalog.projectBots ?? [])
+        allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
+            uniquingKeysWith: { _, new in new })
+        activePersonas = catalog.personas.map(\.activity).filter { $0.isWorking || $0.needsInput }
+        projectBotActivities = Dictionary((catalog.projectBots ?? []).compactMap { bot in
+            bot.projectId.map { ($0, bot.activity) }
+        }, uniquingKeysWith: { _, new in new })
+        personaWaiting = activePersonas.contains(where: \.needsInput) || projectBotActivities.values.contains(where: \.needsInput)
+        personaWorking = activePersonas.contains(where: \.isWorking) || projectBotActivities.values.contains(where: \.isWorking) ||
+            recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
+        personaRevision = revision
+        loadedPersonas = true
+        let projectAliases = (catalog.projectBots ?? []).compactMap { bot in
+            bot.projectId.map { ("project:" + $0, bot.name) }
+        }
+        personaNames = Dictionary(recipients.map { ($0.id, $0.name) } + projectAliases, uniquingKeysWith: { _, new in new })
+        personaSummaries = catalog.personas.map {
+            PersonaSummary(id: $0.id, name: $0.name, description: $0.description ?? "", threadId: $0.threadId)
+        }
+        let profiles = Dictionary(recipients.map {
+            ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
+                                   color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? "",
+                                   projectId: $0.projectBot == true ? $0.projectId : nil))
+        }, uniquingKeysWith: { _, new in new })
+        if profiles != personaProfiles {
+            personaProfiles = profiles
+            threadProjection?.receivePersonas(Array(profiles.values))
+            saveConversationSnapshot()
+        }
+        let images = recipients.flatMap { persona in
+            guard persona.working == true else { return [PersonaImageRow]() }
+            return (persona.imageGenerations ?? []).compactMap(\.value)
+                .filter { $0.status.active }.map { PersonaImageRow(image: $0, personaName: persona.name) }
+        }
+        if images != personaImages {
+            personaImages = images
+            scheduleConversation()
+        }
+        return true
     }
 
     private func resetPersonas() {

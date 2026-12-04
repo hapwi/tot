@@ -5,21 +5,11 @@ struct ThreadsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
-    @State private var projectFlight: [FlightProject] = []
     @State private var flightReadError: String?
-    private struct FlightProject: Decodable, Identifiable, Sendable {
-        let id, name: String
-        let workers: [PersonaActivity.Worker]?
-        let threads: [PersonaActivity.Thread]?
-        var liveWorkers: [PersonaActivity.Worker] { (workers ?? []).filter(\.isWorking) }
-        var liveThreads: [PersonaActivity.Thread] { (threads ?? []).filter { $0.isWorking || $0.needsInput } }
-        var isActive: Bool { !liveWorkers.isEmpty || !liveThreads.isEmpty }
-    }
-    private struct FlightSnapshot: Decodable, Sendable {
-        let projectBots: [FlightProject]
-    }
-
     var inFlightOnly = false
+    var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
+
+    private var projectFlight: [PersonaActivity] { inFlightOnly ? store.phoneFlightProjects : [] }
 
     private var workers: [Agent] {
         inFlightOnly ? store.localWorkers.filter { $0.isExecuting || $0.attention == "approval" || $0.attention == "question" } : store.localWorkers
@@ -31,25 +21,36 @@ struct ThreadsView: View {
             if inFlightOnly, let environment = store.personaEnvironment {
                 ForEach(store.personaActivity) { persona in
                     ForEach(persona.visibleThreads.filter { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }) { thread in
-                        NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(persona.name).font(.tot(.body, weight: .medium))
-                                Text(thread.statusLabel).font(.tot(.footnote)).foregroundStyle(.secondary)
+                        Group {
+                            if let openChannel, let channel = store.phonePersonas.first(where: { $0.id == persona.id }),
+                               store.phoneThread(for: channel)?.threadId == thread.id {
+                                Button { openChannel(channel) } label: { flightRow(persona.name, status: thread.statusLabel) }
+                                    .buttonStyle(.plain)
+                            } else {
+                                NavigationLink(value: thread.reference(title: persona.name, environment: environment)) {
+                                    flightRow(persona.name, status: thread.statusLabel)
+                                }
                             }
-                        }
-                        .listRowBackground(theme.card)
+                        }.listRowBackground(theme.card)
                     }
                 }
             }
             if inFlightOnly, let environment = store.personaEnvironment {
                 ForEach(projectFlight) { project in
                     Section {
-                        ForEach(project.liveThreads) { thread in
-                            NavigationLink(value: thread.reference(title: thread.title ?? project.name, environment: environment)) {
-                                flightRow(thread.title ?? "Project bot", status: thread.statusLabel)
+                        ForEach(project.threads.filter { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }) { thread in
+                            if thread.id == project.mainProjectThreadId, let channel = store.phoneChannel(forProjectBot: project.id), let openChannel {
+                                Button { openChannel(channel) } label: {
+                                    flightRow(project.name, status: thread.statusLabel)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                NavigationLink(value: thread.reference(title: thread.title ?? project.name, environment: environment)) {
+                                    flightRow(thread.title ?? "Project bot", status: thread.statusLabel)
+                                }
                             }
                         }
-                        ForEach(project.liveWorkers) { worker in
+                        ForEach(project.workers.filter(\.isWorking)) { worker in
                             let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
                                                             title: worker.title, status: worker.status)
                             NavigationLink(value: reference) {
@@ -64,7 +65,7 @@ struct ThreadsView: View {
                     .listRowBackground(theme.card)
                 }
             }
-            let grouped = Set(projectFlight.flatMap { $0.liveWorkers.map(\.id) + $0.liveThreads.map(\.id) })
+            let grouped = Set(projectFlight.flatMap { $0.workers.filter(\.isWorking).map(\.id) + $0.threads.map(\.id) })
             ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
                 NavigationLink(value: agent.reference) { row(agent) }
             }.listRowBackground(theme.card)
@@ -122,15 +123,9 @@ struct ThreadsView: View {
 
     private func readFlight() async {
         guard inFlightOnly, let api = store.api else { return }
-        do {
-            let live: FlightSnapshot = try await api.get("/api/act-as")
-            guard store.api === api && !Task.isCancelled else { return }
-            projectFlight = live.projectBots.filter(\.isActive)
-            flightReadError = nil
-        } catch {
-            guard store.api === api && !Task.isCancelled else { return }
-            flightReadError = "Couldn’t refresh project activity. Pull down to retry."
-        }
+        let refreshed = await store.refreshPhoneActivity()
+        guard store.api === api, !Task.isCancelled else { return }
+        flightReadError = refreshed ? nil : "Couldn’t refresh project activity. Pull down to retry."
     }
 
     private func refresh() async {

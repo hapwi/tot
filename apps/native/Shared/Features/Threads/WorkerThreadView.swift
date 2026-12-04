@@ -11,6 +11,8 @@ struct WorkerThreadView: View {
     let worker: WorkerReference
     var requestKey: String? = nil
     var channel: TotStore.PhoneChannel? = nil
+    var composerActive = false
+    @State private var newReplies = UnreadReplyBoundary()
     @State private var dockFocus: String?
     @State private var viewportHeight: CGFloat = 640
     @State private var items: [WorkerTranscript.Item] = []
@@ -29,7 +31,7 @@ struct WorkerThreadView: View {
     @State private var atEnd = true
     @State private var latestReadable = false
     @State private var dragStart: CGFloat?
-    @State private var initialBottomApplied = false
+    @State private var showLoading = false
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
 
@@ -44,12 +46,6 @@ struct WorkerThreadView: View {
         store.agents.first { $0.threadId == worker.threadId && $0.environmentId == worker.environmentId }
     }
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
-    private var status: String {
-        let thread = page?.thread
-        let run = page?.recentRuns?.first { $0.runId == (thread?.activeRunId ?? thread?.latestRunId ?? agent?.runId) }
-        if !fresh, let agent { return agent.status }
-        return run?.status ?? thread?.status ?? agent?.status ?? worker.status
-    }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
 
     var body: some View {
@@ -59,6 +55,8 @@ struct WorkerThreadView: View {
             transcript
                 .preference(key: FullHeightDetail.self, value: true)
                 .navigationTitle(title).inlineNavigationTitle()
+                .toolbarBackground(theme.background, for: .navigationBar)
+                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
                 .toolbar { workerHeader }
         }
     }
@@ -66,14 +64,17 @@ struct WorkerThreadView: View {
     private var transcript: some View {
         ScrollView {
             VStack(spacing: 0) {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     historyHeader
-                    ForEach(rows) { row in rowView(row).id(row.id) }
+                    ForEach(rows) { row in
+                        if row.id == newReplies.first { NewMessageDivider() }
+                        rowView(row).id(row.id)
+                    }
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                     }
                 }
-                .frame(maxWidth: 736).frame(maxWidth: .infinity).padding(.horizontal, channel == nil ? 20 : 16).padding(.top, 8)
+                .frame(maxWidth: 736).frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.top, 8)
                 // The trailing space isn't unread content. Observe the end of the displayed
                 // rows separately from the lazy stack's estimated scroll extent.
                 Color.clear.frame(height: 1).accessibilityHidden(true)
@@ -94,8 +95,7 @@ struct WorkerThreadView: View {
             WorkerScrollEnd(geometry).changes(dragStart: dragStart)
         } action: { _, next in
             if atEnd != next.atEnd { atEnd = next.atEnd }
-            if next.atEnd && !userScrolling && !following { following = true }
-            else if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
+            if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
                 following = false
             }
         }
@@ -109,17 +109,15 @@ struct WorkerThreadView: View {
                 if wasScrolling && (end.atEnd || latestReadable) { following = true }
             }
         }
-        .task(id: rows.isEmpty) {
-            guard !rows.isEmpty, !initialBottomApplied else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            initialBottomApplied = true
-            if following && !userScrolling { position.scrollTo(edge: .bottom) }
+        .task(id: loaded) {
+            guard !loaded else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled { showLoading = true }
         }
         // The opened question shows expanded in the dock; the transcript keeps its own place.
         .onAppear { if let requestKey { dockFocus = requestKey } }
         .overlay(alignment: .bottom) {
-            JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd && !latestReadable) {
+            JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
                 following = true
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
             }
@@ -129,17 +127,14 @@ struct WorkerThreadView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
         // Measured outside the inset, so the dock's own height never feeds back into its limit.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
-        .overlay {
-            if !loaded {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Reading recent activity…").font(.tot(.subheadline))
-                }
-                .foregroundStyle(theme.mutedForeground)
-                .accessibilityIdentifier("tot.worker-thread.loading")
-            }
-        }
         .background { theme.background.ignoresSafeArea() }
+        .onChange(of: composerActive, initial: true) { _, active in newReplies.setActive(active) }
+        .onChange(of: channel == nil || !loaded ? nil : rows.compactMap { row -> String? in
+            if case .message(let item) = row, item.isAssistant, !item.running { return row.id }
+            return nil
+        }, initial: true) { _, ids in
+            if let ids { newReplies.observe(ids) }
+        }
         .refreshable { await read() }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onAppear { if !loaded { restore() } }
@@ -176,8 +171,14 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private var historyHeader: some View {
         VStack(spacing: 10) {
-            if channel == nil, page?.thread?.relationshipToParent == "subagent" {
-                Text("Subagent · read-only").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+            if !loaded && showLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading conversation…")
+                }
+                .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
+                .padding(.vertical, 48)
+                .accessibilityIdentifier("tot.worker-thread.loading")
             }
             if let before, before > 0 {
                 Button {
@@ -199,7 +200,7 @@ struct WorkerThreadView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Web footer: provider, model and project, then status and the read-only marker.
+    /// Only actionable requests and recoverable errors need space below the transcript.
     private var footer: some View {
         let docked = store.dockedRequests(for: worker)
         return VStack(spacing: 0) {
@@ -219,23 +220,7 @@ struct WorkerThreadView: View {
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            if channel == nil { footerBar }
         }
-    }
-
-    private var footerBar: some View {
-        HStack(spacing: 6) {
-            Text([agent?.driverKind, agent?.model, agent?.reasoning?.label, agent?.projectTitle].compactMap { $0 }.joined(separator: " · "))
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            if agent?.isExecuting == true || status == "running" { ProgressView().controlSize(.mini) }
-            Text(status.capitalized).lineLimit(1)
-            Text("Read-only")
-        }
-        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-        .padding(.horizontal, 20).frame(minHeight: 40)
-        .background(alignment: .top) { Rectangle().fill(theme.border).frame(height: 1) }
-        .background(theme.background)
     }
 
     @ViewBuilder
@@ -283,7 +268,7 @@ struct WorkerThreadView: View {
                     Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
                 HStack(spacing: 0) {
-                    Spacer(minLength: 32)
+                    Spacer(minLength: 48)
                     VStack(alignment: .trailing, spacing: 10) {
                         Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
                             .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
@@ -295,21 +280,24 @@ struct WorkerThreadView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(theme.muted,
-                                in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18))
+                    .background(theme.muted, in: .rect(cornerRadius: 12))
                 }
             }
         } else if item.isAssistant {
-            VStack(alignment: .leading, spacing: channel == nil ? 6 : 8) {
-                if let channel {
-                    HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if let channel {
                         ChannelAvatar(channel: channel, size: 22)
-                        Text(channel.title).lineLimit(1)
+                        Text(channel.title)
+                    } else {
+                        ProviderMark(driver: agent?.driverKind, size: 18).frame(width: 22, height: 22)
+                        Text(agent?.model ?? "Worker")
                     }
-                    .font(.tot(.footnote, weight: .medium))
-                    .foregroundStyle(theme.foreground.opacity(0.85))
-                    .accessibilityAddTraits(.isHeader)
                 }
+                .font(.tot(.footnote, weight: .medium))
+                .foregroundStyle(theme.foreground.opacity(0.85))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
                 ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9))
                 moreText(item)
             }
@@ -497,6 +485,7 @@ struct PhoneChannelView: View {
     @State private var error: String?
     @State private var dictation = ComposerDictation()
     @State private var showTeam = false
+    @FocusState private var composerFocused: Bool
 
     private struct Receipt: Decodable, Sendable {
         let delivered: Bool
@@ -536,7 +525,7 @@ struct PhoneChannelView: View {
     var body: some View {
         Group {
             if let reference {
-                WorkerThreadView(worker: reference, channel: channel).id(reference.id)
+                WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused).id(reference.id)
             } else {
                 ContentUnavailableView("No messages yet", systemImage: "bubble.left",
                                        description: Text("Start a conversation with \(channel.title)."))
@@ -559,27 +548,37 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
-            if channel.projectId != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showTeam = true } label: { Label("Project team", totIcon: .inFlight) }
-                        .accessibilityIdentifier("tot.channel.team")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let projectID = channel.projectId {
+                    let running = store.phoneProjectIsRunning(projectID)
+                    Button { showTeam = true } label: {
+                        Label {
+                            Text("Project team")
+                        } icon: {
+                            TotIcon.inFlight.image(20).foregroundStyle(running ? Color.green : theme.foreground)
+                        }
+                        .labelStyle(.iconOnly)
+                    }
+                    .accessibilityValue(running ? "Work running" : "")
+                    .accessibilityIdentifier("tot.channel.team")
+                }
+                if canWrite && !voice.active {
+                    Button(action: openVoice) {
+                        Label("Start voice", totIcon: .call).labelStyle(.iconOnly)
+                    }
+                    .accessibilityHint("Talk with Tot. Audio goes through your Tot host to OpenAI.")
+                    .accessibilityIdentifier("tot.voice.start")
                 }
             }
-            if canWrite && !voice.active {
-                ToolbarItem(placement: .topBarTrailing) {
-                    LiveVoiceButton(compact: true, start: openVoice)
-                }.sharedBackgroundVisibility(.hidden)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showCallDock {
+                LiveVoiceBar(voice: voice, retry: openVoice, expand: expandVoice)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
             }
         }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            VStack(spacing: 4) {
-                if showCallDock {
-                    LiveVoiceBar(voice: voice, retry: openVoice, expand: expandVoice)
-                        .padding(.horizontal, 12)
-                }
-                composer
-            }
-        }
+        .safeAreaBar(edge: .bottom, spacing: 0) { composer }
         .background { theme.background.ignoresSafeArea() }
         .onDisappear { dictation.cancel() }
         .onChange(of: scene) { _, phase in if phase != .active { dictation.cancel() } }
@@ -645,6 +644,7 @@ struct PhoneChannelView: View {
                 .accessibilityIdentifier("tot.channel.attach")
                 TextField("Message \(channel.title)", text: $text, axis: .vertical)
                     .font(.tot(.body)).lineLimit(1...6)
+                    .focused($composerFocused)
                     .padding(.vertical, 11)
                     .disabled(!canWrite || sending || dictation.phase != .idle)
                     .accessibilityIdentifier("tot.channel.composer")
@@ -692,7 +692,7 @@ struct PhoneChannelView: View {
             ?? Submission(text: bodyText, files: files)
         attempt = submission
         var body: [String: Any] = ["id": channel.id, "text": bodyText, "messageId": submission.id]
-        if channel.projectId == nil, let target = reference { body["threadId"] = target.threadId }
+        if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
         if !files.isEmpty { body["photos"] = files }
         let path = channel.projectId == nil ? "/api/persona-chat" : "/api/project-chat"
         do {

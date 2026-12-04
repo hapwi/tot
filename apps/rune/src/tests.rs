@@ -2824,6 +2824,29 @@ fn opening_an_unread_chat_reveals_a_divider_before_its_first_unread_reply() {
 }
 
 #[test]
+fn a_reply_in_an_open_chat_keeps_its_divider_until_the_composer_is_active() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.read_receipts.insert("main".into(), "seen".into());
+    s.catalog.latest_reply_id = Some("newest".into());
+    s.messages = serde_json::from_value(json!([
+        {"id":"seen","role":"assistant","text":"Earlier"},
+        {"id":"first","role":"assistant","text":"First unread"},
+        {"id":"newest","role":"assistant","text":"Newer reply"},
+    ])).unwrap();
+    s.capture_live_unread(Some("seen".into()));
+    assert!(s.place_unread_divider());
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, reveal: false, live: true }) if before == "first"));
+    assert!(!s.clear_live_unread_if_active());
+    s.editor.focused = true;
+    s.window_focused = false;
+    assert!(!s.clear_live_unread_if_active());
+    s.window_focused = true;
+    assert!(s.clear_live_unread_if_active());
+    assert!(s.unread_visit.is_none());
+}
+
+#[test]
 fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
     let mut s = state("http://127.0.0.1:1", false);
     s.catalog.project_bots[0].latest_reply_id = Some("delivery-newest".into());

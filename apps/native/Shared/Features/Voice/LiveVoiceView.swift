@@ -68,15 +68,15 @@ struct LiveVoiceBar: View {
                 .disabled(voice.phase == .closing)
                 .accessibilityIdentifier("tot.voice.end")
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .padding(.vertical, 2)
-            .frame(minHeight: 44)
-            .background(theme.background)
-            .overlay(alignment: .top) { Rectangle().fill(theme.border).frame(height: 1) }
+            .padding(.leading, 13)
+            .padding(.trailing, 6)
+            .padding(.vertical, 4)
+            .frame(minHeight: 48)
+            .frame(maxWidth: 300)
+            .background(theme.card, in: .capsule)
+            .overlay { Capsule().strokeBorder(theme.foreground.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Voice")
-            .frame(maxWidth: 292)
         } else if let reason = voice.endedReason {
             HStack(spacing: 8) {
                 Text(reason).font(.tot(.footnote)).lineLimit(3)
@@ -110,22 +110,24 @@ struct LiveVoiceCallScreen: View {
     let voice: LiveVoice
     let startedAt: Date
     let minimize: () -> Void
+    @State private var captionFrame: CGRect = .null
+    private static let surface = "tot-live-call"
 
     var body: some View {
         VStack(spacing: 16) {
             HStack {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+                Spacer()
+                Text("Live call").font(.tot(.subheadline, weight: .semibold))
+                    .foregroundStyle(theme.foreground)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
                 Button(action: minimize) {
                     Label("Minimize call", totIcon: .chevronDown).labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
                 }
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityIdentifier("tot.voice.minimize")
-                Spacer()
-                Text("Live call").font(.tot(.subheadline, weight: .semibold))
-                    .foregroundStyle(theme.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
             Spacer(minLength: 8)
             LiveVoiceOrb(phase: voice.phase, size: 124)
@@ -161,6 +163,8 @@ struct LiveVoiceCallScreen: View {
                 }
                 .frame(maxWidth: 440)
                 .accessibilityIdentifier("tot.voice.caption")
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
+                .onDisappear { captionFrame = .null }
             }
             Spacer(minLength: 8)
             HStack(spacing: 34) {
@@ -179,6 +183,14 @@ struct LiveVoiceCallScreen: View {
         .padding(.horizontal, 24).padding(.top, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { theme.background.ignoresSafeArea() }
+        .contentShape(.rect)
+        .coordinateSpace(name: Self.surface)
+        .simultaneousGesture(DragGesture(minimumDistance: 20, coordinateSpace: .named(Self.surface)).onEnded { drag in
+            let down = drag.translation.height
+            guard down > 68, down > abs(drag.translation.width) * 1.4,
+                  !captionFrame.contains(drag.startLocation) else { return }
+            minimize()
+        })
         .accessibilityAction(.escape, minimize)
     }
 

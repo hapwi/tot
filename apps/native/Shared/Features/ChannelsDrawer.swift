@@ -5,6 +5,7 @@ import SwiftUI
 struct ChannelsDrawer: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.scenePhase) private var scene
     let close: () -> Void
     let retry: () -> Void
     let main: () -> Void
@@ -59,7 +60,15 @@ struct ChannelsDrawer: View {
                         Text("Tot chat")
                     }
                 }
-                drawerRow("In flight", icon: .inFlight, id: "tot.channels.in-flight", action: inFlight)
+                drawerRow(id: "tot.channels.in-flight", action: inFlight) {
+                    Label {
+                        Text("In flight")
+                    } icon: {
+                        TotIcon.inFlight.image(20)
+                            .foregroundStyle(store.phoneFlightIsRunning ? Color.green : theme.mutedForeground)
+                    }
+                }
+                .accessibilityValue(store.phoneFlightIsRunning ? "Work running" : "")
                 drawerRow("Personas", icon: .threads, id: "tot.channels.personas", action: personas)
             }
             HStack(spacing: 8) {
@@ -128,6 +137,13 @@ struct ChannelsDrawer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.channels.drawer")
         .accessibilityAction(.escape) { close() }
+        .task(id: scene) {
+            guard scene == .active else { return }
+            while !Task.isCancelled {
+                await store.refreshPhoneActivity()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
         .task(id: store.api.map(ObjectIdentifier.init)) {
             guard let api = store.api else { return }
             folders = api.projectFolders.rows ?? []

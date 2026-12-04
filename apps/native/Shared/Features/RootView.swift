@@ -13,6 +13,8 @@ struct RootView: View {
     @State private var channelsOpen = false
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
+    @State private var pendingPhoneChannel: TotStore.PhoneChannel?
+    @State private var surfaceWidth: CGFloat = 0
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
@@ -26,7 +28,7 @@ struct RootView: View {
     @State private var callStarted = Date.now
 
     var body: some View {
-        ZStack(alignment: direction == .leftToRight ? .leading : .trailing) {
+        ZStack(alignment: .leading) {
             content.accessibilityHidden(channelsOpen).allowsHitTesting(!channelsOpen)
             if channelsOpen {
                 Color.black.opacity(0.22).ignoresSafeArea()
@@ -49,12 +51,13 @@ struct RootView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: direction == .leftToRight ? .leading : .trailing)
+                           alignment: .leading)
                 }
-                .transition(reduceMotion ? .opacity : .move(edge: direction == .leftToRight ? .leading : .trailing))
+                .transition(reduceMotion ? .identity : .move(edge: .leading))
             }
         }
         .background { theme.background.ignoresSafeArea() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
         .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
         .modifier(CompanionActivity())
         .fullScreenCover(isPresented: $callExpanded, onDismiss: {
@@ -77,16 +80,18 @@ struct RootView: View {
     }
 
     private func setChannelsOpen(_ open: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { channelsOpen = open }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.23, extraBounce: 0)) { channelsOpen = open }
     }
 
     private func handleChannelSwipe(_ value: DragGesture.Value) {
-        let horizontal = value.translation.width
+        let rtl = direction == .rightToLeft
+        let horizontal = value.translation.width * (rtl ? -1 : 1)
+        let leadingDistance = rtl ? surfaceWidth - value.startLocation.x : value.startLocation.x
         guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
         if channelsOpen && horizontal < -32 {
             setChannelsOpen(false)
         } else if !channelsOpen && store.connection != nil && !showPairing
-                    && store.phase != "Pairing required" && value.startLocation.x <= 25 && horizontal > 36 {
+                    && store.phase != "Pairing required" && leadingDistance <= 25 && horizontal > 36 {
             openChannels()
         }
     }
@@ -130,17 +135,19 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: $showPhonePersonas) {
+        .sheet(isPresented: $showPhonePersonas, onDismiss: openPendingChannel) {
             NavigationStack {
                 List(store.phonePersonas) { persona in
                     Button {
+                        pendingPhoneChannel = persona
                         showPhonePersonas = false
-                        openPhoneChannel(persona)
                     } label: {
                         Label(persona.title, totIcon: .threads)
-                    }.buttonStyle(.plain)
+                    }
+                    .accessibilityIdentifier("tot.persona.open." + persona.id)
                 }
                 .phoneListSurface()
+                .task { await store.refreshPhoneActivity() }
                 .overlay {
                     if store.phonePersonas.isEmpty {
                         ContentUnavailableView("No personas", systemImage: "person.2")
@@ -154,7 +161,7 @@ struct RootView: View {
             .sheetSizing(expandable: true)
         }
         .id(sessionID)
-        .sheet(item: $section) { selected in
+        .sheet(item: $section, onDismiss: openPendingChannel) { selected in
             NavigationStack {
                 destination(selected)
                     .inlineNavigationTitle()
@@ -241,6 +248,12 @@ struct RootView: View {
         }
     }
 
+    private func openPendingChannel() {
+        guard let channel = pendingPhoneChannel else { return }
+        pendingPhoneChannel = nil
+        openPhoneChannel(channel)
+    }
+
     private func openPhoneChannel(_ channel: TotStore.PhoneChannel) {
         setChannelsOpen(false)
         if let projectID = channel.projectId { store.visitPhoneProject(projectID) }
@@ -290,6 +303,7 @@ struct RootView: View {
         channelsOpen = false
         phoneChannel = nil
         showPhonePersonas = false
+        pendingPhoneChannel = nil
         showPairing = false
         section = nil
         questionTarget = nil
@@ -368,7 +382,10 @@ struct RootView: View {
         switch selected {
         case .settings: SettingsView()
         case .threads, .inFlight:
-            ThreadsView(inFlightOnly: selected == .inFlight)
+            ThreadsView(inFlightOnly: selected == .inFlight, openChannel: { channel in
+                pendingPhoneChannel = channel
+                section = nil
+            })
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()
