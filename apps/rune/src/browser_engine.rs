@@ -2,8 +2,8 @@
 //!
 //! macOS: WKWebView subviews of the Rune window's content view, driven on the main thread.
 //! Linux: WebKitGTK in an X11 child window of the Rune window, driven by a dedicated GTK
-//! thread, so the Rune UI thread never pumps GTK. Embedding needs Rune on X11 (XWayland):
-//! Wayland has no foreign child surfaces.
+//! thread, so the Rune UI thread never pumps GTK. On native Wayland, WebKitGTK keeps
+//! the same browser tabs in a separate native window because foreign child surfaces cannot be embedded.
 //!
 //! Web content never receives Tot host credentials: no IPC handler, initialization script,
 //! custom protocol or shared storage; only http(s) and about:blank navigate.
@@ -145,9 +145,11 @@ pub(crate) enum Event {
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
     Loading { id: TabId, loading: bool },
+    Committed { id: TabId },
     Visited { id: TabId },
     History { id: TabId, back: bool, forward: bool },
     OpenTab { id: TabId, url: String },
+    AddressSubmitted { id: TabId, input: String },
     CloseTab { id: TabId },
     Floated { id: TabId, active: bool },
     ReturnFloat { id: TabId },
@@ -310,7 +312,10 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
         })
         .with_on_page_load_handler(move |event, url| {
             let loading = matches!(event, wry::PageLoadEvent::Started);
+            let has_page = url != "about:blank";
             load.post(Event::Url { id, url });
+            // Wry reports Started at the actual WebKit commit on both desktop ports.
+            if loading && has_page { load.post(Event::Committed { id }); }
             load.post(Event::Loading { id, loading });
             if !loading {
                 load.post(Event::Visited { id });
@@ -386,7 +391,7 @@ mod imp {
     use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
     enum Msg {
-        Attach(std::ffi::c_ulong, Outbox),
+        Attach(Option<XParent>, Outbox),
         Run(Cmd),
     }
 
@@ -406,10 +411,85 @@ mod imp {
         }
     }
 
+    // Wayland cannot reparent a WebKitGTK surface into Rune's Winit window.
+    // Keep the same WebKit session and native tab views in one GTK companion window.
+    #[derive(Clone)]
+    enum Container {
+        Embedded(XParent),
+        Native(gtk::Stack),
+    }
+    impl Container {
+        fn build(&self, builder: wry::WebViewBuilder<'_>) -> wry::Result<wry::WebView> {
+            match self {
+                Self::Embedded(parent) => builder.build_as_child(parent),
+                Self::Native(stack) => builder.build_gtk(stack),
+            }
+        }
+    }
+
+    struct NativeWindow {
+        window: gtk::Window,
+        address: gtk::Entry,
+        active: Rc<std::cell::Cell<Option<TabId>>>,
+    }
+    impl NativeWindow {
+        fn new(out: Outbox) -> (Self, Container) {
+            let window = gtk::Window::new(gtk::WindowType::Toplevel);
+            window.set_widget_name("tot-native-browser");
+            window.set_title("Tot Browser");
+            window.set_default_size(980, 700);
+            let stack = gtk::Stack::new();
+            window.add(&stack);
+            stack.show();
+            let active = Rc::new(std::cell::Cell::new(None));
+            let header = gtk::HeaderBar::new();
+            header.set_show_close_button(true);
+            let address = gtk::Entry::new();
+            address.set_width_chars(42);
+            address.set_placeholder_text(Some("Search or enter a website"));
+            let navigate = out.clone();
+            let selected = active.clone();
+            address.connect_activate(move |address| {
+                if let Some(id) = selected.get() {
+                    navigate.post(Event::AddressSubmitted { id, input: address.text().to_string() });
+                }
+            });
+            header.set_custom_title(Some(&address));
+            for (icon, label, shortcut) in [
+                ("go-previous-symbolic", "Back", Shortcut::Back),
+                ("go-next-symbolic", "Forward", Shortcut::Forward),
+                ("view-refresh-symbolic", "Reload", Shortcut::Reload),
+            ] {
+                let button = gtk::Button::from_icon_name(Some(icon), gtk::IconSize::Button);
+                button.set_tooltip_text(Some(label));
+                let clicked = out.clone();
+                button.connect_clicked(move |_| clicked.post(Event::Shortcut(shortcut)));
+                header.pack_start(&button);
+            }
+            header.show_all();
+            window.set_titlebar(Some(&header));
+            let closed = active.clone();
+            window.connect_delete_event(move |window, _| {
+                window.hide();
+                if let Some(id) = closed.take() { out.post(Event::CloseTab { id }); }
+                gtk::glib::Propagation::Stop
+            });
+            (Self { window, address, active }, Container::Native(stack))
+        }
+    }
+    impl Drop for NativeWindow {
+        fn drop(&mut self) {
+            self.window.hide();
+            // The engine releases its web views before the toplevel.
+            unsafe { self.window.destroy(); }
+        }
+    }
+
     /// Web views of the current Rune window.
     type SharedViews = RefCell<HashMap<TabId, wry::WebView>>;
     struct Thread {
-        parent: XParent,
+        container: Container,
+        native: Option<NativeWindow>,
         out: Outbox,
         views: HashMap<TabId, wry::WebView>,
         popups: Rc<SharedViews>,
@@ -420,7 +500,11 @@ mod imp {
     }
     struct Floating { id: TabId, window: gtk::Window, home: gtk::Container }
     impl Drop for Thread {
-        fn drop(&mut self) { dock(self); }
+        fn drop(&mut self) {
+            dock(self);
+            self.popups.borrow_mut().clear();
+            self.views.clear();
+        }
     }
     /// GTK-thread state; GTK initializes once per process, so the thread outlives engines.
     struct Gtk {
@@ -445,7 +529,7 @@ mod imp {
     }
 
     /// The process's GTK thread, started on first use without blocking the caller.
-    fn gtk_thread() -> Result<Sender<Msg>, String> {
+    fn gtk_thread(x11: bool) -> Result<Sender<Msg>, String> {
         let mut sender = SENDER.lock().map_err(|e| e.to_string())?;
         if let Some(s) = sender.as_ref() {
             return Ok(s.clone());
@@ -454,7 +538,7 @@ mod imp {
         std::thread::Builder::new()
             .name("tot-browser-gtk".into())
             .spawn(move || {
-                gtk::gdk::set_allowed_backends("x11");
+                gtk::gdk::set_allowed_backends(if x11 { "x11" } else { "wayland" });
                 // On failure the inbox drops and the engine reports it on its next send.
                 if gtk::init().is_err() {
                     return;
@@ -472,12 +556,12 @@ mod imp {
     impl Engine {
         pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
             let window = parent.with_raw_handle(|raw| match raw.as_raw() {
-                RawWindowHandle::Xlib(x) => Ok(x.window),
-                RawWindowHandle::Xcb(x) => Ok(x.window.get() as std::ffi::c_ulong),
-                RawWindowHandle::Wayland(_) => Err(crate::browser::WAYLAND_REASON.to_owned()),
+                RawWindowHandle::Xlib(x) => Ok(Some(XParent(x.window))),
+                RawWindowHandle::Xcb(x) => Ok(Some(XParent(x.window.get() as std::ffi::c_ulong))),
+                RawWindowHandle::Wayland(_) => Ok(None),
                 _ => Err("This window system can’t host an embedded browser.".to_owned()),
             })??;
-            let engine = Self { gtk: gtk_thread()?, out: out.clone() };
+            let engine = Self { gtk: gtk_thread(window.is_some())?, out: out.clone() };
             engine.post(Msg::Attach(window, out));
             Ok(engine)
         }
@@ -491,7 +575,7 @@ mod imp {
             if self.gtk.send(msg).is_ok() {
                 gtk::glib::MainContext::default().invoke(drain);
             } else {
-                self.out.post(Event::Stopped("The browser engine (GTK on X11) couldn’t start.".into()));
+                self.out.post(Event::Stopped("The native WebKit browser couldn’t start.".into()));
             }
         }
     }
@@ -511,9 +595,15 @@ mod imp {
             let Some(g) = g.as_mut() else { return };
             while let Ok(msg) = g.inbox.try_recv() {
                 match msg {
-                    Msg::Attach(window, out) => {
+                    Msg::Attach(parent, out) => {
+                        let (native, container) = if let Some(parent) = parent {
+                            (None, Container::Embedded(parent))
+                        } else {
+                            let (window, container) = NativeWindow::new(out.clone());
+                            (Some(window), container)
+                        };
                         g.current = Some(Thread {
-                            parent: XParent(window), out, views: HashMap::new(), popups: Default::default(),
+                            native, container, out, views: HashMap::new(), popups: Default::default(),
                             blocking: Default::default(),
                             floating: None,
                             parked_sizes: HashMap::new(), shown: None,
@@ -616,12 +706,13 @@ mod imp {
         rows
     }
 
-    fn popup_handler(parent: XParent, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+    fn popup_handler(container: Container, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
         Box::new(move |url, features| {
             let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
             let id = next_tab_id();
             let base = wry::WebViewBuilder::new().with_related_view(features.opener.webview);
-            let built = builder(base, id, None, &out, popup_handler(parent, out.clone(), popups.clone(), blocking.clone())).build_as_child(&parent);
+            let built = container.build(builder(base, id, None, &out,
+                popup_handler(container.clone(), out.clone(), popups.clone(), blocking.clone())));
             match built {
                 Ok(view) => {
                     let webview = view.webview();
@@ -637,6 +728,17 @@ mod imp {
                 }
             }
         })
+    }
+
+    fn bind_native_address(t: &Thread, id: TabId, view: &webkit2gtk::WebView) {
+        let Some(native) = &t.native else { return };
+        let selected = native.active.clone();
+        let address = native.address.clone();
+        view.connect_uri_notify(move |view| {
+            if selected.get() == Some(id) && !address.has_focus() {
+                address.set_text(view.uri().as_deref().unwrap_or_default());
+            }
+        });
     }
 
     fn bind_view(id: TabId, view: &webkit2gtk::WebView, out: &Outbox) {
@@ -782,17 +884,20 @@ mod imp {
     }
 
     fn apply(t: &mut Thread, context: &mut wry::WebContext, cmd: Cmd) {
-        t.views.extend(t.popups.borrow_mut().drain());
+        for (id, view) in t.popups.borrow_mut().drain().collect::<Vec<_>>() {
+            bind_native_address(t, id, &view.webview());
+            t.views.insert(id, view);
+        }
         let gtk_view = |t: &Thread, id| t.views.get(&id).map(|v| v.webview());
         match cmd {
             Cmd::Open { id, url } => {
-                let popup = popup_handler(t.parent, t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
-                let built = builder(wry::WebViewBuilder::new_with_web_context(context), id, None, &t.out, popup)
-                    .build_as_child(&t.parent);
+                let popup = popup_handler(t.container.clone(), t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
+                let built = t.container.build(builder(wry::WebViewBuilder::new_with_web_context(context), id, None, &t.out, popup));
                 match built {
                     Ok(view) => {
                         let gv = view.webview();
                         bind_view(id, &gv, &t.out);
+                        bind_native_address(t, id, &gv);
                         configure_filter(&t.blocking, &t.out, &gv, move |v| v.load_uri(&url));
                         t.views.insert(id, view);
                     }
@@ -805,10 +910,11 @@ mod imp {
                 t.parked_sizes.remove(&id);
             }
             Cmd::OpenArtifact { id, html } => {
-                match super::artifact_builder(html).with_visible(true).build_as_child(&t.parent) {
+                match t.container.build(super::artifact_builder(html).with_visible(true)) {
                     Ok(view) => {
                         bind_view(id, &view.webview(), &t.out);
                         t.views.insert(id, view);
+                        t.out.post(Event::Committed { id });
                         t.out.post(Event::Loading { id, loading: false });
                     }
                     Err(e) => t.out.post(Event::Failed { id, error: e.to_string() }),
@@ -880,15 +986,38 @@ mod imp {
                 }
             }
             Cmd::Float { id, active } => {
+                if t.native.is_some() {
+                    if active { t.out.post(Event::Notice("This page already has a native window.".into())); }
+                    return;
+                }
                 if active { float(t, id); }
                 else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
             }
             Cmd::Show { id, rect, cuts } => {
+                let previous = t.shown;
                 t.shown = id;
+                if let (Some(native), Container::Native(stack)) = (&t.native, &t.container) {
+                    if let Some((id, view)) = id.and_then(|id| t.views.get(&id).map(|view| (id, view))) {
+                        let web = view.webview();
+                        stack.set_visible_child(&web);
+                        if native.active.replace(Some(id)) != Some(id) {
+                            native.address.set_text(web.uri().as_deref().unwrap_or_default());
+                            web.grab_focus();
+                        }
+                        if !native.window.is_visible() {
+                            native.window.present();
+                        }
+                    } else {
+                        native.active.set(None);
+                        native.window.hide();
+                    }
+                    return;
+                }
                 // WebKitGTK views in X11 children don't reliably repaint after wry's
                 // hide/show, so inactive ones stay mapped and move outside the window.
                 for (tab, v) in &t.views {
-                    if t.floating.as_ref().is_some_and(|float| float.id == *tab) { continue; }
+                    if t.floating.as_ref().is_some_and(|float| float.id == *tab) ||
+                        Some(*tab) != id && Some(*tab) != previous { continue; }
                     let [w, h] = t.parked_sizes.get(tab).copied().unwrap_or([PARKED[2], PARKED[3]]);
                     let place = if Some(*tab) == id { rect } else { [PARKED[0], PARKED[1], w, h] };
                     let _ = v.set_bounds(bounds(place));
@@ -899,7 +1028,7 @@ mod imp {
             }
             Cmd::ParkSize { id, size: [w, h] } => {
                 t.parked_sizes.insert(id, [w, h]);
-                if t.shown != Some(id) && !t.floating.as_ref().is_some_and(|window| window.id == id)
+                if t.native.is_none() && t.shown != Some(id) && !t.floating.as_ref().is_some_and(|window| window.id == id)
                     && let Some(view) = t.views.get(&id) {
                     let _ = view.set_bounds(bounds([PARKED[0], PARKED[1], w, h]));
                 }
@@ -932,9 +1061,67 @@ mod imp {
                     let _ = v.focus();
                 }
             }
-            Cmd::FocusParent => focus_parent(t.parent.0),
+            Cmd::FocusParent => {
+                if let Container::Embedded(parent) = t.container { focus_parent(parent.0); }
+                else if let Some(native) = &t.native {
+                    native.address.grab_focus();
+                    native.address.select_region(0, -1);
+                }
+            }
             Cmd::Shutdown => t.views.clear(),
         }
+    }
+
+    #[test]
+    #[ignore = "requires a Wayland desktop and an isolated TOT_RUNE_BROWSER_DATA"]
+    fn native_wayland_browser_loads_and_parks_a_page() {
+        use std::{io::{Read, Write}, net::TcpListener, time::{Duration, Instant}};
+
+        assert!(std::env::var_os("TOT_RUNE_BROWSER_DATA").is_some());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).unwrap();
+            let page = "<!doctype html><title>Tot browser fixture</title><p>Native Wayland page</p>";
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).unwrap();
+        });
+        let (send, events) = channel();
+        let out = Outbox { send, wake: std::sync::Arc::new(|| {}) };
+        let engine = Engine { gtk: gtk_thread(false).unwrap(), out: out.clone() };
+        engine.post(Msg::Attach(None, out));
+        let id = next_tab_id();
+        engine.send(Cmd::Open { id, url });
+        let mut committed = false;
+        let mut titled = false;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !committed || !titled {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("WebKitGTK did not load the Wayland fixture") {
+                Event::Committed { id: event_id } if event_id == id => committed = true,
+                Event::Title { id: event_id, title } if event_id == id && title == "Tot browser fixture" => titled = true,
+                Event::Stopped(error) | Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let is_visible = || {
+            let (send, receive) = channel();
+            gtk::glib::MainContext::default().invoke(move || {
+                drain();
+                GTK.with(|gtk| {
+                    let gtk = gtk.borrow();
+                    let native = gtk.as_ref().unwrap().current.as_ref().unwrap().native.as_ref().unwrap();
+                    send.send(native.window.is_visible()).unwrap();
+                });
+            });
+            receive.recv_timeout(Duration::from_secs(3)).unwrap()
+        };
+        assert!(!is_visible(), "preparing a page must not show the native window");
+        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 4] });
+        assert!(is_visible(), "the committed page must be visible");
+        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4] });
+        assert!(!is_visible(), "closing must park the native window immediately");
     }
 
     /// Return X input focus to the Rune toplevel so its text fields receive keys again.
@@ -1149,6 +1336,7 @@ mod imp {
                         Ok(Ok(view)) => {
                             clip_viewport(&view);
                             views.insert(id, view);
+                            self.out.post(Event::Committed { id });
                             self.out.post(Event::Loading { id, loading: false });
                         }
                         Ok(Err(e)) => self.out.post(Event::Failed { id, error: e.to_string() }),

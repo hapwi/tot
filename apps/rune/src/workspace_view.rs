@@ -681,8 +681,12 @@ fn rail_mark(icon: El) -> El {
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
+fn conversation_shown_under_work_area(s: &State) -> bool {
+    !s.in_flight && !s.show_personas && !s.surfaces.is_open()
+}
+
 pub(crate) fn conversation_shown(s: &State) -> bool {
-    !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
+    conversation_shown_under_work_area(s) && (!s.work_area || s.work_area_state.bench.split())
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -1824,9 +1828,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_width = bench.shown_width(bench_row);
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
-    let mini = mini_eligible && s.page == Page::Main && s.work_area_state.mini_chat.open
+    let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
         && !s.work_area_state.reveal.lingering();
-    let sync_work_area_chat = if mini_eligible { s.page != Page::Main } else { s.work_area_chat_return.is_some() };
     if !mini {
         s.browser.occlude(None);
     }
@@ -1872,10 +1875,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.browser.voice_overlay(None);
         }
         window = window.children(voice_overlay);
-        if sync_work_area_chat {
-            window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
-                .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
-        }
         if s.changes_menu.open {
             window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, actions_x + CHROME_ACTION_W));
         }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Opening Work area keeps the current conversation or page. It opens alongside it when there’s room, and Mini Chat keeps the current conversation instead of switching to Tot chat.
+- The browser waits for the page and its viewport before showing it, so pages don’t flash over other parts of the app while opening or closing.
+- On Linux desktops without a usable X11 connection, pages open in Tot’s native WebKit window instead of blocking search and navigation.
+
 ## 1.7.0 - 2026-12-04
 
 GitHub published release `468745659` as Latest stable from `3cae2bc9f935e85fea0041ff23262bda4ed5334e` with twelve verified assets. [Tot 1.7.0](https://github.com/hapwi/tot/releases/tag/v1.7.0)

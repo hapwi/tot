@@ -1844,6 +1844,11 @@ pub fn settings_browser_body<S: 'static>(
             "Native embedded WebKit browser is available in this Rune desktop session.".to_owned(),
             true,
         ),
+        Capability::NativeWindow => (
+            "Ready",
+            "On Wayland, Tot opens pages in a separate native WebKit window.".into(),
+            true,
+        ),
         Capability::Unsupported(reason) => ("Unavailable", reason, false),
     };
 

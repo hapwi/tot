@@ -16,7 +16,7 @@ mod library;
 use controls::{Panel, Viewport};
 use library::{Library, Page};
 
-pub(crate) const WAYLAND_REASON: &str = "The browser needs Tot to run on X11 (XWayland); Wayland can’t host an embedded web view.";
+const NO_DISPLAY: &str = "Open Tot from your Linux desktop to use the native browser.";
 pub(crate) const HOME: &str = "about:blank";
 const ADDRESS_KEY: &str = "browser-address";
 const START_KEY: &str = "browser-start-search";
@@ -62,6 +62,7 @@ pub(crate) const GLOBE: Icon = Icon {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
     Embedded,
+    NativeWindow,
     Unsupported(String),
 }
 
@@ -104,10 +105,12 @@ pub fn capability() -> Capability {
     if cfg!(target_os = "linux") {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        return if !wayland && x11 {
+        return if wayland {
+            Capability::NativeWindow
+        } else if x11 {
             Capability::Embedded
         } else {
-            Capability::Unsupported(WAYLAND_REASON.into())
+            Capability::Unsupported(NO_DISPLAY.into())
         };
     }
     Capability::Unsupported("The embedded browser runs on macOS and Linux.".into())
@@ -138,6 +141,7 @@ pub(crate) struct Tab {
     pub url: String,
     pub title: String,
     pub loading: bool,
+    committed: bool,
     pub back: bool,
     pub forward: bool,
     floating: bool,
@@ -367,6 +371,7 @@ impl Browser {
         self.insert_tab(next_tab_id(), resolve(url));
     }
     fn insert_tab(&mut self, id: TabId, url: String) {
+        self.park();
         self.dismiss_panel();
         self.add_tab(id, url);
         self.active = self.tabs.len() - 1;
@@ -375,7 +380,7 @@ impl Browser {
     fn add_tab(&mut self, id: TabId, url: String) {
         EMPTIED.with(|e| e.set(false));
         self.tabs.push(Tab {
-            id, url, title: String::new(), loading: true, back: false, forward: false,
+            id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
             artifact: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
             #[cfg(target_os = "macos")]
@@ -393,6 +398,7 @@ impl Browser {
             return;
         }
         if index == self.active {
+            self.park();
             self.dismiss_panel();
         }
         let tab = self.tabs.remove(index);
@@ -424,6 +430,7 @@ impl Browser {
     pub(crate) fn take_annotation_image(&mut self) -> Option<(crate::Page, Vec<u8>, String)> { self.annotation_image.take() }
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            self.park();
             self.dismiss_panel();
             self.active = index;
             self.sync_address();
@@ -436,6 +443,7 @@ impl Browser {
         }
         if self.tabs[self.active].artifact.is_some() { return; }
         if !self.can_navigate() { return; }
+        if self.active_blank() { self.park(); }
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
         tab.title.clear();
@@ -443,7 +451,6 @@ impl Browser {
         tab.error = None;
         let id = tab.id;
         self.send(Cmd::Load { id, url });
-        self.send(Cmd::Focus { id });
         self.sync_address();
     }
     fn on_active(&self, cmd: impl FnOnce(TabId) -> Cmd) {
@@ -510,6 +517,12 @@ impl Browser {
         self.scale = scale;
     }
 
+    pub(crate) fn park(&mut self) {
+        if let Some(command) = self.presentation_change(None) { self.send(command); }
+        self.rect = None;
+        self.drawn.set([0.; 4]);
+    }
+
     /// Runs from the app's `poll` on the UI thread. `visible` is whether the Work area route is
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
@@ -521,7 +534,10 @@ impl Browser {
             self.opened.clear();
             self.shown = None;
             self.annotation_pending = None;
-            for tab in &mut self.tabs { tab.floating = false; }
+            for tab in &mut self.tabs {
+                tab.floating = false;
+                tab.committed = false;
+            }
         }
         if visible && self.tabs.is_empty() && !EMPTIED.with(Cell::get) {
             self.new_tab(HOME);
@@ -534,7 +550,7 @@ impl Browser {
                     changed |= self.error.as_ref() != Some(&reason);
                     self.error = Some(reason);
                 }
-                (Capability::Embedded, Some(window), Some(wake)) => {
+                (Capability::Embedded | Capability::NativeWindow, Some(window), Some(wake)) => {
                     match Engine::start(window, wake.clone()) {
                         Ok(engine) => {
                             self.engine = Some(engine);
@@ -554,7 +570,7 @@ impl Browser {
             return changed;
         }
         for tab in &self.tabs {
-            if !self.opened.contains(&tab.id) {
+            if !tab.blank() && !self.opened.contains(&tab.id) {
                 if let Some((_, html)) = &tab.artifact {
                     self.send(Cmd::OpenArtifact { id: tab.id, html: html.clone() });
                 } else {
@@ -582,9 +598,19 @@ impl Browser {
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
             self.find(false);
         }
+        let target = self.presentation_target(visible);
+        if let Some(command) = self.presentation_change(target) {
+            self.send(command);
+            // A spring is moving the viewport: look again next frame, until it comes to rest.
+            if target.is_some() && let Some(wake) = wake { wake(); }
+        }
+        changed
+    }
+
+    fn presentation_target(&self, visible: bool) -> Option<Presentation> {
         let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
-        let target = match (visible, drawn.or(self.rect), self.tab()) {
-            (true, Some(rect), Some(t)) if !t.blank() && !t.floating && t.error.is_none() => {
+        match (visible, drawn, self.tab()) {
+            (true, Some(rect), Some(t)) if t.committed && !t.blank() && !t.floating && t.error.is_none() => {
                 let s = self.scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
@@ -604,13 +630,7 @@ impl Browser {
                 })
             }
             _ => None,
-        };
-        if let Some(command) = self.presentation_change(target) {
-            self.send(command);
-            // A spring is moving the viewport: look again next frame, until it comes to rest.
-            if target.is_some() && let Some(wake) = wake { wake(); }
         }
-        changed
     }
 
     /// Preserve the last native presentation across tab changes so selecting a Rune start
@@ -631,7 +651,8 @@ impl Browser {
         }
         match event {
             Event::Url { id, url } => {
-                if find(&mut self.tabs, id).is_some_and(|t| t.artifact.is_some()) { return; }
+                if find(&mut self.tabs, id).is_some_and(|t| t.artifact.is_some()
+                    || url == HOME && !t.committed && !t.blank()) { return; }
                 if active == Some(id) && self.panel == Some(Panel::Annotate)
                     && self.tab().is_some_and(|tab| tab.url != url)
                 {
@@ -660,6 +681,9 @@ impl Browser {
                     }
                 }
             }
+            Event::Committed { id } => {
+                if let Some(tab) = find(&mut self.tabs, id) { tab.committed = true; }
+            }
             Event::Loading { id, loading } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     t.loading = loading;
@@ -686,6 +710,9 @@ impl Browser {
             Event::OpenTab { id, url } => {
                 self.opened.push(id);
                 self.insert_tab(id, url);
+            }
+            Event::AddressSubmitted { id, input } => {
+                if active == Some(id) { self.navigate(&input); }
             }
             Event::CloseTab { id } => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) { self.close_tab(index); }
@@ -1083,6 +1110,11 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 col().gap(12.).items_center().child(text(error).font(NOTE).color(c.muted).wrap())
                     .child(controls::button("browser-retry", "Try again", true, c, move |s: &mut S, _| get(s).retry())),
             );
+        } else if active.is_some_and(|t| !t.committed) {
+            viewport = viewport.center().child(text("Loading page…").font(NOTE).color(c.muted).role("status"));
+        } else if capability() == Capability::NativeWindow {
+            viewport = viewport.center().padding(16.).child(
+                text("This page is open in Tot’s native browser window.").font(NOTE).color(c.secondary).wrap());
         }
         let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
@@ -1141,13 +1173,32 @@ mod tests {
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
-        assert!(matches!(browser.presentation_change(None), Some(Cmd::Show { id: None, .. })));
+        assert!(browser.shown.is_none());
         browser.select(1);
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.new_tab(HOME);
         browser.close_tab(0);
         assert!(browser.active_blank());
-        assert!(matches!(browser.presentation_change(None), Some(Cmd::Show { id: None, .. })));
+        assert!(browser.shown.is_none());
+    }
+
+    #[test]
+    fn cold_navigation_needs_both_a_webkit_commit_and_fresh_viewport_geometry() {
+        use super::{Browser, Event, HOME};
+        let mut browser = Browser::new();
+        browser.new_tab(HOME);
+        browser.drawn.set([700., 200., 600., 400.]);
+        browser.navigate("https://example.com");
+        let id = browser.tab().unwrap().id;
+        browser.apply(Event::Url { id, url: HOME.into() });
+        assert!(!browser.active_blank(), "an initial WebKit blank event cannot replace the destination");
+        browser.apply(Event::Committed { id });
+        assert!(browser.presentation_target(true).is_none(), "cold navigation must not use the last page’s rect");
+        browser.layout([400., 80., 600., 400.], 1.);
+        browser.drawn.set([400., 80., 600., 400.]);
+        assert_eq!(browser.presentation_target(true).map(|(_, rect, _)| rect), Some([400, 80, 600, 400]));
+        browser.park();
+        assert!(browser.presentation_target(true).is_none());
     }
 
     #[test]
