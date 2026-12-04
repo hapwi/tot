@@ -8,6 +8,7 @@ struct ChannelsDrawer: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
     @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let close: () -> Void
     let main: () -> Void
     let inFlight: () -> Void
@@ -17,8 +18,9 @@ struct ChannelsDrawer: View {
     let settings: () -> Void
     let openChannel: (TotStore.PhoneChannel) -> Void
     let activeChannel: String?
+    let openingFolders: [ProjectFolder]
     @State private var query = ""
-    @State private var folders: [ProjectFolder] = []
+    @State private var refreshedFolders: [ProjectFolder]?
     @State private var projectOverflow: Edge.Set = []
 
     private var offline: Bool {
@@ -105,15 +107,15 @@ struct ChannelsDrawer: View {
         }
         .task(id: store.api.map(ObjectIdentifier.init)) {
             guard let api = store.api else { return }
-            folders = api.projectFolders.rows ?? []
+            refreshedFolders = api.projectFolders.rows
             await api.warmProjectFolders()
             guard store.api === api else { return }
-            folders = api.projectFolders.rows ?? []
+            refreshedFolders = api.projectFolders.rows
         }
     }
 
     private var projectList: some View {
-        let channels = store.drawerProjectChannels(folders: folders).filter {
+        let channels = store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders).filter {
             query.isEmpty || $0.title.localizedStandardContains(query)
         }
         let rim = RoundedRectangle(cornerRadius: 11)
@@ -121,7 +123,12 @@ struct ChannelsDrawer: View {
             HStack {
                 Text("Projects").accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !channels.isEmpty { Text(channels.count, format: .number).monospacedDigit() }
+                Text(channels.count, format: .number).monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .opacity(channels.isEmpty ? 0 : 1)
+                    .accessibilityHidden(channels.isEmpty)
+                    .accessibilityIdentifier("tot.channels.project-count")
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: channels.count)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(theme.mutedForeground)

@@ -244,7 +244,14 @@ struct ResponseView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(MessageSwipe(reply: replyAction(for: message)))
+                    .contextMenu {
+                        if let reply = replyAction(for: message) {
+                            Button("Reply", systemImage: "arrowshape.turn.up.left", action: reply)
+                        }
+                    }
+                    .accessibilityActions {
+                        if let reply = replyAction(for: message) { Button("Reply", action: reply) }
+                    }
                     .accessibilityIdentifier("tot.reply.\(message.id)")
                 case .activity(let items): WorkLogView(items: items, settled: settled)
                 }

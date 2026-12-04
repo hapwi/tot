@@ -12,7 +12,7 @@ struct ThreadsView: View {
     private var projectFlight: [PersonaActivity] { inFlightOnly ? store.phoneFlightProjects : [] }
 
     private var workers: [Agent] {
-        inFlightOnly ? store.localWorkers.filter { $0.isExecuting || $0.attention == "approval" || $0.attention == "question" } : store.localWorkers
+        inFlightOnly ? store.phoneFlightWorkers : store.localWorkers
     }
 
     var body: some View {
@@ -30,7 +30,7 @@ struct ThreadsView: View {
             }
         }
         .overlay {
-            if workers.isEmpty && projectFlight.isEmpty && flightReadError == nil && (!inFlightOnly || store.personaActivity.isEmpty) && store.localWorkerError == nil {
+            if (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) && flightReadError == nil && store.localWorkerError == nil {
                 ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers", systemImage: "person.2")
             }
         }

@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-### Desktop
+Candidate: 1.11.0
 
-- Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
-- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
+Project workers can now ask saved personas for advice without taking over their accounts or projects.
 
 ### Host
 
@@ -16,6 +15,10 @@
 
 ### iPhone development build
 
+- The project count moves with the Channels sidebar and fades in when it loads late.
+- Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
+- Provider limits shows the reset credit balance beside a compact Use credit button.
+- Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
 - Marking messages read clears the divider without shifting the conversation.
 - Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
 - Tot, project, Persona, and worker chats share the native scrolling viewport. Worker text no longer appears through its title bar, and its message bubbles stand out from the drawer.
@@ -50,6 +53,17 @@
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.3 - 2026-12-04
+
+GitHub published release `469292083` as Latest stable from `6d6284a6053ae370e46f57e0633d23515ae31388` with 12 verified assets. [Tot 1.10.3](https://github.com/hapwi/tot/releases/tag/v1.10.3)
+
+Tot remembers what you’ve read when you update or reopen the desktop app.
+
+### Desktop
+
+- Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
+- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
 
 ## 1.10.2 - 2026-12-04
 
@@ -88,11 +102,6 @@ Project workers can work independently from local Git snapshots, and the desktop
 
 - When asked for a report, Tot gives the findings in chat and includes the source link when available.
 - Project implementation workers start from separate snapshots of the current local Git commit. Tot can combine checked worker commits without replacing uncommitted work in the main checkout.
-- Pausing a project routine before it starts prevents that run from starting later. Deleting one routine no longer delays other routines that are due.
-- Project routines keep the approval and Plan settings of the request that saved them, even when two requests arrive together.
-- Completed worker results no longer wait for unrelated or stopped work to finish. Results from a previous session or ones that aren't due stay out of the current reply.
-- When Tot recovers context, long notes and repeated follow-ups are less likely to hide other tasks and their stop status.
-- Tool discovery refreshes when worker access changes and avoids sending the same catalog again within each run. Focused memory recall fits more distinct facts without losing their sources.
 
 ## 1.9.5 - 2026-12-04
 

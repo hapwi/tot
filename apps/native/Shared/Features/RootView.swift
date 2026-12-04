@@ -12,19 +12,25 @@ struct RootView: View {
     @State private var showBrowser = false
     @State private var channelsOpen = false
     @State private var channelsDismissal: UUID?
+    @State private var channelsOpeningFolders: [ProjectFolder] = []
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
     @State private var surfaceWidth: CGFloat = 0
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     private enum ActivityDrawerRoute: Identifiable {
-        case inFlight, project(ProjectActivity, team: Bool)
+        case inFlight(compact: Bool), project(ProjectActivity, team: Bool)
 
         var id: String {
             switch self {
             case .inFlight: "in-flight"
             case .project(let project, let team): "\(team ? "team" : "project"):\(project.id)"
             }
+        }
+
+        var opensCompact: Bool {
+            if case .inFlight(let compact) = self { return compact }
+            return false
         }
     }
     @State private var activityDrawer: ActivityDrawerRoute?
@@ -56,13 +62,14 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
-                        inFlight: { navigateFromChannels { activityDrawer = .inFlight } },
+                        inFlight: { navigateFromChannels { activityDrawer = .inFlight(compact: store.phoneFlightIsEmpty) } },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
-                        activeChannel: phoneChannel?.id
+                        activeChannel: phoneChannel?.id,
+                        openingFolders: channelsOpeningFolders
                     )
                     .frame(width: width)
                     .padding(.horizontal, 8)
@@ -166,28 +173,32 @@ struct RootView: View {
         }
         .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {
-                List(store.phonePersonas) { persona in
-                    Button {
-                        selectPhoneChannel(persona)
-                        showPhonePersonas = false
-                    } label: {
-                        HStack(spacing: 12) {
-                            if let profile = store.personaProfiles[persona.id] {
-                                PersonaTile(id: profile.id, icon: profile.icon, color: profile.color,
-                                            updatedAt: profile.updatedAt, size: 32)
+                ActivityDrawerContent {
+                    if !store.phonePersonas.isEmpty {
+                        ActivityDrawerCard {
+                            ForEach(store.phonePersonas) { persona in
+                                Button {
+                                    selectPhoneChannel(persona)
+                                    showPhonePersonas = false
+                                } label: {
+                                    ActivityDrawerRow {
+                                        let profile = store.personaProfiles[persona.id]
+                                        HStack(spacing: 10) {
+                                            PersonaTile(id: persona.id, icon: profile?.icon,
+                                                        color: profile?.color ?? .slate,
+                                                        updatedAt: profile?.updatedAt ?? "", size: 32)
+                                            Text(persona.title).font(.tot(.body, weight: .medium))
+                                                .foregroundStyle(theme.foreground)
+                                        }
+                                        .padding(.vertical, 4)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("tot.persona.open." + persona.id)
                             }
-                            Text(persona.title).foregroundStyle(theme.foreground)
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold)).foregroundStyle(theme.mutedForeground)
-                                .accessibilityHidden(true)
                         }
-                        .padding(.vertical, 3)
-                        .contentShape(.rect)
                     }
-                    .accessibilityIdentifier("tot.persona.open." + persona.id)
                 }
-                .phoneListSurface()
                 .task { await store.refreshPhoneActivity() }
                 .overlay {
                     if store.phonePersonas.isEmpty {
@@ -256,11 +267,9 @@ struct RootView: View {
                     ProjectActivityView(group: project, openChannel: openDrawerChannel, team: team)
                 }
             }
-            // One native detent throughout. Pushing a worker cannot resize the sheet
-            // during its presentation animation or send focus back through Channels.
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .phoneDrawerSurface()
+            // Keep the initial detent stable as activity refreshes. An empty drawer starts
+            // at medium, and opening a worker still expands it to full height.
+            .sheetSizing(expandable: route.opensCompact)
             .accessibilityAction(.escape) { activityDrawer = nil }
         }
         .onOpenURL { url in
@@ -370,8 +379,11 @@ struct RootView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+        // Seed the list before insertion so its header and count travel with the panel,
+        // even if the host is busy and the catalog refresh takes another frame.
+        channelsOpeningFolders = store.api?.projectFolders.rows ?? []
         withAnimation(channelsAnimation) { channelsOpen = true }
-        for entry in store.drawerProjectChannels(folders: []).prefix(2) {
+        for entry in store.drawerProjectChannels(folders: channelsOpeningFolders).prefix(2) {
             if let channel = entry.channel { warmPhoneChannel(channel) }
         }
     }
@@ -425,6 +437,7 @@ struct RootView: View {
         voice.endedReason = nil
         channelsOpen = false
         channelsDismissal = nil
+        channelsOpeningFolders = []
         phoneChannel = nil
         showPhonePersonas = false
         showPairing = false
