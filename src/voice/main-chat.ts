@@ -22,11 +22,16 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
    * it is posted to the chat. Only the request's own delivery receipts are read; a refused or held
    * handoff has no receipt.
    */
+  const voiceReceipts = chat.store.db.prepare(
+    "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
+  );
   const handoffs = (workId: string): VoiceHandoff[] => {
     const prefix = `act-as-delivered:project-bot:${workId}:`;
-    return chat.store.db
-      .prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY rowid")
-      .all(prefix.length, prefix)
+    // ':' and ';' are consecutive in SQLite's binary key order. This bounds
+    // the query to the exact prefix and uses the settings primary-key index.
+    const end = `act-as-delivered:project-bot:${workId};`;
+    return voiceReceipts
+      .all(prefix, end)
       .flatMap((row) => {
         const botId = String(row.key).slice(prefix.length);
         let receipt: unknown;

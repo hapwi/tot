@@ -131,6 +131,7 @@ class FakeChat {
   submits: [string, string][] = [];
   records: { id: string; caller: string; tot?: string }[] = [];
   recentCalls = 0;
+  replyReads = 0;
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
   recent() {
@@ -145,6 +146,7 @@ class FakeChat {
     this.records.push(exchange);
   }
   reply(workId: string) {
+    this.replyReads++;
     return this.replies.get(workId) ?? { status: "running", messages: [] };
   }
   set(id: string, reply: VoiceReply) {
@@ -488,6 +490,30 @@ async function pendingRequest(h: Awaited<ReturnType<typeof harness>>, words = "A
   const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   return id!;
 }
+
+test("a burst of audio and store events does not repeatedly read Main Tot replies", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  h.caller("Check Field Notes.", 0);
+  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append").length, "delegation received");
+  h.advance(100);
+  const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
+  await until(() => h.chat.replyReads > 0, "accepted work read");
+  const before = h.chat.replyReads;
+
+  for (let i = 0; i < 64; i++) {
+    h.chat.set(id!, { status: "running", messages: [] });
+    h.audio(1);
+  }
+  await until(() => h.inbox.binaries() === 64, "all audio played");
+  assert.ok(h.chat.replyReads - before <= 1, "only the coalesced tick may read replies");
+
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The tests passed.", done: true }] });
+  h.advance(300);
+  const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length &&
+    h.upstream.inbox.of("session.commentary.append"), "result still speaks after the burst");
+  assert.match(result.content, /The tests passed/);
+});
 
 test("two quiet minutes snooze the call with work pending, but never mid-utterance or mid-speech", async (t) => {
   const previous = process.env.TOT_HARNESS_PERFORMANCE;
