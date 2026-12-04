@@ -32,6 +32,7 @@ pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
+mod worker_history;
 mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
 use std::{
@@ -187,6 +188,8 @@ struct State {
     history_error: Option<HistoryNotice>,
     refresh: Latest<Result<Catalog, String>>,
     history: Latest<Result<HistoryPage, HistoryError>>,
+    worker_history: worker_history::WorkerHistory,
+    worker_history_cached: bool,
     wake: Option<rune::Waker>,
     next_read: f64,
     /// Native Settings and Usage, and the appearance the whole view draws with.
@@ -231,10 +234,21 @@ impl State {
             Page::Worker { .. } => History::Unavailable,
         }
     }
+    fn history_pending(&self) -> bool {
+        self.history.is_pending() || self.worker_history.is_pending()
+    }
+
     fn load(&mut self) {
         let tracking = self.send_started.get(&self.page).map(|send| send.id.clone());
         let host = self.host.clone();
         match self.target() {
+            History::Thread(thread, false) => {
+                if !self.worker_history.is_pending() {
+                    self.worker_history.request(move || {
+                        host.history_with_receipt(Some(&thread), false, None, None, None)
+                    }, self.wake.clone());
+                }
+            }
             target @ (History::Main | History::Thread(..)) => {
                 self.history.request(target, move |target| match target {
                     History::Main => host.history_with_receipt(None, false, None, None, tracking.as_deref()),
@@ -246,6 +260,7 @@ impl State {
             }
             target => {
                 self.history.cancel();
+                self.worker_history.cancel();
                 self.messages.clear();
                 self.forget_earlier();
                 self.history_error = (target == History::Unavailable)
@@ -278,6 +293,7 @@ impl State {
     fn recent_loaded(&mut self, mut page: HistoryPage) -> bool {
         let mut changed = !self.history_loaded;
         self.history_loaded = true;
+        changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
@@ -295,6 +311,24 @@ impl State {
             changed |= self.older != page.older || self.messages != page.messages;
             self.messages = page.messages;
             self.older = page.older;
+            return changed;
+        }
+        if matches!(self.page, Page::Worker { .. }) {
+            // Keep an already-paged prefix only while it joins the fresh window.
+            // A rollback/deletion or a burst past the whole window requires a new cursor.
+            let first = page.messages.first().and_then(|m| m.id.as_deref());
+            if let Some(start) = first.and_then(|id| self.messages.iter()
+                .position(|message| message.id.as_deref() == Some(id))) {
+                if self.messages[start..] != page.messages {
+                    self.messages.splice(start.., page.messages);
+                    changed = true;
+                }
+            } else {
+                self.forget_earlier();
+                self.messages = page.messages;
+                self.older = page.older;
+                changed = true;
+            }
             return changed;
         }
         if page.messages.iter().any(|m| m.id.is_none()) {
@@ -361,7 +395,7 @@ impl State {
     // Warm only the first few sidebar threads, one request at a time. A click
     // takes ownership of the same job, even if its response hasn't arrived.
     fn warm_recent_project(&mut self) {
-        if !self.catalog_loaded || self.history.is_pending() || self.earlier.is_pending()
+        if !self.catalog_loaded || self.history_pending() || self.earlier.is_pending()
             || self.outbox.any_in_flight() || self.recent.iter().any(|slot| slot.job.is_pending()) || self.recent.len() >= 48 {
             return;
         }
@@ -570,7 +604,10 @@ impl State {
                 if self.target() != previous_target {
                     self.unread_visit = None;
                     self.history_loaded = false;
+                    self.worker_history_cached = false;
+                    self.worker_history.cancel();
                     self.messages.clear();
+                    self.media.history_changed();
                     self.forget_earlier();
                     self.load();
                 } else if previous_reply.as_deref() != self.sidebar_reply().map(|(_, reply)| reply) {
@@ -805,7 +842,9 @@ impl State {
         self.file_hover = None;
         self.expanded_messages.clear();
         self.forget_earlier();
+        self.worker_history.cancel();
         self.page = page;
+        self.media.history_changed();
         let target = self.target();
         let cached = self
             .recent
@@ -819,12 +858,14 @@ impl State {
         self.transcript_scroll = Default::default();
         self.restore_scroll = Some(None);
         self.history_error = None;
+        self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
             self.restore_scroll = Some(cached.scroll_y);
             self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
+            self.worker_history_cached = cached.loaded && matches!(self.page, Page::Worker { .. });
             self.messages = cached.messages;
             self.older_messages = cached.earlier;
             self.older = cached.cursor;
@@ -838,7 +879,7 @@ impl State {
             true
         } else { false };
         self.reconcile();
-        if !(used_prefetch && fresh_prefetch) && !self.history.is_pending() { self.load(); }
+        if !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
     }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
@@ -1097,12 +1138,19 @@ impl State {
         let Some(thread) = target.thread_id.as_deref() else {
             return;
         };
-        let page = self.catalog.personas.iter().find_map(|p| {
+        if target.environment_id.is_some() && target.environment_id != self.catalog.environment_id {
+            return;
+        }
+        let persona = || self.catalog.personas.iter().find_map(|p| {
             let root = p.thread_id.as_deref() == Some(thread);
             (root || p.threads.iter().any(|t| t.thread_id == thread)).then(|| Page::Persona {
                 id: p.id.clone(), thread: (!root).then(|| thread.to_owned()),
             })
-        }).or_else(|| self.catalog.project_bots.iter().find_map(|c| {
+        });
+        let project = || self.catalog.project_bots.iter().find_map(|c| {
+            if target.project_id.is_some() && target.project_id != c.project_id {
+                return None;
+            }
             if c.thread_id.as_deref() == Some(thread) {
                 Some(Page::Project(c.id.clone()))
             } else {
@@ -1111,7 +1159,8 @@ impl State {
                     thread: thread.to_owned(),
                 })
             }
-        }));
+        });
+        let page = if target.project_id.is_some() { project() } else { persona().or_else(project) };
         if let Some(page) = page {
             self.open(page);
         }
@@ -1357,10 +1406,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if pin_needs_refresh {
         s.refresh_catalog();
     }
-    if let Some(result) = s.history.take() {
+    let worker_page = s.worker_history.take();
+    if let Some(result) = worker_page.or_else(|| s.history.take()) {
         match result {
             Ok(page) => {
                 let updated = s.recent_loaded(page);
+                if updated { s.media.history_changed(); }
                 unread_inputs_changed = true;
                 let was_pending = s.earlier.is_pending();
                 s.prefetch_history();
@@ -1370,10 +1421,22 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Err(error) => {
                 let notice = match error {
-                    HistoryError::BackendUnavailable if s.history_loaded && !matches!(
+                    HistoryError::BackendUnavailable if s.history_loaded
+                        && !matches!(s.page, Page::Worker { .. }) && !matches!(
                         s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)
                     ) => HistoryNotice::Retrying,
                     HistoryError::BackendUnavailable => HistoryNotice::Reconnecting,
+                    error @ HistoryError::WorkerAccessLost => {
+                        s.messages.clear();
+                        s.recent.clear();
+                        s.forget_earlier();
+                        s.history_loaded = false;
+                        s.worker_history_cached = false;
+                        s.media = Default::default();
+                        tx.instant();
+                        changed = true;
+                        HistoryNotice::Failed(error.message())
+                    }
                     HistoryError::Other(error) => HistoryNotice::Failed(error),
                 };
                 changed |= s.history_error.as_ref() != Some(&notice);
@@ -1385,6 +1448,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         match result {
             Ok(page) => {
                 s.earlier_loaded(page, tx);
+                s.media.history_changed();
                 s.reconcile();
                 s.prefetch_history();
             }
@@ -1553,7 +1617,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::voice_strip::poll(s, tx);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
-    if changed { workspace_view::chat_media::load_visible(s); }
+    if changed || s.media.check_due() { workspace_view::chat_media::load_visible(s); }
     changed |= browser_chrome && browser_changed;
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {
@@ -1609,7 +1673,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.activity.refresh_coordinator_if_idle(&s.host);
             s.decisions.refresh_if_idle();
         }
-        let (main, threads) = if s.history.is_pending() {
+        let (main, threads) = if s.history_pending() {
             (false, false)
         } else {
             // A sidebar/catalog read must not delay a message in the open thread.
@@ -1627,7 +1691,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.next_chat_update = now + 0.25;
         }
     }
-    if s.reply_changed && !s.history.is_pending() {
+    if s.reply_changed && !s.history_pending() {
         s.reply_changed = false;
         s.load();
     }
@@ -1635,7 +1699,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
-        if !s.history.is_pending() {
+        if !s.history_pending() {
             s.load();
         }
         s.decisions.refresh_if_idle();
@@ -1650,9 +1714,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.thread_starting() || (send.run_seen && s.messages.last()
             .is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)))
     });
-    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && waiting_for_reply;
+    let thread_reply_streaming = matches!(s.page, Page::Project(_) | Page::Worker { .. })
+        && s.messages.iter().rev().find(|message| message.role == "assistant")
+            .is_some_and(|message| message.streaming);
+    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s)
+        && (waiting_for_reply || thread_reply_streaming);
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
-    if watch_reply && now >= s.next_history_read && !s.history.is_pending() {
+    if watch_reply && now >= s.next_history_read && !s.history_pending() {
         s.load();
         s.next_history_read = now + reply_interval;
     }
@@ -1942,6 +2010,8 @@ impl State {
             refresh: Latest::default(),
             wake: None,
             history: Latest::default(),
+            worker_history: worker_history::WorkerHistory::default(),
+            worker_history_cached: false,
             next_read: 5.,
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,

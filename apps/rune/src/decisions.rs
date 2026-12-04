@@ -215,12 +215,12 @@ enum ResolvedAnswer {
 pub enum DrawerScope {
     /// Primary Tot chat: shows coordinator approvals/questions first, then worker questions.
     MainChat,
-    /// Exact worker or bot thread: shows only decisions whose `target.thread_id` matches.
-    Thread(String),
-    /// Project channel: shows decisions matching the project ID or any of its thread IDs.
+    /// Exact worker or bot thread within the current environment.
+    Thread { thread_id: String, environment_id: Option<String> },
+    /// Project channel: shows questions owned by this project in the current environment.
     Project {
         project_id: String,
-        thread_ids: Vec<String>,
+        environment_id: Option<String>,
     },
 }
 
@@ -433,7 +433,7 @@ impl DecisionState {
             self.submit_errors.remove(&id);
         }
 
-        let availability = if self.submissions.contains_key(&id) {
+        let availability = if req.responding || self.submissions.contains_key(&id) {
             DecisionAvailability::Responding
         } else if let Some(msg) = self.uncertain.get(&id) {
             DecisionAvailability::Uncertain(msg.clone())
@@ -1280,20 +1280,16 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 fn matches_scope(card: &DecisionCard, scope: &DrawerScope) -> bool {
     match scope {
         DrawerScope::MainChat => true,
-        DrawerScope::Thread(thread_id) => {
+        DrawerScope::Thread { thread_id, environment_id } => {
             !thread_id.trim().is_empty()
+                && environment_id.is_some()
+                && card.target.environment_id == *environment_id
                 && card.target.thread_id.as_deref() == Some(thread_id.as_str())
         }
-        DrawerScope::Project {
-            project_id,
-            thread_ids,
-        } => {
-            card.target.project_id.as_deref() == Some(project_id.as_str())
-                || card
-                    .target
-                    .thread_id
-                    .as_deref()
-                    .is_some_and(|tid| thread_ids.iter().any(|t| t == tid))
+        DrawerScope::Project { project_id, environment_id } => {
+            environment_id.is_some()
+                && card.target.environment_id == *environment_id
+                && card.target.project_id.as_deref() == Some(project_id.as_str())
         }
     }
 }
@@ -1325,6 +1321,7 @@ fn push_deduped_card(items: &mut Vec<DecisionCard>, card: DecisionCard) {
         && !card.target.request_id.is_empty()
         && let Some(existing) = items.iter_mut().find(|existing| {
             existing.target.thread_id.as_deref() == Some(tid)
+                && existing.target.environment_id == card.target.environment_id
                 && existing.target.request_id == card.target.request_id
         })
     {
@@ -1497,9 +1494,12 @@ where
         }
         (Some(w_err), None) => {
             let mut detail = sanitize_error_detail(w_err);
+            if detail == "Could not reach the Tot host." {
+                detail = "The worker question check did not respond.".to_owned();
+            }
             if suppressed_offline_count > 0 {
                 detail.push_str(&format!(
-                    " · {suppressed_offline_count} cached worker {} will update when reconnected.",
+                    " · {suppressed_offline_count} cached worker {} will update after a successful check.",
                     if suppressed_offline_count == 1 {
                         "item"
                     } else {
@@ -1507,7 +1507,7 @@ where
                     }
                 ));
             }
-            ("Worker questions unavailable", detail)
+            ("Worker questions couldn’t refresh", detail)
         }
         (None, Some(c_err)) => {
             let mut detail = sanitize_error_detail(c_err);
@@ -1794,7 +1794,13 @@ where
 {
     let both_offline =
         state.pending_input_error.is_some() && state.coordinator_error.is_some();
-    let has_errors = state.pending_input_error.is_some() || state.coordinator_error.is_some();
+    // An isolated worker-query failure is only relevant when we have a worker question
+    // or the catalog reports one. Ordinary running workers do not imply a lost connection.
+    let worker_question_expected = state.items.iter().any(|c| c.id.owner == DecisionOwner::WorkerQuestion)
+        || catalog.project_bots.iter().any(|channel| channel.workers.iter()
+            .any(|worker| worker.run.attention.as_deref() == Some("question")));
+    let has_errors = state.coordinator_error.is_some()
+        || (state.pending_input_error.is_some() && worker_question_expected);
     let stale = if both_offline {
         Vec::new()
     } else {
@@ -2135,7 +2141,7 @@ where
     );
 
     // Inside an exact worker thread drawer we're already viewing that thread, so omit "Open thread".
-    let open_cb = if matches!(scope, DrawerScope::Thread(_)) {
+    let open_cb = if matches!(scope, DrawerScope::Thread { .. }) {
         None
     } else {
         on_open_thread

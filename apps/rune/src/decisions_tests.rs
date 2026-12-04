@@ -97,6 +97,7 @@ fn worker_question_request(status: &str, schema_hash: Option<&str>) -> PendingIn
         ],
         schema_hash: schema_hash.map(str::to_owned),
         status: status.into(),
+        responding: false,
         error: None,
         first_seen_at: Some("2026-12-02T05:00:00Z".into()),
     }
@@ -316,7 +317,7 @@ fn worker_question_submission_clears_in_flight_and_worker_drawer_together() {
         &catalog,
     );
 
-    let worker_scope = DrawerScope::Thread("worker-thr-1".into());
+    let worker_scope = DrawerScope::Thread { thread_id: "worker-thr-1".into(), environment_id: Some("env-local".into()) };
     assert_eq!(state.items_for_scope(&worker_scope).len(), 1);
     assert_eq!(
         state.live_attention_for_thread("worker-thr-1"),
@@ -633,6 +634,43 @@ fn host_responding_zero_question_stubs_are_non_actionable_and_stay_quiet_across_
 }
 
 #[test]
+fn ordinary_running_workers_do_not_turn_a_question_query_failure_into_an_offline_alert() {
+    let mut catalog = sample_catalog();
+    catalog.project_bots[0].attention = None;
+    for worker in &mut catalog.project_bots[0].workers {
+        worker.run.attention = None;
+    }
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    let section = |state: &DecisionState, catalog: &Catalog| decision_section(
+        state, catalog, true, false, |st: &mut DecisionState| st,
+        None::<fn(&mut DecisionState, &DecisionTarget)>,
+    );
+    let failed = |coordinator| DecisionsSnapshot {
+        pending_inputs: Err("Could not reach the Tot host.".into()),
+        coordinator,
+    };
+    state.apply_snapshot(failed(Ok(CoordinatorStatus::default())), &catalog);
+    assert!(section(&state, &catalog).is_none());
+
+    state.apply_snapshot(failed(Err("Could not reach the Tot host.".into())), &catalog);
+    assert!(section(&state, &catalog).is_some(), "both failed: show connection recovery");
+
+    state.apply_snapshot(DecisionsSnapshot {
+        pending_inputs: Ok(vec![worker_question_request("pending", Some("hash-1"))]),
+        coordinator: Ok(CoordinatorStatus::default()),
+    }, &catalog);
+    assert_eq!(state.live_decision_count(), 1);
+    state.apply_snapshot(failed(Ok(CoordinatorStatus::default())), &catalog);
+    assert!(section(&state, &catalog).is_some(), "a real cached question needs a recovery affordance");
+    assert_eq!(state.live_decision_count(), 0, "do not show stale controls as actionable");
+    state.apply_snapshot(DecisionsSnapshot {
+        pending_inputs: Ok(vec![]),
+        coordinator: Ok(CoordinatorStatus::default()),
+    }, &catalog);
+    assert!(section(&state, &catalog).is_none(), "a successful empty read clears the warning");
+}
+
+#[test]
 fn offline_502_preserves_drafts_without_repeating_cards_and_recovers_cleanly() {
     let catalog = sample_catalog();
     let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
@@ -661,7 +699,7 @@ fn offline_502_preserves_drafts_without_repeating_cards_and_recovers_cleanly() {
     assert_eq!(state.live_attention_for_thread("worker-thr-1"), None);
     assert!(
         state
-            .items_for_scope(&DrawerScope::Thread("worker-thr-1".into()))
+            .items_for_scope(&DrawerScope::Thread { thread_id: "worker-thr-1".into(), environment_id: Some("env-local".into()) })
             .is_empty()
     );
 
@@ -678,7 +716,7 @@ fn offline_502_preserves_drafts_without_repeating_cards_and_recovers_cleanly() {
     assert!(state.can_submit_question(&id));
     assert_eq!(
         state
-            .items_for_scope(&DrawerScope::Thread("worker-thr-1".into()))
+            .items_for_scope(&DrawerScope::Thread { thread_id: "worker-thr-1".into(), environment_id: Some("env-local".into()) })
             .len(),
         1
     );
@@ -867,7 +905,7 @@ fn headless_fixture_layouts_align_cleanly_in_light_dark_desktop_and_narrow() {
         }
         if let Some(drawer) = decision_drawer_themed(
             &f.decisions,
-            DrawerScope::Thread("worker-thr-1".into()),
+            DrawerScope::Thread { thread_id: "worker-thr-1".into(), environment_id: Some("env-local".into()) },
             f.width,
             &colors,
             f.narrow,
@@ -932,6 +970,42 @@ fn headless_fixture_layouts_align_cleanly_in_light_dark_desktop_and_narrow() {
             );
         }
     }
+}
+
+#[test]
+fn main_and_project_share_the_exact_worker_receipt_without_crossing_boundaries() {
+    let catalog = sample_catalog();
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    let mut asking = worker_question_request("pending", Some("hash-1"));
+    let mut other_project = asking.clone();
+    other_project.key = "other-project-key".into();
+    other_project.project_id = Some("different-project".into());
+    other_project.thread_id = "elsewhere".into();
+    let mut remote = asking.clone();
+    remote.key = "remote-key".into();
+    remote.environment_id = "different-environment".into();
+    let main = DrawerScope::MainChat;
+    let project = DrawerScope::Project {
+        project_id: "bot-tot".into(),
+        environment_id: Some("env-local".into()),
+    };
+    let snapshot = |requests| DecisionsSnapshot {
+        pending_inputs: Ok(requests),
+        coordinator: Ok(CoordinatorStatus::default()),
+    };
+    state.apply_snapshot(snapshot(vec![asking.clone(), other_project.clone(), remote.clone()]), &catalog);
+    let id = DecisionId::worker("wk-key-1");
+    assert_eq!(state.items_for_scope(&main).len(), 3, "the host owner sees both projects and machines");
+    assert_eq!(state.items_for_scope(&project).iter().map(|card| &card.id).collect::<Vec<_>>(), [&id]);
+    state.toggle_option(&id, "q-branch", "main", false);
+    assert!(state.can_submit_question(&id));
+    asking.responding = true;
+    state.apply_snapshot(snapshot(vec![asking, other_project.clone(), remote.clone()]), &catalog);
+    assert_eq!(state.items_for_scope(&project)[0].availability, DecisionAvailability::Responding);
+    assert!(!state.can_submit_question(&id), "the other chat cannot resend while the host is answering");
+    state.apply_snapshot(snapshot(vec![other_project, remote]), &catalog);
+    assert!(state.items_for_scope(&project).is_empty());
+    assert!(state.items_for_scope(&main).iter().all(|card| card.id != id));
 }
 
 #[test]

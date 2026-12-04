@@ -15,6 +15,7 @@ use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, i
 mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
+mod chat_media_cache;
 mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
@@ -2516,6 +2517,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label(if loading { "Loading…" } else { "Load earlier" }, LABEL, c.secondary)),
         );
     }
+    if in_worker && s.history_error.is_none() {
+        let notice = if s.worker_history_cached {
+            Some(("worker-history-cached", "Refreshing worker history…"))
+        } else if !s.history_loaded && s.history_pending() {
+            Some(("worker-history-loading", "Loading worker history…"))
+        } else if s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
+            Some(("worker-history-empty", "No visible messages yet."))
+        } else { None };
+        if let Some((key, text)) = notice {
+            transcript = transcript.child(label(text, META, c.secondary).key(key)
+                .role("status").w(column).py(6.));
+        }
+    }
     for (index, message) in s.older_messages.iter().chain(&s.messages).enumerate() {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
             continue;
@@ -2626,6 +2640,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 if !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
+                if let Some(status) = message.queue_status {
+                    item = item.child(label(status.label(), META, c.muted));
+                }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
                 if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
@@ -2668,7 +2685,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
-                    (expanded, menu, s.can_chat),
+                    (expanded, menu, s.can_chat, message.queue_status),
                 ),
                 build_entry,
             )
@@ -2702,7 +2719,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(stack);
     }
 
-    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history.is_pending()) {
+    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
@@ -2804,19 +2821,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.
+    let environment_id = &s.catalog.environment_id;
+    let thread_scope = |thread_id: String| DrawerScope::Thread {
+        thread_id,
+        environment_id: environment_id.clone(),
+    };
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
-        Page::Worker { thread, .. } => Some(DrawerScope::Thread(thread.clone())),
+        Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
         Page::Persona { .. } => persona_thread.map(str::to_owned)
-            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(DrawerScope::Thread),
-        Page::Project(_) => project.map(|p| DrawerScope::Project {
-            project_id: p.project_id.clone().unwrap_or_else(|| p.id.clone()),
-            thread_ids: p
-                .thread_id
-                .iter()
-                .cloned()
-                .chain(p.workers.iter().map(|w| w.thread_id.clone()))
-                .collect(),
+            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
+        Page::Project(_) => project.and_then(|p| p.project_id.clone()).map(|project_id| DrawerScope::Project {
+            project_id,
+            environment_id: environment_id.clone(),
         }),
     };
     if let Some(drawer) = scope.filter(|_| !compact).and_then(|scope| {
@@ -3230,6 +3247,11 @@ fn outgoing_bubble(
                 .child(row().gap(10.).items_center().child(status).child(actions))
                 .child(reason),
         );
+    } else if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
+        let status = if entry.is_queued() { "Waiting to send" }
+            else if entry.is_confirmed() { "Sent" }
+            else { "Sending…" };
+        item = item.child(label(status, META, c.muted));
     } else if entry.is_queued() {
         item = item.child(label("Queued…", META, c.muted));
     }

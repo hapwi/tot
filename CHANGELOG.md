@@ -6,8 +6,11 @@ Candidate: 1.11.4
 
 ### Host
 
+- A worker report gets a delivery receipt even if the project bot starts processing it before the sender gets a response.
+- Project bots can steer and stop their own workers from a later worker report even after the original request scrolls out of recent history. Stops and approval holds still apply.
 - Project errors and the Codex sign-in page identify Tot when you are using Tot’s host, not a separate T3 Code instance.
 - You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
+- Worker questions appear in Tot chat and in the project chat that owns them. Answer from either place and the question closes in both.
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
 
 ### Live Voice
@@ -17,6 +20,8 @@ Candidate: 1.11.4
 
 ### Desktop
 
+- Worker threads show when history is loading or reconnecting, and keep recent messages on screen during brief interruptions.
+- Previously opened chat photos stay ready when you switch threads. The photo tiles stay in place as previews load.
 - Browser tools can press Enter on a focused page control in Rune. Unsupported key commands are reported without retrying, and page snapshots say what they leave out.
 - Rune snapshots can distinguish missing H.264/AAC support from whether a visible video is playing. The Linux AppImage can check the system's video components without launching Tot.
 - Taking over a Rune browser tab cancels agent input still waiting to be sent to WebKit. Handing it back does not revive that input.
@@ -24,9 +29,11 @@ Candidate: 1.11.4
 - The activity cards say what stopped updating. Tot no longer asks you to connect T3 Code when setting up its own host or reading Tot worker events.
 - Close the Linux hosting window without interrupting queued or scheduled work. Opening Tot again returns to the same session. Quit Tot still stops the host.
 - Tot starts connecting to the local host while opening the window, and waits for that host to answer before opening chat.
+- Project chats show accepted messages while they wait, mark queued or held follow-ups, and keep late replies in conversation order after reconnecting.
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
+- In flight no longer reports that Tot is offline when only the worker-question check is slow.
 - A single card above the composer separates current replies from workers in progress. Its spinner repaints without rebuilding the conversation.
 
 ### iPhone development build
@@ -34,6 +41,7 @@ Candidate: 1.11.4
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
+- Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
 - The new-message marker stays in the gap between messages as it appears or clears, so it doesn’t move the transcript.

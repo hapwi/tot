@@ -155,7 +155,7 @@ final class TotStore {
     }
 
     #if DEBUG
-    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false) {
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false, extraProjectQuestion: Bool = false) {
         // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
         let pending: [[String: Any]] = question ? [[
             "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
@@ -181,7 +181,22 @@ final class TotStore {
             request["title"] = "Question worker"
             request["threadId"] = "fixture-asking-worker"
             request["environmentId"] = "fixture"
-            snapshot["pendingInputs"] = [request]
+            request["projectId"] = "fixture"
+            var scoped = [request]
+            if extraProjectQuestion {
+                var unrelated = request
+                unrelated["key"] = "fixture-other-project-question"
+                unrelated["title"] = "Other project worker"
+                unrelated["projectId"] = "different-project"
+                unrelated["threadId"] = "different-worker"
+                scoped.append(unrelated)
+                unrelated["key"] = "fixture-other-environment-question"
+                unrelated["title"] = "Other environment worker"
+                unrelated["projectId"] = "fixture"
+                unrelated["environmentId"] = "different-environment"
+                scoped.append(unrelated)
+            }
+            snapshot["pendingInputs"] = scoped
             snapshot["coordinator"] = [:]
             snapshot["agents"] = ["agents": [
                 ["threadId": "fixture-asking-worker", "title": "Question worker", "status": "waiting",
@@ -702,9 +717,18 @@ final class TotStore {
     var workerRequests: [PendingRequest] { (state?.pendingInputs ?? []).filter { $0.status == "pending" } }
     /// The composer dock's queue. A worker page shows only its own thread's questions; the main
     /// conversation shows Tot's own requests first, then every project worker's.
-    func dockedRequests(for worker: WorkerReference?) -> [DockedRequest] {
+    func dockedRequests(for worker: WorkerReference?, projectId: String? = nil) -> [DockedRequest] {
+        if let projectId {
+            return projectRequests(projectId, environment: worker?.environmentId)
+        }
         if let worker { return workerRequests.filter { $0.belongs(to: worker) }.map { DockedRequest(request: $0, worker: true) } }
         return coordinatorRequests.map { DockedRequest(request: $0, worker: false) } + workerRequests.map { DockedRequest(request: $0, worker: true) }
+    }
+
+    func projectRequests(_ projectId: String, environment: String?) -> [DockedRequest] {
+        guard let environment, !environment.isEmpty else { return [] }
+        return workerRequests.filter { $0.projectId == projectId && $0.environmentId == environment }
+            .map { DockedRequest(request: $0, worker: true) }
     }
     /// Answers in progress, kept while the dock collapses or another page shows the same request.
     private(set) var requestDrafts: [String: RequestDraft] = [:]
@@ -1860,7 +1884,7 @@ final class TotStore {
         let requests = worker ? workerRequests : coordinatorRequests
         guard phase == "Connected", !restoredSnapshot, state?.instanceId == connection.instanceId,
               let current = requests.first(where: { $0.key == request.key }), current.kind == request.kind,
-              current.schemaHash == request.schemaHash, worker ? current.schemaHash != nil : current.live == true else {
+              current.responding != true, current.schemaHash == request.schemaHash, worker ? current.schemaHash != nil : current.live == true else {
             throw TotError.message("Reconnect to the host to verify this request.")
         }
         // Persist attempts before sending; an uncertain permission must never be replayed automatically.

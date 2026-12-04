@@ -17,6 +17,9 @@ struct ViewportFixtureView: View {
     @State private var proofBrowser = BrowserModel()
     @State private var showProofBrowser = false
     @State private var showTeam = false
+    @State private var showQuestionProject = false
+    @State private var fixtureVoice = LiveVoice()
+    private let workerQuestionScenario = ProcessInfo.processInfo.environment["TOT_UI_TEAM_QUESTION_FIXTURE"] == "1"
 
     private var resultText: String {
         let body = richResult
@@ -39,22 +42,29 @@ struct ViewportFixtureView: View {
         NavigationStack {
             ConversationView()
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Activity") { activity.toggle(); update() }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button("Short") { insert("See") }
-                        Button("Long") { insert(String(repeating: "Long messages wrap naturally. ", count: 24)) }
-                        Button("Ack") { sent?.localEcho = false; update() }
-                    }
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        if completionScenario { Button("Result") { result.toggle(); update() } }
-                        Button("Cards") { cards.toggle(); update() }
-                        Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
-                        Button("Question") { question.toggle(); update() }
-                        Button("Team") {
-                            store.installViewportFixture(messages, activity: false, question: true, teamQuestion: true)
-                            showTeam = true
+                    if workerQuestionScenario {
+                        ToolbarItemGroup(placement: .bottomBar) {
+                            Button("Team") {
+                                prepareWorkerQuestion()
+                                showTeam = true
+                            }
+                            Button("Worker questions") { prepareWorkerQuestion(extra: true) }
+                            Button("Project chat") { showQuestionProject = true }
+                        }
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Activity") { activity.toggle(); update() }
+                        }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            Button("Short") { insert("See") }
+                            Button("Long") { insert(String(repeating: "Long messages wrap naturally. ", count: 24)) }
+                            Button("Ack") { sent?.localEcho = false; update() }
+                        }
+                        ToolbarItemGroup(placement: .bottomBar) {
+                            if completionScenario { Button("Result") { result.toggle(); update() } }
+                            Button("Cards") { cards.toggle(); update() }
+                            Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
+                            Button("Question") { question.toggle(); update() }
                         }
                     }
                 }
@@ -65,12 +75,38 @@ struct ViewportFixtureView: View {
             return .handled
         })
         .fullScreenCover(isPresented: $showProofBrowser) { BrowserView(model: proofBrowser) }
-        .sheet(isPresented: $showTeam) {
+        .fullScreenCover(isPresented: $showTeam) {
             if let group = store.projectActivity.first {
                 NavigationStack { ProjectActivityView(group: group, team: true) }
             }
         }
+        .fullScreenCover(isPresented: $showQuestionProject) {
+            NavigationStack {
+                let bot = WorkerReference(threadId: "fixture-bot", environmentId: "fixture", title: "Viewport project", status: "waiting")
+                let channel = TotStore.PhoneChannel(id: "fixture-bot", title: bot.title, projectId: "fixture", thread: bot)
+                PhoneChannelView(channel: channel, hostID: "fixture", openChannels: {}, openTeam: { _ in },
+                                 voice: fixtureVoice, openVoice: {}, callDock: AnyView(EmptyView()))
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showQuestionProject = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button {
+                                update()
+                            } label: {
+                                Label("Confirm fixture receipt", systemImage: "checkmark")
+                            }
+                            .accessibilityIdentifier("tot.fixture.confirm-question")
+                        }
+                    }
+            }
+        }
         .onAppear { update() }
+    }
+
+    private func prepareWorkerQuestion(extra: Bool = false) {
+        store.installViewportFixture(messages, activity: false, question: true,
+                                      teamQuestion: true, extraProjectQuestion: extra)
     }
 
     private func insert(_ text: String) {

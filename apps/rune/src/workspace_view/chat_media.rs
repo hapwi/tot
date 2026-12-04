@@ -2,18 +2,60 @@
 use crate::{attachments::DraftStatus, transcript::{Attachment, Message}, History, Page, State};
 use pulldown_cmark::{Event, Parser, Tag};
 use rune::{FileDialogOptions, Image, ImageCache, Latest, Tx};
-use std::{collections::HashMap, sync::Arc};
+use std::{sync::Arc, time::{Duration, Instant}};
+use super::chat_media_cache::PreviewCache;
 
-#[derive(Default)]
+type InlineKey = (String, String);
+
 pub(crate) struct Media {
-    pub previews: HashMap<String, Option<Image>>,
-    pub inline_images: HashMap<(String, String), Option<Image>>,
-    inline_preview: Latest<((String, String), Option<Image>)>,
-    /// The draft attachment open in the larger preview, if any.
+    previews: PreviewCache<Attachment>,
+    inline_images: PreviewCache<InlineKey>,
+    inline_refs: Option<Vec<InlineKey>>,
+    inline_preview: Latest<(InlineKey, Option<Image>)>,
+    loading_inline: bool,
+    decoder: Arc<ImageCache>,
+    next_check: Instant,
     pub viewer: Option<Viewer>,
     full: Latest<(String, Result<Image, String>)>,
-    thumbnail: Latest<(String, Option<Image>)>,
+    thumbnail: Latest<(Attachment, Option<Image>)>,
+    loading_thumbnail: bool,
     download: Latest<(Page, Result<(), String>)>,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            previews: PreviewCache::new(24 * 1024 * 1024),
+            inline_images: PreviewCache::new(64 * 1024 * 1024),
+            inline_refs: None,
+            inline_preview: Latest::default(),
+            loading_inline: false,
+            decoder: Arc::new(ImageCache::new(Arc::new(|| {}))),
+            next_check: Instant::now(),
+            viewer: None,
+            full: Latest::default(),
+            thumbnail: Latest::default(),
+            loading_thumbnail: false,
+            download: Latest::default(),
+        }
+    }
+}
+
+impl Media {
+    pub fn preview(&self, file: &Attachment) -> Option<&Image> {
+        self.previews.get(file, Instant::now())
+    }
+
+    pub fn inline_previews<'a>(&'a self, message: &'a str) -> impl Iterator<Item = (&'a str, &'a Image)> {
+        self.inline_images.images(Instant::now())
+            .filter_map(move |((id, src), image)| (id == message).then_some((src.as_str(), image)))
+    }
+
+    pub fn history_changed(&mut self) { self.inline_refs = None; }
+
+    pub fn check_due(&self) -> bool {
+        self.inline_refs.is_none() || Instant::now() >= self.next_check
+    }
 }
 
 /// Whether the lightbox viewer is showing an unsent draft or a photo from the conversation.
@@ -80,7 +122,7 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         file.name.clone()
     };
     let image = file.is_image();
-    let cached = s.media.previews.get(&file.id).and_then(Option::as_ref).cloned();
+    let cached = s.media.preview(file).cloned();
     s.media.viewer = Some(Viewer {
         id: file.id.clone(),
         name,
@@ -147,11 +189,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some((id,thumbnail)) = s.media.thumbnail.take() {
-        s.media.previews.insert(id,thumbnail);
+        s.media.loading_thumbnail = false;
+        s.media.previews.insert(id, thumbnail, false, Instant::now());
         changed = true;
     }
     if let Some((reference, image)) = s.media.inline_preview.take() {
-        s.media.inline_images.insert(reference, image);
+        s.media.loading_inline = false;
+        s.media.inline_images.insert(reference, image, true, Instant::now());
         changed = true;
     }
     changed
@@ -167,9 +211,7 @@ pub(super) fn inline_message_id(s: &State, message: &Message) -> Option<String> 
     }
 }
 
-fn load_inline(s: &mut State) {
-    if s.media.inline_preview.is_pending() { return; }
-    let mut seen = std::collections::HashSet::new();
+fn inline_refs(s: &State) -> Vec<InlineKey> {
     let mut recent = Vec::new();
     for message in s.older_messages.iter().chain(&s.messages).rev() {
         if !message.text.contains("![") { continue; }
@@ -178,48 +220,67 @@ fn load_inline(s: &mut State) {
             let Event::Start(Tag::Image { dest_url, .. }) = event else { continue; };
             if !dest_url.starts_with('/') && !dest_url.starts_with("file:///") { continue; }
             let key = (message_id.clone(), dest_url.into_string());
-            if seen.insert(key.clone()) { recent.push(key); }
-            if recent.len() >= 24 { break; }
+            if !recent.contains(&key) { recent.push(key); }
+            if recent.len() == 24 { return recent; }
         }
-        if recent.len() >= 24 { break; }
     }
-    s.media.inline_images.retain(|key, _| seen.contains(key));
-    let Some(next) = recent.into_iter().find(|key| !s.media.inline_images.contains_key(key)) else { return; };
-    let host = s.host.clone();
-    if let Some(wake) = &s.wake { s.media.inline_preview.set_waker(wake.clone()); }
-    s.media.inline_preview.request(next, move |key| {
-        let image = host.chat_image(&key.0, &key.1).ok().and_then(|(bytes, mime)| {
-            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 920., 1.);
-            image.wait().ok()?;
-            Some(image)
-        });
-        (key, image)
-    });
+    recent
 }
 
-/// Called after conversation history or attachments change. One background read at a time.
+fn decode(cache: &ImageCache, bytes: Vec<u8>, mime: &str, width: f32) -> Option<Image> {
+    let image = if mime.eq_ignore_ascii_case("image/svg+xml") {
+        cache.load_mime(bytes, mime, width, 1.)
+    } else {
+        cache.load_scaled(bytes, width, 1.)
+    };
+    image.wait().ok()?;
+    Some(image)
+}
+
+/// Warm missing previews for the current conversation, not unrelated threads.
 pub(crate) fn load_visible(s: &mut State) {
-    load_inline(s);
-    if s.media.thumbnail.is_pending() { return; }
+    let now = Instant::now();
+    s.media.next_check = now + Duration::from_secs(5);
+    if s.media.inline_refs.is_none() {
+        s.media.inline_refs = Some(inline_refs(s));
+    }
+    if !s.media.loading_inline {
+        let next = s.media.inline_refs.as_deref().unwrap_or_default().iter().rev()
+            .filter(|key| !s.media.inline_images.touch(key, now)).last().cloned();
+        if let Some(next) = next {
+            let host = s.host.clone();
+            let decoder = s.media.decoder.clone();
+            if let Some(wake) = &s.wake { s.media.inline_preview.set_waker(wake.clone()); }
+            s.media.loading_inline = true;
+            s.media.inline_preview.request(next, move |key| {
+                let image = host.chat_image(&key.0, &key.1).ok()
+                    .and_then(|(bytes, mime)| decode(&decoder, bytes, &mime, 640.));
+                (key, image)
+            });
+        }
+    }
+    if s.media.loading_thumbnail { return; }
     let drafts = s.attachments.entries(&s.page).iter().filter_map(|item| {
         if let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
     });
     let outgoing = s.outbox.entries(&s.page).iter().rev().flat_map(|entry| &entry.attachments);
     let history = s.older_messages.iter().chain(&s.messages).rev().flat_map(|m| &m.photos);
-    let recent: Vec<_> = drafts.chain(outgoing).chain(history).filter(|a| a.is_image()).take(24).collect();
-    s.media.previews.retain(|id,_| recent.iter().any(|a| &a.id == id));
-    let Some(item) = recent.into_iter().find(|a| !s.media.previews.contains_key(&a.id)).cloned()
-        else { return };
+    let mut recent = Vec::new();
+    for item in drafts.chain(outgoing).chain(history).filter(|a| a.is_image()) {
+        if !recent.contains(&item) { recent.push(item); }
+        if recent.len() == 24 { break; }
+    }
+    let next = recent.into_iter().rev()
+        .filter(|key| !s.media.previews.touch(key, now)).last().cloned();
+    let Some(item) = next else { return; };
     let host = s.host.clone();
+    let decoder = s.media.decoder.clone();
     if let Some(wake) = &s.wake { s.media.thumbnail.set_waker(wake.clone()); }
-    s.media.thumbnail.request((), move |_| {
-        let image = host.attachment_bytes(&item).ok().and_then(|bytes| {
-            let cache = ImageCache::new(Arc::new(|| {}));
-            let image = cache.load_mime(bytes,&item.mime_type,256.,2.);
-            image.wait().ok()?;
-            Some(image)
-        });
-        (item.id, image)
+    s.media.loading_thumbnail = true;
+    s.media.thumbnail.request(item, move |item| {
+        let image = host.attachment_bytes(&item).ok()
+            .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, 352.));
+        (item, image)
     });
 }
 

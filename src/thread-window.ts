@@ -3,6 +3,7 @@ export type ThreadWindowOptions = {
   textOffset?: number;
   recent?: boolean;
   messagesOnly?: boolean;
+  projectConversation?: boolean;
   beforePosition?: number;
   afterPosition?: number;
 };
@@ -18,9 +19,12 @@ export async function readThreadWindow(
   threadId: string,
   options: ThreadWindowOptions = {},
 ): Promise<T3ToolOutput<"t3_thread_read"> & { historyBefore?: number | null }> {
+  const projectView = options.projectConversation && t3.connection()?.owner === "tot"
+    ? { view: "project-conversation" as const } : {};
   if (options.itemId)
     return t3.call("t3_thread_read", {
       ...base,
+      ...projectView,
       threadId,
       itemId: options.itemId,
       textOffset: options.textOffset ?? 0,
@@ -33,6 +37,7 @@ export async function readThreadWindow(
     const data = await t3.call("t3_thread_read", {
       ...base, threadId, recent: true,
       ...(options.messagesOnly ? { view: "messages" } : {}),
+      ...projectView,
       ...(options.beforePosition === undefined ? {} : { beforePosition: options.beforePosition }),
     });
     return { ...data, historyBefore: data.hasMore ? data.items[0]?.position ?? null : null };

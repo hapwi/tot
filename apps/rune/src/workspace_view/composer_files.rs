@@ -228,7 +228,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
     let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
     if item.is_image() && item.error().is_none() {
         let preview = match &item.status {
-            DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
+            DraftStatus::Ready(a) => s.media.preview(a)
                 .map(|im| el().size(60., 60.).radius(10.).clip_rounded(10.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
             _ => None,
         }
@@ -298,7 +298,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
             .child(remove);
     }
     let thumb = match &item.status {
-        DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
+        DraftStatus::Ready(a) => s.media.preview(a)
             .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
         _ => None,
     }
@@ -442,11 +442,13 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
         .label("Attachments");
     for (index, file) in files.iter().enumerate() {
         let name = if file.name.is_empty() { "Attachment" } else { file.name.as_str() };
-        let mut tile = if let Some(image) = s.media.previews.get(&file.id).and_then(Option::as_ref) {
-            let [w,h] = image.size().unwrap_or([1,1]);
-            let scale = (width.min(256.) / w.max(1) as f32).min(160. / h.max(1) as f32).min(1.);
-            el().size((w as f32 * scale).max(1.),(h as f32 * scale).max(1.)).clip_rounded(10.)
-                .pixels_fit(image.pixels(),rune::SurfaceFit::Fit)
+        let mut tile = if file.is_image() {
+            let frame = el().size(width.min(176.), 104.).clip_rounded(10.).fill(c.pill).center();
+            if let Some(image) = s.media.preview(file) {
+                frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+            } else {
+                frame.child(kind_icon(true, c))
+            }
         } else {
             chip_frame(format!("{key}/file/{index}"), c).pr(10.)
                 .child(kind_icon(file.is_image(), c))

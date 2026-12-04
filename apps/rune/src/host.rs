@@ -327,6 +327,7 @@ impl Channel {
 #[derive(Deserialize, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    pub environment_id: Option<String>,
     #[serde(default, skip_serializing)]
     pub ordered_chat_delivery: bool,
     #[serde(default, skip_serializing)]
@@ -478,6 +479,8 @@ pub struct PendingInputRequest {
     pub schema_hash: Option<String>,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub responding: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -647,7 +650,13 @@ impl Host {
         if !self.instance.is_empty() {
             request = request.header("x-tot-instance", &self.instance);
         }
-        request.send().map_err(|_| "Could not reach the Tot host.".into())
+        request.send().map_err(|error| {
+            if error.is_timeout() && !error.is_connect() {
+                "The Tot host did not respond in time.".into()
+            } else {
+                "Could not reach the Tot host.".into()
+            }
+        })
     }
     fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
         self.validate_response(self.send_request(request)?)

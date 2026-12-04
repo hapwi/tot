@@ -160,7 +160,7 @@ struct ComposerView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
+        .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.glass = $1 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
         // Mount both edge controls on their layout slots, outside the glass content that shrinks after a send.
         .overlayPreferenceValue(ComposerControlSlots.self) { slots in
@@ -910,11 +910,4 @@ private struct DictationBars: View {
             }
         }
     }
-}
-
-
-/// Lets activity pills follow the actual glass edge in the same layout pass.
-struct ComposerGlassBounds: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }

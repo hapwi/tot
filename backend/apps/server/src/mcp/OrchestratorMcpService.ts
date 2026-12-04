@@ -905,6 +905,7 @@ function timelineItem(input: {
     title: input.row.item.title,
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
+    ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
     nextTextOffset: textTruncated ? end : null,
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
@@ -2581,6 +2582,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId);
         const view = input.view ?? "messages";
+        if (view === "project-conversation" &&
+            (!input.threadId.startsWith("tot-project-bot:") || target.thread.forkedFrom !== null))
+          return yield* failure("invalid_request", "Choose a project bot conversation.");
         const afterPosition = input.afterPosition ?? -1;
         const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
         const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;

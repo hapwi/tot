@@ -1136,6 +1136,33 @@ export class NativeMcp {
           assertCurrent: assertReport,
         };
     }
+    let assertWorkerControl: (() => void) | undefined;
+    if (projectBot && name === "task_cancel") {
+      const task = projection.subagents.find((item) => item.id === args.taskId &&
+        item.threadId === projection.thread.id && item.origin === "app_owned");
+      if (!task?.childThreadId) throw new Error("Choose an owned worker assignment in this project.");
+      const environmentId = this.chat.requireSession().environmentId;
+      const worker = await this.chat.rpc.request("orchestration.getThreadProjection", {
+        threadId: task.childThreadId,
+      });
+      assertCurrent();
+      const run = worker.runs.findLast((item) => item.status !== "queued");
+      if (!run || worker.thread.id !== task.childThreadId ||
+          worker.thread.projectId !== projection.thread.projectId)
+        throw new Error("Choose an owned worker assignment in this project.");
+      assertWorkerControl = () => {
+        const owner = workerOwner(this.chat, environmentId, worker.thread, run.id, projection.thread.id);
+        const initial = actingFor(this.chat.store, { environmentId, threadId: worker.thread.id });
+        if (!owner || (initial?.taskId !== task.id && owner.taskId !== task.id))
+          throw new Error("Choose an owned worker assignment in this project.");
+        if (owner.stopped || initial?.stopped || this.chat.store.get(`stopped-run:${run.id}`) ||
+            continuationGate(this.chat.store, owner.originId) ||
+            (initial && continuationGate(this.chat.store, initial.originId)) ||
+            continuationGate(this.chat.store, task.id))
+          throw new Error("The worker's assignment is stopped, held or unavailable.");
+      };
+      assertWorkerControl();
+    }
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
@@ -1184,10 +1211,22 @@ export class NativeMcp {
         const { store } = this.chat;
         const env = this.chat.requireSession().environmentId;
         const target = { environmentId: env, threadId: thread.id };
-        const binding = (latest && actingFor(store, { ...target, runId: latest.id })) ?? actingFor(store, target);
-        if (binding && (binding.stopped || binding.projectId !== thread.projectId ||
-            continuationGate(store, binding.originId)))
-          throw new Error("The worker's assignment is stopped, held or unavailable.");
+        const workerBindings = () => {
+          const initial = actingFor(store, target);
+          const binding = (latest && actingFor(store, { ...target, runId: latest.id })) ?? initial;
+          return [initial, binding] as const;
+        };
+        assertWorkerControl = () => {
+          if ((latest && store.get(`stopped-run:${latest.id}`)) ||
+              store.get(`closed-worker:${env}:${thread.id}`) ||
+              workerBindings().some((owner) => owner &&
+                (owner.stopped || owner.projectId !== thread.projectId ||
+                  continuationGate(store, owner.originId) ||
+                  (owner.taskId && continuationGate(store, owner.taskId)))))
+            throw new Error("The worker's assignment is stopped, held or unavailable.");
+        };
+        assertWorkerControl();
+        const [, binding] = workerBindings();
         if (afterCurrent) {
           const request = bot?.sourceWorkId;
           if (!binding || !bot || !request || continuationGate(store, request))
@@ -1219,6 +1258,7 @@ export class NativeMcp {
         isolation ??= project.id.startsWith("tot-group:") ? "worktree" : "shared";
       }
       assertCurrent();
+      assertWorkerControl?.();
       workerReport?.assertCurrent();
       const pin = (delegate || followup) && bot?.sourceWorkId
         ? requestWorkflow(this.chat.store, bot.sourceWorkId) : null;
