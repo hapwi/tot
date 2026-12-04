@@ -238,6 +238,7 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Personas"].waitForExistence(timeout: 8))
         let persona = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.persona.open.")).firstMatch
         guard persona.waitForExistence(timeout: 8) else { throw XCTSkip("No saved Persona to open on this host") }
+        capture("phone-persona-avatars")
         persona.tap()
         let composer = element("tot.channel.composer", in: app)
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
@@ -263,6 +264,22 @@ final class DeviceReviewTests: XCTestCase {
         verifyCallPresentation(in: app, composerID: "tot.channel.composer")
     }
 
+    func testPairedPhoneProjectReturnsToMainChat() {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        openChannels(in: app)
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        capture("phone-project-badges")
+        project.tap()
+        XCTAssertTrue(element("tot.channel.composer", in: app).waitForExistence(timeout: 10))
+        openChannels(in: app)
+        app.buttons["tot.channels.main"].tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
+        XCTAssertFalse(element("tot.channel.composer", in: app).isHittable)
+        capture("phone-main-return")
+    }
+
     func testPairedPhoneCallPresentation() throws {
         continueAfterFailure = false
         verifyCallPresentation(in: pairedPhone(), composerID: "tot.composer")
@@ -282,6 +299,18 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(expand.waitForExistence(timeout: 12), "The compact call appears only after Minimize")
         XCTAssertGreaterThan(expand.frame.minY, app.frame.midY)
         XCTAssertLessThanOrEqual(expand.frame.maxY, element(composerID, in: app).frame.minY + 2)
+        if composerID == "tot.composer" {
+            let transcript = app.scrollViews["tot.transcript"]
+            XCTAssertTrue(transcript.exists)
+            transcript.swipeDown(velocity: .fast)
+            let jump = app.buttons["tot.jump-to-latest"]
+            XCTAssertTrue(jump.waitForExistence(timeout: 8))
+            XCTAssertGreaterThan(jump.frame.midX, app.frame.midX)
+            XCTAssertLessThanOrEqual(jump.frame.maxY, expand.frame.minY, "Jump must clear the call controls")
+            capture("phone-scroll-above-call")
+            jump.tap()
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 8))
+        }
         capture("phone-call-compact")
         expand.tap()
         XCTAssertTrue(minimize.waitForExistence(timeout: 8))
@@ -293,6 +322,7 @@ final class DeviceReviewTests: XCTestCase {
         let end = app.buttons["tot.voice.end"]
         XCTAssertTrue(end.isHittable)
         end.tap()
+        XCTAssertTrue(minimize.waitForNonExistence(timeout: 2), "The sheet closes without waiting for the voice server")
         XCTAssertTrue(element(composerID, in: app).waitForExistence(timeout: 12))
         XCTAssertFalse(expand.isHittable)
     }

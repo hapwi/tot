@@ -120,7 +120,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
-import { activeProjectWork, projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
+import { activeProjectWork, recentProjectRuns, projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -1223,10 +1223,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       authority.assertCurrent();
       const snapshot = await this.rpc.shellSnapshot();
       authority.assertCurrent();
-      const active = activeProjectWork(this.store, snapshot, typeof args.projectId === "string" ? args.projectId : undefined);
+      const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
+      const active = activeProjectWork(this.store, snapshot, projectId);
       const max = typeof args.limit === "number" && Number.isInteger(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 12;
       return { environmentId: session.environmentId, observedAt: new Date().toISOString(),
-        activeCount: active.length, active: active.slice(0, max), omitted: Math.max(0, active.length - max) };
+        activeCount: active.length, active: active.slice(0, max), omitted: Math.max(0, active.length - max),
+        ...(projectId ? { recent: recentProjectRuns(snapshot, projectId).slice(0, 3) } : {}) };
     }
     if (name === projectWorkerControlTool.name) {
       if (!isRecord(args)) throw new Error("Choose an exact worker.");

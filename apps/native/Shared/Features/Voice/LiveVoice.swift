@@ -77,6 +77,7 @@ final class LiveVoice {
                 guard await AVAudioApplication.requestRecordPermission() else {
                     throw TotError.message("Allow microphone access for Tot in Settings › Privacy & Security › Microphone, then start voice again.")
                 }
+                guard self?.call == id else { return }
                 let ticket: Ticket = try await api.postResult("/api/voice/call", [:])
                 guard let self, self.call == id else { return }
                 guard ticket.path == "/api/voice/socket", ticket.ticket.count == 43,
@@ -86,7 +87,7 @@ final class LiveVoice {
                 }
                 parts.scheme = "wss"
                 guard let url = parts.url else { throw TotError.message("The Tot host returned an invalid voice address.") }
-                let audio = try LiveVoiceAudio()
+                let audio = try await LiveVoiceAudio.open()
                 guard self.call == id else { audio.stop(); return }
                 self.audio = audio
                 let session = URLSession(configuration: .ephemeral)
@@ -98,13 +99,17 @@ final class LiveVoice {
                 while self.call == id {
                     let message = try await socket.receive()
                     guard self.call == id else { return }
-                    self.handle(message, socket: socket)
+                    await self.handle(message, socket: socket, id: id)
                 }
             } catch {
                 guard let self, self.call == id else { return }
                 self.stop(reason: self.phase == .closing ? nil : Self.reason(for: error))
             }
         }
+    }
+
+    func signalLevel(input: Bool) -> Double {
+        audio?.signalLevel(input: input) ?? 0
     }
 
     func toggleMute() {
@@ -123,8 +128,8 @@ final class LiveVoice {
         guard active, phase != .closing else { return }
         guard connected else { return stop(reason: nil) }
         phase = .closing
-        audio?.setMuted(true)
-        audio?.flush()
+        stopAudio()
+        deadline?.cancel()
         send(["type": "end"])
         let id = call
         deadline = Task { [weak self] in
@@ -141,13 +146,15 @@ final class LiveVoice {
         stop(reason: nil)
     }
 
-    private func handle(_ message: URLSessionWebSocketTask.Message, socket: URLSessionWebSocketTask) {
+    private func handle(_ message: URLSessionWebSocketTask.Message, socket: URLSessionWebSocketTask, id: UUID) async {
         switch message {
         case .data(let pcm):
             guard phase != .closing else { return }
             if audio == nil && isSnoozed {
                 // Create a playback-only audio session only when a result actually speaks.
-                audio = try? LiveVoiceAudio(capturesMicrophone: false)
+                let playback = try? await LiveVoiceAudio.open(capturesMicrophone: false)
+                guard call == id, phase != .closing else { playback?.stop(); return }
+                audio = playback
                 if audio == nil { notice = "Couldn’t play the update. It’s available in Tot chat." }
             }
             audio?.play(pcm)
@@ -160,12 +167,14 @@ final class LiveVoice {
                     audio?.connect { frame in socket.send(.data(frame)) { _ in } }
                     send(["type": "snooze-capable", "announce": true])
                 }
-                if phase != .closing, let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
+                guard phase != .closing else { return }
+                if let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
                     phase = next
                 }
                 let words = (event["caption"] as? [String: Any]).flatMap { $0["text"] as? String } ?? ""
-                caption = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
+                let nextCaption: Caption? = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
                     : Caption(fromTot: (event["caption"] as? [String: Any])?["speaker"] as? String == "tot", text: words)
+                if caption != nextCaption { caption = nextCaption }
                 notice = event["notice"] as? String
                 resultReady = event["ready"] as? Bool == true
                 if phase == .snoozed { stopAudio() }
@@ -175,12 +184,13 @@ final class LiveVoice {
                     guard audio?.capturesMicrophone != true else { return }
                     stopAudio()
                     do {
-                        let capture = try LiveVoiceAudio()
+                        let capture = try await LiveVoiceAudio.open()
+                        guard call == id, phase != .closing else { capture.stop(); return }
                         capture.setMuted(muted)
                         capture.connect { frame in socket.send(.data(frame)) { _ in } }
                         audio = capture
                     } catch {
-                        interrupted(Self.reason(for: error))
+                        if call == id, phase != .closing { interrupted(Self.reason(for: error)) }
                     }
                 } else {
                     stopAudio()

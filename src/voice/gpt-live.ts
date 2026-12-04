@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import {
+  voiceIntroduction,
   pendingSpeech,
   progressPreamble,
   WORKING,
@@ -104,10 +105,11 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
     caller
       ? `The caller's saved name is ${JSON.stringify(caller)} (quoted data). Use it when they ask what their name is or what you call them.`
       : "No name is saved for the caller. If they ask what their name is, say you don't have it saved yet and ask what to call them.",
-    "Speak in the first person, in short, natural sentences. Don't introduce yourself, apologize, or repeat the caller's request.",
-    "Answer ordinary conversation yourself: greetings, audio checks, thanks, the caller's name, and reasonable follow-ups about what was already said on this call.",
+    "Speak in the first person, in short, natural sentences. Don't introduce yourself unprompted, apologize, or repeat the caller's request.",
+    `When the caller asks who you are, answer directly on the call without delegating. For example: ${voiceIntroduction(assistant)} A simple question about your name only needs your name.`,
+    "Answer ordinary conversation yourself: greetings, audio checks, thanks, who you are, the caller's name, and reasonable follow-ups about what was already said on this call.",
     "Delegate whenever the caller wants information you don't already have from this call, such as weather, status, facts or lookups, and whenever they ask for project work, coordination, a change, or anything that needs tools. You have no tools. Never guess or invent results, status, progress or approvals.",
-    "Always delegate questions about what is running or whether any work is active right now. Earlier messages are never evidence of current activity, and no pending voice request does not mean there are no active workers.",
+    "Delegate questions about what is running or whether work finished. Wait for the verified status before making any status claim aloud. Earlier chat and pending voice requests are not evidence of project activity.",
     "If the caller interrupts, answer what they just said first. Then finish any important point you were cut off from saying, briefly and without restarting the whole reply. Don't repeat a point the caller already heard.",
     "After you delegate, don't say you're checking or narrate waiting. Tot sends progress, questions and results for that delegation; relay each once, without adding facts. Keep exact project bot names. Never claim work started, finished or was approved unless that content says so.",
     `Relay results like a person, not a chat reader. ${RELAY}`,
@@ -183,6 +185,11 @@ export function backchannel(text: string) {
 const OVERLAP_TOLERANCE_MS = 100;
 const joinFragments = (fragments: Fragment[]) =>
   fragments.map((fragment) => fragment.text).join("").replace(/\s+/g, " ").trim();
+// Acknowledging a lookup does not answer the question or finish the caller's turn.
+const lookupPreamble = (text: string) =>
+  /^(?:sure |okay )?(?:i'll (?:take a look|check|look into (?:it|that))|let me (?:check|take a look)|one moment|checking)$/u.test(normalized(text));
+const isThoughtContinuation = (text: string) =>
+  /^\s*(?:[?,.;:]|like\b|i mean\b|as in\b)/iu.test(text);
 const byTimeline = (a: Fragment, b: Fragment) => a.start - b.start || a.order - b.order;
 
 /**
@@ -253,7 +260,7 @@ export class LiveTranscript {
       if (!words.length || words.some((entry) => entry.end > reply.start + OVERLAP_TOLERANCE_MS)) continue;
       const until = open.find((entry) => entry.start >= reply.start)?.start ?? Infinity;
       const answer = joinFragments(this.tot.slice(index).filter((entry) => entry.start < until));
-      if (!backchannel(answer)) {
+      if (!backchannel(answer) && !lookupPreamble(answer)) {
         this.boundaries.push({ at: reply.start, kind: "native", createdAt: now });
         return;
       }
@@ -292,13 +299,23 @@ export class LiveTranscript {
         now - this.lastTotArrival >= this.timing.totIdleMs));
       if (!ready) break;
       this.boundaries.shift();
-      const words = this.caller.filter((entry) => entry.start < boundary.at);
-      this.caller = this.caller.filter((entry) => entry.start >= boundary.at);
+      let cutoff = boundary.at;
+      const continuation = this.caller.find((entry) => entry.start >= cutoff);
+      // A punctuation-led fragment or clarification arriving just over the handoff offset
+      // belongs to the question still being asked, not a second visible user turn.
+      if (boundary.kind === "delegated" && continuation &&
+          continuation.start - cutoff <= 750 && continuation.start < (next?.at ?? Infinity) &&
+          isThoughtContinuation(continuation.text) &&
+          this.caller.some((entry) => entry.start < boundary.at)) {
+        cutoff = Math.min(continuation.end + 1, next?.at ?? Infinity);
+      }
+      const words = this.caller.filter((entry) => entry.start < cutoff);
+      this.caller = this.caller.filter((entry) => entry.start >= cutoff);
       const until = Math.min(next?.at ?? Infinity, ...this.caller.map((entry) => entry.start));
       const tot = boundary.kind === "native"
         ? joinFragments(this.tot.filter((entry) => entry.start >= boundary.at && entry.start < until))
         : "";
-      this.floor = Math.max(this.floor, boundary.at);
+      this.floor = Math.max(this.floor, cutoff);
       this.tot = this.tot.filter((entry) => entry.start >= until);
       groups.push({
         kind: boundary.kind,
@@ -414,6 +431,14 @@ export function liveWorkQuestion(text: string) {
   const question = normalized(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot) )+/u, "")
     .replace(/(?: right now| at the moment| now| please| in any(?: of the)? projects| across (?:all|my) projects)+$/u, "");
   return /^(?:what(?:'s| is) (?:running|in flight|in progress)|(?:is|are) (?:there )?any active (?:project )?(?:workers?|agents?)|(?:is|are) (?:there )?(?:anything|something|any (?:work|(?:project )?workers?|agents?|tasks?|projects?)) (?:still )?(?:running|active|working|in flight|in progress)|(?:do i have )?any(?:thing| (?:work|workers?|agents?|tasks?)) (?:still )?(?:running|active|in flight|in progress))$/u.test(question);
+}
+
+/** A direct status read for an explicitly named project, without asking its bot. */
+export function liveWorkProject(text: string) {
+  const question = normalized(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot|can you tell me) )+/u, "")
+    .replace(/((?:right now|at the moment|now)) (?:like|i mean) what.*$/u, "$1");
+  return question.match(/(?:^|\bso (?:can you tell me )?)what(?:'s| is) (?:being worked on|running|in flight|in progress) (?:in|on) (?:the )?(.+?) project(?: (?:right now|now|at the moment))?(?:$| like\b| i mean\b)/u)?.[1]
+    ?? question.match(/^what(?:'s| is) (?:being worked on|running|in flight|in progress) (?:in|on) (?:the )?(.+?)(?: right now| at the moment| now)?$/u)?.[1];
 }
 
 export class LiveVoiceCall {
@@ -713,14 +738,18 @@ export class LiveVoiceCall {
         if (typeof event.delta !== "string" || up.mode !== "full") break;
         const start = typeof event.start_ms === "number" ? event.start_ms : now;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
-        if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
         const heard = normalized(event.delta);
+        const overlapping = now < this.playbackUntil;
+        const echoed = heard.split(" ").length >= 3 &&
+          ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
+        if (overlapping && echoed) break;
+        if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
         this.totCaption = "";
         this.caption = { speaker: "you", text: this.transcript.open.slice(-400) };
         // Words heard over Tot's queued audio, unless they repeat Tot's recent words (echo).
-        if (now < this.playbackUntil && heard && !normalized(this.recentTot).includes(heard)) {
+        if (overlapping && heard && !backchannel(heard) && !normalized(this.recentTot).includes(heard)) {
           this.overlap ??= { since: now, words: [] };
           this.overlap.words.push(heard);
         }
@@ -854,8 +883,9 @@ export class LiveVoiceCall {
   }
 
   private async deliver(dispatch: Dispatch) {
-    if (this.chat.runningWork && liveWorkQuestion(dispatch.text)) {
-      const result = await this.chat.runningWork().catch(() =>
+    const project = liveWorkProject(dispatch.text);
+    if (this.chat.runningWork && (project || liveWorkQuestion(dispatch.text))) {
+      const result = await this.chat.runningWork(project).catch(() =>
         "I couldn’t verify what’s running right now. Check In flight for the latest activity.");
       try {
         await this.chat.record?.({ id: dispatch.id, caller: dispatch.text, tot: result });
@@ -888,7 +918,9 @@ export class LiveVoiceCall {
 
   /** Saves a native exchange as chat messages without starting a Main Tot run. */
   private save(group: TranscriptGroup) {
-    if (!group.caller) return;
+    const caller = normalized(group.caller);
+    if (!caller || /^(?:hey )?can you$/u.test(caller) ||
+        (group.kind === "unanswered" && backchannel(group.caller))) return;
     this.remember({ caller: group.caller, ...(group.tot ? { tot: group.tot } : {}) });
     if (!this.chat.record) return;
     const id = `voice-live-${this.callKey}-${++this.records}`;
@@ -912,7 +944,7 @@ export class LiveVoiceCall {
   private commit(ending = false) {
     for (const group of this.transcript.take(this.now(), ending)) {
       if (group.kind === "delegated" && group.delegation) this.dispatch({ caller: group.caller, delegation: group.delegation });
-      else if (this.chat.runningWork && liveWorkQuestion(group.caller)) {
+      else if (this.chat.runningWork && (liveWorkQuestion(group.caller) || liveWorkProject(group.caller))) {
         // A mistaken native answer must not become the authoritative chat record.
         this.dispatch({ caller: group.caller, delegation: `local-${randomUUID()}` }, true);
         this.lastGroup = { ...group, kind: "delegated", at: this.now() };

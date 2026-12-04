@@ -37,10 +37,14 @@ struct ProjectActivityRows: View {
                 Section {
                     ForEach(threads) { thread in
                         NavigationLink(value: thread.reference(title: thread.title ?? bot.name, environment: environment)) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(thread.id == bot.mainProjectThreadId ? "Project bot" : thread.title ?? bot.name)
-                                    .font(.tot(.subheadline, weight: .medium))
-                                Text(thread.statusLabel).font(.tot(.caption)).foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                ProjectIconView(projectId: shown.projectId, size: 26, name: shown.project ?? bot.name)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(thread.id == bot.mainProjectThreadId ? bot.name : thread.title ?? bot.name)
+                                        .font(.tot(.body, weight: .medium)).lineLimit(2)
+                                    Text(thread.id == bot.mainProjectThreadId ? "Project bot · \(thread.statusLabel)" : thread.statusLabel)
+                                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                                }
                             }.padding(.vertical, 4)
                         }
                     }
@@ -52,14 +56,9 @@ struct ProjectActivityRows: View {
             ForEach(agents) { agent in
                 Section {
                     NavigationLink(value: agent.reference) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(agent.title).font(.tot(.headline))
-                            Text([agent.driverKind, agent.model, agent.reasoning?.effort].compactMap { $0 }.joined(separator: " · "))
-                                .font(.tot(.caption)).foregroundStyle(.secondary)
-                        }.padding(.vertical, 4)
+                        ProjectWorkerRow(agent)
                     }
                     if current != nil {
-                        LabeledContent("Status", value: agent.activityStatusLabel)
                         Button(agent.resumable == true ? "Resume work" : "Pause work",
                                systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
                             .disabled(!store.canControl(agent))
@@ -70,10 +69,7 @@ struct ProjectActivityRows: View {
                 Section("Workers") {
                     ForEach(retainedWorkers) { worker in
                         NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment, title: worker.title, status: worker.status)) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(worker.title).font(.tot(.headline))
-                                Text(worker.status.capitalized).font(.tot(.caption)).foregroundStyle(.secondary)
-                            }.padding(.vertical, 4)
+                            ProjectWorkerRow(worker)
                         }
                     }
                 }.listRowBackground(theme.card)
@@ -84,6 +80,83 @@ struct ProjectActivityRows: View {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
             for reference in references.prefix(5) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
         }
+    }
+}
+
+/// Shared by the project activity sheet, Team, and In flight.
+struct ProjectWorkerRow: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let title, status: String
+    let driver, model, reasoning: String?
+    let running: Bool
+    let started, ended: Date?
+
+    init(_ agent: Agent) {
+        title = agent.title
+        status = agent.activityStatusLabel
+        driver = agent.driverKind
+        model = agent.model
+        reasoning = agent.reasoning.flatMap { $0.effort == nil ? nil : $0.label }
+        running = agent.isExecuting && agent.attention == nil
+        started = Self.date(agent.startedAt)
+        ended = nil
+    }
+
+    init(_ worker: PersonaActivity.Worker) {
+        title = worker.title
+        status = worker.statusLabel
+        driver = worker.driverKind
+        model = worker.model
+        reasoning = worker.reasoningLabel
+        running = ["preparing", "starting", "running", "in_progress"].contains(worker.status)
+            && worker.attention == nil && worker.paused != true
+        started = worker.timing.map { Date(timeIntervalSince1970: $0.startMs / 1000) } ?? Self.date(worker.startedAt)
+        ended = worker.timing?.endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+
+    private static func date(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value))
+    }
+
+    private var modelName: String? {
+        guard let model else { return nil }
+        return store.composerProviders.lazy
+            .filter { driver == nil || $0.driverKind == driver || $0.id == driver }
+            .flatMap(\.models).first { $0.id == model }?.label ?? model
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProviderMark(driver: driver, size: 21).frame(width: 26)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.tot(.body, weight: .medium)).lineLimit(2)
+                if let model = modelName {
+                    Text([model, reasoning].compactMap { $0 }.joined(separator: " · "))
+                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(running ? Color.green : theme.mutedForeground)
+                        .frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(status)
+                }.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+            }
+            Spacer(minLength: 4)
+            if let started, let ended {
+                let seconds = max(0, Int(ended.timeIntervalSince(started)))
+                Text(Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond)))
+                    .accessibilityHint("Elapsed time")
+                    .font(.tot(.caption)).monospacedDigit().foregroundStyle(theme.mutedForeground)
+            } else if running, let started, started <= .now {
+                Text(started, style: .timer)
+                    .accessibilityHint("Elapsed time")
+                    .font(.tot(.caption)).monospacedDigit().foregroundStyle(theme.mutedForeground)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -81,6 +81,14 @@ test("the caller's name question is answered locally from the saved profile", ()
     "a cue the chat can't echo exactly goes to Main Tot");
 });
 
+test("a spoken identity question introduces the assistant without treating it as a lookup", () => {
+  assert.equal(conversationalReply("Who are you?"), "I’m Tot, your personal assistant. I can help with your projects.");
+  assert.equal(conversationalReply("Hey Rune, who are you?", { assistant: "Rune", caller: "Pete" }),
+    "I’m Rune, your personal assistant. I can help with your projects.");
+  assert.equal(conversationalReply("What's your name?"), "I’m Tot.");
+  assert.equal(conversationalReply("Who are you working with on this project?"), null);
+});
+
 test("only a bare progress preamble is held back", () => {
   for (const unit of ["I’m checking.", "Let me check.", "Okay, let me look that up.", "One moment.", "Checking now."])
     assert.equal(progressPreamble(unit), true, unit);

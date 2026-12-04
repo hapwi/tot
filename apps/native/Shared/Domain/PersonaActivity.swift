@@ -24,7 +24,20 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     }
 
     struct Worker: Decodable, Equatable, Identifiable, Sendable {
+        struct Timing: Decodable, Equatable, Sendable {
+            let startMs: Double
+            let endMs: Double?
+        }
         let threadId, title, status: String
+        let driverKind, model, reasoningLabel, startedAt, attention: String?
+        let paused: Bool?
+        let timing: Timing?
+        var statusLabel: String {
+            if attention == "approval" { return "Needs approval" }
+            if attention == "question" { return "Needs your answer" }
+            if paused == true { return "Paused" }
+            return status.capitalized
+        }
         var id: String { threadId }
         var isWorking: Bool { ProjectActivity.activeStates.contains(status) }
     }

@@ -3,7 +3,6 @@ import SwiftUI
 
 /// Starts a Live Voice call from the top bar.
 struct LiveVoiceButton: View {
-    var compact = false
     let start: () -> Void
 
     var body: some View {
@@ -13,11 +12,8 @@ struct LiveVoiceButton: View {
                 .contentShape(Rectangle())
         }
         .tint(.primary)
-        .background {
-            Color.clear.frame(width: compact ? 32 : 44, height: compact ? 32 : 44)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .allowsHitTesting(false)
-        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityHint("Talk with Tot. Audio goes through your Tot host to OpenAI.")
         .accessibilityIdentifier("tot.voice.start")
     }
@@ -27,27 +23,23 @@ struct LiveVoiceButton: View {
 struct LiveVoiceBar: View {
     @Environment(\.conversationTheme) private var theme
     let voice: LiveVoice
+    let motion: Namespace.ID
     let retry: () -> Void
     var expand: (() -> Void)? = nil
 
     var body: some View {
         if voice.active {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 Button { expand?() } label: {
-                    HStack(spacing: 9) {
-                        LiveVoiceOrb(phase: voice.phase, size: 25)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Tot voice").font(.tot(.footnote, weight: .semibold)).lineLimit(1)
-                            Text(voice.isSnoozed && voice.resultReady ? "Result ready" : voice.phase.label(muted: voice.muted))
-                                .font(.tot(.caption)).foregroundStyle(theme.foreground.opacity(0.82)).lineLimit(1)
-                                .accessibilityIdentifier("tot.voice.status")
-                        }
+                    HStack {
+                        CallMotionOrb(phase: voice.phase, size: 30, motion: motion)
                         Spacer(minLength: 0)
                     }
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open call, " + voice.phase.label(muted: voice.muted))
+                .accessibilityLabel("Open call")
+                .accessibilityValue(voice.isSnoozed && voice.resultReady ? "Result ready" : voice.phase.label(muted: voice.muted))
                 .accessibilityIdentifier("tot.voice.expand")
                 if voice.isSnoozed {
                     Button("Wake") { voice.wake() }
@@ -73,6 +65,12 @@ struct LiveVoiceBar: View {
             .padding(.vertical, 4)
             .frame(minHeight: 48)
             .frame(maxWidth: 300)
+            .overlay {
+                LiveVoiceStatus(voice: voice, compact: true)
+                    .frame(maxWidth: 112)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .background(theme.card, in: .capsule)
             .overlay { Capsule().strokeBorder(theme.foreground.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
@@ -109,7 +107,9 @@ struct LiveVoiceCallScreen: View {
     @Environment(TotStore.self) private var store
     let voice: LiveVoice
     let startedAt: Date
+    let motion: Namespace.ID
     let minimize: () -> Void
+    let end: () -> Void
     @State private var captionFrame: CGRect = .null
     private static let surface = "tot-live-call"
 
@@ -130,17 +130,13 @@ struct LiveVoiceCallScreen: View {
                 .accessibilityIdentifier("tot.voice.minimize")
             }
             Spacer(minLength: 8)
-            LiveVoiceOrb(phase: voice.phase, size: 124)
+            CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
             Text(store.nickname).font(.tot(.title, weight: .semibold))
-            Text(voice.phase.label(muted: voice.muted))
-                .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
-                .accessibilityIdentifier("tot.voice.status")
+            LiveVoiceStatus(voice: voice, compact: false)
             if voice.phase != .connecting {
-                TimelineView(.periodic(from: startedAt, by: 1)) { _ in
-                    Text(startedAt, style: .timer)
-                        .font(.tot(.footnote)).monospacedDigit()
-                        .foregroundStyle(theme.mutedForeground)
-                }
+                Text(startedAt, style: .timer)
+                    .font(.tot(.footnote)).monospacedDigit()
+                    .foregroundStyle(theme.mutedForeground)
             }
             if let notice = voice.notice {
                 Text(notice).font(.tot(.footnote)).foregroundStyle(.orange).multilineTextAlignment(.center)
@@ -175,7 +171,7 @@ struct LiveVoiceCallScreen: View {
                                 id: "tot.voice.mute") { voice.toggleMute() }
                     .disabled(voice.phase == .connecting || voice.phase == .closing)
                 }
-                callControl("End", icon: .callEnd, id: "tot.voice.end", destructive: true) { voice.end() }
+                callControl("End", icon: .callEnd, id: "tot.voice.end", destructive: true, action: end)
                     .disabled(voice.phase == .closing)
             }
             .padding(.bottom, 24)
@@ -213,11 +209,85 @@ struct LiveVoiceCallScreen: View {
         .accessibilityIdentifier(id)
     }
 }
+/// The same orb travels between the full call and the compact dock.
+private struct CallMotionOrb: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: LiveVoice.Phase
+    let size: CGFloat
+    let motion: Namespace.ID
+
+    var body: some View {
+        let orb = LiveVoiceOrb(phase: phase, size: size)
+        if reduceMotion { orb }
+        else { orb.matchedGeometryEffect(id: "call-orb", in: motion) }
+    }
+}
+
+/// Motion replaces routine state copy. Actionable and connection states stay readable.
+private struct LiveVoiceStatus: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let voice: LiveVoice
+    let compact: Bool
+
+    private var text: String? {
+        switch voice.phase {
+        case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
+        case .announcing: "Reading update · Mic off"
+        case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
+        default: nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let text {
+                Text(text).font(.tot(compact ? .caption2 : .subheadline))
+                    .foregroundStyle(theme.mutedForeground)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 18, paused: reduceMotion || voice.phase == .closing)) { frame in
+                    signal(at: frame.date.timeIntervalSinceReferenceDate)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text ?? voice.phase.label(muted: voice.muted))
+        .accessibilityIdentifier("tot.voice.status")
+    }
+
+    private func signal(at time: TimeInterval) -> some View {
+        let receiving = voice.phase == .listening || voice.phase == .hearing
+        let speaking = voice.phase == .speaking
+        let busy = voice.phase == .connecting || voice.phase == .thinking
+        let level = voice.signalLevel(input: receiving)
+        let silent = (receiving && voice.muted) || voice.phase == .closing
+        let meter = silent ? 0 : (receiving || speaking) ? level : 0
+        let height: CGFloat = compact ? 24 : 28
+        let resting: CGFloat = 3
+        let tint = speaking ? Color(hex: 0x22D3EE) : theme.foreground
+        return HStack(spacing: compact ? 3 : 4) {
+            ForEach(0..<13) { index in
+                let center = 1 - Double(abs(index - 6)) * 0.12
+                let pulse = reduceMotion ? 0.65 : 0.63 + 0.37 * sin(time * 9 - Double(index) * 0.85)
+                let idle = 0.12 + center * 0.16
+                let amplitude = silent ? 0 : busy ? 0.42 * pulse : max(idle, meter * pulse) * center
+                Capsule().fill(tint.opacity(silent ? 0.26 : 0.78))
+                    .frame(width: resting, height: resting + (height - resting) * amplitude)
+            }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
 /// The desktop call orb's cyan, violet, deep core and stationary gloss.
 struct LiveVoiceOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let phase: LiveVoice.Phase
     let size: CGFloat
+    var motionPaused = false
 
     private var connected: Bool { ![.connecting, .snoozed, .closing].contains(phase) }
 
@@ -225,7 +295,7 @@ struct LiveVoiceOrb: View {
         let cyan = Color(hex: 0x22D3EE)
         let violet = Color(hex: 0x8B5CF6)
         let deep = Color(hex: 0x121A4A)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !connected)) { frame in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || motionPaused || !connected)) { frame in
             let rotation = connected && !reduceMotion ? frame.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 7) / 7 * 360 : 0
             ZStack {

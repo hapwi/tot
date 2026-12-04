@@ -1006,8 +1006,7 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
                             .child(icon(&GLOBE, 14.).color(c.muted))
                             .child(el().size(6., 6.).radius(3.).fill(c.working).absolute(11., 11.)),
                     )
-                    .child(text(&page.title).font(ROW).color(c.text).single_line().shrink().min_w(0.))
-                    .child(text(host_of(&page.url)).font(META).color(c.muted).single_line().grow(1.).shrink().min_w(0.))
+                    .child(controls::page_identity(&page.title, &page.url, c))
                     .child(icon(&GO, 13.).color(c.muted)),
             );
         }
@@ -1169,6 +1168,52 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
 mod tests {
     use super::resolve;
     use crate::browser_engine::allowed;
+
+    #[test]
+    fn long_page_names_and_hosts_fit_the_start_page_rows() {
+        use super::{Browser, LivePage, library::Page, start_page};
+        use crate::appearance::ThemeColors;
+        use rune::{Env, Runtime};
+
+        const HOST: &str = "an-extremely-long-project-preview-hostname-with-many-words.example.test";
+        const TITLE: &str = "Sleeper - Fantasy Football, Basketball, Esports, and Daily Fantasy Sports";
+        fn view(browser: &Browser, _: &mut rune::Cx<Browser>) -> rune::El {
+            start_page(browser, |b| b, &[LivePage {
+                title: format!("Active {TITLE}"),
+                url: format!("https://live.{HOST}/"),
+            }], &ThemeColors::new(true))
+        }
+
+        for width in [330., 510.] {
+            let mut browser = Browser::new();
+            browser.library.recent = vec![Page::new(&format!("https://recent.{HOST}/"), TITLE).unwrap()];
+            browser.library.favorites = vec![Page::new(&format!("https://favorite.{HOST}/"), &format!("Favorite {TITLE}")).unwrap()];
+            let mut rt = Runtime::new(browser, view, (width, 850.), Env::new(true, 1.));
+            rt.frame(0.);
+            let elements = rt.elements();
+            for (label, host) in [
+                (TITLE.to_owned(), format!("recent.{HOST}")),
+                (format!("Favorite {TITLE}"), format!("favorite.{HOST}")),
+                (format!("Active {TITLE}"), format!("live.{HOST}")),
+            ] {
+                let row = elements.iter().find(|e| e.role == "button" && e.label.as_deref() == Some(&label)).unwrap();
+                for name in [&label, &host] {
+                    let description = elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap();
+                    let [x, _, w, h] = description.rect;
+                    let [left, _, available, _] = row.rect;
+                    assert!(w > 20. && x >= left && x + w <= left + available - 8.,
+                            "{name} at {width}pt: text {x}..{}, row {left}..{}", x + w, left + available);
+                    assert!(description.truncate, "{name} must elide rather than paint outside its box");
+                    if width == 330. {
+                        assert!(description.text_cut, "the long label should elide at a narrow width: {name}");
+                    }
+                    assert!(h < 24., "{name} should stay on one line");
+                }
+            }
+            let favorite = elements.iter().find(|e| e.key.as_deref() == Some("browser-remove-favorite")).unwrap();
+            assert!(favorite.rect[0] + favorite.rect[2] <= width - 20.);
+        }
+    }
 
     #[test]
     fn switching_to_a_blank_tab_parks_the_previous_native_page() {

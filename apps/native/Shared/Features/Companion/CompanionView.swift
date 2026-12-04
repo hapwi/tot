@@ -11,10 +11,17 @@ struct CompanionView: View {
     @Environment(\.companionMoves) private var moving
     var working = false
     var waiting = false
+    var motionPaused = false
 
     var body: some View {
         let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
-        OrbCanvas(mood: mood, moving: moving)
+        OrbCanvas(mood: mood, moving: moving && !motionPaused)
+            .background {
+                // Keep something on screen before WebKit renders its first local frame.
+                Circle().fill(RadialGradient(colors: [Color(hex: 0xCAB1FB), Color(hex: 0x7556A8), Color(hex: 0x2A1E40)],
+                                             center: UnitPoint(x: 0.38, y: 0.32), startRadius: 0, endRadius: 25))
+                    .scaleEffect(0.82)
+            }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -62,6 +69,7 @@ struct CompanionActivity: ViewModifier {
 
 /// One local canvas with desktop's renderer. No navigation, host bridge, account or website data.
 private struct OrbCanvas: UIViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let mood: String
     let moving: Bool
     private static let script: String? = Bundle.main.url(forResource: "orb", withExtension: "js", subdirectory: "HostPanels")
@@ -75,6 +83,7 @@ private struct OrbCanvas: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var ready = false
+        var reduceMotion = false
         var mood = "idle", moving = false
 
         func apply(_ web: WKWebView) {
@@ -87,10 +96,16 @@ private struct OrbCanvas: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             apply(webView)
+            webView.callAsyncJavaScript("await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;",
+                                        arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+                guard let self, ready, let webView, case .success = result else { return }
+                UIView.animate(withDuration: reduceMotion ? 0 : 0.20) { webView.alpha = 1 }
+            }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             ready = false
+            webView.alpha = 0
             webView.loadHTMLString(OrbCanvas.html, baseURL: nil)
         }
     }
@@ -104,12 +119,14 @@ private struct OrbCanvas: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false; web.backgroundColor = .clear; web.scrollView.backgroundColor = .clear
         web.scrollView.scrollsToTop = false; web.scrollView.isScrollEnabled = false; web.isUserInteractionEnabled = false
+        web.alpha = 0
         web.navigationDelegate = context.coordinator
         web.loadHTMLString(Self.html, baseURL: nil)
         return web
     }
     func updateUIView(_ web: WKWebView, context: Context) {
         let current = context.coordinator
+        current.reduceMotion = reduceMotion
         guard current.mood != mood || current.moving != moving else { return }
         current.mood = mood; current.moving = moving; current.apply(web)
     }

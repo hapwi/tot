@@ -2731,6 +2731,38 @@ fn send_reaches_the_host_while_background_reads_hold_every_shared_worker() {
 }
 
 #[test]
+fn long_chat_keeps_spaces_and_updates_the_transcript_while_typing() {
+    const SENTENCE: &str = "Keep the reply on the right project and check the worker.";
+    for n in [12, 120, 12, 120] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.history_loaded = true;
+        s.messages = serde_json::from_value(json!((0..n).map(|i| json!({
+            "id": format!("fixture-{i}"), "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "text": format!("Fixture {i} {SENTENCE}"),
+        })).collect::<Vec<_>>())).unwrap();
+        let mut rt = Runtime::new(s, view, (1100., 735.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus("message", true));
+        rt.frame(0.016);
+        let mut elapsed = Vec::new();
+        for ch in SENTENCE.chars() {
+            let start = Instant::now();
+            rt.key(rune::KeyEvent { key: rune::Key::Text(ch.to_string()), mods: Default::default() });
+            rt.frame(0.016);
+            elapsed.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        assert_eq!(rt.state.editor.text, SENTENCE);
+        elapsed.sort_by(f64::total_cmp);
+        println!("messages={n} median_ms={:.2} p95_ms={:.2} elements={}",
+            elapsed[elapsed.len() / 2], elapsed[elapsed.len() * 95 / 100], rt.elements().len());
+        rt.update(|state, _| state.messages.last_mut().unwrap().text = "Updated reply while typing.".into());
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Updated reply while typing.")));
+        assert_eq!(rt.state.editor.text, SENTENCE);
+    }
+}
+
+#[test]
 fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (860., 700.), Env::new(true, 1.));
     settle(&mut rt);

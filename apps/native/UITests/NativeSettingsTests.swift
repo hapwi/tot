@@ -108,7 +108,10 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertEqual(editor.value as? String ?? "", "")
     }
 
-    func testChannelsDrawerKeepsRecoveryAndHostUpdatesReachable() {
+    func testChannelsDrawerKeepsRecoveryAndHostUpdatesReachable() throws {
+        #if !DEBUG
+        throw XCTSkip("The reconnect fixture is available in Debug builds.")
+        #else
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOT_UI_RECONNECT_FIXTURE"] = "1"
@@ -121,7 +124,7 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(drawer.waitForExistence(timeout: 5))
         XCTAssertLessThan(drawer.frame.minX, 20)
         XCTAssertLessThan(drawer.frame.maxX, app.frame.maxX)
-        XCTAssertTrue(app.buttons["tot.channels.retry"].isHittable)
+        XCTAssertTrue(app.staticTexts["tot.channels.reconnecting"].isHittable)
         XCTAssertTrue(app.buttons["tot.channels.usage"].isHittable)
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
@@ -147,6 +150,7 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Host updates"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["tot.host-updates.status"].exists)
         XCTAssertFalse(app.buttons["tot.host-updates.install"].exists, "An offline fixture cannot install an update")
+        #endif
     }
 
     func testNativeSettingsSections() {

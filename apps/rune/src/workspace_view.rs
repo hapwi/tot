@@ -2520,127 +2520,149 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let sender_id = message.assistant_sender();
         let speaker_group = (sender_id, speaker);
         let entry = entry_key(message, index);
-        let mut item = col()
-            .key(entry.clone())
-            .w(column)
-            .gap(6.)
-            .items_start();
         let handoff = (in_worker || project.is_some()) && message.is_handoff();
-        if mine || handoff {
-            let foldable = if handoff {
-                body.chars().count() > 96 || body.lines().count() > 1
-            } else {
-                body.chars().count() > 460 || body.lines().count() > 7
-            };
-            // Expansion follows the message's identity, so it survives refreshes and prepends.
-            let ident = message.id.clone().unwrap_or_else(|| body.to_owned());
-            let folded = foldable && !s.expanded_messages.contains(&ident);
-            let mut copy = label(body, BUBBLE_BODY, c.text)
-                .wrap_anywhere()
-                .max_w(bubble_width - 28.)
-                .selectable(true);
-            if folded {
-                copy = copy.max_lines(if handoff { 1 } else { 4 });
-            }
-            let mut bubble = col()
-                .max_w(bubble_width)
-                .shrink()
-                .px(14.)
-                .py(9.)
-                // Both are messages into this thread, so both sit at the trailing side with
-                // the tail at the bottom-right; replies from this thread stay at the leading side.
-                .corners([16., 16., 6., 16.])
-                .continuous_corners()
-                .fill(if handoff { c.well } else { c.raised })
-                .border_gradient(1., if handoff { c.well_top } else { c.shine },
-                    if handoff { c.well_rim } else { c.raised })
-                .items_start()
-                .child(copy);
-            if foldable {
-                // A quiet disclosure under the text. The same keyed control stays focused as it
-                // flips, and the bubble's top holds still on screen while the text opens or
-                // closes below it.
-                let anchor = entry.clone();
-                bubble = bubble.child(
-                    row()
-                        .key(format!("more/{ident}"))
-                        .h(if s.embedded { 44. } else { 24. })
-                        .mt(4.)
-                        .ml(-6.)
-                        .px(6.)
-                        .gap(4.)
-                        .items_center()
-                        .radius(6.)
-                        .continuous_corners()
-                        .hover_fill(c.hover)
-                        .cursor(Cursor::Pointer)
-                        .role("button")
-                        .label(if folded { "Show full message" } else { "Show less" })
-                        .expanded(!folded)
-                        .focusable(true)
-                        .child(label(if folded { "Show more" } else { "Show less" }, LABEL, c.secondary))
-                        .child(glyph(
-                            if folded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP },
-                            11.,
-                            c.muted,
-                        ))
-                        .on_press_tx(move |s: &mut State, tx| {
-                            tx.keep_on_screen(anchor.clone());
-                            if !s.expanded_messages.remove(&ident) {
-                                s.expanded_messages.insert(ident.clone());
-                            }
-                        }),
-                );
-            }
-            item = item.items_end();
-            if handoff {
-                // The sender's own name, from the host's attribution, above its message.
-                item = item.child(
-                    row().gap(5.).items_center().role("group").label(format!("Agent message from {speaker}"))
-                        .child(glyph(&icons::PERSONAS, 13., c.muted))
-                        .child(label(speaker, SECTION, c.secondary).max_lines(1).key(format!("{entry}/sender"))),
-                );
-            }
-            if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
-                let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
-                    project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
-                });
-                item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
-            }
-            if !body.is_empty() {
-                item = item.child(bubble);
-            }
-            if !message.photos.is_empty() {
-                item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
-            }
-        } else {
-            let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
-            if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
-                let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
-                if let Some(id) = sender_id {
-                    let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
-                        id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
-                    });
-                    let role = if to.project { "Project bot" } else { "Persona" };
-                    heading = heading.role("group").label(format!("{} · {role}", to.name))
-                        .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
-                        .child(label(speaker, LABEL, c.text))
-                        .child(label(role, META, c.muted));
+        let build_entry = || {
+            let mut item = col()
+                .key(entry.clone())
+                .w(column)
+                .gap(6.)
+                .items_start();
+            if mine || handoff {
+                let foldable = if handoff {
+                    body.chars().count() > 96 || body.lines().count() > 1
                 } else {
-                    heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
+                    body.chars().count() > 460 || body.lines().count() > 7
+                };
+                // Expansion follows the message's identity, so it survives refreshes and prepends.
+                let ident = message.id.clone().unwrap_or_else(|| body.to_owned());
+                let folded = foldable && !s.expanded_messages.contains(&ident);
+                let mut copy = label(body, BUBBLE_BODY, c.text)
+                    .wrap_anywhere()
+                    .max_w(bubble_width - 28.)
+                    .selectable(true);
+                if folded {
+                    copy = copy.max_lines(if handoff { 1 } else { 4 });
                 }
-                item = item.child(heading);
-            } else if speaker != assistant && previous_speaker != Some(speaker_group) {
-                item = item.child(role_pill(speaker, &c));
+                let mut bubble = col()
+                    .max_w(bubble_width)
+                    .shrink()
+                    .px(14.)
+                    .py(9.)
+                    // Both are messages into this thread, so both sit at the trailing side with
+                    // the tail at the bottom-right; replies from this thread stay at the leading side.
+                    .corners([16., 16., 6., 16.])
+                    .continuous_corners()
+                    .fill(if handoff { c.well } else { c.raised })
+                    .border_gradient(1., if handoff { c.well_top } else { c.shine },
+                        if handoff { c.well_rim } else { c.raised })
+                    .items_start()
+                    .child(copy);
+                if foldable {
+                    // A quiet disclosure under the text. The same keyed control stays focused as it
+                    // flips, and the bubble's top holds still on screen while the text opens or
+                    // closes below it.
+                    let anchor = entry.clone();
+                    bubble = bubble.child(
+                        row()
+                            .key(format!("more/{ident}"))
+                            .h(if s.embedded { 44. } else { 24. })
+                            .mt(4.)
+                            .ml(-6.)
+                            .px(6.)
+                            .gap(4.)
+                            .items_center()
+                            .radius(6.)
+                            .continuous_corners()
+                            .hover_fill(c.hover)
+                            .cursor(Cursor::Pointer)
+                            .role("button")
+                            .label(if folded { "Show full message" } else { "Show less" })
+                            .expanded(!folded)
+                            .focusable(true)
+                            .child(label(if folded { "Show more" } else { "Show less" }, LABEL, c.secondary))
+                            .child(glyph(
+                                if folded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP },
+                                11.,
+                                c.muted,
+                            ))
+                            .on_press_tx(move |s: &mut State, tx| {
+                                tx.keep_on_screen(anchor.clone());
+                                if !s.expanded_messages.remove(&ident) {
+                                    s.expanded_messages.insert(ident.clone());
+                                }
+                            }),
+                    );
+                }
+                item = item.items_end();
+                if handoff {
+                    // The sender's own name, from the host's attribution, above its message.
+                    item = item.child(
+                        row().gap(5.).items_center().role("group").label(format!("Agent message from {speaker}"))
+                            .child(glyph(&icons::PERSONAS, 13., c.muted))
+                            .child(label(speaker, SECTION, c.secondary).max_lines(1).key(format!("{entry}/sender"))),
+                    );
+                }
+                if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
+                    let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
+                        project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
+                    });
+                    item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
+                }
+                if !body.is_empty() {
+                    item = item.child(bubble);
+                }
+                if !message.photos.is_empty() {
+                    item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
+                }
+            } else {
+                let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
+                if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+                    let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
+                    if let Some(id) = sender_id {
+                        let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
+                            id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
+                        });
+                        let role = if to.project { "Project bot" } else { "Persona" };
+                        heading = heading.role("group").label(format!("{} · {role}", to.name))
+                            .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
+                            .child(label(speaker, LABEL, c.text))
+                            .child(label(role, META, c.muted));
+                    } else {
+                        heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
+                    }
+                    item = item.child(heading);
+                } else if speaker != assistant && previous_speaker != Some(speaker_group) {
+                    item = item.child(role_pill(speaker, &c));
+                }
+                if !body.is_empty() {
+                    item = item.child(content.w_full());
+                }
+                if !message.photos.is_empty() {
+                    item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
+                }
             }
-            if !body.is_empty() {
-                item = item.child(content.w_full());
-            }
-            if !message.photos.is_empty() {
-                item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
-            }
-        }
-        item = message_actions::attach(item, s, &entry, message.id.as_deref(), body, (s.page == Page::Main).then_some(sender_id).flatten(), &c);
+            message_actions::attach(item, s, &entry, message.id.as_deref(), body, (s.page == Page::Main).then_some(sender_id).flatten(), &c)
+        };
+        // A draft edit need not rebuild durable rows. Media and attributed rows can change
+        // independently of text, so leave their previews, badges and names live.
+        let stable = message.photos.is_empty() && sender_id.is_none() && !handoff
+            && !(mine && s.page == Page::Main && message.addressed_recipient().is_some())
+            && !body.contains("![") && !body.contains("tot-result");
+        let item = if stable {
+            let expanded = s.expanded_messages.contains(message.id.as_deref().unwrap_or(body));
+            let menu = s.message_actions.as_ref().is_some_and(|(page, key)| page == &s.page && key == &entry);
+            rune::memo::memo(
+                &entry,
+                (
+                    (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
+                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
+                    (expanded, menu, s.can_chat),
+                ),
+                build_entry,
+            )
+        } else {
+            build_entry()
+        };
         previous_speaker = Some(speaker_group);
         transcript = transcript.child(item);
         rendered_entries += 1;

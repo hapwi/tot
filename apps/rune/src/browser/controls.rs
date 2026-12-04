@@ -274,9 +274,14 @@ fn page_row<S: 'static>(page: &Page, removable: bool, get: fn(&mut S) -> &mut Br
             .role("button").label(&page.title).help(&url).focusable(true).cursor(Cursor::Pointer).hover_fill(c.well_hover)
             .on_press(move |s: &mut S| get(s).navigate(&open))
             .child(icon(if removable { &STAR_FILLED } else { &GLOBE }, 14.).color(c.muted))
-            .child(col().grow(1.).min_w(0.).child(text(&page.title).font(ROW).color(c.text).single_line())
-                .child(text(host_of(&page.url)).font(META).color(c.muted).single_line())))
+            .child(page_identity(&page.title, &page.url, c)))
         .children(removable.then(|| super::tool("browser-remove-favorite", &label, &CLOSE, true, c, move |s: &mut S| get(s).remove_favorite(&url))))
+}
+
+pub(super) fn page_identity(title: &str, url: &str, c: &ThemeColors) -> El {
+    col().grow(1.).shrink().min_w(0.)
+        .child(text(title).font(ROW).color(c.text).w_full().truncate())
+        .child(text(host_of(url)).font(META).color(c.muted).w_full().truncate_middle())
 }
 
 fn page_list<S: 'static>(id: &str, title: &str, pages: &[Page], removable: bool, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {

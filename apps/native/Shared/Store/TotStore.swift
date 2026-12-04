@@ -355,11 +355,8 @@ final class TotStore {
         return PhoneChannel(id: id, title: entry.value.name, projectId: entry.key, thread: nil)
     }
 
-    func phoneTeam(for projectId: String) -> [WorkerReference] {
-        guard let environment = personaEnvironment else { return [] }
-        return projectBotActivities[projectId]?.workers.map {
-            WorkerReference(threadId: $0.threadId, environmentId: environment, title: $0.title, status: $0.status)
-        } ?? []
+    func phoneTeam(for projectId: String) -> [PersonaActivity.Worker] {
+        projectBotActivities[projectId]?.workers ?? []
     }
 
     private var allPhonePersonaActivities: [String: PersonaActivity] = [:]

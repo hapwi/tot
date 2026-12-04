@@ -1,15 +1,58 @@
 #if os(iOS)
 import AVFAudio
+import Dispatch
 import Synchronization
 
 /// The microphone and Tot's voice for a Live Voice call, both 24 kHz mono PCM16. iOS voice
 /// processing cancels Tot's own audio from the microphone, so the caller can talk over Tot.
 final class LiveVoiceAudio: @unchecked Sendable {
+    // Audio session setup and teardown are synchronous in AVFAudio. Serialize them away
+    // from the UI so an old session cannot deactivate a newer call.
+    private static let lifecycle = DispatchQueue(label: "dev.tot.voice.audio", qos: .userInitiated)
+
+    private static let activeSession = Mutex<UUID?>(nil)
+
+    static func open(capturesMicrophone: Bool = true) async throws -> LiveVoiceAudio {
+        try await withCheckedThrowingContinuation { continuation in
+            lifecycle.async {
+                continuation.resume(with: Result {
+                    let audio = try LiveVoiceAudio(capturesMicrophone: capturesMicrophone)
+                    activeSession.withLock { $0 = audio.sessionID }
+                    return audio
+                })
+            }
+        }
+    }
+
     private struct Shared {
         var muted = false
         var send: (@Sendable (Data) -> Void)?
+        var inputMeter: Meter?
+        var outputMeter: Meter?
     }
 
+    private struct Meter {
+        let level: Double
+        let at = ContinuousClock.now
+
+        var recent: Double { at.duration(to: .now) < .milliseconds(330) ? level : 0 }
+
+        init(_ pcm: Data) {
+            level = pcm.withUnsafeBytes { bytes in
+                var squares = 0.0
+                var count = 0
+                for index in stride(from: 0, to: bytes.count / 2, by: 16) {
+                    let sample = Double(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
+                    squares += sample * sample
+                    count += 1
+                }
+                return min(1, sqrt(squares / Double(max(1, count))) * 6)
+            }
+        }
+    }
+
+    private let sessionID = UUID()
+    private var queuedUntil = ContinuousClock.now
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let playFormat: AVAudioFormat
@@ -17,7 +60,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
 
     let capturesMicrophone: Bool
 
-    init(capturesMicrophone: Bool = true) throws {
+    private init(capturesMicrophone: Bool) throws {
         guard let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000,
                                              channels: 1, interleaved: false) else {
             throw TotError.message("Tot couldn’t prepare voice playback.")
@@ -70,6 +113,8 @@ final class LiveVoiceAudio: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
             guard let self, let send = self.shared.withLock({ $0.muted ? nil : $0.send }),
                   let frame = capture.convert(buffer) else { return }
+            let meter = Meter(frame)
+            self.shared.withLock { if !$0.muted { $0.inputMeter = meter } }
             send(frame)
         }
     }
@@ -80,7 +125,15 @@ final class LiveVoiceAudio: @unchecked Sendable {
     }
 
     func setMuted(_ muted: Bool) {
-        shared.withLock { $0.muted = muted }
+        shared.withLock {
+            $0.muted = muted
+            if muted { $0.inputMeter = nil }
+        }
+    }
+
+    /// The UI samples only the level. Voice frames never leave the existing audio path.
+    func signalLevel(input: Bool) -> Double {
+        shared.withLock { (input ? $0.inputMeter : $0.outputMeter)?.recent ?? 0 }
     }
 
     func play(_ pcm: Data) {
@@ -93,21 +146,46 @@ final class LiveVoiceAudio: @unchecked Sendable {
                 samples[index] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
             }
         }
+        let meter = Meter(pcm)
+        shared.withLock { $0.outputMeter = meter }
+        let now = ContinuousClock.now
+        if queuedUntil <= now,
+           let lead = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: 1_920),
+           let samples = lead.floatChannelData?[0] {
+            // A short lead at the start of a burst absorbs uneven WebSocket delivery.
+            // Do not add latency to every packet or throw away the tail of a reply.
+            lead.frameLength = 1_920
+            for index in 0..<Int(lead.frameLength) { samples[index] = 0 }
+            player.scheduleBuffer(lead)
+            queuedUntil = now + .milliseconds(80)
+        }
         player.scheduleBuffer(buffer)
+        queuedUntil = max(now, queuedUntil) + .seconds(Double(count) / 24_000)
     }
 
     /// Drops Tot's queued speech, for an interruption.
     func flush() {
+        shared.withLock { $0.outputMeter = nil }
         player.stop()
+        queuedUntil = .now
         player.play()
     }
 
     func stop() {
         shared.withLock { $0 = Shared(muted: true, send: nil) }
-        if capturesMicrophone { engine.inputNode.removeTap(onBus: 0) }
-        player.stop()
-        engine.stop()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.lifecycle.async { [self] in
+            if capturesMicrophone { engine.inputNode.removeTap(onBus: 0) }
+            player.stop()
+            engine.stop()
+            let ownsSession = Self.activeSession.withLock { id in
+                guard id == sessionID else { return false }
+                id = nil
+                return true
+            }
+            if ownsSession {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
     }
 }
 

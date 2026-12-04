@@ -116,11 +116,12 @@ struct WorkerThreadView: View {
         }
         // The opened question shows expanded in the dock; the transcript keeps its own place.
         .onAppear { if let requestKey { dockFocus = requestKey } }
-        .overlay(alignment: .bottom) {
-            JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
+        .overlay(alignment: .bottomTrailing) {
+            JumpToLatestButton(visible: loaded && !rows.isEmpty && !userScrolling && !following && !atEnd && !latestReadable) {
                 following = true
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
             }
+            .padding(.trailing, 16)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         // A question arrives and leaves together with the transcript inset.
@@ -474,6 +475,7 @@ struct PhoneChannelView: View {
     let voice: LiveVoice
     let openVoice: () -> Void
     let expandVoice: () -> Void
+    let callMotion: Namespace.ID
     let showCallDock: Bool
     @AppStorage private var text: String
     @State private var sentThreadId: String?
@@ -500,13 +502,14 @@ struct PhoneChannelView: View {
 
     init(channel: TotStore.PhoneChannel, hostID: String, openChannels: @escaping () -> Void,
          voice: LiveVoice, openVoice: @escaping () -> Void, expandVoice: @escaping () -> Void,
-         showCallDock: Bool) {
+         callMotion: Namespace.ID, showCallDock: Bool) {
         self.channel = channel
         self.hostID = hostID
         self.openChannels = openChannels
         self.voice = voice
         self.openVoice = openVoice
         self.expandVoice = expandVoice
+        self.callMotion = callMotion
         self.showCallDock = showCallDock
         _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.id)
     }
@@ -562,20 +565,19 @@ struct PhoneChannelView: View {
                     .accessibilityValue(running ? "Work running" : "")
                     .accessibilityIdentifier("tot.channel.team")
                 }
-                if canWrite && !voice.active {
-                    Button(action: openVoice) {
-                        Label("Start voice", totIcon: .call).labelStyle(.iconOnly)
-                    }
-                    .accessibilityHint("Talk with Tot. Audio goes through your Tot host to OpenAI.")
-                    .accessibilityIdentifier("tot.voice.start")
-                }
+            }
+            if canWrite && !voice.active {
+                ToolbarItem(placement: .topBarTrailing) {
+                    LiveVoiceButton(start: openVoice)
+                }.sharedBackgroundVisibility(.hidden)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showCallDock {
-                LiveVoiceBar(voice: voice, retry: openVoice, expand: expandVoice)
+                LiveVoiceBar(voice: voice, motion: callMotion, retry: openVoice, expand: expandVoice)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
+                    .transition(.opacity)
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { composer }
@@ -594,12 +596,20 @@ struct PhoneChannelView: View {
         }
         .sheet(isPresented: $showTeam) {
             NavigationStack {
-                List(store.phoneTeam(for: channel.projectId ?? "")) { worker in
-                    NavigationLink(worker.title, value: worker)
+                let workers = store.phoneTeam(for: channel.projectId ?? "")
+                List {
+                    if let environment = store.personaEnvironment {
+                        ForEach(workers) { worker in
+                            NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment,
+                                                                  title: worker.title, status: worker.status)) {
+                                ProjectWorkerRow(worker)
+                            }.listRowBackground(theme.card)
+                        }
+                    }
                 }
                 .phoneListSurface()
                 .overlay {
-                    if store.phoneTeam(for: channel.projectId ?? "").isEmpty {
+                    if workers.isEmpty || store.personaEnvironment == nil {
                         ContentUnavailableView("No project workers", systemImage: "person.2")
                     }
                 }
@@ -741,7 +751,7 @@ private struct ChannelAvatar: View {
     var body: some View {
         Group {
             if let projectId = channel.projectId {
-                ProjectIconView(projectId: projectId, size: size)
+                ProjectIconView(projectId: projectId, size: size, name: channel.title)
             } else {
                 let profile = store.personaProfiles[channel.id]
                 PersonaTile(id: channel.id, icon: profile?.icon, color: profile?.color ?? .slate,
