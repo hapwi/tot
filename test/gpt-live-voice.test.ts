@@ -500,6 +500,27 @@ test("a quiet status question is answered even when GPT-Live never delegates or 
   assert.deepEqual(h.chat.submits, []);
 });
 
+test("asking what Tot is working on uses live status without swallowing a follow-up action", async (t) => {
+  const ask = "Tot, what are you working on right now?";
+  assert.equal(liveWorkQuestion(ask), true, "second-person status should take the same read-only route as 'we'");
+  assert.equal(liveWorkQuestion("What are you working on, and restart the preview?"), false);
+  assert.equal(liveWorkQuestion("What were you working on yesterday?"), false);
+  const h = await harness(t);
+  let reads = 0;
+  h.chat.runningWork = async () => {
+    reads++;
+    throw new Error("fixture: disconnected");
+  };
+  h.caller(ask, 100, 400);
+  h.tot("Nothing is running.", 550, 800);
+  h.audio(40);
+  const saved = await until(() => h.chat.records[0], "status from a disconnected host");
+  assert.match(saved.tot, /reconnecting/);
+  assert.equal(reads, 1);
+  assert.deepEqual(h.chat.submits, []);
+  assert.equal(h.inbox.binaries(), 0, "the stale spoken answer never reaches the caller");
+});
+
 test("a named project status question reads the host directly, without a project bot turn", async (t) => {
   const h = await harness(t);
   const names: Array<string | undefined> = [];

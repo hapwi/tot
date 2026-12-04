@@ -7,7 +7,7 @@ const normalize = (text: string) =>
 export function liveWorkQuestion(text: string) {
   const question = normalize(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot|can you tell me) )+/u, "")
     .replace(/(?: right now| at the moment| now| please| in any(?: of the)? projects| across (?:all|my) projects)+$/u, "");
-  return /^(?:what(?:'s| is) (?:running|working|being worked on|active|in flight|in progress)|what (?:are (?:we|the project bots|the workers)|is tot) working on|(?:is|are) (?:there )?any active (?:project )?(?:workers?|agents?|project bots?)|(?:is|are) (?:there )?(?:anything|something|any (?:work|(?:project )?workers?|agents?|tasks?|projects?|project bots?)) (?:still )?(?:running|active|working|in flight|in progress)|(?:do i have |do we have )?any(?:thing| (?:work|workers?|agents?|tasks?|project bots?)) (?:still )?(?:running|active|working|in flight|in progress))$/u.test(question);
+  return /^(?:what(?:'s| is) (?:running|working|being worked on|active|in flight|in progress)|what (?:are (?:you|we|the project bots|the workers)|is tot) working on|(?:is|are) (?:there )?any active (?:project )?(?:workers?|agents?|project bots?)|(?:is|are) (?:there )?(?:anything|something|any (?:work|(?:project )?workers?|agents?|tasks?|projects?|project bots?)) (?:still )?(?:running|active|working|in flight|in progress)|(?:do i have |do we have )?any(?:thing| (?:work|workers?|agents?|tasks?|project bots?)) (?:still )?(?:running|active|working|in flight|in progress))$/u.test(question);
 }
 
 export function liveWorkProject(text: string) {

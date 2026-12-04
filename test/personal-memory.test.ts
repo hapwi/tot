@@ -830,6 +830,13 @@ test("native chat uses the user's saved reply length after restart without injec
   assert.ok(savedDefault.test(next), "the learned detailed default survives an unrelated turn and restart");
   assert.doesNotMatch(next, /123 Example Street|Prefers detailed replies/);
   assert.ok(Buffer.byteLength(next) <= 7500);
+  const oneTurn = applyMemoryCandidates(
+    f.store,
+    { id: "one-reply", project_id: WORKSPACE_ID, request: "Actually, keep replies short this time.", run_id: "next-turn" },
+    `<tot-facts>${JSON.stringify([{ ...candidate, value: "brief", evidence: "Actually, keep replies short" }])}</tot-facts>`,
+  );
+  assert.equal(oneTurn.rejected, 1, "a selected quote cannot drop the one-turn qualifier");
+  assert.equal(render(), next);
 
   rememberFact(f.store, fact("reply.length", "Short replies", { source: { kind: "correction", reference: "settings:memory" } }));
   assert.match(render(), /Saved length default: brief\b/);

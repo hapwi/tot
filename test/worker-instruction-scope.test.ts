@@ -57,7 +57,7 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const file = join(dir, "instructions.txt"),
     workspace = join(dir, "workspace");
   await mkdir(workspace);
-  await writeFile(file, "COORDINATOR_ONLY_POLICY_SENTINEL");
+  await writeFile(file, "COORDINATOR_ONLY_POLICY_SENTINEL\n\nSaved length default: brief.");
   const inheritedGateway = process.env.TOT_CHAT_GATEWAY_URL;
   delete process.env.TOT_CHAT_GATEWAY_URL;
   t.after(() => {
@@ -89,12 +89,18 @@ test("private children sharing Tot's workspace receive an execution role rather 
   for (const id of ["tot-chat:main", "tot-background:private"]) {
     const value = text(id, workspace);
     assert.match(value, /^COORDINATOR_ONLY_POLICY_SENTINEL\n\n/);
+    assert.match(value, /Saved length default: brief/);
     assert.match(value, chatVoice);
     assert.match(value, /without flattery or claiming human feelings/);
     assert.match(value, /The current ask takes precedence over a saved length default/);
+    assert.match(value, /put the substantive findings, evidence, and limitations in this chat/);
   }
   const projectBot = text("tot-project-bot:example", "/projects/example");
   assert.match(projectBot, chatVoice);
+  assert.match(projectBot, /put the substantive findings, evidence, and limitations in this chat/);
+  const persona = text("tot-persona:example", workspace);
+  assert.match(persona, /You are the user's Act As persona/);
+  assert.doesNotMatch(persona, /COORDINATOR_ONLY_POLICY_SENTINEL|Saved length default/);
   // A project bot once reported a public version URL as inaccessible after hosted web search
   // returned nothing and the browser had no device binding; a direct GET answered at once.
   assert.match(projectBot, /empty or failed result means that tool did not read it, not that the site is down/);

@@ -509,7 +509,7 @@ export function memorySearchTerms(query: string) {
     .slice(0, 12);
 }
 /**
- * Only the owner's name is always in the main chat context. Other personal facts are retrieved when
+ * Only the owner's name is automatically included from profile facts. Other profile facts are retrieved when
  * relevant. A saved preferred name wins over a formal or legal name, whichever was saved last.
  */
 export function rememberedOwnerName(store: Store): string | null {
@@ -521,6 +521,17 @@ export function rememberedOwnerName(store: Store): string | null {
   return safeMemoryText(row?.value) ? row.value.trim().slice(0, 120) : null;
 }
 
+const replyMode = (word: string): "brief" | "detailed" =>
+  word.toLowerCase() === "detailed" ? "detailed" : "brief";
+function savedReplyMode(value: string) {
+  const match = /^(?:prefer(?:s)? )?(brief|short|concise|detailed)(?: replies)?[.!]?$/i.exec(value);
+  return match ? replyMode(match[1]!) : null;
+}
+function statedReplyMode(text: string) {
+  const match = /^(?:actually[, ]+)?(?:i (?:prefer|like|want) (brief|short|concise|detailed) replies|(?:please )?keep (?:your )?replies (brief|short|concise|detailed))(?: (?:by default|from now on|going forward))?[.!]?$/i.exec(text.trim());
+  const word = match?.[1] ?? match?.[2];
+  return word ? replyMode(word) : null;
+}
 /** Only a recognized, user-backed reply-length preference can change the chat default. */
 export function rememberedReplyLength(store: Store): "brief" | "detailed" | null {
   const row = store.statement(
@@ -531,16 +542,10 @@ export function rememberedReplyLength(store: Store): "brief" | "detailed" | null
         AND json_extract(source,'$.kind') IN ('user','correction')`,
   ).get(workspace);
   if (typeof row?.value !== "string") return null;
-  const value = /^(?:prefer(?:s)? )?(brief|short|concise|detailed)(?: replies)?[.!]?$/i.exec(row.value);
-  if (!value) return null;
-  const mode = (word: string) => word.toLowerCase() === "detailed" ? "detailed" : "brief";
-  const preference = mode(value[1]!);
+  const preference = savedReplyMode(row.value);
   if (row.edited) return preference;
-  if (typeof row.quote !== "string") return null;
-  // Only straightforward defaults, never a paraphrase of a one-off request or free-form prose.
-  const evidence = /^(?:actually[, ]+)?(?:i (?:prefer|like|want) (brief|short|concise|detailed) replies|(?:please )?keep (?:your )?replies (brief|short|concise|detailed))(?: (?:by default|from now on|going forward))?[.!]?$/i.exec(row.quote.trim());
-  const stated = evidence?.[1] ?? evidence?.[2];
-  return stated && mode(stated) === preference ? preference : null;
+  return typeof row.quote === "string" && statedReplyMode(row.quote) === preference
+    ? preference : null;
 }
 
 export function memoryProfile(
@@ -750,6 +755,12 @@ export function applyMemoryCandidates(
           result.forgotten++;
           continue;
         }
+        const replyDefault = category === "preference" && projectId === workspace &&
+          candidate.key === "reply.length" && savedReplyMode(value.trim());
+        // Validate the complete statement, not a tool-selected fragment that might omit "this time".
+        if (replyDefault && (!userSource || statedReplyMode(userSource) !== replyDefault ||
+            statedReplyMode(quote) !== replyDefault))
+          throw Error("Save an ongoing reply-length preference, not a one-turn instruction.");
         if (candidate.routing !== undefined && typeof candidate.routing !== "boolean")
           throw Error("Choose whether Tot may use this fact for routing.");
         const explicitRouting = userSource && /\b(?:route|routing|match requests)\b/i.test(quote);

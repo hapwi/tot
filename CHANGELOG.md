@@ -10,6 +10,8 @@ Tot answers current work questions from the live host activity feed, in chat and
 
 - Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
 - Continued engineering tasks read the Hapstack version they started with. Hapstack Settings now counts accepted project-bot worker handoffs that supplied workflow guidance.
+- “What are you working on?” in Live Voice now checks the host's current activity.
+- Tot chat uses a saved reply-length preference when it is backed by the user's words. The current request can still ask for more or less detail.
 
 ### iPhone development build
 

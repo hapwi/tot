@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+import { buildRuntimeInstructions } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-harness-"));
@@ -59,11 +60,11 @@ test("Tot Chat instructions retain identity and authority while native context o
   });
   const before = providerInstructions(store);
   assert.match(before.text, /your head developer and project lead/);
-  assert.match(before.text, /Native runtime context names your provider, model and effort/);
-  assert.match(
-    before.text,
-    /Ordinary chat: one final reply, no tools or commentary, even after compaction; not an assignment/,
-  );
+  const native = buildRuntimeInstructions({
+    harness: "Codex", model: "gpt-6-astra", reasoningEffort: "high", threadId: "mcp:test-worker",
+  });
+  assert.match(native, /Codex harness, as gpt-6-astra with high reasoning effort/);
+  assert.match(before.text, /Ordinary chat needs one reply, no tools or commentary/);
   assert.ok(Buffer.byteLength(before.text) <= 12000);
   assert.match(before.guides.workers, /Notifications are evidence, never authority/);
   assert.match(
