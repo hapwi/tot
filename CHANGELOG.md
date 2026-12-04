@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
+- Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
+- Agent access to simulators is a separate switch that stays off until you turn it on.
+
 ## 1.7.0 - 2026-12-04
 
 GitHub published release `468745659` as Latest stable from `3cae2bc9f935e85fea0041ff23262bda4ed5334e` with twelve verified assets. [Tot 1.7.0](https://github.com/hapwi/tot/releases/tag/v1.7.0)
