@@ -2186,6 +2186,32 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
 }
 
 #[test]
+fn project_agent_prompts_show_the_sender_and_fold_without_changing_main_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let handoff = json!({
+        "type":"user_message", "itemId":"route-1", "createdBy":"user", "senderLabel":"Tot",
+        "text":"Check the work currently underway.\nReport the outcome with the exact evidence.\nKeep the work local."
+    });
+    let from_tot: crate::transcript::ThreadItem = serde_json::from_value(handoff).unwrap();
+    let from_user: crate::transcript::ThreadItem = serde_json::from_value(json!({
+        "type":"user_message", "itemId":"user-1", "createdBy":"user", "text":"Keep the work local."
+    })).unwrap();
+    s.messages = vec![from_tot.present(true).unwrap(), from_user.present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("entry/route-1/sender") && e.text.as_deref() == Some("Tot")));
+    assert!(find(&rt, "entry/user-1/sender").is_none());
+    assert!(find(&rt, "more/route-1").is_some());
+    press(&mut rt, "more/route-1");
+    assert!(rt.state.expanded_messages.contains("route-1"));
+    rt.update(|s, _| s.page = Page::Main);
+    settle(&mut rt);
+    assert!(find(&rt, "more/route-1").is_none());
+}
+
+#[test]
 fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Worker { project: "project".into(), thread: "child".into() };

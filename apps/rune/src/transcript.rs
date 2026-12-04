@@ -10,6 +10,7 @@ pub struct Message {
     pub role: String,
     pub text: String,
     sender_thread_id: Option<String>,
+    sender_label: Option<String>,
     /// The host's message id; a sent message keeps the id the client chose for it.
     #[serde(default)]
     pub id: Option<String>,
@@ -74,6 +75,7 @@ pub struct ThreadItem {
     created_by: Option<String>,
     creation_source: Option<String>,
     sender_thread_id: Option<String>,
+    sender_label: Option<String>,
     context: Option<Value>,
     next_text_offset: Option<usize>,
     id: Option<Value>,
@@ -84,12 +86,13 @@ impl ThreadItem {
         let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
         let mut sender = self.sender_thread_id;
+        let sender_label = self.sender_label.filter(|name| !name.trim().is_empty());
         let mut role = match self.kind.as_deref()? {
             "assistant_message" => "assistant",
             "user_message" => match self.created_by.as_deref() {
-                _ if sender.is_some() => "agent",
-                Some("agent") => "agent",
                 Some("system") => return None,
+                _ if sender.is_some() || sender_label.is_some() => "agent",
+                Some("agent") => "agent",
                 _ => "user",
             },
             _ => return None,
@@ -125,6 +128,7 @@ impl ThreadItem {
             role: role.into(),
             text: text.into(),
             sender_thread_id: sender,
+            sender_label,
             photos: self.photos,
             delivery_id: self.client_request_id.or(self.message_id),
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
@@ -218,7 +222,8 @@ impl Message {
     }
 
     pub fn is_handoff(&self) -> bool {
-        self.role == "agent" || (self.role == "user" && self.sender_thread_id.is_some())
+        self.role == "agent" ||
+            (self.role == "user" && (self.sender_thread_id.is_some() || self.sender_label.is_some()))
     }
 
     fn attributed_reply(&self) -> Option<(&str, &str)> {
@@ -277,7 +282,7 @@ impl Message {
             }
             "agent" | "user" if self.is_handoff() => {
                 let id = self.sender_thread_id.as_deref();
-                catalog
+                self.sender_label.as_deref().or_else(|| catalog
                     .project_bots
                     .iter()
                     .find_map(|c| {
@@ -289,7 +294,7 @@ impl Message {
                                 .find(|w| Some(w.thread_id.as_str()) == id)
                                 .map(|w| w.name())
                         }
-                    })
+                    }))
                     .unwrap_or("Agent")
             }
             "user" => {

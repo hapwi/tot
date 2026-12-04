@@ -27,6 +27,7 @@ import { personaConsultationResults, personaHasConsultation } from "./persona-co
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
 import { isHtmlRenderTool } from "../shared/visual-tool.ts";
+import { botName } from "../bot-name.ts";
 import { publishedHtmlReference } from "../shared/published-visual.ts";
 import {
   effectiveWorkflow,
@@ -47,6 +48,7 @@ type PersonaSendResult = {
 };
 type ThreadOptions = {
   projectConversation?: boolean;
+  fromTot?: boolean;
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
@@ -700,6 +702,20 @@ export class PersonaThreads {
     if (owner?.route === "persona") return owner.originId;
   }
 
+  /** Presentation only. Never interpret a user's message text as a sender claim. */
+  handoffSenderLabel(environmentId: string, threadId: string, messageId: string, botId?: string) {
+    if (this.main.store.get(`project-conversation:${messageId}`)) return;
+    if (this.main.store.get(`tot-handoff-sender:${environmentId}:${threadId}:${messageId}`))
+      return botName(this.main.store);
+    if (!botId) return;
+    // Old main-chat handoffs have a deterministic delivery ID. Match that exact
+    // receipt rather than labelling every message tied to a user request as Tot.
+    const owner = actingFor(this.main.store, { environmentId, threadId, messageId });
+    if (owner?.route === "persona" &&
+        personaMessageId(botId, `project-bot:${owner.originId}:${botId}`) === messageId)
+      return botName(this.main.store);
+  }
+
   trackedProjectSend(id: string, page: {
     thread: { threadId: string };
     items: readonly { type: string; messageId: string | null; runId: string | null }[];
@@ -907,7 +923,7 @@ export class PersonaThreads {
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
       const assignment = persona.projectBot
-        ? "Use delegate_task directly in this conversation for requested independent research, isolated eval runs, and separate judging. Use one focused child per independent replica, worktree isolation for clean checkouts, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. Delegate ongoing implementation to its owning project worker and steer that worker for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part on the requested model. Dispatch unblocked work before asking about a remaining decision. On the user's answer, steer the same owner with t3_thread_send. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence."
+        ? "Use delegate_task directly in this conversation for requested independent research, isolated eval runs, and separate judging. Use one focused child per independent replica, worktree isolation for clean checkouts, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. For an approved feature, fix, or PR, dispatch the full requested outcome to its project worker now. Steer the same owner for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part on the requested model. Dispatch unblocked work before asking the user about a remaining decision. When they answer, use t3_thread_send on that same worker. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence."
         : "";
       const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
@@ -975,6 +991,8 @@ export class PersonaThreads {
               ...(persona.projectBot && projectId ? { projectId } : {}),
             });
           if (options.projectConversation) this.main.store.set(`project-conversation:${messageId}`, true);
+          if (options.fromTot && session.environmentId)
+            this.main.store.set(`tot-handoff-sender:${session.environmentId}:${threadId}:${messageId}`, true);
           this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
           this.main.store.set(
             `persona-request-kind:${threadId}:${messageId}`,

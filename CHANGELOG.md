@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Agent prompts in project and worker threads show who sent them. Long handoffs start collapsed so your own messages are easier to spot.
+
 - Unread dots line up with the pin on projects that aren’t pinned or showing activity.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 - Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
