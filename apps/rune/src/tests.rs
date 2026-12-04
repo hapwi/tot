@@ -957,8 +957,22 @@ fn sidebar_dock_belongs_to_the_project_thread_even_with_the_team_pane_open() {
     let toggle = find(&rt, "sidebar-toggle").unwrap();
     let pane = find(&rt, "conversation-pane").unwrap();
     let heading = find(&rt, "conversation-heading").unwrap();
-    assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 12.]);
+    assert!(toggle[0] > pane[0] + 12. && toggle[1] == pane[1] + 12.);
+    assert_eq!(toggle[0] + toggle[2] + 8., heading[0], "the toggle leads the project identity");
+    assert_eq!(toggle[1] + toggle[3] / 2., heading[1] + heading[3] / 2.);
     assert!(!overlaps(toggle, heading));
+
+    // Without the team pane, a worker's project-back control stays clear beside the toggle.
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "worker".into() };
+    let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    let toggle = find(&rt, "sidebar-toggle").unwrap();
+    let back = find(&rt, "open-project").unwrap();
+    assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
+    assert!(!overlaps(toggle, back));
 }
 
 #[test]

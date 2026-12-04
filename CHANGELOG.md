@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Closing the sidebar moves its toggle inside the conversation or active panel and gives the workspace back its full width.
+- Closing the sidebar moves its toggle beside the conversation's title, or inside the active panel, and gives the workspace back its full width.
 
 ## 1.5.0 - 2026-12-03
 

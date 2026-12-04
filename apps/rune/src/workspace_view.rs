@@ -2120,9 +2120,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let column = (panel_width - 2. * margin - 2.).clamp(1., 720.);
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
-    let chat_dock = [dock[0] + if split { team_width + inset } else { 0. }, dock[1]];
     let chat_docked = docked && !full_work_area;
     let column_edge = (panel_width - column) / 2.;
+    // A conversation with a header holds the closed toggle just before its identity, so it
+    // reads as a header control rather than a stray corner button. Tot chat has no header.
+    let hang = if s.page == Page::Main { SIDEBAR_DOCK_INSET }
+        else { column_edge.max(SIDEBAR_DOCK_CLEARANCE) - SIDEBAR_DOCK_ROOM };
+    let chat_dock = [inset + hang + if split { team_width + inset } else { 0. }, dock[1]];
     let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
     let header_width = (column - leading_room).max(1.);
 
