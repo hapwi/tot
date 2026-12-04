@@ -468,6 +468,7 @@ private struct WorkerScrollEnd {
 struct PhoneChannelView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     let channel: TotStore.PhoneChannel
     let hostID: String
@@ -577,7 +578,7 @@ struct PhoneChannelView: View {
                 LiveVoiceBar(voice: voice, motion: callMotion, retry: openVoice, expand: expandVoice)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .identity : RootView.callDockTransition)
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { composer }

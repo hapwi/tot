@@ -13,7 +13,7 @@
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
 - Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
 - The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.
-- Minimizing a call moves its orb into the compact pill. A waveform shows call activity without repeating status text.
+- The call orb moves down from the chat header when you start a call, and settles into the compact pill when you minimize. A waveform shows call activity without repeating status text.
 - The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
 - Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill and hides while you scroll.
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.

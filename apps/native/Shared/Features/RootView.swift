@@ -262,8 +262,12 @@ struct RootView: View {
             LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, expand: expandCall)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
-                .transition(.opacity)
+                .transition(reduceMotion ? .identity : Self.callDockTransition)
         }
+    }
+
+    static var callDockTransition: AnyTransition {
+        .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)
     }
 
     private func openPendingChannel() {
@@ -300,8 +304,17 @@ struct RootView: View {
                             .opacity(voice.active ? 1 : 0)
                     }
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: voice.active)
-                        .offset(y: 5)
+                        .opacity(callExpanded && !reduceMotion ? 0 : 1)
                         .frame(width: 52, height: 52)
+                        .background {
+                            if !reduceMotion, phoneChannel == nil, callPresentation == .closed {
+                                // The stable header is the call's origin, but its canvas stays mounted.
+                                Color.clear.frame(width: 60, height: 60)
+                                    .matchedGeometryEffect(id: "call-orb", in: callMotion)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .offset(y: 5)
                         .contentShape(.rect)
                         // Absorb taps over the decoration before they reach the transcript behind the bar.
                         .onTapGesture { }
