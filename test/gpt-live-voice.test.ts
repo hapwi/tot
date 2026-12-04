@@ -174,7 +174,8 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { acknowledgeMs?: number; snooze?: { announce: boolean } } = {}) {
+async function harness(t: test.TestContext, options: { acknowledgeMs?: number; snooze?: { announce: boolean }; manualClock?: boolean } = {}) {
+  const startTime = Date.now();
   let offset = 0;
   const chat = new FakeChat();
   const openaiHttp = createServer();
@@ -201,7 +202,7 @@ async function harness(t: test.TestContext, options: { acknowledgeMs?: number; s
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
       acknowledgeMs: options.acknowledgeMs ?? 600_000,
       announceQuietMs: 60, announceStartMs: 300,
-      now: () => Date.now() + offset,
+      now: () => (options.manualClock ? startTime : Date.now()) + offset,
       onClose: closed,
     });
     calls.push(call);
@@ -318,9 +319,11 @@ test("a second delegation of the same words reuses the dispatch; a genuine follo
 });
 
 test("a project bot's later result is spoken once at a gap while ordinary conversation continues", async (t) => {
-  const h = await harness(t);
+  const h = await harness(t, { manualClock: true });
   h.caller("Ask Field Notes to fix the login bug.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append").length === 1, "delegation heard");
+  h.advance(100);
   const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   const handoff = { id: "persona-msg", bot: "Field Notes", result: null as string | null };
   h.chat.set(id!, { status: "completed", messages: [{ text: "I sent that to Field Notes.", done: true }], handoffs: [handoff] });
@@ -333,6 +336,7 @@ test("a project bot's later result is spoken once at a gap while ordinary conver
     handoffs: [{ ...handoff, result: "Fixed the login bug and opened PR 12." }] });
   await wait(20);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "nothing is inserted while the caller talks");
+  h.advance(50);
   const results = await until(() => h.upstream.inbox.of("session.commentary.append").length === 2 &&
     h.upstream.inbox.of("session.commentary.append"), "project result");
   assert.equal(results[1].delegation_id, "del_1");
