@@ -2187,14 +2187,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // leading corner, so it never sits between the two panes.
     let chat_docked = docked && !full_work_area && !split;
     let column_edge = (panel_width - column) / 2.;
-    // A project conversation holds the closed toggle just before its leading identity, so it
-    // reads as a header control. Tot chat and a Persona's centered header keep it at the
-    // window's leading corner rather than floating it into the conversation.
-    let hang = if matches!(s.page, Page::Main | Page::Persona { .. }) { SIDEBAR_DOCK_INSET }
-        else { column_edge.max(SIDEBAR_DOCK_CLEARANCE) - SIDEBAR_DOCK_ROOM };
-    let chat_dock = if split { dock } else {
-        [inset + hang, if narrow && in_worker && project.is_some() { NARROW_CHAT_HEADER_TOP } else { dock[1] }]
-    };
+    // The closed toggle uses the pane's leading edge for every conversation, not the
+    // centered message column. A worker's narrow header still shares the Back row's height.
+    let chat_dock = if narrow && in_worker && project.is_some() {
+        [dock[0], NARROW_CHAT_HEADER_TOP]
+    } else { dock };
     let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
     let header_width = (column - leading_room).max(1.);
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 1.11.1
+
+### Desktop
+
+- The sidebar button stays in the top-left corner when the sidebar is closed, even in project and worker chats with a centered header.
+
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
