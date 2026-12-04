@@ -1986,6 +1986,10 @@ test("opening an asking Project team worker finds and answers its native questio
     ...f.questions,
   ];
   const replies: unknown[] = [];
+  let accept!: () => void;
+  const receipt = new Promise<void>((resolve) => { accept = resolve; });
+  let dispatched!: () => void;
+  const sent = new Promise<void>((resolve) => { dispatched = resolve; });
   const t3 = {
     connection: () => ({ environmentId: "native" }),
     call: async (name: string, input: { threadId: string; requestId: string; answers?: unknown }) => {
@@ -1994,6 +1998,8 @@ test("opening an asking Project team worker finds and answers its native questio
       if (name === "t3_pending_request_read") return { requestId, questions };
       assert.equal(name, "t3_pending_request_respond");
       replies.push(input.answers);
+      dispatched();
+      await receipt;
       f.question.status = "resolved";
       return { sequence: 42 };
     },
@@ -2003,10 +2009,23 @@ test("opening an asking Project team worker finds and answers its native questio
   assert.ok(!pending.targets().some((target) => target.threadId === threadId));
   assert.deepEqual(await pending.refreshThread("another-worker"), []);
   assert.equal(await projectWorkerQuestions(f.chat, "another-host", threadId), null);
-  const [card] = await pending.refreshThread(threadId);
+  assert.deepEqual(pending.view(), []);
+  pending.observeNativeQuestions("another-host", [threadId]);
+  await pending.refresh();
+  assert.deepEqual(pending.view(), []);
+  pending.observeNativeQuestions("native", [threadId, "another-worker"]);
+  await pending.refresh();
+  const [card] = pending.view();
   assert.equal(card?.requestId, requestId);
   assert.equal(card.nativeRunId, "worker-run");
   assert.deepEqual(card.questions, questions);
+  // After a host restart the persisted card is hidden until the original run is verified again.
+  const recovered = new PendingInputs(f.store, t3, () => {}, (environment, thread) =>
+    projectWorkerQuestions(f.chat, environment, thread),
+  );
+  assert.deepEqual(recovered.view(), []);
+  await recovered.refresh();
+  assert.equal(recovered.view()[0]?.key, card.key);
   assert.deepEqual(pending.view().map((item) => item.threadId), [threadId]);
   const response = { key: card.key, schemaHash: card.schemaHash!, answers: { scope: "narrow", url: "https://example.com/" } };
 
@@ -2020,9 +2039,19 @@ test("opening an asking Project team worker finds and answers its native questio
   await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
   f.question.nodeId = "worker-root";
   assert.deepEqual(replies, []);
-  assert.deepEqual(await pending.respond(response), { status: "answered", sequence: 42 });
+  const main = pending.respond(response);
+  await sent;
+  assert.equal(pending.view()[0]?.responding, true);
+  const project = pending.respond(response);
+  assert.throws(() => pending.respond({ ...response, answers: { ...response.answers, url: "https://example.org/" } }), /earlier answer/i);
   assert.deepEqual(structuredClone(replies), [response.answers]);
+  accept();
+  const confirmed = { status: "answered", sequence: 42 };
+  assert.deepEqual(await Promise.all([main, project]), [confirmed, confirmed]);
+  assert.deepEqual(await pending.respond(response), confirmed, "replay returns the existing receipt");
+  assert.deepEqual(pending.view(), []);
   assert.deepEqual(await pending.refreshThread(threadId), []);
+  assert.equal(replies.length, 1);
 });
 
 test("the project bot can answer its pending worker question without exposing raw mutations", async (t) => {

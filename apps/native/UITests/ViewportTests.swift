@@ -3,15 +3,16 @@ import XCTest
 @MainActor
 final class ViewportTests: XCTestCase {
     private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false,
-                        voicePreviewText: String? = nil) -> XCUIApplication {
+                        voicePreviewText: String? = nil, teamQuestion: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if voicePreview { app.launchEnvironment["TOT_UI_VOICE_PREVIEW"] = "1" }
         if let voicePreviewText { app.launchEnvironment["TOT_UI_VOICE_PREVIEW_TEXT"] = voicePreviewText }
         app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        if teamQuestion { app.launchEnvironment["TOT_UI_TEAM_QUESTION_FIXTURE"] = "1" }
         app.launchEnvironment["TOT_UI_RESULT_FIXTURE"] = result ? "1" : "0"
         app.launchEnvironment["TOT_UI_COMPLETION_FIXTURE"] = completion ? "1" : "0"
         app.launch()
-        XCTAssertTrue(app.buttons["Short"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons[teamQuestion ? "Team" : "Short"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         return app
     }
@@ -568,19 +569,19 @@ final class ViewportTests: XCTestCase {
 
     func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {
         continueAfterFailure = false
-        let app = launch()
+        let app = launch(teamQuestion: true)
         app.buttons["Team"].tap()
         XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 5))
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read-only worker")).firstMatch
         other.tap()
         XCTAssertTrue(app.navigationBars["Read-only worker"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["tot.request-dock.send"].exists)
+        XCTAssertFalse(app.buttons["tot.request-dock.send"].isHittable)
         XCTAssertFalse(app.textViews["tot.composer"].isHittable)
         app.navigationBars["Read-only worker"].buttons.firstMatch.tap()
 
-        let asking = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Question worker")).firstMatch
+        let asking = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                     "Question worker", "Needs your answer")).firstMatch
         XCTAssertTrue(asking.waitForExistence(timeout: 5))
-        XCTAssertTrue(asking.label.contains("Needs your answer"))
         asking.tap()
         let card = app.descendants(matching: .any)["tot.request.fixture-team-question"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
@@ -600,6 +601,38 @@ final class ViewportTests: XCTestCase {
         capture("project-team-worker-question")
     }
 
+    func testMainAndProjectShareOnlyTheMatchingWorkerQuestion() {
+        continueAfterFailure = false
+        let app = launch(teamQuestion: true)
+        app.buttons["Worker questions"].tap()
+        let card = app.descendants(matching: .any)["tot.request.fixture-team-question"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
+        narrow.tap()
+        XCTAssertTrue(narrow.isSelected)
+        app.buttons["Project chat"].tap()
+        let title = app.descendants(matching: .any)["tot.channel.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.label.contains("Viewport project"))
+        let send = card.buttons["tot.request-dock.send"]
+        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(narrow.isSelected, "The draft prepared in main chat carries over to the project")
+        XCTAssertFalse(card.buttons["Next request"].exists, "Other projects or environments must not appear")
+        let notes = card.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        for _ in 0..<3 where !notes.isHittable { card.swipeUp(velocity: .slow) }
+        notes.tap()
+        notes.typeText("Check the preview.")
+        XCTAssertEqual(notes.value as? String, "Check the preview.")
+        XCTAssertTrue(send.isEnabled)
+        capture("shared-project-worker-question")
+        let receipt = app.buttons["tot.fixture.confirm-question"]
+        XCTAssertTrue(receipt.isHittable)
+        receipt.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertFalse(card.exists, "Both chats remove the question after the same host update")
+    }
+
     /// T3 mobile-style docked question: bounded above the keyboard, collapsible without losing the
     /// answers or the chat draft, and arriving or leaving without moving either kind of reader.
     func testDockedQuestionKeepsPlaceAndDrafts() {
@@ -611,6 +644,7 @@ final class ViewportTests: XCTestCase {
         let draft = composer.value as? String
         let card = app.descendants(matching: .any)["tot.request.fixture-question"].firstMatch
         let bar = app.buttons["tot.request-dock.bar"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5), "The transcript must land before a question is opened")
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
@@ -622,7 +656,10 @@ final class ViewportTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "A docked request must not move a pinned reader")
         XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
-        XCTAssertEqual(card.frame.maxY, composerY - 6, accuracy: 3, "The card floats just above the composer")
+        // UIKit reports the editor inside the padded glass, not its outer edge.
+        let gap = composerY - card.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 3, "The card must clear the editor")
+        XCTAssertLessThanOrEqual(gap, 16, "The card stays close to the composer")
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
 

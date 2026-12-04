@@ -134,7 +134,7 @@ import { localExecutables, TotProjectBackendUnavailable } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
-import { PendingInputConnections } from "./pending-input.ts";
+import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
 import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
@@ -299,8 +299,9 @@ const engine = new Engine(store, t3, notify, {
   hapstackManager: hapstackUpdates,
   workArea,
 });
-const pendingInputs = new PendingInputConnections(store, connections, notify, (environmentId, threadId) =>
-  projectWorkerQuestions(chatProvider, environmentId, threadId),
+const pendingInputs = new PendingInputConnections(
+  store, connections, () => notify(["pendingInputs", "agents"]),
+  (environmentId, threadId) => projectWorkerQuestions(chatProvider, environmentId, threadId),
 );
 const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
@@ -708,8 +709,18 @@ stateFeed = new StateFeed(projector, (frame) => {
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
-  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), (client) => {
-    if (client === t3) return workerStream.agentInventory();
+  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), async (client) => {
+    if (client === t3) {
+      const inventory = await workerStream.agentInventory();
+      const environment = client.connection()?.environmentId;
+      if (environment)
+        pendingInputs.observeNativeQuestions(environment, inventory.threads
+          .filter((thread) => !thread.deletedAt && !thread.archivedAt &&
+            thread.lineage.relationshipToParent === "subagent" &&
+            thread.pendingRuntimeRequest?.kind === "user_input")
+          .map((thread) => thread.id));
+      return inventory;
+    }
     const slot = [...connections.remotes].find(([, value]) => value === client)?.[0];
     if (!slot) throw new Error("The worker inventory environment is unavailable.");
     return environmentStreams.stream(slot).agentInventory();
@@ -720,6 +731,7 @@ async function refreshAgents() {
       agentsCache = data;
       if (remembered.changed) actAs.changed();
       notify(["agents"]);
+      void pendingInputs.refresh().catch(() => {});
       void followLiveActivities(data);
       return data;
     })
@@ -3124,8 +3136,9 @@ const server = createServer(async (req, res) => {
         const requests = await pendingInputs.refreshThread(environmentId, threadId);
         return json(res, 200, { requests });
       }
-      await pendingInputs.refresh();
-      return json(res, 200, { requests: pendingInputs.view() });
+      if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 5000)
+        void refreshAgents().catch(() => {});
+      return json(res, 200, readPendingInputCollection(pendingInputs));
     }
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
@@ -3258,6 +3271,7 @@ const server = createServer(async (req, res) => {
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       return json(res, 200, {
         serverTimeMs: Date.now(),
+        environmentId: environment ?? null,
         orderedChatDelivery: true,
         orderedPersonaDelivery: true,
         inlineChatWindow: true,

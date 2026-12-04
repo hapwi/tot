@@ -1111,12 +1111,19 @@ impl State {
         let Some(thread) = target.thread_id.as_deref() else {
             return;
         };
-        let page = self.catalog.personas.iter().find_map(|p| {
+        if target.environment_id.is_some() && target.environment_id != self.catalog.environment_id {
+            return;
+        }
+        let persona = || self.catalog.personas.iter().find_map(|p| {
             let root = p.thread_id.as_deref() == Some(thread);
             (root || p.threads.iter().any(|t| t.thread_id == thread)).then(|| Page::Persona {
                 id: p.id.clone(), thread: (!root).then(|| thread.to_owned()),
             })
-        }).or_else(|| self.catalog.project_bots.iter().find_map(|c| {
+        });
+        let project = || self.catalog.project_bots.iter().find_map(|c| {
+            if target.project_id.is_some() && target.project_id != c.project_id {
+                return None;
+            }
             if c.thread_id.as_deref() == Some(thread) {
                 Some(Page::Project(c.id.clone()))
             } else {
@@ -1125,7 +1132,8 @@ impl State {
                     thread: thread.to_owned(),
                 })
             }
-        }));
+        });
+        let page = if target.project_id.is_some() { project() } else { persona().or_else(project) };
         if let Some(page) = page {
             self.open(page);
         }

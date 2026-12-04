@@ -287,7 +287,7 @@ struct RequestDock: View {
     private func answerButton(_ docked: DockedRequest, valid: Bool) -> some View {
         let request = docked.request
         let ready = request.answers(store.requestDraft(for: request), worker: docked.worker) != nil
-        let isSending = sending == docked.id
+        let isSending = sending == docked.id || request.responding == true
         return Button {
             submit(docked)
         } label: {
@@ -306,7 +306,7 @@ struct RequestDock: View {
 
     private func valid(_ docked: DockedRequest) -> Bool {
         let request = docked.request
-        guard request.status == "pending",
+        guard request.status == "pending", request.responding != true,
               request.kind == "permission" || request.questions?.isEmpty == false,
               docked.worker ? request.schemaHash != nil : request.live == true else { return false }
         return store.phase == "Connected" && !store.restoredSnapshot && store.connection?.canAnswer == true
@@ -316,6 +316,7 @@ struct RequestDock: View {
     private func note(_ docked: DockedRequest, valid: Bool) -> String? {
         guard !valid, sending == nil else { return nil }
         let request = docked.request
+        if request.responding == true { return nil }
         if store.attempted(request) { return String(localized: "Waiting for the host to confirm the response.") }
         if store.phase != "Connected" || store.restoredSnapshot { return String(localized: "Reconnect to answer this request.") }
         if store.connection?.canAnswer != true { return String(localized: "This device can view this request but can’t answer it.") }
