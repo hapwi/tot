@@ -16,6 +16,7 @@ mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
 mod composer_model;
+pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod persona_icons;
 pub(crate) mod composer_stash;
@@ -979,14 +980,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
         }
-        item = item.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
+        let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
         let slot_key = format!("sidebar-status/{}", p.id);
         if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
             // Active status (working spinner, attention, paused, etc.) takes over the rightmost slot.
-            item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
+            item = item.children(unread)
+                .child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
         } else if p.pinned {
             // Quiet pin sits in the rightmost trailing slot when idle.
-            item = item.child(
+            item = item.children(unread).child(
                 el().key(slot_key)
                     .size(16., 16.)
                     .center()
@@ -999,7 +1001,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                     ),
             );
         } else {
-            item = item.child(el().key(slot_key).size(16., 16.));
+            item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
         }
         projects = projects.child(item);
         visible += 1;

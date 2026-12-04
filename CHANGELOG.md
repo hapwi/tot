@@ -2,9 +2,20 @@
 
 ## Unreleased
 
+- Unread dots line up with the pin on projects that aren’t pinned or showing activity.
+- Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 - Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
-
 - Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
+
+## 1.7.0 - 2026-12-04
+
+GitHub published release `468745659` as Latest stable from `3cae2bc9f935e85fea0041ff23262bda4ed5334e` with twelve verified assets. [Tot 1.7.0](https://github.com/hapwi/tot/releases/tag/v1.7.0)
+
+Choose how Main Tot thinks and which model leads each project, right from chat or Settings.
+
+- Project bot chats have a model picker. Follow Tot uses Main Tot’s current model and reasoning. Choose another model to override it for just that project.
+- The composer’s model picker puts Reasoning and Access beside the model list and shows your current reasoning next to the model name. In a narrow window, switch between Models and Options to give each one more room.
+- In Settings › Providers, find models in a searchable list and set the reasoning Main Tot uses for its next turn. The composer shows the same setting, and model changes keep your reasoning level when the new model supports it.
 
 ## 1.6.0 - 2026-12-04
 

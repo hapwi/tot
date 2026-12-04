@@ -62,6 +62,7 @@ const writes: Record<string, string> = {
   "/api/projects/import/connect": "settings:write",
   "/api/projects/import/disconnect": "settings:write",
   "/api/projects/preferences": "settings:write",
+  "/api/project-chat/model": "settings:write",
   "/api/projects/inspect": "settings:write",
   "/api/projects/delete": "settings:write",
   "/api/projects/storage-review": "settings:write",

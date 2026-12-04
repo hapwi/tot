@@ -1,3 +1,4 @@
+import { isRecord } from "../shared/json.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -512,19 +513,43 @@ export class PersonaThreads {
     return pending;
   }
 
+  projectModel(id: string) {
+    const saved = this.main.store.get(`project-bot-model:${id}`);
+    // Keep an older explicit all-projects preference until this project chooses its own mode.
+    return saved ? saved.selection : (this.main.store.get("preferences")?.projectBotModel ?? null);
+  }
+
+  setProjectModel(id: unknown, model: unknown) {
+    const bot = this.actAs.recipient(id);
+    if (!bot.projectBot) throw new Error("Choose a registered project bot.");
+    let selection: ReturnType<PersonaThreads["projectModel"]> = null;
+    if (model !== null) {
+      if (!isRecord(model) ||
+          typeof model.providerId !== "string" || typeof model.modelId !== "string" ||
+          !this.projectModelAvailable(model.providerId, model.modelId))
+        throw new Error("Choose an available project bot model or Follow Tot.");
+      selection = { providerId: model.providerId, modelId: model.modelId };
+    }
+    this.main.store.set(`project-bot-model:${bot.id}`, { selection });
+    this.actAs.changed();
+    return { model: selection };
+  }
+
+  private projectModelAvailable(providerId: string, modelId: string) {
+    return this.main.composerCatalog()?.providers.some((provider) =>
+      provider.canRunChildTask && provider.providerInstanceId === providerId &&
+      provider.models.some((model) => model.id === modelId),
+    ) === true;
+  }
+
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
   private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
     if (persona.projectBot) {
-      const saved = this.main.store.get("preferences")?.projectBotModel;
+      const saved = this.projectModel(persona.id);
       if (saved) {
-        const provider = this.main
-          .composerCatalog()
-          ?.providers.find(
-            (item) => item.providerInstanceId === saved.providerId && item.canRunChildTask,
-          );
-        if (!provider?.models.some((model) => model.id === saved.modelId))
+        if (!this.projectModelAvailable(saved.providerId, saved.modelId))
           throw new Error(
-            "The saved project bot model is unavailable. Choose another model in Settings → Providers.",
+            "The saved project bot model is unavailable. Choose another model or Follow Tot in the project chat.",
           );
         return { instanceId: saved.providerId, model: saved.modelId, options: [] };
       }
@@ -882,7 +907,7 @@ export class PersonaThreads {
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
       const assignment = persona.projectBot
-        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part to a subagent on the requested model. For independent deliverables, start separate project workers with distinct responsibilities. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward the development target and holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
+        ? "Use delegate_task directly in this conversation for requested independent research, isolated eval runs, and separate judging. Use one focused child per independent replica, worktree isolation for clean checkouts, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. Delegate ongoing implementation to its owning project worker and steer that worker for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part on the requested model. Dispatch unblocked work before asking about a remaining decision. On the user's answer, steer the same owner with t3_thread_send. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence."
         : "";
       const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");

@@ -1835,6 +1835,28 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 }
 
 #[test]
+fn sidebar_unread_uses_the_trailing_slot_when_no_pin_or_activity_is_shown() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog = serde_json::from_value(json!({"projectBots": [
+        {"id":"idle","name":"Idle","threadId":"t-idle","latestReplyId":"r-idle"},
+        {"id":"pinned","name":"Pinned","threadId":"t-pinned","latestReplyId":"r-pinned","pinned":true},
+        {"id":"run","name":"Running","threadId":"t-run","latestReplyId":"r-run","working":true}
+    ]})).unwrap();
+    let mut rt = Runtime::new(s, view, (940., 700.), Env::new(true, 1.));
+    settle(&mut rt);
+
+    let center_x = |bounds: [f32; 4]| bounds[0] + bounds[2] / 2.;
+    let unread = find(&rt, "sidebar-unread/idle").unwrap();
+    let pin = find(&rt, "sidebar-pin/pinned").unwrap();
+    assert!((center_x(unread) - center_x(pin)).abs() <= 0.5);
+    for id in ["pinned", "run"] {
+        let dot = find(&rt, &format!("sidebar-unread/{id}")).unwrap();
+        let status = find(&rt, &format!("sidebar-status/{id}")).unwrap();
+        assert!(dot[0] + dot[2] <= status[0], "unread dot overlaps status for {id}");
+    }
+}
+
+#[test]
 fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
     let mut s = state("http://127.0.0.1:1", false);
     s.catalog = serde_json::from_value(json!({
