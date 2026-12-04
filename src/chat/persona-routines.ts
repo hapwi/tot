@@ -1,4 +1,5 @@
 import { routineTools } from "../routines.ts";
+import { actingFor } from "../acting-for.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
@@ -13,6 +14,11 @@ export const personaRoutineTool: McpTool = {
   description:
     "Check or manage your persona’s own routines and reminders. For questions about whether, when, or why a routine ran, use action=list to find it and action=history with its id to read the recorded outcome. Runs may happen in a separate thread, so do not infer their status from this chat. Reads need no scheduling instruction. To create or change a routine, quote the user’s current scheduling instruction in evidence and keep clientRequestId stable on retry. For a one-time reminder use schedule:{type:'once',runAt:'ISO timestamp with UTC offset'} and the user's IANA timeZone. Tot derives your identity; do not supply actAs or projectId. Jobs retain existing account permissions. Report the saved timezone and nextRunAt.",
   inputSchema: { ...routineTools[0]!.inputSchema, properties },
+};
+export const projectBotRoutineTool: McpTool = {
+  ...personaRoutineTool,
+  description:
+    "Check or manage your own project’s routines. Use action=list to find the schedule and action=history with its id to verify when and why it ran. Runs happen separately from this chat. Reads do not need a scheduling instruction. To create, update, pause, resume or delete a routine, quote the user’s current scheduling instruction in evidence. Keep clientRequestId stable on retry. Tot derives your registered project; do not supply projectId or actAs. Project occurrences run with the saved project and its existing approvals, not in this chat.",
 };
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const result = (value: unknown): McpResult => ({
@@ -32,14 +38,11 @@ export async function personaRoutine(
   if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
   if (Object.keys(args).some((key) => !Object.hasOwn(properties, key)))
     throw new Error(
-      "Use only the persona routine fields; Tot derives the owner and source request.",
+      "Use only the routine fields; Tot derives the owner and source request.",
     );
   const owner = (current: ChatProjection) => {
-    const persona = chat.actAs
-      ?.list()
-      // Thread identities vary by persona; a shared membership index would lose the owner association.
-      // react-doctor-disable-next-line react-doctor/js-set-map-lookups
-      .find((persona) => chat.actAs!.threadIdsOf(persona.id).includes(current.thread.id));
+    const persona = chat.actAs?.threadOwner(current.thread.id);
+    const projectId = persona?.projectBot ? persona.projectId : undefined;
     const provider = current.providerThreads.find(
       (provider) =>
         provider.providerInstanceId === claims.providerInstanceId &&
@@ -50,6 +53,7 @@ export async function personaRoutine(
       .toSorted((a, b) => b.ordinal - a.ordinal)[0];
     if (
       !persona ||
+      (persona.projectBot && (!projectId || projectId !== current.thread.projectId)) ||
       !provider ||
       !run ||
       current.thread.id !== claims.threadId ||
@@ -64,30 +68,36 @@ export async function personaRoutine(
     const input =
       current.messages.findLast((message) => message.role === "user" && message.runId === run.id)
         ?.id ?? run.userMessageId;
-    return { persona, run, input };
+    return { persona, projectId, run, input };
   };
   const initial = owner(projection);
-  const owned = scheduler.view().routines.filter((routine) => routine.actAs === initial.persona.id);
+  const view = scheduler.view();
+  const owned = view.routines.filter((routine) => initial.projectId
+    ? routine.projectId === initial.projectId && !routine.actAs
+    : routine.actAs === initial.persona.id && !routine.projectId);
   const action = String(args.action);
+  const only = args.id ? owned.filter((routine) => routine.id === args.id) : owned;
+  const scope = initial.projectId ? "this project" : "this persona";
+  if (args.id !== undefined && !owned.some((routine) => routine.id === args.id))
+    throw new Error(`Choose a routine owned by ${scope}.`);
   if (action === "list")
     return result({
       owner: initial.persona.id,
-      timezone: scheduler.view().timezone,
-      total: owned.length,
-      routines: owned.slice(0, 20),
+      ...(initial.projectId ? { projectId: initial.projectId } : {}),
+      timezone: view.timezone,
+      total: only.length,
+      routines: only.slice(0, 20),
     });
-  if (args.id !== undefined && !owned.some((routine) => routine.id === args.id))
-    throw new Error("Choose a routine owned by this persona.");
   if (action === "history")
     return result(
-      (args.id ? owned.filter((routine) => routine.id === args.id) : owned)
+      only
         .flatMap((routine) => scheduler.history(routine.id))
         .toSorted((a, b) => b.scheduledFor.localeCompare(a.scheduledFor))
         .slice(0, 20),
     );
   if (!["create", "update", "pause", "resume", "delete"].includes(action))
     throw new Error("Choose a supported routine action.");
-  if (action !== "create" && !args.id) throw new Error("Choose a routine owned by this persona.");
+  if (action !== "create" && !args.id) throw new Error(`Choose a routine owned by ${scope}.`);
   const source = initial.input
     ? chat.store.get<{ sourceWorkId?: string }>(
         `persona-browser-input:${projection.thread.id}:${initial.input}`,
@@ -102,15 +112,38 @@ export async function personaRoutine(
       "Routine changes need a direct user scheduling request, not a scheduled occurrence or helper completion.",
     );
   const sourceWorkId = source.sourceWorkId;
-  const main = await chat.rpc.request("orchestration.getThreadProjection", {
-    threadId: chat.requireSession().threadId,
-  });
-  assertCurrent();
-  const message = main.messages.find(
-    (message) =>
-      message.id === sourceWorkId && message.role === "user" && !message.delegatedCompletion,
-  );
-  const text = message?.text.replace(/\n\n<tot-act-as>[^\n]*<\/tot-act-as>\s*$/, "");
+  const session = chat.requireSession();
+  let text: string | undefined;
+  if (chat.store.get(`project-conversation:${initial.input}`)) {
+    // Direct project/persona chat never inserts a Main Tot message. The immutable intake
+    // receipt contains just the user's words, without the helper's prefix or its saved skill.
+    const raw = chat.store.get<string>(`project-bot-input:${sourceWorkId}`);
+    let receipt: unknown;
+    try { if (raw) receipt = JSON.parse(raw); } catch { /* An invalid receipt grants no authority. */ }
+    const directInput = projection.messages.find((message) =>
+      message.id === initial.input && message.threadId === projection.thread.id &&
+      message.role === "user" && message.createdBy === "user" &&
+      message.creationSource === "server" && !message.delegatedCompletion);
+    const binding = actingFor(chat.store, {
+      environmentId: session.environmentId,
+      threadId: projection.thread.id,
+      messageId: initial.input,
+    });
+    if (directInput && Array.isArray(receipt) && receipt[0] === session.id &&
+        receipt[1] === session.epoch && receipt[2] === session.environmentId &&
+        receipt[4] === initial.persona.id && typeof receipt[5] === "string" &&
+        binding?.route === "persona" && binding.originId === sourceWorkId && !binding.stopped)
+      text = receipt[5];
+  } else {
+    const main = await chat.rpc.request("orchestration.getThreadProjection", {
+      threadId: session.threadId,
+    });
+    assertCurrent();
+    const message = main.messages.find((message) =>
+      main.thread.id === session.threadId && message.id === sourceWorkId &&
+      message.role === "user" && !message.delegatedCompletion);
+    text = message?.text.replace(/\n\n<tot-act-as>[^\n]*<\/tot-act-as>\s*$/, "");
+  }
   if (
     !text ||
     typeof args.evidence !== "string" ||
@@ -118,14 +151,24 @@ export async function personaRoutine(
     !text.includes(args.evidence)
   )
     throw new Error("Routine changes need the exact current user's scheduling instruction.");
+  const command = initial.projectId
+    ? { ...args, ...(action === "create" ? { projectId: initial.projectId } : {}) }
+    : { ...args, actAs: initial.persona.id };
+  if (initial.projectId) {
+    await scheduler.validateTarget(command, {
+      runtimeMode: projection.thread.runtimeMode,
+      interactionMode: projection.thread.interactionMode,
+    });
+  }
   const current = owner(await chat.nativeMcp.childScope(claims, true));
   assertCurrent();
   if (
     current.persona.id !== initial.persona.id ||
+    current.projectId !== initial.projectId ||
     current.run.id !== initial.run.id ||
     current.input !== initial.input ||
     chat.store.get(`stop:${sourceWorkId}`)
   )
-    throw new Error("The persona's scheduling request changed or was stopped.");
-  return result(scheduler.command({ ...args, actAs: initial.persona.id }, sourceWorkId));
+    throw new Error("The scheduling request changed or was stopped.");
+  return result(scheduler.command(command, sourceWorkId));
 }

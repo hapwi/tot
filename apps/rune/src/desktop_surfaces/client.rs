@@ -672,6 +672,19 @@ impl DesktopClient {
         Ok(LeadModelSnapshot::from_state_json(&state))
     }
 
+    pub(crate) fn write_project_model(
+        &self, id: &str, model: Option<&crate::host::ProjectModel>,
+    ) -> Result<Option<crate::host::ProjectModel>, String> {
+        if !self.scopes.can_write_settings {
+            return Err("Changing a project model requires settings:write access.".into());
+        }
+        let reply: Value = self.post_json("/api/project-chat/model", &json!({ "id": id, "model": model }))?;
+        let saved = reply.get("model")
+            .and_then(|value| serde_json::from_value::<Option<crate::host::ProjectModel>>(value.clone()).ok())
+            .filter(|value| value.as_ref() == model).ok_or("The host did not confirm the project model.")?;
+        Ok(saved)
+    }
+
     pub fn refresh_chat_catalog(&self) -> Result<(), String> {
         if !self.scopes.can_write_settings {
             return Err("Refreshing model catalog requires settings:write access.".into());

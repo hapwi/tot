@@ -263,6 +263,8 @@ export const OrchestrationMessageContextInput = Schema.Struct({
   // Tot host dispatch metadata. The transcript stores the original message text separately.
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
   totVoice: Schema.optionalKey(Schema.Literal(true)),
+  // The short reply Live Voice already spoke for a bare greeting, audio check or thanks.
+  totVoiceCue: Schema.optionalKey(BoundedString(80)),
   version: Schema.Literal(1),
   records: Schema.Array(Schema.Unknown)
     .check(

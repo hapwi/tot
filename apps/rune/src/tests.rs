@@ -717,7 +717,7 @@ fn sidebar_toggles_by_button_and_chord() {
     settle(&mut rt);
     let (rail, _) = rt.presented("channels").unwrap();
     assert!(rt.state.rail_hidden && rail[0] + rail[2] <= 0.5);
-    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [20., 64., 32., 24.]);
+    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [20., 62., 32., 28.]);
     rt.key(chord('b'));
     settle(&mut rt);
     assert!(!rt.state.rail_hidden && find(&rt, "channels").is_some());
@@ -759,7 +759,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
         let edge = find(&rt, key).unwrap();
         assert!((rect[0] + rect[2] - edge[0] - edge[2]).abs() <= 0.5, "toggle shares the {key} trailing edge: {rect:?} {edge:?}");
     }
-    assert!(rect[2] >= 32. && rect[3] >= 24., "toggle hit target {:?} should stay comfortable", rect);
+    assert!(rect[2] >= 32. && rect[3] >= 28., "toggle hit target {:?} should stay comfortable", rect);
     let main = find(&rt, "main").unwrap();
     assert!((rect[1] + rect[3] / 2. - main[1] - main[3] / 2.).abs() <= 1.);
     assert!(!overlaps(rect, main), "navigation and toggle have separate hit targets");
@@ -773,7 +773,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
     let pane = find(&rt, "conversation-pane").unwrap();
     assert_eq!(pane[0], 8., "the conversation reclaims the leading gutter");
-    let collapsed = [pane[0] + 12., pane[1] + 12., rect[2], rect[3]];
+    let collapsed = [pane[0] + 12., pane[1] + 10., rect[2], rect[3]];
     assert_eq!(closed[0].rect, collapsed, "the control docks inside the conversation");
 
     // Open Work area with sidebar closed.
@@ -814,14 +814,14 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(narrow_closed.len(), 1);
     assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
     let compact_pane = find(&narrow_rt, "conversation-pane").unwrap();
-    assert_eq!(narrow_closed[0].rect, [compact_pane[0] + 12., compact_pane[1] + 12., rect[2], rect[3]]);
+    assert_eq!(narrow_closed[0].rect, [compact_pane[0] + 12., compact_pane[1] + 10., rect[2], rect[3]]);
     press(&mut narrow_rt, "sidebar-toggle");
     settle(&mut narrow_rt);
     assert!(narrow_rt.state.sidebar);
     let narrow_open = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_open.len(), 1);
     assert_eq!(narrow_open[0].label.as_deref(), Some("Hide sidebar"));
-    assert_eq!(narrow_open[0].rect, [86., 14., rect[2], rect[3]], "narrow navigation keeps its titlebar trigger");
+    assert_eq!(narrow_open[0].rect, [86., 12., rect[2], rect[3]], "narrow navigation keeps its titlebar trigger");
 
     // Embedded iPhone layout must not render the desktop sidebar toggle.
     let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
@@ -850,7 +850,7 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
         let collapsed_x = 20.;
-        let collapsed_y = 64.;
+        let collapsed_y = toggle[1];
         let collapsed_pane_x = 8.;
         for close in [true, false] {
             press(&mut rt, "sidebar-toggle");
@@ -897,7 +897,7 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
             for _ in 0..5 { rt.frame(1. / 60.); }
             let mid = find(&rt, "sidebar-toggle").unwrap();
             assert!(mid[0] > collapsed_x && mid[0] < toggle[0]);
-            assert!(mid[1] < collapsed_y && mid[1] > toggle[1]);
+            assert_eq!(mid[1], collapsed_y, "the aligned toggle only slides horizontally");
             press(&mut rt, "sidebar-toggle");
             let reversed = find(&rt, "sidebar-toggle").unwrap();
             assert!((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.);
@@ -932,7 +932,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
             let pane = find(&rt, "work-area-page").unwrap();
             let toggle = find(&rt, "sidebar-toggle").unwrap();
             let content = find(&rt, "work-area-content").unwrap();
-            assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 12.]);
+            assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
             assert!(toggle[1] + toggle[3] < content[1]);
         }
     }
@@ -961,7 +961,7 @@ fn sidebar_dock_leads_the_project_identity_without_the_team_pane() {
     let toggle = find(&rt, "sidebar-toggle").unwrap();
     let pane = find(&rt, "conversation-pane").unwrap();
     let heading = find(&rt, "conversation-heading").unwrap();
-    assert!(toggle[0] > pane[0] + 12. && toggle[1] == pane[1] + 12.);
+    assert!(toggle[0] > pane[0] + 12. && toggle[1] == pane[1] + 10.);
     assert_eq!(toggle[0] + toggle[2] + 8., heading[0], "the toggle leads the project identity");
     assert_eq!(toggle[1] + toggle[3] / 2., heading[1] + heading[3] / 2.);
     assert!(!overlaps(toggle, heading));
@@ -971,11 +971,17 @@ fn sidebar_dock_leads_the_project_identity_without_the_team_pane() {
     s.page = Page::Worker { project: "project".into(), thread: "worker".into() };
     let mut rt = Runtime::new(s, view, (980., 620.), Env::new(true, 1.));
     settle(&mut rt);
+    let open_toggle = find(&rt, "sidebar-toggle").unwrap();
+    let main = find(&rt, "main").unwrap();
+    let back = find(&rt, "open-project").unwrap();
+    assert_eq!([open_toggle[1], open_toggle[3]], [back[1], back[3]]);
+    assert_eq!(open_toggle[1] + open_toggle[3] / 2., main[1] + main[3] / 2.);
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     let toggle = find(&rt, "sidebar-toggle").unwrap();
     let back = find(&rt, "open-project").unwrap();
     assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
+    assert_eq!([toggle[1], toggle[3]], [back[1], back[3]]);
     assert!(!overlaps(toggle, back));
 }
 
@@ -1024,7 +1030,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             let toggle = check(&rt, "settled");
             if close {
                 let team = find(&rt, "project-team").unwrap();
-                assert_eq!(toggle, [team[0] + 12., team[1] + 12., 32., 24.], "{size:?}: leads the team header");
+                assert_eq!(toggle, [team[0] + 12., team[1] + 10., 32., 28.], "{size:?}: leads the team header");
                 assert_eq!(toggle, tot_chat, "{size:?}: the same corner as Tot chat");
             } else {
                 assert_eq!(toggle, open);
@@ -1141,7 +1147,7 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
         assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
-        let after_y = if expected_hidden { 64. } else { 56. };
+        let after_y = 62.;
         assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[after_y, w, h]);
     }
 
@@ -1651,6 +1657,15 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
 
 #[test]
 fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without_losing_bubbles() {
+    ordered_composer_sends_before_the_previous_ack(None);
+}
+
+#[test]
+fn persona_composer_sends_and_shows_activity_before_the_previous_ack() {
+    ordered_composer_sends_before_the_previous_ack(Some("persona-thread"));
+}
+
+fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'static str>) {
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -1679,7 +1694,8 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
             }
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
-            if first.starts_with("POST /api/message ") {
+            let send_path = if persona_thread.is_some() { "/api/persona-chat/message" } else { "/api/message" };
+            if first.starts_with(&format!("POST {send_path} ")) {
                 let payload: Value = serde_json::from_slice(&body).unwrap();
                 seen_tx.send(payload).unwrap();
                 held.push(conn);
@@ -1696,12 +1712,22 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
         }
         for mut conn in held {
             gate_rx.recv().unwrap();
-            conn.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            conn.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"delivered\":true}").unwrap();
         }
     });
 
     let mut s = state(&endpoint, false);
     s.catalog.ordered_chat_delivery = true;
+    let page = if let Some(thread) = persona_thread {
+        s.catalog.ordered_persona_delivery = true;
+        s.catalog.personas = serde_json::from_value(json!([{
+            "id":"reviewer", "name":"Reviewer", "threadId": thread
+        }])).unwrap();
+        Page::Persona { id: "reviewer".into(), thread: Some(thread.into()) }
+    } else {
+        Page::Main
+    };
+    s.page = page.clone();
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(|s, ev, tx| {
         if ev.key == Key::Pause {
@@ -1727,12 +1753,17 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
 
     // Immediate display AND immediate dispatch before the delayed host replies!
     assert_eq!(rt.state.editor.text, "");
-    assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 1);
-    let id1 = rt.state.outbox.entries(&Page::Main)[0].id.clone();
+    assert_eq!(rt.state.outbox.entries(&page).len(), 1);
+    let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_some(), "activity starts before the host replies");
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(first["id"], id1);
+    let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
+    assert_eq!(first[id_key], id1);
+    if let Some(thread) = persona_thread {
+        assert_eq!(first["id"], "reviewer");
+        assert_eq!(first["threadId"], thread);
+    }
     assert_eq!(first["orderedDelivery"], true);
     assert!(first.get("afterMessageId").is_none());
 
@@ -1741,14 +1772,14 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     rt.frame(0.);
     press(&mut rt, "send-button");
     assert_eq!(rt.state.editor.text, "");
-    assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 2);
-    let id2 = rt.state.outbox.entries(&Page::Main)[1].id.clone();
+    assert_eq!(rt.state.outbox.entries(&page).len(), 2);
+    let id2 = rt.state.outbox.entries(&page)[1].id.clone();
     let r1 = find(&rt, &format!("outgoing/{id1}")).unwrap();
     let r2 = find(&rt, &format!("outgoing/{id2}")).unwrap();
     assert!(r1[1] < r2[1], "FIFO visual order broken: {r1:?} vs {r2:?}");
 
     let second = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(second["id"], id2);
+    assert_eq!(second[id_key], id2);
     assert_eq!(second["text"], "Second via Click");
     assert_eq!(second["afterMessageId"], id1);
     settle(&mut rt);
@@ -1758,7 +1789,7 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
 
     gate_tx.send(()).unwrap();
     let start = Instant::now();
-    while rt.state.outbox.entries(&Page::Main)[0].is_sending() {
+    while rt.state.outbox.entries(&page)[0].is_sending() {
         assert!(start.elapsed() < Duration::from_secs(3));
         rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
         rt.frame(1. / 60.);
@@ -1768,12 +1799,12 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     // Delayed/empty history arrives after M1 acked and while M2 is in flight: NO bubble lost!
     rt.state.messages = vec![];
     rt.state.reconcile();
-    assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 2);
+    assert_eq!(rt.state.outbox.entries(&page).len(), 2);
 
     // Release second delayed response.
     gate_tx.send(()).unwrap();
     let start = Instant::now();
-    while rt.state.outbox.is_sending(&Page::Main) {
+    while rt.state.outbox.is_sending(&page) {
         assert!(start.elapsed() < Duration::from_secs(3));
         rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
         rt.frame(1. / 60.);
@@ -1783,7 +1814,7 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
     rt.state.messages = vec![];
     rt.state.reconcile();
-    assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 2);
+    assert_eq!(rt.state.outbox.entries(&page).len(), 2);
 
     // Once history includes both, bubbles yield cleanly with zero duplicates.
     rt.state.messages = serde_json::from_value(json!([
@@ -1807,6 +1838,28 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     rt.state.recent_loaded(receipt(&id2, false));
     assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
     server.join().unwrap();
+}
+
+#[test]
+fn sidebar_unread_uses_the_trailing_slot_when_no_pin_or_activity_is_shown() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog = serde_json::from_value(json!({"projectBots": [
+        {"id":"idle","name":"Idle","threadId":"t-idle","latestReplyId":"r-idle"},
+        {"id":"pinned","name":"Pinned","threadId":"t-pinned","latestReplyId":"r-pinned","pinned":true},
+        {"id":"run","name":"Running","threadId":"t-run","latestReplyId":"r-run","working":true}
+    ]})).unwrap();
+    let mut rt = Runtime::new(s, view, (940., 700.), Env::new(true, 1.));
+    settle(&mut rt);
+
+    let center_x = |bounds: [f32; 4]| bounds[0] + bounds[2] / 2.;
+    let unread = find(&rt, "sidebar-unread/idle").unwrap();
+    let pin = find(&rt, "sidebar-pin/pinned").unwrap();
+    assert!((center_x(unread) - center_x(pin)).abs() <= 0.5);
+    for id in ["pinned", "run"] {
+        let dot = find(&rt, &format!("sidebar-unread/{id}")).unwrap();
+        let status = find(&rt, &format!("sidebar-status/{id}")).unwrap();
+        assert!(dot[0] + dot[2] <= status[0], "unread dot overlaps status for {id}");
+    }
 }
 
 #[test]
@@ -2139,6 +2192,32 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
 }
 
 #[test]
+fn project_agent_prompts_show_the_sender_and_fold_without_changing_main_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let handoff = json!({
+        "type":"user_message", "itemId":"route-1", "createdBy":"user", "senderLabel":"Tot",
+        "text":"Check the work currently underway.\nReport the outcome with the exact evidence.\nKeep the work local."
+    });
+    let from_tot: crate::transcript::ThreadItem = serde_json::from_value(handoff).unwrap();
+    let from_user: crate::transcript::ThreadItem = serde_json::from_value(json!({
+        "type":"user_message", "itemId":"user-1", "createdBy":"user", "text":"Keep the work local."
+    })).unwrap();
+    s.messages = vec![from_tot.present(true).unwrap(), from_user.present(true).unwrap()];
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("entry/route-1/sender") && e.text.as_deref() == Some("Tot")));
+    assert!(find(&rt, "entry/user-1/sender").is_none());
+    assert!(find(&rt, "more/route-1").is_some());
+    press(&mut rt, "more/route-1");
+    assert!(rt.state.expanded_messages.contains("route-1"));
+    rt.update(|s, _| s.page = Page::Main);
+    settle(&mut rt);
+    assert!(find(&rt, "more/route-1").is_none());
+}
+
+#[test]
 fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Worker { project: "project".into(), thread: "child".into() };
@@ -2212,6 +2291,7 @@ struct AttachmentHost {
     fail_sends: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -2260,6 +2340,17 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
+                if path == "/api/events?chatUpdates=1" {
+                    let events = h.chat_events.take();
+                    drop(h);
+                    if let Some(events) = events {
+                        let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                        for event in events {
+                            if write!(conn, "data: {event}\n\n").is_err() { break; }
+                        }
+                    }
+                    return;
+                }
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
                         let id = format!("photo-{}", h.uploads.len() + 1);
@@ -2313,7 +2404,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
-                    "/api/agent" if path.contains("threadId=child") => ("200 OK", json!({"items":h.worker_history})),
+                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => ("200 OK", json!({"items":h.worker_history})),
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
                 drop(h);
@@ -2339,6 +2430,49 @@ fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     }
     rt.invalidate();
     rt.frame(0.);
+}
+
+#[test]
+fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
+    use std::sync::{Arc, Mutex, mpsc};
+    for (page, event) in [
+        (Page::Main, "main"),
+        (Page::Project("project".into()), "threads"),
+        (Page::Project("project".into()), "projects"),
+    ] {
+        let (send, receive) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost {
+            chat_events: Some(receive),
+            ..Default::default()
+        }));
+        let endpoint = serve_attachment_host(fixture.clone());
+        let mut s = state(&endpoint, false);
+        s.page = page;
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.history_loaded = true;
+        let (release, blocked) = mpsc::channel::<()>();
+        s.refresh.request((), move |_| {
+            let _ = blocked.recv();
+            Ok(catalog())
+        });
+        s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), Arc::new(|| {}));
+        let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        assert!(rt.state.messages.is_empty());
+        {
+            let mut publisher = fixture.lock().unwrap();
+            publisher.history.push(json!({"id":"remote","role":"user","text":"Sent from the Mac"}));
+            publisher.worker_history.push(json!({
+                "type":"user_message","itemId":"remote","messageId":"remote","text":"Sent from the Mac"
+            }));
+        }
+        send.send(event).unwrap();
+        pump(&mut rt, event, |s| s.messages.iter().any(|message| message.text == "Sent from the Mac"));
+        assert!(rt.state.refresh.is_pending(), "the blocked catalog is independent of history");
+        drop(release);
+    }
 }
 
 #[test]
@@ -2841,24 +2975,38 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn connecting_voice_hides_waveform_and_timer_until_connected() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Main;
-    let call = crate::voice::VoiceCall::connecting_fixture();
-    let snapshot = call.snapshot();
-    s.voice = Some((call, snapshot));
-    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let elements = rt.elements();
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
-    let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
-    assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")), "state stays accessible");
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Connecting…")));
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-waveform")));
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-mute")));
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-end") && e.label.as_deref() == Some("End call")));
+fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
+    for sidebar in [true, false] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.sidebar = sidebar;
+        let call = crate::voice::VoiceCall::connecting_fixture();
+        let snapshot = call.snapshot();
+        s.voice = Some((call, snapshot));
+        let mut rt = Runtime::new(s, view, (940., 734.), Env::new(true, 1.));
+        settle(&mut rt);
+        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-mute", "voice-end"];
+        let connecting = keys.map(|key| find(&rt, key).unwrap());
+        let elements = rt.elements();
+        let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
+        assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")));
+        assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
+        let spinner = find(&rt, "voice-connecting-spinner").unwrap();
+        assert!((spinner[0] + spinner[2] / 2. - connecting[1][0] - connecting[1][2] / 2.).abs() < 1.);
+        rt.update(|s, _| {
+            let shown = &mut s.voice.as_mut().unwrap().1;
+            shown.phase = crate::voice::Phase::Listening;
+            shown.elapsed_seconds = Some(0);
+        });
+        settle(&mut rt);
+        assert!(find(&rt, "voice-connecting-spinner").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
+        press(&mut rt, "voice-end");
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Ending call")));
+
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -2926,7 +3074,7 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.9);
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute microphone")));
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
     rt.key(chord('b'));
     rt.frame(1.2);

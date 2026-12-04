@@ -257,6 +257,58 @@ test("project bot delivery stays in one project across retries, restart, and mod
   });
 });
 
+test("project handoff history distinguishes Tot's prompts from identical private user input", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const text = "Check the work currently underway.";
+  const historical = await f.threads.send(bot.id, text, `project-bot:legacy-request:${bot.id}`, "legacy-request");
+  const direct = await f.threads.send(bot.id, text, "direct-request", "direct-request", [], {
+    projectConversation: true,
+  });
+  const followup = await f.threads.send(bot.id, text, "persona-continuation:scoped-fixture", "original", [], {
+    fromTot: true,
+    continuation: true,
+  });
+  const environment = f.mainSession.environmentId;
+  const label = (messageId: string, threadId = historical.threadId!, env = environment) =>
+    f.threads.handoffSenderLabel(env, threadId, messageId, bot.id);
+  assert.equal(label(historical.messageId!), "Tot");
+  assert.equal(label(direct.messageId!), undefined);
+  assert.equal(label(followup.messageId!), "Tot");
+  assert.equal(label(followup.messageId!, "other-thread"), undefined);
+  assert.equal(label(followup.messageId!, historical.threadId!, "other-environment"), undefined);
+  f.restart();
+  assert.equal(label(followup.messageId!), "Tot");
+});
+
+test("project model choices stay local to their bot and Follow Tot tracks the current lead model", async (t) => {
+  const f = fixture(t);
+  const calendar = ownedProjects(f);
+  const shop = f.actAs.recipient("project:shop");
+
+  f.changeLeadModel("terra");
+  assert.equal(f.threads.projectModel(calendar.id), null);
+  const first = await f.threads.send(calendar.id, "Inherited model", "cal1", "cal1");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+  const override = { providerId: "codex", modelId: "sol" };
+  assert.deepEqual(f.threads.setProjectModel(calendar.id, override), { model: override });
+  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...override, modelId: "unavailable" }), /available/);
+  assert.throws(() => f.threads.setProjectModel("reviewer", override), /registered project bot/);
+  f.restart();
+  const next = await f.threads.send(calendar.id, "Use my project model", "cal2", "cal2");
+  assert.equal(next.threadId, first.threadId);
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "sol", options: [] });
+
+  await f.threads.send(shop.id, "Keep following Tot", "shop1", "shop1");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+
+  f.store.set("preferences", { projectBotModel: override });
+  assert.deepEqual(f.threads.setProjectModel(calendar.id, null), { model: null });
+  await f.threads.send(calendar.id, "Follow Tot again", "cal3", "cal3");
+  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+  assert.deepEqual(f.threads.projectModel(shop.id), override);
+});
+
 test("a late stopped specialist handoff keeps the original persona request until one final result", async (t) => {
   const f = fixture(t);
   const sent = await f.threads.send("reviewer", "Assess the supplied proposal.", "advice", "advice");

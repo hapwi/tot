@@ -155,6 +155,74 @@ pub fn lifted(node: El, c: &ThemeColors) -> El {
     }
 }
 
+pub const PICK_ROW: TextStyle = TextStyle::new(13., 400.).lh(18.);
+pub const PICK_ROW_ON: TextStyle = TextStyle::new(13., 500.).lh(18.);
+pub const PICK_GROUP: TextStyle = TextStyle::new(11., 500.).lh(14.);
+
+/// A chosen row's label stays primary ink even when locked; others dim when locked.
+pub fn picker_text_color(selected: bool, disabled: bool, c: &ThemeColors) -> Color {
+    if selected {
+        c.text
+    } else if disabled {
+        c.muted
+    } else {
+        c.secondary
+    }
+}
+
+/// A model picker's small group heading.
+pub fn picker_heading(name: &str, c: &ThemeColors) -> El {
+    text(name.to_owned()).font(PICK_GROUP).color(c.muted).px(8.).pt(2.).pb(2.).max_lines(1)
+}
+
+/// One choice in the model pickers (composer and Settings): an optional leading mark, a
+/// single-line name and, when chosen, a check on a [`lifted`] row. `in_well` picks the hover
+/// tone for rows sunk in a [`picker_well`].
+pub fn picker_row(key: String, a11y: String, name: &str, lead: Option<El>, selected: bool, disabled: bool, in_well: bool, c: &ThemeColors) -> El {
+    let hover = if selected { c.active } else if in_well { c.well_hover } else { c.hover };
+    let mut node = neutral_focus(row(), c)
+        .key(key)
+        .w_full()
+        .min_h(if in_well { 24. } else { 30. })
+        .px(8.)
+        .gap(8.)
+        .items_center()
+        .radius(if in_well { 6. } else { 7. })
+        .continuous_corners()
+        .role("button")
+        .label(a11y)
+        .checked(selected)
+        .focusable(true)
+        .disabled(disabled)
+        .cursor(if disabled { Cursor::Default } else { Cursor::Pointer });
+    if let Some(lead) = lead {
+        node = node.child(lead);
+    }
+    node = node.child(
+        text(name.to_owned())
+            .font(if selected { PICK_ROW_ON } else { PICK_ROW })
+            .color(picker_text_color(selected, disabled, c))
+            .max_lines(1)
+            .grow(1.)
+            .shrink()
+            .min_w(0.),
+    );
+    if !disabled {
+        node = node.hover_fill(hover).focus_fill(hover);
+    }
+    if selected {
+        node = lifted(node.child(rune::icon(&crate::icons::CHECK, 12.).color(c.text)), c);
+    }
+    node
+}
+
+/// A titled stack of [`picker_row`]s sunk into one inset well.
+pub fn picker_well(heading: &str, rows: Vec<El>, c: &ThemeColors) -> El {
+    col().w_full().gap(3.)
+        .child(picker_heading(heading, c))
+        .child(well_box(col().w_full().gap(1.).padding(3.).children(rows), c, 9.))
+}
+
 /// The keyboard-only focus ring for neutral controls: visible, but not an accent color.
 pub fn neutral_focus(node: El, c: &ThemeColors) -> El {
     node.focus_ring(1.5, 1., c.secondary)

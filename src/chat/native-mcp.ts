@@ -48,6 +48,7 @@ import {
 } from "../hapstack-context.ts";
 import { savedProjectModel } from "./requested-provider.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
+import { projectDelegateDescription, projectOrchestrationTool, projectOrchestrationTools } from "./project-orchestration-tools.ts";
 import {
   projectActivity,
   projectBotBinding,
@@ -204,7 +205,10 @@ export class NativeMcp {
   }
   /** Backend tools as the provider sees them: browser operations use Tot browser names. */
   async catalog(claims: unknown) {
-    const tools = await this.tools(claims);
+    const projectBot = isRecord(claims) && typeof claims.threadId === "string" &&
+      claims.threadId.startsWith("tot-project-bot:") && Boolean(claims.nativeAuthorizationHeader);
+    if (projectBot) this.client(claims);
+    const tools = projectBot ? await this.tools(claims).catch(() => []) : await this.tools(claims);
     let catalog = this.catalogViews.get(tools);
     if (!catalog) {
       catalog = totBrowserTools(
@@ -212,24 +216,21 @@ export class NativeMcp {
       );
       this.catalogViews.set(tools, catalog);
     }
-    if (
-      !isRecord(claims) ||
-      typeof claims.threadId !== "string" ||
-      !claims.threadId.startsWith("tot-project-bot:")
-    )
-      return catalog;
+    if (!projectBot) return catalog;
+    const names = new Set(catalog.map((tool) => tool.name));
     return [
       projectWorkersTool,
       projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
+      ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)),
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
         .map((tool) => {
           if (tool.name === "delegate_task")
             return {
               ...tool,
-              description: "Start a native worker in the project's shared local folder with inherited access. Give teammates distinct file responsibilities. A worker handles its own dependency setup and tests. Send related follow-ups to the same worker. Use worktree isolation for independent writers; a committed Git predecessor uses a worktree.",
+              description: projectDelegateDescription,
             };
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
@@ -331,6 +332,13 @@ export class NativeMcp {
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
   private async operation(claims: unknown, name: string) {
     if (!nativeToolAllowed(name)) return null;
+    if (projectOrchestrationTool(name) && isRecord(claims) &&
+        typeof claims.threadId === "string" && claims.threadId.startsWith("tot-project-bot:")) {
+      // Route built-ins straight to the credential-scoped V2 server. Tool listing
+      // is discovery, not authorization, and must not block an advertised tool.
+      this.client(claims);
+      return name;
+    }
     if (name === BROWSER_SCREENSHOT)
       return (await this.tools(claims)).some((tool) => tool.name === "preview_snapshot")
         ? BROWSER_SCREENSHOT
@@ -676,7 +684,7 @@ export class NativeMcp {
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
       throw new Error(
-        "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep the original task pending and continue it there. This does not establish a site login problem; no other device was used.",
+        "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep only the browser step pending and continue it there. This is a browser routing problem, not a general tool failure: a read-only check of a public URL can still use native fetch or a direct GET with tot_terminal when available. This does not establish a site login problem; no other device was used.",
       );
     if (route.binding === "background") {
       const key = `background-browser-route:${route.sourceWorkId}`;
