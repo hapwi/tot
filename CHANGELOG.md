@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Removed unused sidebar, goal card, and worker panel code without changing the current interface.
+
 ### Host
 
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
