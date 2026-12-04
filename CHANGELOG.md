@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 1.10.3
+
+Tot remembers what you’ve read when you update or reopen the desktop app.
+
 ### Desktop
 
 - Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
@@ -9,6 +13,7 @@
 
 ### iPhone development build
 
+- Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
 - Marking messages read clears the divider without shifting the conversation.
 - Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
 - Tot, project, Persona, and worker chats share the native scrolling viewport. Worker text no longer appears through its title bar, and its message bubbles stand out from the drawer.
