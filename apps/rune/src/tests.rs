@@ -350,12 +350,12 @@ fn agent_chat_shows_inline_images_using_the_exact_host_message() {
             thread::sleep(std::time::Duration::from_millis(5));
         }
         settle(&mut rt);
-        assert!(rt.state.media.inline_images.values().any(|v| v.as_ref().is_some_and(|image| image.is_ready())),
+        assert!(rt.state.media.inline_previews(message_id).any(|(_, image)| image.is_ready()),
             "{message_id}: host image did not decode");
         let screenshot = rt.elements().into_iter()
             .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
         assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
-        assert_eq!(rt.state.media.inline_images.len(), 1);
+        assert_eq!(rt.state.media.inline_previews(message_id).count(), 1);
         server.join().unwrap();
     }
 }
@@ -2330,6 +2330,7 @@ struct AttachmentHost {
     history: Vec<Value>,
     worker_history: Vec<Value>,
     interrupted_history: usize,
+    history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
 
@@ -2443,6 +2444,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
+                    "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
                     "/api/agent" if h.interrupted_history > 0 => {
                         h.interrupted_history -= 1;
                         ("503 Unavailable", json!({
@@ -3550,4 +3552,251 @@ fn chat_links_block_unsafe_schemes_and_keep_the_phone_handoff() {
     assert_eq!(phone.route_chat_link("https://example.com/x"), ChatLink::System("https://example.com/x".into()));
     assert_eq!(phone.route_chat_link("javascript:alert(1)"), ChatLink::Blocked);
     assert!(!phone.work_area && phone.work_area_state.take_open_url().is_none());
+}
+
+#[test]
+fn worker_history_states_are_distinct_from_the_run_status() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    s.history.request((), move |_| {
+        let _ = wait.recv();
+        Ok(HistoryPage { tracked_send: None, messages: vec![], older: None })
+    });
+    let mut rt = Runtime::new(s, view, (1180., 700.), Env::new(true, 1.));
+    settle(&mut rt);
+    let loading = find(&rt, "worker-history-loading").is_some();
+    drop(release);
+    assert!(loading, "Working alone does not say whether the transcript is loading");
+    rt.state.history.cancel();
+    rt.state.recent_loaded(HistoryPage { tracked_send: None, messages: vec![], older: None });
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "worker-history-empty").is_some());
+    assert!(find(&rt, "worker-history-loading").is_none());
+
+    rt.state.recent_loaded(HistoryPage {
+        tracked_send: None, messages: vec![reply("cached")], older: None,
+    });
+    rt.state.history_error = Some(HistoryNotice::Reconnecting);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/cached").is_some());
+    assert!(find(&rt, "history-reconnecting").is_some());
+    assert!(find(&rt, "worker-history-empty").is_none());
+}
+
+#[test]
+fn worker_history_reconciles_stream_updates_and_window_jumps() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.older_messages = vec![reply("older")];
+    s.messages = vec![reply("prefix"), reply("shared"), reply("rolled-back")];
+    s.older = Some(HistoryCursor::Thread(5));
+
+    let mut streaming = reply("shared");
+    streaming.streaming = true;
+    streaming.text = "a".repeat(10_000);
+    assert!(s.recent_loaded(HistoryPage {
+        tracked_send: None, messages: vec![streaming, reply("new")], older: Some(HistoryCursor::Thread(10)),
+    }));
+    assert_eq!(s.messages.iter().map(|m| m.id.as_deref().unwrap()).collect::<Vec<_>>(), ["prefix", "shared", "new"]);
+    assert_eq!(s.messages[1].text.len(), 10_000);
+    assert!(s.messages[1].streaming);
+    assert_eq!(s.older, Some(HistoryCursor::Thread(5)));
+
+    s.worker_history_cached = true;
+    assert!(s.recent_loaded(HistoryPage {
+        tracked_send: None, messages: vec![reply("after a burst")], older: Some(HistoryCursor::Thread(200)),
+    }));
+    assert!(!s.worker_history_cached);
+    assert!(s.older_messages.is_empty(), "disjoint windows must not silently join");
+    assert_eq!(s.older, Some(HistoryCursor::Thread(200)));
+    assert_eq!(s.messages[0].id.as_deref(), Some("after a burst"));
+}
+
+#[test]
+fn worker_history_recovers_in_place_after_backend_interruption() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message","itemId":"saved","messageId":"saved","text":"Saved worker reply",
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.load();
+    pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
+    assert!(find(&rt, "composer").is_none());
+
+    fixture.lock().unwrap().interrupted_history = 1;
+    rt.state.load();
+    pump(&mut rt, "interrupted worker read", |s| matches!(s.history_error, Some(HistoryNotice::Reconnecting)));
+    assert!(find(&rt, "history-reconnecting").is_some());
+    assert!(find(&rt, "entry/saved").is_some());
+
+    fixture.lock().unwrap().worker_history.push(json!({
+        "type":"assistant_message","itemId":"latest","messageId":"latest","text":"Recovered worker reply",
+    }));
+    rt.state.load();
+    pump(&mut rt, "recovered worker reply", |s| s.messages.iter().any(|m| m.text == "Recovered worker reply"));
+    assert!(rt.state.history_error.is_none());
+    assert!(fixture.lock().unwrap().sends.is_empty());
+
+    fixture.lock().unwrap().history_access_denied = true;
+    rt.state.load();
+    pump(&mut rt, "lost worker access", |s| matches!(s.history_error, Some(HistoryNotice::Failed(_))));
+    assert!(rt.state.messages.is_empty());
+    assert!(rt.state.recent.is_empty());
+    assert!(find(&rt, "entry/saved").is_none());
+}
+
+#[test]
+fn chat_previews_survive_desktop_thread_switches_without_resizing() {
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+    let pages = [Page::Main, Page::Project("project".into()),
+        Page::Worker { project: "project".into(), thread: "child".into() }];
+    let threads = [None, Some("bot-thread"), Some("child")];
+    let pngs: Vec<_> = (0..6).map(|i| rune::FramePixels {
+        width: 32 + i, height: 20 + i, scale: 1.,
+        rgba: [20 + i as u8 * 25, 100, 180, 255].repeat(((32 + i) * (20 + i)) as usize).into(),
+    }.to_png().unwrap()).collect();
+    let windows: Vec<_> = threads.iter().enumerate().map(|(index, thread)| {
+        let files: Vec<_> = (0..2).map(|n| json!({
+            "id": format!("image-{n}"), "name": format!("Photo {n}"),
+            "type": "image", "mimeType": "image/png", "sizeBytes": pngs[2 * index + n].len(),
+            "threadId": thread, "itemId": thread.map(|_| "images"),
+        })).collect();
+        if thread.is_some() {
+            json!({"items": [{"type":"user_message","itemId":"images","text":"Worker fixture","photos":files}]})
+        } else {
+            json!({"messages": [{"role":"user","id":"images","text":"Main fixture","photos":files}]})
+        }
+    }).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let stopped = Arc::new(AtomicBool::new(false));
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let server = {
+        let (stopped, requested) = (stopped.clone(), requested.clone());
+        thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() { continue; }
+                let request = line.split_whitespace().nth(1).unwrap_or("/");
+                let url = reqwest::Url::parse(&format!("http://fixture{request}")).unwrap();
+                loop {
+                    line.clear();
+                    if !matches!(reader.read_line(&mut line), Ok(n) if n > 0) || line == "\r\n" { break; }
+                }
+                let args: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                let index = match args.get("threadId").map(String::as_str) {
+                    Some("bot-thread") => 1,
+                    Some("child") => 2,
+                    _ => 0,
+                };
+                let image = args.get("attachmentId").or_else(|| args.get("id"))
+                    .and_then(|id| id.strip_prefix("image-")).and_then(|id| id.parse::<usize>().ok());
+                let (mime, body) = if let Some(image) = image {
+                    requested.lock().unwrap().push((index, image));
+                    ("image/png", pngs[2 * index + image].clone())
+                } else {
+                    ("application/json", windows[index].to_string().into_bytes())
+                };
+                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = socket.write_all(&body);
+            }
+        })
+    };
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1160., 710.), Env::new(true, 1.));
+    // Collect history before scheduling thumbnails so the first frame is the real placeholder.
+    rt.state.load();
+    let mut expected = Vec::new();
+    for page in pages.iter() {
+        rt.state.switch_conversation(page.clone());
+        let start = Instant::now();
+        let page = loop {
+            if let Some(read) = rt.state.worker_history.take().or_else(|| rt.state.history.take()) {
+                break read.unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(2));
+        };
+        rt.state.recent_loaded(page);
+        rt.invalidate();
+        settle(&mut rt);
+        let keys = ["entry/images/file/0", "entry/images/file/1"];
+        let cold = keys.map(|key| find(&rt, key).unwrap());
+        let start = Instant::now();
+        while rt.state.messages[0].photos.iter().any(|file| rt.state.media.preview(file).is_none()) {
+            workspace_view::chat_media::poll(&mut rt.state);
+            workspace_view::chat_media::load_visible(&mut rt.state);
+            assert!(start.elapsed() < Duration::from_secs(3), "previews not ready: {:?}", requested.lock().unwrap());
+            thread::sleep(Duration::from_millis(2));
+        }
+        rt.invalidate();
+        settle(&mut rt);
+        assert_eq!(keys.map(|key| find(&rt, key).unwrap()), cold, "decoded tiles must not shift layout");
+        expected.push(rt.state.messages[0].photos.iter().map(|file| rt.state.media.preview(file).unwrap().id()).collect::<Vec<_>>());
+    }
+    assert_ne!(expected[0], expected[1]);
+    assert_ne!(expected[1], expected[2]);
+    for (index, page) in pages.iter().enumerate() {
+        rt.state.switch_conversation(page.clone());
+        assert_eq!(rt.state.messages[0].photos.iter().map(|file| rt.state.media.preview(file).unwrap().id()).collect::<Vec<_>>(), expected[index]);
+        workspace_view::chat_media::load_visible(&mut rt.state);
+    }
+    let another_connection = state("http://127.0.0.1:1", false);
+    assert!(another_connection.media.preview(&rt.state.messages[0].photos[0]).is_none());
+    let mut fetched = requested.lock().unwrap().clone();
+    fetched.sort_unstable();
+    assert_eq!(fetched, [(0,0), (0,1), (1,0), (1,1), (2,0), (2,1)]);
+    stopped.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+}
+
+#[test]
+#[ignore]
+fn worker_history_fixture_snapshots() {
+    let Ok(dir) = std::env::var("TOT_WORKER_SNAP_DIR") else { return };
+    for (name, size, loaded) in [("loading", "1420x823", false), ("loaded", "1050x734", true)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.show_team = true;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        if loaded {
+            s.recent_loaded(HistoryPage {
+                tracked_send: None, messages: vec![reply("fixture reply")], older: None,
+            });
+        } else {
+            s.worker_history.request(move || {
+                let _ = wait.recv();
+                Ok(HistoryPage { tracked_send: None, messages: vec![], older: None })
+            }, None);
+        }
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Worker history fixture", (1420., 823.), || unreachable!(), view)
+        };
+        let out = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
+            .try_run().unwrap();
+        drop(release);
+    }
 }

@@ -15,6 +15,7 @@ use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, i
 mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
+mod chat_media_cache;
 mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
@@ -2497,6 +2498,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label(if loading { "Loading…" } else { "Load earlier" }, LABEL, c.secondary)),
         );
     }
+    if in_worker && s.history_error.is_none() {
+        let notice = if s.worker_history_cached {
+            Some(("worker-history-cached", "Refreshing worker history…"))
+        } else if !s.history_loaded && s.history_pending() {
+            Some(("worker-history-loading", "Loading worker history…"))
+        } else if s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
+            Some(("worker-history-empty", "No visible messages yet."))
+        } else { None };
+        if let Some((key, text)) = notice {
+            transcript = transcript.child(label(text, META, c.secondary).key(key)
+                .role("status").w(column).py(6.));
+        }
+    }
     for (index, message) in s.older_messages.iter().chain(&s.messages).enumerate() {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
             continue;
@@ -2704,7 +2718,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history.is_pending()) {
+    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
