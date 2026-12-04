@@ -2,19 +2,30 @@
 
 ## Unreleased
 
-Candidate: 1.10.1
+### Desktop
 
-Tot answers current work questions from the live host activity feed, in chat and on calls.
+- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
 
 ### Host
 
-- Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
 - Continued engineering tasks read the Hapstack version they started with. Hapstack Settings now counts accepted project-bot worker handoffs that supplied workflow guidance.
 - “What are you working on?” in Live Voice now checks the host's current activity.
 - Tot chat uses a saved reply-length preference when it is backed by the user's words. The current request can still ask for more or less detail.
 
 ### iPhone development build
 
+- Persona avatars have an opaque backing so transparent parts don't show the chat underneath.
+- Project and Persona chats use Tot's keyboard and send motion, and the send arrow stays visible until the host confirms delivery.
+- Saved conversations open already positioned, without animating historical messages into place.
+- The minimized call waveform is centered and the pill settles out before giving its space back to the conversation.
+- Project and Persona chats use Tot's native text editor and show sent messages immediately while the host confirms delivery.
+- Project and Persona chats have the same translucent header and centered high-density avatar above a glass name label.
+- Worker drawers keep their transcript and navigation bar on the same canvas, with provider and model details retained after work ends.
+- Project, Persona and worker chats open on the latest messages without needing a scroll gesture.
+- A swipe on the Channels drawer dismisses it without opening a project or Persona row.
+- The orb starts with a full-size frame from the live renderer, so it no longer grows out of a flat placeholder.
+- A quiet connection chime follows iPhone sound settings and is accompanied by two short haptic taps. Ending a minimized call dismisses the pill without yanking the composer upward.
+- The call orb and waveform stay put when the timer and captions appear.
 - Channels slides out while the destination opens. Its inset project list fades at the edges while more projects are offscreen.
 - The Team icon turns green for the same active project work shown in its drawer. Project chats start loading as Channels closes and show a loading state instead of a blank transcript on a cold open.
 - Settings and other iPhone drawers share their Rune surface color with the content inside, including when opening a detail view.
@@ -34,6 +45,26 @@ Tot answers current work questions from the live host activity feed, in chat and
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.2 - 2026-12-04
+
+GitHub published release `469233687` as Latest stable from `5cb24109f94985ed75525d140a1782386f883bd8` with 12 verified assets. [Tot 1.10.2](https://github.com/hapwi/tot/releases/tag/v1.10.2)
+
+Tot plays a short connection chime when a Live Voice call is ready.
+
+### Desktop
+
+- Live Voice plays the same quiet connection chime as iPhone, once per call.
+
+## 1.10.1 - 2026-12-04
+
+GitHub published release `469191474` as Latest stable from `d9bef14f77839c160c78df45c3cd428484e70702` with 12 verified assets. [Tot 1.10.1](https://github.com/hapwi/tot/releases/tag/v1.10.1)
+
+Tot answers current work questions from the live host activity feed, in chat and on calls.
+
+### Host
+
+- Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
 
 ## 1.10.0 - 2026-12-04
 

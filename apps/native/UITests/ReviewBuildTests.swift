@@ -3,6 +3,46 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testMinimizedCallEndsBackInChat() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].exists {
+            throw XCTSkip("This check needs the iPhone already paired with its Tot host.")
+        }
+        let start = app.buttons["tot.voice.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 25))
+        start.tap()
+        let minimize = app.buttons["tot.voice.minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 10))
+        let identity = app.descendants(matching: .any)["tot.voice.identity"].firstMatch
+        let status = app.descendants(matching: .any)["tot.voice.status"].firstMatch
+        let firstIdentity = identity.frame
+        let firstStatus = status.frame
+        let mute = app.buttons["tot.voice.mute"]
+        XCTAssertTrue(mute.waitForExistence(timeout: 22))
+        let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: mute)
+        XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 22), .completed)
+        XCTAssertEqual(identity.frame.midY, firstIdentity.midY, accuracy: 2, "Connection must not move the orb")
+        XCTAssertEqual(status.frame.midY, firstStatus.midY, accuracy: 2, "Connection must not move the waveform")
+        mute.tap()
+        capture("connected-call")
+        minimize.tap()
+        let compact = app.buttons["tot.voice.expand"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 8))
+        let pill = app.descendants(matching: .any)["tot.voice.compact"].firstMatch
+        let end = app.buttons["tot.voice.end"]
+        XCTAssertTrue(pill.isHittable || !pill.frame.isEmpty)
+        XCTAssertTrue(status.isHittable || !status.frame.isEmpty)
+        XCTAssertEqual(status.frame.midX, pill.frame.midX, accuracy: 2, "The meter belongs on the pill's centerline")
+        XCTAssertEqual(status.frame.midY, end.frame.midY, accuracy: 2)
+        capture("minimized-call")
+        end.tap()
+        XCTAssertTrue(compact.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 4))
+        capture("dismissed-minimized-call")
+    }
+
     func testSettingsAndUtilityDrawersOpenAndDismiss() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -111,13 +151,15 @@ final class ReviewBuildTests: XCTestCase {
         let transcript = app.scrollViews["tot.channel.transcript"]
         XCTAssertTrue(transcript.waitForExistence(timeout: 8))
         let visibleContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            transcript.staticTexts.allElementsBoundByIndex.contains {
-                $0.isHittable && $0.label != "Load earlier activity" &&
-                    $0.label != "No messages in this thread yet."
+            let text = transcript.staticTexts.allElementsBoundByIndex.filter {
+                $0.label != "Load earlier activity" && $0.label != "No messages in this thread yet."
             }
+            return text.last.map { $0.isHittable } == true
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visibleContent], timeout: 12), .completed,
-                       "The opened project chat must paint transcript content without a scroll gesture")
+                       "The opened project chat must paint the latest text without a scroll gesture")
+        XCTAssertTrue(app.textViews["tot.channel.composer"].isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["tot.channel.title"].firstMatch.exists)
         capture("project-transcript-open")
         let teamDrawer = app.navigationBars["Project team"]
         for cycle in 1...2 {

@@ -38,6 +38,7 @@ struct Agent: Decodable, Identifiable, Sendable {
     }
 
     var reference: WorkerReference {
-        WorkerReference(threadId: threadId, environmentId: environmentId, title: title, status: status)
+        WorkerReference(threadId: threadId, environmentId: environmentId, title: title, status: status,
+                        driverKind: driverKind, model: model, reasoningLabel: reasoning?.label, projectTitle: projectTitle)
     }
 }

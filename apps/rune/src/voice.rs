@@ -31,6 +31,7 @@ use tungstenite::{Error, Message, client::IntoClientRequest, http::header::SEC_W
 
 const PROTOCOL: &str = "tot-voice-v1";
 const RATE: u32 = 24_000;
+const CALL_CONNECTED_WAV: &[u8] = include_bytes!("../../native/iOS/Resources/CallConnected.wav");
 /// 20 ms of 24 kHz mono samples per frame sent to the host.
 const FRAME: usize = 480;
 /// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
@@ -894,7 +895,16 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                     }
                     continue;
                 }
-                let ended = state.lock().ok().and_then(|mut snapshot| apply(&mut snapshot, &event, Instant::now()));
+                let (ended, just_connected) = state.lock().ok().map(|mut snapshot| {
+                    let was_connected = snapshot.connected_at.is_some();
+                    let ended = apply(&mut snapshot, &event, Instant::now());
+                    (ended, !was_connected && snapshot.connected_at.is_some()
+                        && snapshot.phase != Phase::Snoozed)
+                }).unwrap_or_default();
+                if just_connected && ending.is_none() {
+                    // The bundled 24 kHz mono PCM WAV has a fixed 44-byte RIFF header.
+                    audio.play(&CALL_CONNECTED_WAV[44..]);
+                }
                 notify();
                 if let Some(reason) = ended {
                     let _ = socket.close(None);

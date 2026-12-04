@@ -1,14 +1,18 @@
 import SwiftUI
+import CryptoKit
 
 /// Uses the same authenticated, project-ID-only icon endpoint as the web task rows.
 struct ProjectIconView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
     let projectId: String?
     var size: CGFloat = 14
     var name: String? = nil
     @State private var loadedIcon: (scope: [String], image: CGImage)?
+    /// The stock 32px Tot favicon is the same artwork as our bundled high-density icon.
+    private static let stockFavicon = "9be2773a0941fceea99a7b63840db3c8711c49562b429c284241df28b2d7cec3"
 
     var body: some View {
         let projects = store.state?.discovery?.projects
@@ -18,11 +22,12 @@ struct ProjectIconView: View {
             projectId.map { [connection.instanceId, connection.origin, connection.deviceId, $0] }
         }
         let canShowIcon = projects == nil || version?.isEmpty == false
+        let pixels = size * displayScale > 96 ? 192 : 96
         let shape = RoundedRectangle(cornerRadius: max(3, size * 0.27), style: .continuous)
         let badge = name.flatMap { $0.isEmpty ? nil : $0 }
         Group {
             if canShowIcon, let loadedIcon, loadedIcon.scope == scope {
-                Image(decorative: loadedIcon.image, scale: 2).resizable().scaledToFit()
+                Image(decorative: loadedIcon.image, scale: displayScale).resizable().interpolation(.high).scaledToFit()
                     .clipShape(shape.inset(by: 1))
                     .background(theme.card, in: shape)
             } else if let badge {
@@ -38,9 +43,9 @@ struct ProjectIconView: View {
         .clipShape(shape)
         .overlay { shape.strokeBorder(.white.opacity(scheme == .dark ? 0.13 : 0.35)) }
         .accessibilityHidden(true)
-        .task(id: (scope ?? []) + [version ?? "", String(canShowIcon)]) {
+        .task(id: (scope ?? []) + [version ?? "", String(canShowIcon), String(pixels)]) {
             guard canShowIcon, let scope, let projectId, let api = store.api else { return }
-            let key = "project:" + projectId
+            let key = "project:" + projectId + ":\(pixels)"
             let cache = AvatarImageCache.shared
             let cached = await cache.read(key, for: api.record)
             guard !Task.isCancelled, store.api === api else { return }
@@ -48,8 +53,11 @@ struct ProjectIconView: View {
             guard let version, !version.isEmpty, version != cached?.version else { return }
             do {
                 let data = try await api.projectIcon(projectId, version: version)
+                let source = data.count <= 16_384 &&
+                    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == Self.stockFavicon
+                    ? UIImage(named: "TotProjectIcon")?.pngData() ?? data : data
                 guard !Task.isCancelled, store.api === api,
-                      let image = await cache.accept(data, key: key, version: version, record: api.record, size: 64),
+                      let image = await cache.accept(source, key: key, version: version, record: api.record, size: pixels),
                       !Task.isCancelled, store.api === api else { return }
                 loadedIcon = (scope, image)
             } catch {

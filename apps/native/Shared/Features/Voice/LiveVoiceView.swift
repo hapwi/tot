@@ -27,57 +27,62 @@ struct LiveVoiceBar: View {
     @State private var unfolded = false
     let voice: LiveVoice
     let motion: Namespace.ID
+    let compact: Bool
+    let dismissing: Bool
     let retry: () -> Void
+    let end: () -> Void
     var expand: (() -> Void)? = nil
 
     var body: some View {
-        if voice.active {
-            HStack(spacing: 6) {
-                Button { expand?() } label: {
-                    HStack {
-                        CallMotionOrb(phase: voice.phase, size: 30, motion: motion)
-                        Spacer(minLength: 0)
+        if compact {
+            HStack(spacing: 0) {
+                Button(action: { expand?() }) {
+                    HStack(spacing: 2) {
+                        CallMotionOrb(phase: voice.phase, size: 36, motion: motion)
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.mutedForeground)
+                            .opacity(unfolded || reduceMotion ? 1 : 0)
                     }
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .frame(width: 64, height: 44).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open call")
                 .accessibilityValue(voice.isSnoozed && voice.resultReady ? "Result ready" : voice.phase.label(muted: voice.muted))
                 .accessibilityIdentifier("tot.voice.expand")
-                HStack(spacing: 6) {
+                .frame(width: 88, alignment: .leading)
+                LiveVoiceStatus(voice: voice, compact: true)
+                    .frame(maxWidth: .infinity)
+                    .opacity(unfolded || reduceMotion ? 1 : 0)
+                    .allowsHitTesting(false)
+                HStack(spacing: 0) {
                     if voice.isSnoozed {
                         Button("Wake") { voice.wake() }
                             .font(.tot(.footnote, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 44)
+                            .frame(width: 44, height: 44)
                             .accessibilityIdentifier("tot.voice.wake")
                     } else if voice.phase != .connecting && voice.phase != .closing {
                         icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
                              id: "tot.voice.mute") { voice.toggleMute() }
+                    } else {
+                        Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
                     }
-                    Button { voice.end() } label: {
+                    Button(action: end) {
                         Label("End voice", totIcon: .callEnd).labelStyle(.iconOnly)
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 36)
                             .background(.red, in: .circle)
+                            .frame(width: 44, height: 44).contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
                     .disabled(voice.phase == .closing)
                     .accessibilityIdentifier("tot.voice.end")
                 }
                 .opacity(unfolded || reduceMotion ? 1 : 0)
             }
-            .padding(.leading, 13)
-            .padding(.trailing, 6)
-            .padding(.vertical, 4)
-            .frame(minHeight: 48)
-            .frame(maxWidth: 300)
-            .overlay {
-                LiveVoiceStatus(voice: voice, compact: true)
-                    .frame(maxWidth: 112)
-                    .opacity(unfolded || reduceMotion ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .padding(.horizontal, 5)
+            .frame(height: 52)
+            .frame(maxWidth: 306)
             .background {
                 let shape = CallPillShape(progress: unfolded || reduceMotion ? 1 : 0,
                                           fromRight: direction == .rightToLeft)
@@ -85,6 +90,11 @@ struct LiveVoiceBar: View {
                     .overlay { shape.stroke(theme.foreground.opacity(0.16), lineWidth: 1) }
                     .allowsHitTesting(false)
             }
+            .scaleEffect(reduceMotion || !dismissing ? 1 : 0.88)
+            .offset(y: reduceMotion || !dismissing ? 0 : 10)
+            .opacity(dismissing ? 0 : 1)
+            .allowsHitTesting(!dismissing)
+            .accessibilityHidden(dismissing)
             .onAppear {
                 // Keep the dock's layout footprint stable. Only its visible chrome unfolds,
                 // so it doesn't resize the transcript or clip the shared orb in flight.
@@ -92,6 +102,7 @@ struct LiveVoiceBar: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Voice")
+            .accessibilityIdentifier("tot.voice.compact")
         } else if let reason = voice.endedReason {
             HStack(spacing: 8) {
                 Text(reason).font(.tot(.footnote)).lineLimit(3)
@@ -111,7 +122,7 @@ struct LiveVoiceBar: View {
     private func icon(_ name: String, _ glyph: TotIcon, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(name, totIcon: glyph).labelStyle(.iconOnly)
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
         }
         .tint(.primary)
         .accessibilityIdentifier(id)
@@ -165,38 +176,47 @@ struct LiveVoiceCallScreen: View {
                 .accessibilityIdentifier("tot.voice.minimize")
             }
             Spacer(minLength: 8)
-            CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
-            Text(store.nickname).font(.tot(.title, weight: .semibold))
+            VStack(spacing: 16) {
+                CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
+                Text(store.nickname).font(.tot(.title, weight: .semibold))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("tot.voice.identity")
             LiveVoiceStatus(voice: voice, compact: false)
-            if voice.phase != .connecting {
-                Text(startedAt, style: .timer)
-                    .font(.tot(.footnote)).monospacedDigit()
-                    .foregroundStyle(theme.mutedForeground)
-            }
-            if let notice = voice.notice {
-                Text(notice).font(.tot(.footnote)).foregroundStyle(.orange).multilineTextAlignment(.center)
-            } else if voice.isSnoozed && voice.resultReady {
-                Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-            } else if let caption = voice.caption {
-                VStack(spacing: 5) {
-                    Text(caption.fromTot ? store.nickname : "You")
-                        .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
-                    ScrollView {
-                        Text(caption.text)
-                            .font(.tot(.callout)).foregroundStyle(theme.foreground)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(startedAt, style: .timer)
+                .font(.tot(.footnote)).monospacedDigit()
+                .foregroundStyle(theme.mutedForeground)
+                .opacity(voice.phase == .connecting ? 0 : 1)
+                .accessibilityHidden(voice.phase == .connecting)
+            // Keep the same footprint before and after connection and as captions stream.
+            ZStack(alignment: .top) {
+                Color.clear.accessibilityHidden(true)
+                if let notice = voice.notice {
+                    Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
+                        .multilineTextAlignment(.center).lineLimit(4)
+                } else if voice.isSnoozed && voice.resultReady {
+                    Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                } else if let caption = voice.caption {
+                    VStack(spacing: 5) {
+                        Text(caption.fromTot ? store.nickname : "You")
+                            .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                        ScrollView {
+                            Text(caption.text)
+                                .font(.tot(.callout)).foregroundStyle(theme.foreground)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.hidden)
+                        .defaultScrollAnchor(.bottom)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .scrollIndicators(.hidden)
-                    .defaultScrollAnchor(.bottom)
-                    .frame(height: 92)
+                    .accessibilityIdentifier("tot.voice.caption")
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
+                    .onDisappear { captionFrame = .null }
                 }
-                .frame(maxWidth: 440)
-                .accessibilityIdentifier("tot.voice.caption")
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
-                .onDisappear { captionFrame = .null }
             }
+            .frame(maxWidth: 440)
+            .frame(height: 112)
             Spacer(minLength: 8)
             HStack(spacing: 34) {
                 if voice.isSnoozed {
@@ -286,6 +306,7 @@ private struct LiveVoiceStatus: View {
                 }
             }
         }
+        .frame(height: 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text ?? voice.phase.label(muted: voice.muted))
         .accessibilityIdentifier("tot.voice.status")
@@ -299,17 +320,18 @@ private struct LiveVoiceStatus: View {
         let level = speaking ? output : voice.signalLevel(input: true)
         let silent = (receiving && voice.muted) || voice.phase == .closing
         let meter = silent ? 0 : (receiving || speaking) ? level : 0
-        let height: CGFloat = compact ? 24 : 28
+        let height: CGFloat = 28
         let resting: CGFloat = 3
         let tint = speaking ? Color(hex: 0x22D3EE) : theme.foreground
-        return HStack(spacing: compact ? 3 : 4) {
+        return HStack(spacing: 4) {
             ForEach(0..<13) { index in
                 let center = 1 - Double(abs(index - 6)) * 0.12
                 let pulse = reduceMotion ? 0.65 : 0.63 + 0.37 * sin(time * 9 - Double(index) * 0.85)
                 let idle = 0.12 + center * 0.16
                 let amplitude = silent ? 0 : busy ? 0.42 * pulse : max(idle, meter * pulse) * center
                 Capsule().fill(tint.opacity(silent ? 0.26 : 0.78))
-                    .frame(width: resting, height: resting + (height - resting) * amplitude)
+                    .frame(width: compact ? 4 : resting,
+                           height: resting + (height - resting) * amplitude)
             }
         }
         .frame(height: height)

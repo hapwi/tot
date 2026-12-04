@@ -711,20 +711,8 @@ struct ComposerView: View {
             case .preparing, .transcribing: break
             }
         } label: {
-            ZStack {
-                // Transcription keeps Finish in place and spins inside the same circle.
-                if voicePhase == .transcribing {
-                    ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
-                        .transition(.identity)
-                } else {
-                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(uiColor: .systemBackground))
-                        .contentTransition(symbolTransition)
-                        .opacity(dimIcon ? 0.5 : 1)
-                        .transition(.identity)
-                }
-            }
-            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
+            ComposerActionGlyph(symbol: symbol, dimmed: dimIcon, busy: voicePhase == .transcribing,
+                                transition: symbolTransition)
         }
         .buttonStyle(ComposerPrimaryButtonStyle())
         .disabled(!enabled)
@@ -742,7 +730,32 @@ struct ComposerView: View {
     }
 }
 
-private struct ComposerPrimaryButtonStyle: ButtonStyle {
+struct ComposerActionGlyph: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let symbol: String
+    var dimmed = false
+    var busy = false
+    var transition: ContentTransition = .opacity
+
+    var body: some View {
+        let ink = Color(uiColor: .systemBackground)
+        ZStack {
+            if busy {
+                ProgressView().controlSize(.small).tint(ink)
+                    .transition(.identity)
+            } else {
+                Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .contentTransition(reduceMotion ? .identity : transition)
+                    .opacity(dimmed ? 0.5 : 1)
+                    .transition(.identity)
+            }
+        }
+        .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
+    }
+}
+
+struct ComposerPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -759,7 +772,7 @@ private struct ComposerPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-private struct ComposerControlSlots: PreferenceKey {
+struct ComposerControlSlots: PreferenceKey {
     var attachment: Anchor<CGRect>?
     var submission: Anchor<CGRect>?
 
@@ -771,14 +784,15 @@ private struct ComposerControlSlots: PreferenceKey {
     }
 }
 
-private enum ComposerAttachmentAction { case photos, file }
+enum ComposerAttachmentAction { case photos, file }
 
 /// Only the plus is the menu's source view. UIKit can lift it independently of the glass
 /// enclosing the editor, including when the keyboard occupies the bottom of the window.
-private struct AttachmentMenuButton: UIViewRepresentable {
+struct AttachmentMenuButton: UIViewRepresentable {
     let enabled: Bool
     let uploading: Bool
     let cancel: (() -> Void)?
+    var identifier = "tot.attach"
     let select: (ComposerAttachmentAction) -> Void
 
     @MainActor final class Coordinator {
@@ -827,7 +841,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
         coordinator.cancel = cancel
         button.isEnabled = cancel != nil || enabled
         button.showsMenuAsPrimaryAction = cancel == nil
-        button.accessibilityIdentifier = cancel == nil ? "tot.attach" : "tot.dictation.cancel"
+        button.accessibilityIdentifier = cancel == nil ? identifier : "tot.dictation.cancel"
         button.accessibilityLabel = cancel != nil ? "Cancel dictation" : uploading ? "Uploading attachments" : "Attach photos or files"
         guard !button.isHeld else { return }
         // Geometry updates can move the plus every frame. Its menu can read current actions
@@ -844,7 +858,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 /// `reveal` grows each bar from its own centerline and returns it there, without moving the slot.
 /// SwiftUI reads `animatableData` off the main actor, so the animatable shell is nonisolated and
 /// hands the interpolated value to the main-actor bars, which own the sampled levels.
-private nonisolated struct DictationWaveform: View, Animatable {
+nonisolated struct DictationWaveform: View, Animatable {
     let phase: ComposerDictation.Phase
     /// Whether voice input is active; the waveform is an accessibility element only then.
     let active: Bool

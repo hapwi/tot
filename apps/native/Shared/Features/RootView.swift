@@ -32,12 +32,13 @@ struct RootView: View {
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var voice = LiveVoice()
-    private enum CallPresentation { case closed, fullScreen, compact }
+    private enum CallPresentation { case closed, fullScreen, compact, closingCompact }
     @State private var callPresentation: CallPresentation = .closed
     @Namespace private var callMotion
     @State private var callStarted = Date.now
     private var callExpanded: Bool { callPresentation == .fullScreen }
     private var callMinimized: Bool { callPresentation == .compact }
+    private var callDockClosing: Bool { callPresentation == .closingCompact }
     private var channelsPresented: Bool { channelsOpen || channelsDismissal != nil }
 
     var body: some View {
@@ -54,13 +55,13 @@ struct RootView: View {
                     let width = min(320, proxy.size.width * 0.84)
                     ChannelsDrawer(
                         close: { closeChannels() },
-                        main: { closeChannels(); phoneChannel = nil },
-                        inFlight: { closeChannels(); activityDrawer = .inFlight },
-                        usage: { closeChannels(); section = .limits },
-                        terminals: { closeChannels(); section = .terminals },
-                        personas: { closeChannels(); showPhonePersonas = true },
-                        settings: { closeChannels(); section = .settings },
-                        openChannel: selectPhoneChannel,
+                        main: { navigateFromChannels { phoneChannel = nil } },
+                        inFlight: { navigateFromChannels { activityDrawer = .inFlight } },
+                        usage: { navigateFromChannels { section = .limits } },
+                        terminals: { navigateFromChannels { section = .terminals } },
+                        personas: { navigateFromChannels { showPhonePersonas = true } },
+                        settings: { navigateFromChannels { section = .settings } },
+                        openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
                         activeChannel: phoneChannel?.id
                     )
                     .frame(width: width)
@@ -89,12 +90,18 @@ struct RootView: View {
             }
         }
         .onChange(of: voice.active) { _, active in
-            if !active { setCallPresentation(.closed) }
+            if !active { closeCallPresentation() }
         }
     }
 
     private var channelsAnimation: Animation? {
         reduceMotion ? nil : .smooth(duration: 0.26, extraBounce: 0)
+    }
+
+    private func navigateFromChannels(_ action: () -> Void) {
+        guard channelsOpen else { return }
+        closeChannels()
+        action()
     }
 
     private func closeChannels() {
@@ -115,13 +122,9 @@ struct RootView: View {
         let rtl = direction == .rightToLeft
         let horizontal = value.translation.width * (rtl ? -1 : 1)
         let leadingDistance = rtl ? surfaceWidth - value.startLocation.x : value.startLocation.x
-        guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
-        if channelsOpen && horizontal < -32 {
-            closeChannels()
-        } else if !channelsPresented && store.connection != nil && !showPairing
-                    && store.phase != "Pairing required" && leadingDistance <= 25 && horizontal > 36 {
-            openChannels()
-        }
+        guard !channelsPresented, store.connection != nil, !showPairing, store.phase != "Pairing required",
+              leadingDistance <= 25, horizontal > 36, horizontal > abs(value.translation.height) * 1.5 else { return }
+        openChannels()
     }
 
     private var channelButton: some View {
@@ -155,8 +158,7 @@ struct RootView: View {
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam, voice: voice,
                                          openVoice: { if let api = store.api { startVoice(api) } },
-                                         expandVoice: expandCall, callMotion: callMotion,
-                                         showCallDock: callMinimized || voice.endedReason != nil)
+                                         callDock: AnyView(callDock))
                             .id(channel.id)
                             .navigationBarBackButtonHidden()
                     }
@@ -305,16 +307,31 @@ struct RootView: View {
     }
 
     private func endCall() {
-        setCallPresentation(.closed)
+        closeCallPresentation()
         voice.end()
     }
 
+    private func closeCallPresentation() {
+        guard !callDockClosing else { return }
+        guard callMinimized else { setCallPresentation(.closed); return }
+        // Keep the pill and its inset mounted while its chrome leaves, even if the host
+        // has already acknowledged End. Only release the transcript inset afterward.
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28),
+                      completionCriteria: .removed) {
+            callPresentation = .closingCompact
+        } completion: {
+            guard callDockClosing else { return }
+            setCallPresentation(.closed)
+        }
+    }
+
     @ViewBuilder private var callDock: some View {
-        if phoneChannel == nil, (callMinimized && voice.active) || voice.endedReason != nil, let api = store.api {
-            LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, expand: expandCall)
+        if let api = store.api, callMinimized || callDockClosing || voice.endedReason != nil {
+            LiveVoiceBar(voice: voice, motion: callMotion, compact: callMinimized || callDockClosing,
+                         dismissing: callDockClosing, retry: { startVoice(api) }, end: endCall, expand: expandCall)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
-                .transition(reduceMotion ? .identity : .opacity)
+                .transition(.asymmetric(insertion: .opacity, removal: .identity))
         }
     }
 
@@ -360,7 +377,8 @@ struct RootView: View {
     }
 
     private var conversation: some View {
-        ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock),
+        ConversationView(questionTarget: $questionTarget,
+                         callDock: phoneChannel == nil ? AnyView(callDock) : nil,
                          openProjectActivity: { activityDrawer = .project($0, team: false) })
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)

@@ -2199,11 +2199,13 @@ if [ "${TOT_UPDATE_SCOPE_HANDSHAKE:-}" = 1 ]; then
 fi
 pid=$1; target=$2; staged=$3; stagedir=$4; backup=$5; result=$6; mode=$7; version=$8; shift 8
 note() { printf '%s\n' "$1" > "$result"; }
+clean_stage() { rm -rf -- "$stagedir"; }
 waited=0
 while kill -0 "$pid" 2>/dev/null; do
   # A launcher can retain its exited child until after we reopen the app.
   case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
   if [ "$waited" -ge 600 ]; then
+    clean_stage
     note "failed Tot did not quit within a minute, so the update was not applied."
     exit 1
   fi
@@ -2213,18 +2215,21 @@ done
 relaunch() { "$@" </dev/null >/dev/null 2>&1 & }
 if [ "$mode" = "appimage" ]; then
   if [ ! -f "$staged" ] || [ -L "$staged" ] || [ ! -f "$target" ] || [ -L "$target" ]; then
+    clean_stage
     note "failed The downloaded update or the installed AppImage was missing, so nothing was changed."
     relaunch "$@"
     exit 1
   fi
   if ! ln "$target" "$backup" 2>/dev/null && ! cp -p "$target" "$backup"; then
     rm -f -- "$backup"
+    clean_stage
     note "failed Tot could not keep a copy of the installed AppImage, so nothing was changed."
     relaunch "$@"
     exit 1
   fi
   if ! mv -f "$staged" "$target"; then
     rm -f -- "$backup"
+    clean_stage
     note "failed Tot could not put the update in place, so nothing was changed."
     relaunch "$@"
     exit 1
@@ -2244,12 +2249,12 @@ if [ "$mode" = "appimage" ]; then
     code=$?
     if [ "$code" -ne 0 ]; then
       if mv -f "$backup" "$target"; then
+        clean_stage
         note "failed The updated app could not start. The previous version was restored."
         relaunch "$@"
       else
         note "failed The updated app could not start. The previous AppImage is retained at $backup."
       fi
-      rm -rf -- "$stagedir"
       exit 1
     fi
   fi
@@ -2259,31 +2264,39 @@ if [ "$mode" = "appimage" ]; then
 fi
 if [ "$mode" = "dir" ]; then
   if [ ! -d "$staged" ] || [ -L "$staged" ] || [ ! -d "$target" ] || [ -L "$target" ]; then
+    clean_stage
     note "failed The downloaded update or the installed app was missing, so nothing was changed."
     "$@" >/dev/null 2>&1 &
     exit 1
   fi
 else
   if [ ! -f "$staged" ] || [ -L "$staged" ] || [ ! -f "$target" ] || [ -L "$target" ]; then
+    clean_stage
     note "failed The downloaded update or the installed executable was missing, so nothing was changed."
     "$@" >/dev/null 2>&1 &
     exit 1
   fi
 fi
 if ! mv "$target" "$backup"; then
+  clean_stage
   note "failed Tot could not move the installed app aside, so nothing was changed."
   "$@" >/dev/null 2>&1 &
   exit 1
 fi
 if ! mv "$staged" "$target"; then
-  mv "$backup" "$target"
-  note "failed Tot could not put the update in place. The previous version was restored."
-  "$@" >/dev/null 2>&1 &
+  if mv "$backup" "$target"; then
+    clean_stage
+    note "failed Tot could not put the update in place. The previous version was restored."
+    relaunch "$@"
+  else
+    note "failed Tot could not put the update in place. The previous version is retained at $backup."
+  fi
   exit 1
 fi
 if [ "$mode" = "dir" ] && [ "$(uname -s)" = "Darwin" ]; then
   if ! "$@"; then
     if mv "$target" "$staged" && mv "$backup" "$target"; then
+      clean_stage
       note "failed The updated app could not open. The previous version was restored."
       "$@"
     else
@@ -2294,6 +2307,7 @@ if [ "$mode" = "dir" ] && [ "$(uname -s)" = "Darwin" ]; then
 else
   if ! "$@"; then
     if mv "$target" "$staged" && mv "$backup" "$target"; then
+      clean_stage
       note "failed The updated app could not launch. The previous version was restored."
       "$@" >/dev/null 2>&1 &
     else

@@ -5,6 +5,7 @@ struct ConversationView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var lastVisibleRow: String?
     @State private var restoredReadingKey: String?
+    @State private var preparingReadingPosition = true
     @State private var readerTookControl = false
     @State private var returnedSince: Date?
     @State private var returnedAt = Date()
@@ -23,7 +24,6 @@ struct ConversationView: View {
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
     @State private var returning = false
     @State private var scroller = TranscriptScroller()
-    private static let historyBatch = 20
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
     @State private var visibleHistoryAnchor: String?
@@ -74,12 +74,7 @@ struct ConversationView: View {
                     }
                 }
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { dockViewport.recordVisible($0) }
-            .background {
-                Color.clear
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { dockViewport.recordUnobstructed($0) }
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
+            .measureComposerViewport(dockViewport)
             .background { theme.background.ignoresSafeArea() }
             .onDisappear { saveReadingPosition(); sendMotion.cancel() }
             .onChange(of: scene) { _, phase in
@@ -103,8 +98,9 @@ struct ConversationView: View {
         ScrollViewReader { proxy in
             let allRows = store.conversationRows
             let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
-                ?? max(0, allRows.count - Self.historyBatch)
+                ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
+            let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
             ScrollView {
                 VStack(spacing: 0) {
                     history(firstRow: rows.first?.id, start: start)
@@ -147,6 +143,13 @@ struct ConversationView: View {
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
             // offset is placed at the end of real rows instead of carried over from no content.
             .id(rows.isEmpty && (store.state == nil || store.restoredSnapshot))
+            .opacity(historyReady ? 1 : 0)
+            .allowsHitTesting(historyReady)
+            .accessibilityHidden(!historyReady)
+            .animation(nil, value: historyReady)
+            .overlay {
+                if !historyReady { ProgressView().accessibilityLabel("Loading conversation") }
+            }
             .scrollEdgeEffectHidden(true, for: .bottom)
             .scrollEdgeEffectHidden(true, for: .top)
             .accessibilityIdentifier("tot.transcript")
@@ -171,10 +174,13 @@ struct ConversationView: View {
                 TranscriptEnd(geometry).changes(dragStart: dragStartOffset)
             } action: { previous, next in
                 if tail.atEnd != next.atEnd { tail.atEnd = next.atEnd }
+                if !rows.isEmpty, !tail.landed, tail.following, next.viewportHeight > 0 {
+                    if next.settledAtEnd { tail.landed = true }
+                    else { moveToLatest(animated: false) }
+                }
                 if next.atEnd {
                     if !userScrolling, !tail.following { tail.following = true }
                     if returning { returning = false }
-                    if !rows.isEmpty, !tail.landed { tail.landed = true }
                 } else if userScrolling, next.draggedIntoHistory, tail.following {
                     // Increasing the offset moves toward the latest message. Only a drag
                     // in the other direction should leave live follow and offer a jump back.
@@ -222,8 +228,13 @@ struct ConversationView: View {
                     }
                 }
             }
-            .task(id: rows.isEmpty ? nil : readingKey.map { $0 + (store.phase == "Connected" && !store.restoredSnapshot ? ".live" : ".cached") }) {
-                guard let key = readingKey, !rows.isEmpty, restoredReadingKey != key else { return }
+            .task(id: rows.isEmpty ? nil : (readingKey ?? "") + (store.phase == "Connected" && !store.restoredSnapshot ? ".live" : ".cached")) {
+                guard !rows.isEmpty else { return }
+                guard let key = readingKey, restoredReadingKey != key else {
+                    preparingReadingPosition = false
+                    return
+                }
+                defer { if !Task.isCancelled { preparingReadingPosition = false } }
                 if let saved = UserDefaults.standard.string(forKey: key), !readerTookControl {
                     while !store.conversationRows.contains(where: { $0.id == saved }) && store.hasOlder {
                         guard store.phase == "Connected", !store.restoredSnapshot else { return }
@@ -235,11 +246,13 @@ struct ConversationView: View {
                     guard !Task.isCancelled, readingKey == key else { return }
                     if !readerTookControl, let index = store.conversationRows.firstIndex(where: { $0.id == saved }) {
                         tail.following = false
-                        tail.landed = true
                         lastVisibleRow = saved
-                        firstDisplayedID = store.conversationRows[max(0, index - Self.historyBatch)].id
+                        firstDisplayedID = store.conversationRows[max(0, index - TranscriptEnd.historyBatch)].id
                         await Task.yield()
-                        if !Task.isCancelled && !readerTookControl { proxy.scrollTo(saved, anchor: .top) }
+                        if !Task.isCancelled && !readerTookControl {
+                            proxy.scrollTo(saved, anchor: .top)
+                            tail.landed = true
+                        }
                     } else if store.restoredSnapshot && !readerTookControl { return }
                 }
                 restoredReadingKey = key
@@ -324,12 +337,11 @@ struct ConversationView: View {
     private var composerDock: some View {
         let visibleHeight = dockViewport.visibleHeight
         let lift = dockViewport.keyboardLift
-        let travel = min(300, max(120, dockViewport.restingHeight * 0.38))
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            ComposerView(sendMotion: sendMotion, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
-                         keyboardExpansion: min(1, lift / travel), keyboardLift: lift,
+            ComposerView(sendMotion: sendMotion, maxEditorLines: dockViewport.editorLines(at: editorLineHeight),
+                         keyboardExpansion: dockViewport.keyboardExpansion, keyboardLift: lift,
                          onFocus: { newReplies.setActive($0) })
                 .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
         }
@@ -431,7 +443,7 @@ struct ConversationView: View {
         let rows = store.conversationRows
         guard let firstRow, let index = rows.firstIndex(where: { $0.id == firstRow }), index > 0 else { return }
         pageAnchor = firstRow
-        firstDisplayedID = rows[max(0, index - Self.historyBatch)].id
+        firstDisplayedID = rows[max(0, index - TranscriptEnd.historyBatch)].id
     }
 
     /// Truthful stream state while the transcript stays visible (web "Reconnecting…" notice).
@@ -519,7 +531,8 @@ private struct TranscriptRowContent: View, Equatable {
     }
 }
 
-private struct TranscriptEnd {
+struct TranscriptEnd {
+    static let historyBatch = 20
     static let rowSpacing: CGFloat = 16
     static let trailingSpace: CGFloat = 4
     let bottom: CGFloat
@@ -531,11 +544,12 @@ private struct TranscriptEnd {
         let bottom: CGFloat
         let viewportHeight: CGFloat
         let atEnd: Bool
+        let settledAtEnd: Bool
         let draggedIntoHistory: Bool
     }
 
     func changes(dragStart: CGFloat?) -> Changes {
-        Changes(bottom: bottom, viewportHeight: viewportHeight, atEnd: atEnd,
+        Changes(bottom: bottom, viewportHeight: viewportHeight, atEnd: atEnd, settledAtEnd: offset >= bottom - 0.5,
                 draggedIntoHistory: dragStart.map { offset < $0 - 2 } ?? false)
     }
 
@@ -567,13 +581,19 @@ private struct TranscriptEnd {
 }
 
 /// These measurements shape the dock. SwiftUI's safe area positions it above the keyboard.
-@MainActor @Observable private final class ComposerDockViewport {
+@MainActor @Observable final class ComposerDockViewport {
     private var visible = CGSize(width: 0, height: 640)
     private var resting: CGSize?
     @ObservationIgnored private var unobstructed: CGSize?
 
     var visibleHeight: CGFloat { visible.height }
-    var restingHeight: CGFloat { resting?.height ?? visible.height }
+    var keyboardExpansion: CGFloat {
+        let travel = min(300, max(120, (resting?.height ?? visible.height) * 0.38))
+        return min(1, keyboardLift / travel)
+    }
+    func editorLines(at lineHeight: CGFloat) -> CGFloat {
+        max(1, min(8, min(208, visibleHeight * 0.32) / lineHeight))
+    }
     var keyboardLift: CGFloat {
         guard let resting, abs(resting.width - visible.width) <= 1 else { return 0 }
         return max(0, resting.height - visible.height)
@@ -598,6 +618,17 @@ private struct TranscriptEnd {
                   abs(resting.height - unobstructed.height) > 1 else { return }
         }
         resting = unobstructed
+    }
+}
+
+extension View {
+    func measureComposerViewport(_ viewport: ComposerDockViewport) -> some View {
+        onGeometryChange(for: CGSize.self) { $0.size } action: { viewport.recordVisible($0) }
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport.recordUnobstructed($0) }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
     }
 }
 

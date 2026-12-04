@@ -32,6 +32,8 @@ final class MessageSendTransitionCoordinator: NSObject {
     private let spring = Spring(duration: ComposerMotion.flightDuration, bounce: ComposerMotion.flightBounce)
     private lazy var settledValue = spring.value(target: 1.0, initialVelocity: 0, time: ComposerMotion.flightDuration * 2)
 
+    func isFlying(id: String) -> Bool { flight?.id == id }
+
     /// Copies the live text layout, including scrolling, without the caret or selection chrome.
     func begin(id: String) -> Bool {
         cancel()
