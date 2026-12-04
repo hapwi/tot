@@ -96,6 +96,7 @@ struct ProjectActivityView: View {
     @Environment(TotStore.self) private var store
     let group: ProjectActivity
     var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
+    var team = false
     @State private var action: Agent?
 
     var body: some View {
@@ -160,12 +161,15 @@ struct ProjectActivityView: View {
                     }
                 }
             }
-            if current == nil {
+            if team && shown.agents.isEmpty && retained.isEmpty {
+                Text("No project workers")
+                    .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            } else if current == nil && !team {
                 Text("No longer in flight. The threads are still available.")
                     .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             }
         }
-        .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
+        .navigationTitle(team ? "Project team" : group.project ?? "Project activity").inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .workerActionDialog(action: $action)

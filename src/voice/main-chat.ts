@@ -57,8 +57,9 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   return {
     async runningWork(projectName) {
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
-      const snapshot = await chat.rpc.shellSnapshot();
-      if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+      const view = await chat.readProjectWork(session);
+      if (!view) return "The host is reconnecting. I don’t have a current activity list yet.";
+      const { snapshot, live } = view;
       const identity = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
       const selected = projectName ? snapshot.projects.filter((project) => {
         const named = projectIdentity(project);
@@ -70,10 +71,18 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
         : "I couldn’t identify that project in Tot. What’s its name in Channels?";
       const project = selected[0];
       const inventory = activeProjectWork(chat.store, snapshot, project?.id);
-      const running = inventory.filter((thread) => thread.status !== "waiting");
+      if (!live) {
+        const known = inventory.filter((thread) => thread.status !== "waiting" && thread.status !== "queued");
+        const previous = known.slice(0, 3).map((thread) =>
+          thread.kind === "worker" ? `${thread.title} in ${thread.project}` : `${thread.project}’s project bot`);
+        return previous.length
+          ? `The last host update showed ${previous.join(", ")}. I’m reconnecting for the latest status.`
+          : "The host is reconnecting. I don’t have a current activity list yet.";
+      }
+      const running = inventory.filter((thread) => thread.status !== "waiting" && thread.status !== "queued");
       if (!running.length) {
         const status = inventory.length
-          ? "Nothing is running right now, but some work is waiting."
+          ? "Nothing is running right now, but some work is queued or waiting."
           : project ? `Nothing is running in ${project.title} right now.` : "There’s no project work running right now.";
         const recent = project ? recentProjectRuns(snapshot, project.id)[0] : null;
         if (!recent) return status;

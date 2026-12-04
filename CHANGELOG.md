@@ -2,24 +2,30 @@
 
 ## Unreleased
 
+Candidate: 1.10.1
+
+Tot answers current work questions from the live host activity feed, in chat and on calls.
+
 ### Host
 
+- Tot chat and Live Voice read the same live worker and project-bot activity that drives In flight. A brief reconnect no longer comes back as “nothing is running.”
 - Continued engineering tasks read the Hapstack version they started with. Hapstack Settings now counts accepted project-bot worker handoffs that supplied workflow guidance.
 
 ### iPhone development build
 
+- In flight, Project team and the working cards use the same native drawer. In flight opens after Channels closes, so the two transitions no longer collide.
+- Jump to latest stays visible and tappable while you scroll older messages in Tot, project, Persona and worker threads.
+
 - Working cards open a drawer for just that project, with its bot chat and worker threads. The drawer and In flight use the same Rune theme colors.
 - In flight updates automatically without a Refresh button.
-
 - The In flight drawer uses compact desktop-style project groups with project icons, worker model details and timers.
-
 - The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
 - Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
 - The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.
 - The call orb moves down from the chat header when you start a call, and settles into the compact pill as it unfolds when you minimize. The waveform follows what is playing as well as what the mic hears, without repeating status text.
 - The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
-- Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill and hides while you scroll.
+- Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill.
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.

@@ -29,6 +29,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+import { ProjectWorkFeed } from "../src/chat/project-work-feed.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
@@ -867,6 +868,63 @@ test("a user's workspace activity question reaches the registered bot's read-onl
   assert.equal((await inspect()).result.isError, true);
   assert.equal((await f.invoke("delegate_task", { task: "Start another worker" }, claims)).result.isError, true);
   assert.deepEqual(f.nativeCalls, []);
+});
+
+test("chat and voice share the running project activity feed without opening a second lookup", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const feed = f.chat.projectWorkFeed = new ProjectWorkFeed();
+  const source = {};
+  const project = { id: "tot-source", title: "Tot" };
+  const worker = {
+    ...nativeThread("worker-running", { projectId: project.id, title: "Compare Hermes", status: "running" }),
+    activeRunId: "worker-run", activityRunStatus: "running",
+  };
+  const bot = {
+    ...nativeThread("tot-project-bot:fixture", { projectId: project.id, title: "Tot project bot", status: "running" }),
+    activeRunId: "bot-run", activityRunStatus: "running",
+  };
+  feed.update(source, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [worker, bot] } });
+  feed.update(source, "native", { kind: "snapshot", resolvedRepositoryIdentityRoots: ["/somewhere"],
+    snapshot: { projects: [project], threads: [] } });
+  const fetch = t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    throw new Error("Another status lookup should be unnecessary");
+  });
+  const activity = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  assert.equal(activity.availability, "live");
+  assert.equal(activity.activeCount, 2);
+  assert.deepEqual(activity.active.map((row) => row.kind).sort(), ["project-bot", "worker"]);
+  const voice = mainVoiceChat(f.chat)!;
+  assert.match(await voice.runningWork!(), /2 project threads are running in Tot/);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  // A lost socket cannot turn a positive inventory into an idle answer.
+  feed.disconnect(source);
+  const stale = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  assert.equal(stale.availability, "last-observed");
+  assert.equal(stale.activeCount, null);
+  assert.equal(stale.active.length, 2);
+  assert.match(await voice.runningWork!(), /last host update showed Compare Hermes/);
+
+  // A replacement stream replaces (rather than merges with) the disconnected inventory.
+  feed.update({}, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [] } });
+  assert.match(await voice.runningWork!(), /no project work running/);
+  assert.equal(feed.view("other-environment"), null);
+});
+
+test("a cold work status read retries once and recovers without citing an empty list", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const worker = nativeThread("worker", { title: "Check the current project" });
+  let attempts = 0;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    if (++attempts === 1) throw new Error("Socket reconnected");
+    return {
+      projects: [{ id: worker.projectId, title: "Tot" }],
+      threads: [{ ...worker, activeRunId: null, status: "starting" }],
+    };
+  });
+  const voice = mainVoiceChat(f.chat)!;
+  assert.match(await voice.runningWork!(), /running in Tot.*Check the current project/);
+  assert.equal(attempts, 2);
 });
 
 test("Live Voice reads running project work from the current native inventory", async (t) => {

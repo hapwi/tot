@@ -481,6 +481,7 @@ const actAs = new ActAs(dataDir, store);
 nativeProvider.actAs = chatProvider.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs);
+chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);

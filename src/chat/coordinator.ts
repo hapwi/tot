@@ -120,6 +120,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import type { ProjectWorkFeed, ProjectWorkView } from "./project-work-feed.ts";
 import { activeProjectWork, recentProjectRuns, projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
@@ -232,6 +233,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   personaTot;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
+  projectWorkFeed?: ProjectWorkFeed;
+  private projectWorkRead: { environment: string; attempt: Promise<ProjectWorkView | null> } | null = null;
   hostFleet?: TotHostFleet;
   /** Delivers a /command message to its Act As persona's own thread. */
   onActAsInvoke?: (
@@ -1212,22 +1215,58 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     delete args.brief;
     return args;
   }
+  /** Read the host activity feed, without binding a status question to a worker's old request. */
+  async readProjectWork(session: Pick<ChatProviderSession, "id" | "epoch" | "environmentId" | "threadId">) {
+    const { environmentId } = session;
+    const assertCurrent = () => {
+      const current = this.session();
+      const runtime = this.store.get("chat-t3-runtime")?.environmentId;
+      if (!this.active() || current?.id !== session.id || current.epoch !== session.epoch ||
+          current.environmentId !== environmentId || current.threadId !== session.threadId ||
+          (runtime && runtime !== environmentId))
+        throw new Error("The Tot conversation changed during this read.");
+    };
+    assertCurrent();
+    const live = this.projectWorkFeed?.view(environmentId);
+    if (live?.live) return live;
+    if (this.projectWorkRead?.environment !== environmentId) {
+      const read = async (): Promise<ProjectWorkView | null> => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const feed = this.projectWorkFeed?.view(environmentId);
+          if (feed?.live) return feed;
+          try {
+            const snapshot = await this.rpc.shellSnapshot(undefined, 2000);
+            return { snapshot, observedAt: new Date().toISOString(), live: true };
+          } catch {
+            if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        }
+        return this.projectWorkFeed?.view(environmentId) ?? null;
+      };
+      const pending = { environment: environmentId, attempt: read() };
+      this.projectWorkRead = pending;
+      void pending.attempt.then(() => {
+        if (this.projectWorkRead === pending) this.projectWorkRead = null;
+      }, () => {
+        if (this.projectWorkRead === pending) this.projectWorkRead = null;
+      });
+    }
+    const view = await this.projectWorkRead.attempt;
+    assertCurrent();
+    return view;
+  }
+
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
     if (name === "tot_context" && isRecord(args) && args.kind === "active-workers") {
       const session = this.requireSession(sessionId);
-      const input = this.store.get(`provider-input:${session.activeInputId}`);
-      const work = input && this.work(input.workId);
-      if (!work?.run_id || this.store.get(`report-only:${work.id}`))
-        throw new Error("No live conversation owns this worker inventory read.");
-      const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
-      authority.assertCurrent();
-      const snapshot = await this.rpc.shellSnapshot();
-      authority.assertCurrent();
+      const view = await this.readProjectWork(session);
+      if (!view) return { environmentId: session.environmentId, availability: "reconnecting", activeCount: null };
       const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
+      const { snapshot, observedAt, live } = view;
       const active = activeProjectWork(this.store, snapshot, projectId);
       const max = typeof args.limit === "number" && Number.isInteger(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 12;
-      return { environmentId: session.environmentId, observedAt: new Date().toISOString(),
-        activeCount: active.length, active: active.slice(0, max), omitted: Math.max(0, active.length - max),
+      return { environmentId: session.environmentId, observedAt, availability: live ? "live" : "last-observed",
+        activeCount: live ? active.length : null, active: active.slice(0, max), omitted: Math.max(0, active.length - max),
         ...(projectId ? { recent: recentProjectRuns(snapshot, projectId).slice(0, 3) } : {}) };
     }
     if (name === projectWorkerControlTool.name) {

@@ -559,16 +559,18 @@ export class T3ChatClient {
   async projectSnapshot(): Promise<ShellProjects> {
     return (await this.shellSnapshot()).projects;
   }
-  async shellSnapshot(projectSnapshot?: { projectId: string; leadThreadId: string }) {
+  async shellSnapshot(projectSnapshot?: { projectId: string; leadThreadId: string }, timeoutMs = 15000) {
     // Take just the initial frame on the existing authenticated RPC connection.
     const subscription = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ShellSnapshot>((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("Tot Chat did not provide its project snapshot.")), 15000);
+        timer = setTimeout(() => reject(new Error("Tot Chat did not provide its project snapshot.")), timeoutMs);
         void this.request("orchestration.subscribeShell", projectSnapshot ? { projectSnapshot } : {}, {
           signal: subscription.signal,
-          onItem: (item) => { if (item.kind === "snapshot") resolve(item.snapshot); },
+          onItem: (item) => {
+            if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined) resolve(item.snapshot);
+          },
         }).then(() => reject(new Error("Tot Chat ended the stream without a project snapshot.")), reject);
       });
     } finally {

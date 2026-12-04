@@ -3,6 +3,55 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testActivityDrawersOpenAndCloseWithNativeMotion() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].exists {
+            throw XCTSkip("This check needs the iPhone already paired with its Tot host.")
+        }
+        let channels = app.buttons["tot.channels"]
+        XCTAssertTrue(channels.waitForExistence(timeout: 25))
+        let flight = app.navigationBars["In flight"]
+        for cycle in 1...2 {
+            channels.tap()
+            let activity = app.buttons["tot.channels.in-flight"]
+            XCTAssertTrue(activity.waitForExistence(timeout: 6))
+            activity.tap()
+            XCTAssertTrue(flight.waitForExistence(timeout: 8))
+            XCTAssertFalse(activity.isHittable)
+            XCTAssertFalse(flight.buttons["Refresh"].exists)
+            capture("in-flight-open-\(cycle)")
+            if cycle == 1 { flight.buttons["Done"].tap() }
+            else {
+                let from = flight.coordinate(withNormalizedOffset: CGVector(dx: 0.51, dy: 0.04))
+                let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.51, dy: 0.96))
+                from.press(forDuration: 0.05, thenDragTo: to)
+            }
+            XCTAssertTrue(flight.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(channels.isHittable)
+            capture("in-flight-closed-\(cycle)")
+        }
+
+        channels.tap()
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.channels.project.'"))
+            .firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        let team = app.buttons["tot.channel.team"]
+        XCTAssertTrue(team.waitForExistence(timeout: 8))
+        let teamDrawer = app.navigationBars["Project team"]
+        for cycle in 1...2 {
+            team.tap()
+            XCTAssertTrue(teamDrawer.waitForExistence(timeout: 6))
+            capture("project-team-open-\(cycle)")
+            teamDrawer.buttons["Done"].tap()
+            XCTAssertTrue(teamDrawer.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(team.isHittable)
+            capture("project-team-closed-\(cycle)")
+        }
+    }
+
     func testWorkingStatusPlacement() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
