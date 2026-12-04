@@ -71,7 +71,7 @@ struct WorkerThreadView: View {
         guard requests.isEmpty else { return false }
         if fresh, let thread = page?.thread {
             guard let runID = thread.activeRunId else { return false }
-            let status = page?.recentRuns.first { $0.runId == runID }?.status ?? thread.status
+            let status = page?.recentRuns?.first { $0.runId == runID }?.status ?? thread.status
             return ["preparing", "starting", "running", "in_progress", "inProgress", "started", "streaming"].contains(status ?? "")
         }
         return agent?.isExecuting == true
