@@ -171,6 +171,26 @@ test("a persona can read and manage only its own routines", async (t) => {
   await assert.rejects(f.call({ ...f.args, projectId: "project" }), /derives the owner/);
 });
 
+test("a direct persona request can rebind its routine to the host browser without changing its authority", async (t) => {
+  const f = fixture(t);
+  const routine = (await f.call()).structuredContent as unknown as Routine;
+  const statement = "Switch this routine to the Tot host's browser";
+  const update = { action: "update", id: routine.id, useHostBrowser: true, evidence: statement };
+  let hostBrowser: string | null = null;
+  f.scheduler.hostBrowserClientId = () => hostBrowser;
+  await assert.rejects(f.call(update), /exact current user's/);
+  f.direct(statement);
+  f.store.set("persona-request-kind:persona:input", "routine");
+  await assert.rejects(f.call(update), /direct user scheduling request/);
+  f.store.set("persona-request-kind:persona:input", "user");
+  await assert.rejects(f.call(update), /Connect the Tot desktop browser on the host/);
+  assert.deepEqual(f.scheduler.list(), [routine]);
+  hostBrowser = "registered-rune-host";
+  const rebound = (await f.call(update)).structuredContent as unknown as Routine;
+  assert.deepEqual(rebound, { ...routine, browserClientId: "registered-rune-host" });
+  assert.deepEqual(f.scheduler.history(routine.id), []);
+});
+
 test("private persona scheduling uses the original user receipt, not its injected instructions", async (t) => {
   const f = fixture(t);
   f.direct("Remind me tonight at 8 pm about this");

@@ -8,8 +8,8 @@ import {
   ArrowUpIcon,
   ChartLineIcon,
   GitPullRequestIcon,
+  LayoutGridIcon,
   ListChecksIcon,
-  PanelRightOpenIcon,
   PlusIcon,
   SettingsIcon,
 } from "../components/icons";
@@ -115,7 +115,7 @@ function Header({ mood, animate }: { mood: CompanionMood; animate: boolean }) {
           aria-label="Show work area"
           className="max-sm:hidden"
         >
-          <PanelRightOpenIcon />
+          <LayoutGridIcon />
         </Button>
       </div>
     </header>

@@ -498,6 +498,7 @@ workerGateway.routines = routines;
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
+routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
 const voiceKey = new VoiceKey(dataDir);
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {

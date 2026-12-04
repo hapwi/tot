@@ -232,6 +232,28 @@ test("routine app reference updates cancel pending snapshots and reject invalid 
   assert.equal(f.calls.length, 0);
 });
 
+test("a persona's host browser rebind persists and applies only to new occurrences", async (t) => {
+  const f = fixture(t);
+  f.scheduler.personaExists = () => true;
+  f.scheduler.hostBrowserClientId = () => "linux-rune";
+  const routine = f.scheduler.command({ ...f.input, actAs: "fantasy" }, "original-input") as Routine;
+  f.ready(false);
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  f.scheduler.command({ action: "update", id: routine.id, useHostBrowser: true }, "rebind-input");
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "cancelled");
+  assert.equal(f.scheduler.history(routine.id)[0]?.browserClientId, undefined);
+  f.reopen();
+  f.ready(true);
+  f.now("2026-10-22T16:00:00Z");
+  await f.scheduler.tick();
+  assert.deepEqual(
+    f.calls.map(({ actAs, browserClientId, sourceWorkId, scheduledFor }) =>
+      [actAs, browserClientId, sourceWorkId, scheduledFor]),
+    [["fantasy", "linux-rune", "original-input", "2026-10-22T16:00:00.000Z"]],
+  );
+});
+
 test("Tot owns durable schedules and idempotent create identities without T3 projects", (t) => {
   const f = fixture(t),
     routine = f.create();

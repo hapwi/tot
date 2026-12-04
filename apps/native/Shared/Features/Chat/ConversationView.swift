@@ -31,11 +31,13 @@ struct ConversationView: View {
     @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
     private let callDock: AnyView?
+    private let composerCovered: Bool
     private let openProjectActivity: ((ProjectActivity) -> Void)?
     init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil,
-         openProjectActivity: ((ProjectActivity) -> Void)? = nil) {
+         composerCovered: Bool = false, openProjectActivity: ((ProjectActivity) -> Void)? = nil) {
         _questionTarget = questionTarget
         self.callDock = callDock
+        self.composerCovered = composerCovered
         self.openProjectActivity = openProjectActivity
     }
     @State private var openWorker: WorkerReference?
@@ -330,6 +332,7 @@ struct ConversationView: View {
             ComposerView(sendMotion: sendMotion, maxEditorLines: dockViewport.editorLines(at: editorLineHeight),
                          keyboardExpansion: dockViewport.keyboardExpansion, keyboardLift: lift,
                          onFocus: { newReplies.setActive($0) })
+                .transformEnvironment(\.chatCovered) { $0 = $0 || composerCovered || openWorker != nil }
                 .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in

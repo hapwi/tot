@@ -49,7 +49,11 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            content.accessibilityHidden(channelsPresented || callExpanded)
+            content
+                .environment(\.chatCovered, channelsPresented || callExpanded || showBrowser ||
+                    section != nil || showPhonePersonas || activityDrawer != nil ||
+                    notificationRoutine != nil || notificationWorker != nil)
+                .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
                 Color.black.opacity(channelsOpen ? 0.22 : 0).ignoresSafeArea()
@@ -391,6 +395,7 @@ struct RootView: View {
     private var conversation: some View {
         ConversationView(questionTarget: $questionTarget,
                          callDock: phoneChannel == nil ? AnyView(callDock) : nil,
+                         composerCovered: phoneChannel != nil,
                          openProjectActivity: { activityDrawer = .project($0, team: false) })
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)

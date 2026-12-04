@@ -6,14 +6,23 @@ Candidate: 1.11.4
 
 ### Host
 
+- You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
+
+### Live Voice
+
+- Tot opens with a brief greeting after a break and uses recent conversation when you come back soon.
+- Ask which projects are registered or send a request to a project by name. Tot confirms when the project bot accepts it and tells you when delivery is blocked or unconfirmed.
 
 ### Desktop
 
+- Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
+- Work area uses a grid of panes to distinguish it from the sidebar toggle.
 
 ### iPhone development build
 
+- The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.

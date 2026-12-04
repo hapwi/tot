@@ -727,10 +727,11 @@ struct PhoneChannelView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) { composer }
         .measureComposerViewport(dockViewport)
         .background { theme.background.ignoresSafeArea() }
-        .onDisappear { dictation.cancel(); sendMotion.cancel() }
+        .modifier(ComposerDictationLifecycle(dictation: dictation))
+        .onDisappear { sendMotion.cancel() }
         .onAppear { if !sending { restoreAttempt() } }
         .onChange(of: scene) { _, phase in
-            if phase != .active { dictation.cancel(); sendMotion.cancel() }
+            if phase != .active { sendMotion.cancel() }
         }
         .onChange(of: reduceMotion) { _, reduced in if reduced { sendMotion.cancel() } }
         .onChange(of: canWrite) { _, allowed in if !allowed { dictation.cancel() } }
