@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Built-in Tot tools stay available when another tool catalog fails to load. Personas can look up their routine runs without relying on what was said in the current chat.
+
 ## 1.5.1 - 2026-12-04
 
 GitHub published release `468583810` as Latest stable from `b33f3c16e5e49f4dc506ac29b1ec442b39af0c06` with twelve verified assets. [Tot 1.5.1](https://github.com/hapwi/tot/releases/tag/v1.5.1)

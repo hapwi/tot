@@ -11,7 +11,7 @@ const {
 export const personaRoutineTool: McpTool = {
   ...routineTools[0]!,
   description:
-    "Manage your own persona's one-time reminders and recurring routines. Use this tool when the user asks you to remind them or schedule your work; their explicit request is sufficient scheduling permission. Create a one-time reminder with schedule:{type:'once',runAt:'ISO timestamp with UTC offset'} and the user's IANA timeZone. Quote the current user's scheduling instruction in evidence and keep clientRequestId stable on retry. Tot derives your persona identity; do not supply actAs or projectId. List/history show only your routines. Jobs run under your persona and return to this conversation with existing account permissions; scheduling grants no extra authority. Report the returned timezone and nextRunAt; never claim a reminder is scheduled without the saved receipt.",
+    "Check or manage your persona’s own routines and reminders. For questions about whether, when, or why a routine ran, use action=list to find it and action=history with its id to read the recorded outcome. Runs may happen in a separate thread, so do not infer their status from this chat. Reads need no scheduling instruction. To create or change a routine, quote the user’s current scheduling instruction in evidence and keep clientRequestId stable on retry. For a one-time reminder use schedule:{type:'once',runAt:'ISO timestamp with UTC offset'} and the user's IANA timeZone. Tot derives your identity; do not supply actAs or projectId. Jobs retain existing account permissions. Report the saved timezone and nextRunAt.",
   inputSchema: { ...routineTools[0]!.inputSchema, properties },
 };
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
