@@ -7,6 +7,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
 use std::ptr;
 use wry::WebViewExtMacOS;
+use super::{CUT_RADII, ViewportCuts};
 
 struct Cut { owner: Weak<NSView>, radius: f64 }
 
@@ -46,7 +47,7 @@ impl Overlay {
         for cut in self.input.drain(..) { cut.removeFromSuperview(); }
     }
 
-    pub fn update(&mut self, view: &wry::WebView, pixels: [i32; 4], cuts: [Option<[i32; 4]>; 4]) {
+    pub fn update(&mut self, view: &wry::WebView, pixels: [i32; 4], cuts: ViewportCuts) {
         self.clear();
         let web = view.webview();
         let Some(layer) = web.layer() else { return };
@@ -71,7 +72,7 @@ impl Overlay {
         // Keep the WK layer's ordinary continuous rounding. Subtract the union of the Rune
         // overlays from a full rectangular mask, even when the two rounded holes overlap.
         unsafe { CGMutablePath::add_rect(Some(&path), ptr::null(), layer.bounds()); }
-        let radii = [16, 11, 12, 12].map(|r| (f64::from(r) / sx).round() as i32);
+        let radii = CUT_RADII.map(|r| (f64::from(r) / sx).round() as i32);
         for band in union_bands(pixels[3], cuts, radii) {
             let rect = scaled(band);
             unsafe { CGMutablePath::add_rect(Some(&path), ptr::null(), rect); }
@@ -84,7 +85,7 @@ impl Overlay {
         shape.setFillRule(unsafe { kCAFillRuleEvenOdd });
         unsafe { layer.setMask(Some(&shape)); }
         CATransaction::commit();
-        for (cut, radius) in cuts.into_iter().zip([16., 11., 12., 12.]) {
+        for (cut, radius) in cuts.into_iter().zip(CUT_RADII.map(f64::from)) {
             let Some(cut) = cut else { continue };
             let rect = owner.convertRect_fromView(scaled(cut), Some(&web));
             let allocated = RuneBrowserCut::alloc(mtm).set_ivars(Cut { owner: Weak::from_retained(&owner), radius });
@@ -98,7 +99,7 @@ impl Overlay {
 }
 
 /// Make non-overlapping horizontal rectangles; overlapping holes must never expose WK pixels.
-fn union_bands(height: i32, cuts: [Option<[i32; 4]>; 4], radii: [i32; 4]) -> Vec<[i32; 4]> {
+fn union_bands(height: i32, cuts: ViewportCuts, radii: [i32; CUT_RADII.len()]) -> Vec<[i32; 4]> {
     let row = |y: i32| {
         let mut spans: Vec<(i32, i32)> = cuts.into_iter().zip(radii).filter_map(|(cut, radius)| {
             let [x, top, w, h] = cut?;

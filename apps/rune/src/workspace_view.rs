@@ -1358,14 +1358,13 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
 
 fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     let mut needs_you = 0usize;
-    let mut working = 0usize;
     let mut paused = 0usize;
     let mut queued = 0usize;
     for p in &s.catalog.project_bots {
         for w in &p.workers {
             match s.decisions.reconcile_run_activity(&w.thread_id, &w.run) {
                 Some(st) if Colors::needs_attention(st) => needs_you += 1,
-                Some("Working") => working += 1,
+                Some("Working") => {},
                 Some("Paused") => paused += 1,
                 Some(_) => queued += 1,
                 None => {}
@@ -1373,9 +1372,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         }
     }
     for status in s.catalog.personas.iter().filter_map(Persona::status) {
-        if Colors::needs_attention(status) { needs_you += 1; } else { working += 1; }
+        if Colors::needs_attention(status) { needs_you += 1; }
     }
-    let total = needs_you + working + paused + queued;
 
     // Quiet summary text; the single attention marker lives on the worker that needs you.
     let mut summary = row().gap(8.).items_center();
@@ -1393,9 +1391,6 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         );
     }
     let mut quiet_parts = Vec::new();
-    if working > 0 {
-        quiet_parts.push(format!("{working} working"));
-    }
     if paused > 0 {
         quiet_parts.push(format!("{paused} paused"));
     }
@@ -1429,7 +1424,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     if s.embedded {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
-    let header = if total > 0 { top.child(heading) } else { top };
+    let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
+    let header = if has_summary { Some(top.child(heading)) } else if s.embedded || docked { Some(top) } else { None };
 
     let mut list = col()
         .grow(1.)
@@ -1551,7 +1547,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .min_w(0.)
         .h_full()
         .items_center()
-        .child(header)
+        .children(header)
         .child(list);
     panel_frame(page, c)
 }

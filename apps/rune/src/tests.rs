@@ -1581,11 +1581,10 @@ fn in_flight_worker_rows_align_with_the_project_and_keep_timers_inside() {
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         rt.state.in_flight = true;
         settle(&mut rt);
-        let heading = find(&rt, "flight-heading").unwrap();
+        assert!(find(&rt, "flight-heading").is_none(), "{width}: redundant working header");
         let lead = find(&rt, "flight-project/project").unwrap();
         let worker = find(&rt, "worker/child").unwrap();
         let group = find(&rt, "flight-group/project").unwrap();
-        assert!((heading[0] + 12. - (lead[0] + 8.)).abs() <= 1., "{width}: heading {heading:?} lead {lead:?}");
         assert!((lead[0] - worker[0]).abs() <= 0.5 && (lead[2] - worker[2]).abs() <= 0.5, "{width}");
         let time = find(&rt, "elapsed/child").unwrap();
         assert!(time[0] + time[2] <= worker[0] + worker[2] - 8., "{width}: timer past the row");

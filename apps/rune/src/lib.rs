@@ -1148,6 +1148,16 @@ impl State {
         self.work_area_state.request_open_url_in_browser(url.to_owned());
         ChatLink::InApp
     }
+    fn browser_route_visible(&self) -> bool {
+        self.window_actions.visible
+            && !self.add_project.open
+            && (!self.surfaces.is_open() || self.work_area_state.bench.split())
+            && !self.surfaces.sidebar_update_open()
+            && self.media.viewer.is_none()
+            && self.pins.menu.is_none()
+            && self.work_area
+            && self.work_area_state.is_browser_visible()
+    }
     fn close_work_area(&mut self) {
         self.work_area = false;
         self.browser.park();
@@ -1443,16 +1453,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !s.stash.open && !s.surfaces.composer_model_open {
         s.browser.popover(None);
     }
-    let browser_visible = s.window_actions.visible
-        && !s.changes_menu.open
-        && !s.terminals_menu.open
-        && !s.add_project.open
-        && (!s.surfaces.is_open() || s.work_area_state.bench.split())
-        && !s.surfaces.sidebar_update_open()
-        && s.media.viewer.is_none()
-        && s.pins.menu.is_none()
-        && s.work_area
-        && s.work_area_state.is_browser_visible();
+    if !s.changes_menu.open && !s.terminals_menu.open {
+        s.browser.chrome_popup(None);
+    }
+    let browser_visible = s.browser_route_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);

@@ -7,7 +7,7 @@ const object = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 
 export const projectDelegateDescription =
-  "Start a native subagent owned by this project conversation. Use research, review, or test for independent checks, isolated experiments, or a separate judge. Use worktree isolation when the task writes or requires a clean checkout. For ongoing implementation, delegate to the owning worker and send related follow-ups there. Use a stable clientRequestId. Results return to this conversation automatically.";
+  "Start a Tot worker owned by this project conversation. For role implementation, the default is a separate checkout from an exact local commit. Send related changes to the existing owner. Use predecessorTaskId for a dependent step or integrationTaskIds for one worker to combine finished committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.";
 
 // These four tools ship with Tot's own V2 backend. Keep their stable input surface
 // available when optional discovery fails. V2 still validates the exact caller,
@@ -27,6 +27,7 @@ export const projectOrchestrationTools: readonly McpTool[] = [
       role: choices("implementation", "research", "review", "design", "test", "general"),
       isolation: choices("shared", "worktree"),
       predecessorTaskId: string,
+      integrationTaskIds: { type: "array", items: string, minItems: 2, maxItems: 8 },
       mode: choices("async"),
       clientRequestId: string,
       target: object({

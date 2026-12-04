@@ -1148,6 +1148,26 @@ fn floating_work_area_surfaces_use_the_main_conversation_colour() {
 }
 
 #[test]
+fn terminals_and_changes_leave_the_browser_route_visible_during_resize() {
+    let mut rt = app(1440.);
+    rt.poll = Some(reveal_poll);
+    rt.state.browser.new_tab("https://example.com/");
+    rt.state.work_area_state.show_browser();
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    for (width, changes) in [(1400., false), (1230., true)] {
+        rt.state.terminals_menu.open = !changes;
+        rt.state.changes_menu.open = changes;
+        rt.set_viewport((width, 760.), 1.);
+        rt.frame(1. / 60.);
+        assert!(rt.state.browser_route_visible());
+        let viewport = crate::tests::find(&rt, "browser-viewport").unwrap();
+        assert_eq!(rt.state.browser.native_rect(), viewport);
+        assert!(viewport[0] + viewport[2] <= width);
+    }
+}
+
+#[test]
 fn chrome_popovers_cover_the_sidebar_toggle() {
     let mut rt = app(1400.);
     rt.key(chord('e', false));

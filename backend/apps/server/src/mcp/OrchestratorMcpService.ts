@@ -1,7 +1,6 @@
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
-import { freshProjectCommit } from "@t3tools/shared/projectGitSource";
 import {
   CommandId,
   type RunId,
@@ -971,6 +970,55 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
+
+  const completedWorkerHead = Effect.fnUntraced(function* (
+    parent: OrchestrationV2ThreadProjection["thread"],
+    projectRoot: string,
+    taskId: NodeId,
+  ) {
+    const records = yield* loadTasks(parent.id, [taskId]);
+    const task = records.subagents.find((item) => item.id === taskId && item.origin === "app_owned" &&
+      item.threadId === parent.id && item.status === "completed");
+    if (!task?.childThreadId)
+      return yield* failure("invalid_request", "Choose a completed worker task owned by this project bot.");
+    const read = () => threadManagement.getThreadRecords(task.childThreadId!, ["runs"])
+      .pipe(Effect.mapError(threadManagementFailure));
+    const current = yield* read();
+    const check = (projection: typeof current) => {
+      const latest = projection.runs.at(-1);
+      return projection.thread.projectId === parent.projectId &&
+        projection.thread.lineage.parentThreadId === parent.id &&
+        projection.thread.lineage.relationshipToParent === "subagent" &&
+        projection.thread.deletedAt === null && projection.thread.archivedAt === null &&
+        latest?.status === "completed" &&
+        (latest.delegatedTaskId === task.id ||
+          (latest.ordinal === 1 && projection.thread.forkedFrom?.type === "node" &&
+            projection.thread.forkedFrom.nodeId === task.id));
+    };
+    if (!check(current))
+      return yield* failure("invalid_request", "The worker is unavailable or its checkout has advanced to other work.");
+    const cwd = current.thread.worktreePath ?? projectRoot;
+    const status = yield* gitDriver.statusDetailsLocal(cwd, {
+      includeDivergence: false, includeBranchChanges: false,
+    }).pipe(Effect.mapError(() =>
+      failure("invalid_request", "The worker checkout could not be verified."),
+    ));
+    if (!status.isRepo || status.hasWorkingTreeChanges)
+      return yield* failure(
+        "invalid_request",
+        "The worker has no clean committed starting point. Preserve its changes and continue its existing checkout, or request a committed handoff.",
+      );
+    const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(Effect.mapError(() =>
+      failure("invalid_request", "The worker's commit could not be resolved."),
+    ));
+    yield* gitDriver.resolveCommit({ cwd: projectRoot, revision: base.commitSha }).pipe(Effect.mapError(() =>
+      failure("invalid_request", "The worker's commit is unavailable in this project's repository."),
+    ));
+    const rechecked = yield* read();
+    if (!check(rechecked) || rechecked.thread.worktreePath !== current.thread.worktreePath)
+      return yield* failure("invalid_request", "The worker changed while checking its checkout.");
+    return { cwd, sha: base.commitSha };
+  });
 
   const loadProjectThread = (
     projectId: OrchestrationV2ThreadProjection["thread"]["projectId"],
@@ -1963,9 +2011,13 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "delegate-task",
         });
-        if (input.predecessorTaskId !== undefined &&
-            (!scope.thread.threadId.startsWith("tot-project-bot:") || input.isolation === "shared"))
+        const projectBot = scope.thread.threadId.startsWith("tot-project-bot:");
+        if (input.predecessorTaskId !== undefined && (!projectBot || input.isolation === "shared"))
           return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
+        const integration = input.integrationTaskIds;
+        if (integration && (!projectBot || input.isolation === "shared" || input.predecessorTaskId ||
+            new Set(integration).size !== integration.length))
+          return yield* failure("invalid_request", "Integration requires distinct completed tasks from this project bot and a fresh worktree, without a predecessor.");
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
         const selection = {
           parent,
@@ -2029,74 +2081,44 @@ const make = Effect.gen(function* () {
           input.interactionMode,
         );
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-        if ((input.isolation === "worktree" || input.predecessorTaskId !== undefined) && !isRetryOfAcceptedDelegation) {
+        let checkoutBrief = "";
+        const defaultSnapshot = projectBot && input.role === "implementation" && input.isolation === undefined;
+        if ((defaultSnapshot || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
+            !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
-          let cwd = parent.thread.worktreePath ?? project.workspaceRoot;
-          if (input.predecessorTaskId !== undefined) {
-            const previous = yield* loadTasks(parent.thread.id, [input.predecessorTaskId]);
-            const task = previous.subagents.find((item) =>
-              item.id === input.predecessorTaskId && item.origin === "app_owned" &&
-              item.threadId === parent.thread.id && item.status === "completed",
-            );
-            if (!task?.childThreadId)
-              return yield* failure("invalid_request", "Choose a completed worker task owned by this project bot.");
-            const child = yield* threadManagement.getThreadRecords(task.childThreadId, ["runs"])
-              .pipe(Effect.mapError(threadManagementFailure));
-            const check = (projection: typeof child) => {
-              const latest = projection.runs.at(-1);
-              return projection.thread.projectId === parent.thread.projectId &&
-                projection.thread.lineage.parentThreadId === parent.thread.id &&
-                projection.thread.lineage.relationshipToParent === "subagent" &&
-                projection.thread.deletedAt === null && projection.thread.archivedAt === null &&
-                latest?.status === "completed" &&
-                (latest.delegatedTaskId === task.id ||
-                  (latest.ordinal === 1 && projection.thread.forkedFrom?.type === "node" &&
-                    projection.thread.forkedFrom.nodeId === task.id));
-            };
-            if (!check(child))
-              return yield* failure("invalid_request", "The predecessor is unavailable or its checkout has advanced to other work.");
-            cwd = child.thread.worktreePath ?? project.workspaceRoot;
-            const status = yield* gitDriver.statusDetailsLocal(cwd, {
-              includeDivergence: false, includeBranchChanges: false,
-            }).pipe(Effect.mapError(() =>
-              failure("invalid_request", "The predecessor checkout could not be verified."),
-            ));
-            if (!status.isRepo || status.hasWorkingTreeChanges)
-              return yield* failure(
-                "invalid_request",
-                "The predecessor has no clean committed starting point. Preserve its changes and continue its existing checkout, or request a committed handoff.",
-              );
-            const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" })
-              .pipe(Effect.mapError(() =>
-                failure("invalid_request", "The predecessor's commit could not be resolved."),
-              ));
-            yield* gitDriver.resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-              .pipe(Effect.mapError(() =>
-                failure("invalid_request", "The predecessor's commit is unavailable in this project's repository."),
-              ));
-            const current = yield* threadManagement.getThreadRecords(task.childThreadId, ["runs"])
-              .pipe(Effect.mapError(threadManagementFailure));
-            if (!check(current) || current.thread.worktreePath !== child.thread.worktreePath)
-              return yield* failure("invalid_request", "The predecessor changed while checking its checkout.");
-            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-          }
-          if (workspaceStrategy === undefined && cwd === project.workspaceRoot &&
-              isGroupProjectPath(project.workspaceRoot)) {
-            const grouped = yield* prepareRepositoryGroup(project.workspaceRoot, commandId)
+          const root = project.workspaceRoot;
+          const cwd = integration ? root : parent.thread.worktreePath ?? root;
+          if (input.predecessorTaskId) {
+            const base = yield* completedWorkerHead(parent.thread, root, input.predecessorTaskId);
+            workspaceStrategy = { type: "worktree", baseRef: base.sha, startFromOrigin: false };
+            checkoutBrief = `This checkout starts from task ${input.predecessorTaskId}'s committed result at ${base.sha}.`;
+          } else if (cwd === root && isGroupProjectPath(root)) {
+            if (integration)
+              return yield* failure("invalid_request", "Integrate repository group changes in each member repository separately.");
+            const grouped = yield* prepareRepositoryGroup(root, commandId)
               .pipe(Effect.mapError(e => failure("invalid_request", errorMessage(e))));
             if (grouped) workspaceStrategy = { type: "existing_worktree", worktreePath: grouped };
+            checkoutBrief = "This workspace contains separate local checkouts of the registered repository group members.";
           }
           if (workspaceStrategy === undefined) {
-            const fresh = parent.thread.id.startsWith("tot-project-bot:") && cwd === project.workspaceRoot;
-            const commit = fresh ? yield* Effect.tryPromise({
-              try: () => freshProjectCommit(cwd),
-              catch: (error) => failure("invalid_request", errorMessage(error)),
-            }) : null;
-            const base = yield* gitDriver.resolveCommit({ cwd, revision: commit ?? "HEAD" })
-              .pipe(Effect.mapError(() =>
-                failure("invalid_request", "Unable to resolve the parent checkout commit."),
+            const status = defaultSnapshot && !integration ? yield* gitDriver.statusDetailsLocal(cwd, {
+              includeDivergence: false, includeBranchChanges: false,
+            }).pipe(Effect.mapError(() => failure("invalid_request", "Unable to verify the project checkout."))) : null;
+            if (status && !status.isRepo) {
+              checkoutBrief = "This is not a Git checkout. Work in the assigned folder and do not run overlapping writers here.";
+            } else {
+              const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(Effect.mapError(() =>
+                failure("invalid_request", "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work."),
               ));
-            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+              workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+              checkoutBrief = `This worktree starts at exact local commit ${base.commitSha}. Uncommitted main-checkout edits are not copied. Keep your changes on your assigned branch. Hand off your exact commit and focused checks, and do not edit or switch the main checkout yourself.`;
+            }
+          }
+          if (integration) {
+            const commits = yield* Effect.forEach(integration, (id) => completedWorkerHead(parent.thread, root, id));
+            if (commits.some(({ cwd }) => cwd === root) || new Set(commits.map(({ cwd }) => cwd)).size !== commits.length)
+              return yield* failure("invalid_request", "Each integration input needs its own isolated worker checkout.");
+            checkoutBrief += `\n\nYou are the single integration worker. Merge these exact local commits into your own integration branch, retaining their ancestry: ${commits.map(({ sha }) => sha).join(", ")}. Resolve conflicts by preserving all intended changes. Run the affected checks and fix integration failures here. If you cannot safely resolve a conflict, report it without overwriting either worker. Hand back the integrated commit, its base, and check results. Do not modify the registered checkout, push, publish, or release.`;
           }
         }
         // ThreadManagementService.dispatch is the chokepoint for this command
@@ -2112,9 +2134,8 @@ const make = Effect.gen(function* () {
             parentRunId: parentRun.id,
             parentNodeId: parentRun.rootNodeId,
             ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
-            task: taskPrompt(input) + (input.predecessorTaskId
-              ? `\n\nBuilds on delegated task ${input.predecessorTaskId}. This checkout starts from that task's committed work.`
-              : ""),
+            task: (projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input))
+              + (checkoutBrief ? `\n\n${checkoutBrief}` : ""),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
