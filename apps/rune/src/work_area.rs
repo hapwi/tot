@@ -60,7 +60,7 @@ impl ChangesScope {
     }
 }
 
-/// The launcher's project search field, focused by Open project and its P shortcut.
+/// The launcher's project search field, focused by the P shortcut.
 pub const LAUNCHER_SEARCH_KEY: &str = "launcher-project-search";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +282,10 @@ impl SimulatorTab {
         self.notice = inventory.notice;
         self.remote.host = inventory.native;
         self.devices = inventory.devices;
+        // Running simulators first, as T3 lists them, so the default is the one that opens fastest.
+        self.devices.sort_by(|a, b| {
+            (b.state == "Booted").cmp(&(a.state == "Booted")).then_with(|| a.name.cmp(&b.name))
+        });
         if self.selected_device_id.as_deref()
             .is_none_or(|id| !self.devices.iter().any(|device| simulator_key(device) == id))
         {
@@ -435,26 +439,31 @@ impl Reveal {
 
 /// How the Work area shares the window with the conversation (the web Workbench's
 /// `maximized` and `width`, from Tot 0.79).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SplitWidth {
+    Centered,
+    Fixed(f32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bench {
     /// Filling the panel instead of sitting beside the conversation.
     pub expanded: bool,
-    /// Saved width beside the conversation; shown clamped to the row (`Bench::shown_width`).
-    pub width: f32,
+    width: SplitWidth,
     /// Whether this window is wide enough to split; set by the view each frame.
     pub wide: std::cell::Cell<bool>,
     width_origin: f32,
-    width_before_drag: f32,
+    width_before_drag: SplitWidth,
 }
 
 impl Default for Bench {
     fn default() -> Self {
         Self {
             expanded: false,
-            width: Self::INITIAL,
+            width: SplitWidth::Fixed(Self::INITIAL),
             wide: std::cell::Cell::new(false),
             width_origin: Self::INITIAL,
-            width_before_drag: Self::INITIAL,
+            width_before_drag: SplitWidth::Fixed(Self::INITIAL),
         }
     }
 }
@@ -489,12 +498,23 @@ impl Bench {
     pub fn min_width(row: f32) -> f32 {
         Self::MIN.max(row.floor() - Self::max_width(row))
     }
-    /// The saved width clamped to a row of both panes; a resized window never overwrites it.
+    /// The width in a row of both panes. Resizing the window or sidebar never overwrites it.
     pub fn shown_width(&self, row: f32) -> f32 {
-        self.width.max(Self::min_width(row)).min(Self::max_width(row))
+        let width = match self.width {
+            SplitWidth::Centered => (row / 2.).round(),
+            SplitWidth::Fixed(width) => width,
+        };
+        width.clamp(Self::min_width(row), Self::max_width(row))
+    }
+    pub fn center(&mut self) {
+        self.width = SplitWidth::Centered;
     }
     pub fn nudge_width(&mut self, row: f32, by: f32) {
-        self.width = (self.shown_width(row) + by).clamp(Self::min_width(row), Self::max_width(row)).round();
+        let current = self.shown_width(row);
+        let next = (current + by).clamp(Self::min_width(row), Self::max_width(row)).round();
+        if next != current {
+            self.width = SplitWidth::Fixed(next);
+        }
     }
     /// Resize from the divider on the Work area's leading edge: dragging left widens it.
     pub fn resize(&mut self, row: f32, phase: rune::Phase, dx: f32, cancelled: bool) {
@@ -503,8 +523,9 @@ impl Bench {
                 self.width_before_drag = self.width;
                 self.width_origin = self.shown_width(row);
             }
-            _ if cancelled => self.width = self.width_before_drag,
-            _ => self.width = (self.width_origin - dx).max(Self::min_width(row)).min(Self::max_width(row)).round(),
+            _ if cancelled || dx.abs() < 0.5 => self.width = self.width_before_drag,
+            _ => self.width = SplitWidth::Fixed((self.width_origin - dx)
+                .clamp(Self::min_width(row), Self::max_width(row)).round()),
         }
     }
 }

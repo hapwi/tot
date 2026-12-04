@@ -93,6 +93,13 @@ test("private children sharing Tot's workspace receive an execution role rather 
   }
   const projectBot = text("tot-project-bot:example", "/projects/example");
   assert.match(projectBot, chatVoice);
+  // A project bot once reported a public version URL as inaccessible after hosted web search
+  // returned nothing and the browser had no device binding; a direct GET answered at once.
+  assert.match(projectBot, /empty or failed result means that tool did not read it, not that the site is down/);
+  assert.match(projectBot, /direct GET with tot_terminal \(for example curl -fsS <url>\)/);
+  assert.match(projectBot, /already-configured deploy CLI/);
+  assert.match(projectBot, /Send no credentials, change nothing and never bypass access controls/);
+  assert.match(projectBot, /name that route and its actual error or HTTP status, and say which route worked/);
   for (const role of [projectBot, text("mcp:project", "/projects/example"),
     text("thread:delegated-task:child", "/projects/example")]) {
     assert.match(role, /local checkout and dev server/);
