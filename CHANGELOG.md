@@ -9,6 +9,9 @@
 
 ### iPhone development build
 
+- Marking messages read clears the divider without shifting the conversation.
+- Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
+- Tot, project, Persona, and worker chats share the native scrolling viewport. Worker text no longer appears through its title bar, and its message bubbles stand out from the drawer.
 - Persona avatars have an opaque backing so transparent parts don't show the chat underneath.
 - Project and Persona chats use Tot's keyboard and send motion, and the send arrow stays visible until the host confirms delivery.
 - Saved conversations open already positioned, without animating historical messages into place.

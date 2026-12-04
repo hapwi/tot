@@ -11,48 +11,23 @@ struct UsageLimitsView: View {
             if let limits = store.limits {
                 if let snapshot = limits.snapshot, !snapshot.isEmpty {
                     let freshness = Freshness(snapshot.accounts)
-                    List {
+                    ActivityDrawerContent {
                         if let caption = freshness.caption {
-                            Section {} header: {
-                                caption.font(.tot(.caption2)).foregroundStyle(.secondary).textCase(nil)
-                            }
+                            caption.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
                         }
                         ForEach(snapshot.accounts) { account in
-                            Section {
-                                ForEach(account.windows) { window in
-                                    let remaining = min(100, max(0, 100 - window.usedPercent))
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        LabeledContent(window.label, value: (remaining / 100).formatted(.percent.precision(.fractionLength(0))) + " remaining")
-                                        ProgressView(value: remaining, total: 100).accessibilityHidden(true)
-                                        if let date = window.resetsAt.flatMap(NativeTimestampParser.parse) {
-                                            Text("Resets \(date, format: .relative(presentation: .named))").font(.footnote).foregroundStyle(.secondary)
-                                        }
-                                    }.padding(.vertical, 4).accessibilityElement(children: .combine)
-                                }
-                                if let credits = account.credits, credits > 0, account.creditId != nil, !account.stale {
-                                    Button("Use a reset credit (\(credits) available)") { redeeming = account }
-                                        .disabled(!limits.canRedeem)
-                                }
-                            } header: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    ProviderMark(driver: account.provider)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
-                                            .accessibilityAddTraits(.isHeader)
-                                        if account.stale, freshness.mixed, let date = NativeTimestampParser.parse(account.checkedAt) {
-                                            Text("Last known limits · \(date, format: .relative(presentation: .named))")
-                                                .font(.tot(.caption2))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }.textCase(nil)
-                            }.listRowBackground(theme.card)
+                            UsageAccountCard(account: account, showStaleDate: freshness.mixed, canRedeem: limits.canRedeem) {
+                                redeeming = account
+                            }
                         }
-                        Section {
-                            ForEach(snapshot.notices, id: \.self) { Text("\($0.subject) · \($0.message)").font(.callout) }
-                            if let notice = limits.notice { Text(notice).font(.callout) }
-                        }.listRowBackground(theme.card)
-                    }.phoneListSurface().refreshable { await limits.load(fresh: true)?.value }
+                        ForEach(snapshot.notices, id: \.self) { notice in
+                            usageNotice("\(notice.subject) · \(notice.message)")
+                        }
+                        if let notice = limits.notice { usageNotice(notice) }
+                    }
+                    .refreshable { await limits.load(fresh: true)?.value }
                 } else if let notice = limits.notice {
                     ContentUnavailableView { Label("Limits unavailable", systemImage: "chart.line.uptrend.xyaxis") }
                         description: { Text(notice) } actions: { Button("Try again") { limits.load(fresh: true) }.disabled(limits.busy) }
@@ -66,7 +41,7 @@ struct UsageLimitsView: View {
             } else { ContentUnavailableView("Host unavailable", systemImage: "network.slash") }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.background)
+        .background { theme.activityPanel.ignoresSafeArea() }
         .navigationTitle("Provider limits").inlineNavigationTitle()
         .task(id: store.connection?.deviceId) {
             if !store.restoredSnapshot { store.limits?.load() }
@@ -82,6 +57,88 @@ struct UsageLimitsView: View {
         .confirmationDialog("Use a reset credit?", item: $redeeming) { account in
             Button("Use one credit for \(account.label)") { Task { await store.limits?.redeem(account) } }
         }
+    }
+
+    private func usageNotice(_ message: String) -> some View {
+        ActivityDrawerCard {
+            Text(message).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+        }
+    }
+}
+
+private struct UsageAccountCard: View {
+    @Environment(\.conversationTheme) private var theme
+    let account: ProviderLimits.Account
+    let showStaleDate: Bool
+    let canRedeem: Bool
+    let redeem: () -> Void
+
+    var body: some View {
+        ActivityDrawerCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    ProviderMark(driver: account.provider, size: 20)
+                        .frame(width: 24, height: 24).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.label).font(.tot(.subheadline, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        if let plan = account.plan, !plan.isEmpty {
+                            Text(plan).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                        }
+                        if account.stale, showStaleDate, let date = NativeTimestampParser.parse(account.checkedAt) {
+                            Text("Last known limits · \(date, format: .relative(presentation: .named))")
+                                .font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
+                        }
+                    }
+                }
+                ForEach(account.windows) { window in UsageWindowMeter(window: window) }
+                if account.windows.isEmpty {
+                    Text("No usage windows reported yet.").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                }
+                if let credits = account.credits, credits > 0, account.creditId != nil, !account.stale {
+                    Button(action: redeem) {
+                        Text("Use a reset credit (\(credits) available)")
+                            .font(.tot(.footnote, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(theme.foreground)
+                    .disabled(!canRedeem)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(theme.foreground)
+            .padding(10)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.usage.account")
+    }
+}
+
+private struct UsageWindowMeter: View {
+    @Environment(\.conversationTheme) private var theme
+    let window: ProviderLimits.Account.Window
+
+    var body: some View {
+        let remaining = min(100, max(0, 100 - window.usedPercent))
+        let ink = remaining <= 10 ? theme.destructive : remaining <= 25 ? theme.waiting : theme.settled
+        let amount = (remaining / 100).formatted(.percent.precision(.fractionLength(0)))
+        VStack(alignment: .leading, spacing: 5) {
+            LabeledContent {
+                Text("\(amount) remaining").monospacedDigit().foregroundStyle(ink)
+            } label: {
+                Text(window.label).foregroundStyle(theme.foreground)
+            }
+            .font(.tot(.footnote, weight: .medium))
+            ProgressView(value: remaining, total: 100)
+                .tint(ink).accessibilityHidden(true)
+            if let date = window.resetsAt.flatMap(NativeTimestampParser.parse) {
+                Text("Resets \(date, format: .relative(presentation: .named))")
+                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
