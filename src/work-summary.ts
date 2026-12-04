@@ -467,6 +467,10 @@ function buildWorkSummary(
             }
           : null;
     }
+  const wakesByTask = Map.groupBy(
+    taskWakes(store, [...groups.values()].flatMap((group) => group.rows.map((row) => row.id))),
+    (wake) => ownerRequestId(store, wake.workId),
+  );
   const items: SummaryItem[] = [];
   const lifecycles = new Map([...groups.keys()].map((id) => [id, taskLifecycle(store, id)]));
   for (const group of groups.values()) {
@@ -519,7 +523,7 @@ function buildWorkSummary(
     );
     const holds = bound.filter((entry: { gate: string }) => entry.gate === "deferred");
     const resume = taskResumeAuthorization(store, group.id);
-    const wakes = taskWakes(store, [...workIds]);
+    const wakes = wakesByTask.get(group.id) ?? [];
     const budgetWait =
       wakes.find(
         (wake) => wake.kind === "usage-reset" && ["waiting", "queued"].includes(wake.phase),
