@@ -742,7 +742,7 @@ struct ComposerView: View {
     }
 }
 
-private struct ComposerPrimaryButtonStyle: ButtonStyle {
+struct ComposerPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -771,14 +771,15 @@ private struct ComposerControlSlots: PreferenceKey {
     }
 }
 
-private enum ComposerAttachmentAction { case photos, file }
+enum ComposerAttachmentAction { case photos, file }
 
 /// Only the plus is the menu's source view. UIKit can lift it independently of the glass
 /// enclosing the editor, including when the keyboard occupies the bottom of the window.
-private struct AttachmentMenuButton: UIViewRepresentable {
+struct AttachmentMenuButton: UIViewRepresentable {
     let enabled: Bool
     let uploading: Bool
     let cancel: (() -> Void)?
+    var identifier = "tot.attach"
     let select: (ComposerAttachmentAction) -> Void
 
     @MainActor final class Coordinator {
@@ -827,7 +828,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
         coordinator.cancel = cancel
         button.isEnabled = cancel != nil || enabled
         button.showsMenuAsPrimaryAction = cancel == nil
-        button.accessibilityIdentifier = cancel == nil ? "tot.attach" : "tot.dictation.cancel"
+        button.accessibilityIdentifier = cancel == nil ? identifier : "tot.dictation.cancel"
         button.accessibilityLabel = cancel != nil ? "Cancel dictation" : uploading ? "Uploading attachments" : "Attach photos or files"
         guard !button.isHeld else { return }
         // Geometry updates can move the plus every frame. Its menu can read current actions
@@ -844,7 +845,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 /// `reveal` grows each bar from its own centerline and returns it there, without moving the slot.
 /// SwiftUI reads `animatableData` off the main actor, so the animatable shell is nonisolated and
 /// hands the interpolated value to the main-actor bars, which own the sampled levels.
-private nonisolated struct DictationWaveform: View, Animatable {
+nonisolated struct DictationWaveform: View, Animatable {
     let phase: ComposerDictation.Phase
     /// Whether voice input is active; the waveform is an accessibility element only then.
     let active: Bool

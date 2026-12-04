@@ -221,20 +221,24 @@ final class LiveVoice {
         socket.send(.string(text)) { _ in }
     }
 
-    private static func connectionFeedback() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
-        guard let url = Bundle.main.url(forResource: "CallConnected", withExtension: "wav") else { return }
+    /// Reuse one process-lifetime System Sound ID. No audio-thread callback can enter this actor.
+    private static let connectionSound: SystemSoundID? = {
+        guard let url = Bundle.main.url(forResource: "CallConnected", withExtension: "wav") else { return nil }
         var sound: SystemSoundID = 0
-        guard AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr else { return }
+        guard AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr else { return nil }
         var userInterfaceSound: UInt32 = 1
         guard AudioServicesSetProperty(kAudioServicesPropertyIsUISound,
             UInt32(MemoryLayout<SystemSoundID>.size), &sound,
             UInt32(MemoryLayout<UInt32>.size), &userInterfaceSound) == noErr else {
             AudioServicesDisposeSystemSoundID(sound)
-            return
+            return nil
         }
-        let id = sound
-        AudioServicesPlaySystemSoundWithCompletion(id) { AudioServicesDisposeSystemSoundID(id) }
+        return sound
+    }()
+
+    private static func connectionFeedback() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+        if let connectionSound { AudioServicesPlaySystemSound(connectionSound) }
     }
 
     private func stop(reason: String?) {

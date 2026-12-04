@@ -145,8 +145,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [visibleContent], timeout: 12), .completed,
                        "The opened project chat must paint transcript content without a scroll gesture")
         XCTAssertTrue(app.textViews["tot.channel.composer"].isEnabled)
-        XCTAssertTrue(app.otherElements["tot.channel.title"].exists ||
-                      app.staticTexts["tot.channel.title"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["tot.channel.title"].firstMatch.exists)
         capture("project-transcript-open")
         let teamDrawer = app.navigationBars["Project team"]
         for cycle in 1...2 {
