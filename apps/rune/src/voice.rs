@@ -362,13 +362,65 @@ struct Audio {
     failed: Arc<Mutex<Option<String>>>,
 }
 
+#[cfg(target_os = "macos")]
+const MAC_MIC_ACCESS: &str =
+    "Allow microphone access for Tot in System Settings › Privacy & Security › Microphone, then start voice again.";
+
+/// Core Audio can play a stream of silence when macOS has not granted recording access.
+#[cfg(target_os = "macos")]
+fn authorize_microphone(state: &Mutex<Snapshot>) -> Result<bool, String> {
+    use objc2::{class, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
+    use objc2_foundation::NSString;
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static AVMediaTypeAudio: *const NSString;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let audio = unsafe { &*AVMediaTypeAudio };
+        let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: audio] };
+        match status {
+            3 => return Ok(true), // AVAuthorizationStatusAuthorized
+            0 => {} // AVAuthorizationStatusNotDetermined
+            _ => return Err(MAC_MIC_ACCESS.into()),
+        }
+
+        // A bare development binary may not have a bundle usage string. Calling the
+        // permission API without one raises an Obj-C exception, so report it in the UI.
+        let bundle: Retained<AnyObject> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+        let usage: Option<Retained<AnyObject>> = unsafe {
+            msg_send![&*bundle, objectForInfoDictionaryKey: &*NSString::from_str("NSMicrophoneUsageDescription")]
+        };
+        if usage.is_none() {
+            return Err("This build cannot request microphone access. Open the packaged Tot app.".into());
+        }
+        let (send, reply) = channel();
+        let completion = block2::RcBlock::new(move |granted: Bool| {
+            let _ = send.send(granted.as_bool());
+        });
+        let _: () = unsafe {
+            msg_send![class!(AVCaptureDevice), requestAccessForMediaType: audio, completionHandler: &*completion]
+        };
+        loop {
+            if state.lock().is_ok_and(|snapshot| snapshot.phase == Phase::Closing) {
+                return Ok(false);
+            }
+            match reply.recv_timeout(Duration::from_millis(100)) {
+                Ok(true) => return Ok(true),
+                Ok(false) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(MAC_MIC_ACCESS.into()),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    })
+}
+
 fn microphone_error(error: cpal::Error) -> String {
     match error.kind() {
-        cpal::ErrorKind::PermissionDenied => if cfg!(target_os = "macos") {
-            "Allow microphone access for Tot in System Settings › Privacy & Security › Microphone, then start voice again."
-        } else {
-            "Tot isn’t allowed to use the microphone. Check your system’s audio permissions, then start voice again."
-        }.into(),
+        #[cfg(target_os = "macos")]
+        cpal::ErrorKind::PermissionDenied => MAC_MIC_ACCESS.into(),
+        #[cfg(not(target_os = "macos"))]
+        cpal::ErrorKind::PermissionDenied =>
+            "Tot isn’t allowed to use the microphone. Check your system’s audio permissions, then start voice again.".into(),
         cpal::ErrorKind::DeviceBusy => "Another app is using the microphone. Close it, then start voice again.".into(),
         _ => "Tot couldn’t open the microphone. Check your audio input, then start voice again.".into(),
     }
@@ -692,9 +744,13 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
 
 fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notify: &dyn Fn())
     -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if !authorize_microphone(state)? { return Ok(()); }
+    if state.lock().is_ok_and(|snapshot| snapshot.phase == Phase::Closing) { return Ok(()); }
     let mut audio = Audio::open()?;
     let (url, ticket) = host.voice_ticket()?;
     let mut socket = connect(&url, &ticket)?;
+    socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
     let mut ending: Option<Instant> = None;
     let mut barged_at: Option<Instant> = None;
     let mut next_meter = Instant::now();

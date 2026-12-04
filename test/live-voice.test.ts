@@ -271,10 +271,10 @@ test("a call submits spoken turns in order exactly once and speaks only new fini
     "The build passed.",
   );
   send({ type: "response.created", response: { id: "r1" } });
-  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(4800).toString("base64") });
+  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(48000).toString("base64") });
   send({ type: "response.output_audio.delta", response_id: "stale", delta: Buffer.alloc(2).toString("base64") });
   const audio = await inbox.until(() => inbox.items.find((item) => item.binary), "reply audio");
-  assert.equal((audio.data as Buffer).length, 4800);
+  assert.equal((audio.data as Buffer).length, 48000);
   await inbox.event("state", (event) => event.phase === "speaking");
 
   h.chat.set(a, {
@@ -287,6 +287,11 @@ test("a call submits spoken turns in order exactly once and speaks only new fini
     ],
   });
   send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(upstream.inbox.json().filter((event) => event.type === "response.create").length, 1,
+    "completed generation is not the same as completed playback");
+  assert.equal(inbox.json().some(({ type }) => type === "flush"), false,
+    "publishing the next reply does not interrupt audio already queued");
   const secondSpeech = await upstream.inbox.until(
     () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
     "second speech",
@@ -385,11 +390,11 @@ test("a fresh call stays quiet until the caller speaks, then picks up the last e
   const [text, id] = await inbox.until(() => h.chat.submits[0], "follow-up");
   assert.equal(text, "What happened with that?", "Main Tot resolves the follow-up in its own session");
   assert.equal(h.chat.cues[0], undefined);
-  h.chat.set(id!, { status: "completed", messages: [{ text: "Production is on 0.36.0 at commit 7c146ad.", done: true }] });
+  h.chat.set(id!, { status: "completed", messages: [{ text: "I heard you asking for the version. Production is on 0.36.0 at commit 7c146ad.", done: true }] });
   const recap = await upstream.inbox.event("response.create");
   assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
-    you: "Tot",
-    caller: "Hap",
+    assistantName: "Tot",
+    callerName: "Hap",
     request: "What happened with that?",
     recent: anchor,
     update: "Production is on 0.36.0 at commit 7c146ad.",
@@ -424,7 +429,7 @@ test("Tot acknowledges a slow request at most once and can hear another turn whi
   speech("slow", "Check the release.");
   const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
   const ack = await upstream.inbox.event("response.create");
-  assert.match(JSON.stringify(ack), /I’m working on that/);
+  assert.match(JSON.stringify(ack), /I’m checking/);
   send({ type: "response.done", response: { id: "acknowledgement", status: "completed" } });
   speech("check", "Can you hear me?");
   const cue = await upstream.inbox.event("response.create", (event) => event.event_id !== ack.event_id);
@@ -467,6 +472,29 @@ test("the app's speech interrupt holds the next reply for the caller, then resum
   await inbox.event("state", (event) => event.phase === "hearing");
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(speeches().length, 2, "nothing is spoken while the caller talks");
+});
+
+test("Desktop asks for a local speech interrupt before dropping queued audio", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  client.send(JSON.stringify({ type: "desktop-barge" }));
+  send({ type: "input_audio_buffer.committed", item_id: "reply" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "reply", transcript: "What is the status?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The build is ready.", done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "voice" } });
+  const delta = Buffer.alloc(4800, 1).toString("base64");
+  send({ type: "response.output_audio.delta", response_id: "voice", delta });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "first chunk");
+  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "response.output_audio.delta", response_id: "voice", delta });
+  await inbox.until(() => inbox.items.filter(({ binary }) => binary).length === 2 ? true : undefined, "second chunk");
+  assert.equal(inbox.json().some(({ type }) => type === "flush"), false);
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await upstream.inbox.event("response.cancel");
+  await inbox.event("flush");
 });
 
 test("a needs-input pause is spoken once and replies with only cards are not read aloud", async (t) => {

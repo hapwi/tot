@@ -182,10 +182,11 @@ pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
     })
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     let Some((call, shown)) = &mut s.voice else { return false };
     let now = call.snapshot();
     if let Some(reason) = now.ended {
+        if reason.is_none() && s.surfaces.motion_enabled() { tx.animated(); }
         s.voice = None;
         s.voice_notice = reason;
         return true;
@@ -308,6 +309,7 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
         .role("image")
         .label(match shown.phase {
             Phase::Connecting => "Connecting audio",
+            Phase::Closing => "Ending call",
             Phase::Speaking => "Tot’s voice",
             _ => "Your voice",
         })
@@ -320,8 +322,7 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
         if i > 0 {
             bars = bars.child(el().grow(1.).min_w(2.));
         }
-        let mic = shown.mic[i];
-        let speaker = shown.speaker[i];
+        let (mic, speaker) = if shown.phase == Phase::Closing { (0, 0) } else { (shown.mic[i], shown.speaker[i]) };
         let (height, fill) = if speaker > mic && speaker > 0 {
             (3. + f32::from(speaker) * 0.24, c.accent)
         } else if mic > 0 {
@@ -335,7 +336,8 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
 }
 
 pub(super) fn docked(s: &State, c: &Colors) -> Option<El> {
-    panel(s, c, None).map(|panel| col().key("voice-docked").w_full().pt(8.).child(panel))
+    panel(s, c, None).map(|panel| col().key("voice-docked").w_full().pt(8.)
+        .transition(rune::Transition::opacity().hold_layout()).child(panel))
 }
 
 pub(super) fn overlay(
@@ -344,7 +346,7 @@ pub(super) fn overlay(
     let width = 256_f32.min((win_width - left - right - 16.).max(0.));
     let height = match &s.voice {
         Some((_, shown)) => {
-            let base = if shown.phase == Phase::Closing { 44. } else { 142. };
+            let base = 142.;
             base
                 + if shown.phase == Phase::NeedsInput { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
@@ -356,7 +358,8 @@ pub(super) fn overlay(
     let bounds = OverlayBounds { min, max };
     let [x, y] = s.voice_overlay.shown(bounds);
     panel(s, c, Some(bounds)).map(|panel| {
-        col().key("voice-overlay").w(width).absolute(x, y).child(panel)
+        col().key("voice-overlay").w(width).absolute(x, y)
+            .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity())).child(panel)
             .on_layout(|s: &mut State, rect| s.browser.voice_overlay(Some(rect)))
             .on_background_press(|_: &mut State| {})
     })
@@ -433,12 +436,8 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     let connected = shown.elapsed_seconds.is_some() && !closing;
     let level = connected.then(|| shown.speaker[METER_BARS - 1].max(if shown.muted { 0 } else { shown.mic[METER_BARS - 1] }));
     let mut body = shell(c, floating).child(header(
-        c, orb(level, call_state(shown)), shown.elapsed_seconds, shown.phase == Phase::Connecting, bounds,
-    ));
-
-    if !closing {
-        body = body.child(waveform(shown, c));
-    }
+        c, orb(level, call_state(shown)), shown.elapsed_seconds, !connected, bounds,
+    )).child(waveform(shown, c));
     // Tot waits on an approval or answer in the chat; the call can't go on without it.
     if shown.phase == Phase::NeedsInput {
         body = body.child(
@@ -454,8 +453,8 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
                 .max_lines(3),
         );
     }
-    if !closing {
-        // Keep both controls in place from the start, including the option to mute before Tot joins.
+    {
+        // Keep both controls in place throughout the call.
         let (mute_label, accessible, mute_icon, mute_tone) = if shown.muted {
             ("Unmute", "Unmute microphone", &icons::MIC_OFF, ControlTone::Held)
         } else {
@@ -463,9 +462,10 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         };
         let actions = row().w_full().gap(8.).items_center()
             .child(control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
-                .grow(1.).min_w(0.).w(0.))
-            .child(control(c, "voice-end", Some("End"), "End call", Some(&icons::PHONE_OFF), ControlTone::Danger, end)
-                .grow(1.).min_w(0.).w(0.));
+                .disabled(closing).grow(1.).min_w(0.).w(0.))
+            .child(control(c, "voice-end", Some(if closing { "Ending…" } else { "End" }),
+                if closing { "Ending call" } else { "End call" }, Some(&icons::PHONE_OFF), ControlTone::Danger, end)
+                .disabled(closing).grow(1.).min_w(0.).w(0.));
         body = body.child(actions);
     }
     Some(body)

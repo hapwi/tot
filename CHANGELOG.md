@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Mac, starting Live Voice asks for microphone access before connecting. If access was denied, Tot tells you where to enable it.
+- Ending a call keeps the waveform and controls in place until the whole card closes.
+- Live Voice lets the current audio finish before speaking a new update, keeps the caller’s words separate from Tot’s reply, and skips repeated “I heard you” phrases.
+
+
 - The Mac desktop build can request microphone access for Live Voice.
 - The Live Voice card keeps its layout while connecting. The waveform is ready from the start, and a spinner gives way to the call timer.
 

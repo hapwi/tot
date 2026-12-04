@@ -1477,7 +1477,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    changed |= workspace_view::voice_strip::poll(s);
+    changed |= workspace_view::voice_strip::poll(s, tx);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed { workspace_view::chat_media::load_visible(s); }

@@ -2867,6 +2867,11 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         assert!(find(&rt, "voice-connecting-spinner").is_none());
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
+        press(&mut rt, "voice-end");
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Ending call")));
+
     }
 }
 
