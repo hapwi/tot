@@ -4545,6 +4545,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       readonly phase?: "commentary" | "final_answer" | null;
       readonly omitPhase?: boolean;
       readonly streamed?: boolean;
+      readonly initialDeltaLength?: number;
       readonly completionDelayMs?: number;
     }>,
   ) => {
@@ -4585,6 +4586,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             if (!answer.streamed) {
               return [completed];
             }
+            const deltas = answer.initialDeltaLength === undefined
+              ? [answer.text]
+              : [answer.text.slice(0, answer.initialDeltaLength), answer.text.slice(answer.initialDeltaLength)];
             return [
               {
                 type: "emit_inbound",
@@ -4605,19 +4609,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   },
                 },
               },
-              {
+              ...deltas.map((delta, index): CodexReplay.CodexAppServerReplayEntry => ({
                 type: "emit_inbound",
                 label: `item/agentMessage/delta/${answer.id}`,
+                ...(index > 0 ? { afterMs: 100 } : {}),
                 frame: {
                   method: "item/agentMessage/delta",
                   params: {
                     threadId: nativeThreadId,
                     turnId: nativeTurnId,
                     itemId: answer.id,
-                    delta: answer.text,
+                    delta,
                   },
                 },
-              },
+              })),
               completed,
             ];
           },
@@ -4682,6 +4687,46 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     );
   }
+
+  it.effect("keeps browser completion controls out of Codex chat without hiding prose", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const marker = '::browser-complete{title="Checked available desktop access"}';
+        const transcript = finalAnswerTranscript("codex-browser-completion-control", [
+          { id: "progress", text: "I’ll check the desktop controls.", phase: "commentary" },
+          { id: "control", text: marker, phase: "commentary",
+            streamed: true, initialDeltaLength: 10, completionDelayMs: 150 },
+          { id: "other-commentary", text: 'The browser uses `::browser-complete`.', phase: "commentary" },
+          { id: "answer", text: marker },
+        ]);
+        const observed: string[] = [];
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          Effect.sync(() => {
+            if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message") {
+              observed.push(event.turnItem.text);
+            }
+          }),
+        );
+        yield* harness.runtime.startTurn(makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-browser-completion-control"),
+          text: "Reply with the requested recovery marker.",
+        }));
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("50 millis");
+        assert.deepEqual(observed, ["I’ll check the desktop controls."]);
+        yield* TestClock.adjust("100 millis");
+        assert.deepEqual(observed, ["I’ll check the desktop controls."]);
+        yield* TestClock.adjust("150 millis");
+        yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
+        const expected = ["I’ll check the desktop controls.", 'The browser uses `::browser-complete`.', marker];
+        assert.deepEqual(observed, expected);
+        assert.deepEqual(assistantMessages(harness.events).map(event => event.message.text), expected);
+      }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+    ),
+  );
 
   it.effect("suppresses a trailing empty final answer after a non-empty final answer", () =>
     Effect.scoped(
