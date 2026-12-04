@@ -2133,6 +2133,64 @@ test("a project bot reads its own project's local issues but cannot change them 
   assert.equal((await f.call("list_issues", {})).result.isError, true);
 });
 
+test("a later project-bot worker report can steer and stop only its owned, unheld workers", async (t) => {
+  const f = signedWorkerFixture(t);
+  const bot = f.projections.get(f.botId)!;
+  bot.runs[0]!.status = "completed";
+  const senderThreadId = "reporting-worker";
+  const taskId = "worker-to-control";
+  const workerId = "active-worker";
+  const run = nativeRun("active-worker-run", workerId, "running");
+  const worker = nativeProjection({
+    thread: nativeThread(workerId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [run],
+  });
+  f.projections.set(workerId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: workerId, projectId: "project",
+    originId: "older-worker-request", route: "child", taskId, dispatch: `project-bot-delegate:${taskId}`,
+  });
+  for (const [id, childThreadId] of [["sender-task", senderThreadId], [taskId, workerId]]) {
+    bot.subagents.push({ id, childThreadId, origin: "app_owned", threadId: f.botId,
+      runId: "bot-run", status: "running" } as ChatSubagent);
+  }
+  const report = nativeMessage("worker-report", {
+    threadId: f.botId, runId: "report-wake", createdBy: "agent", creationSource: "server",
+    senderThreadId,
+    notification: { source: { kind: "delegated_task", taskIds: ["sender-task"] },
+      outcome: "updated", summary: "Worker message" },
+  });
+  bot.messages.push(report);
+  bot.runs.push(nativeRun("report-wake", f.botId, "running", {
+    ordinal: 40, userMessageId: report.id, providerThreadId: "bot-provider",
+  }));
+  const steer = () => f.call("t3_thread_send", { threadId: workerId, message: "Keep the verified local scope." });
+  const stop = () => f.call("task_cancel", { taskId, reason: "Stop the active assignment." });
+  assert.ok(!(await steer()).result.isError);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.ok(!(await stop()).result.isError);
+  assert.equal(f.nativeCalls.at(-1)?.name, "task_cancel");
+  const before = f.nativeCalls.length;
+  const deniesBoth = async (pattern: RegExp) => {
+    assert.match((await steer()).result.content[0].text, pattern);
+    assert.match((await stop()).result.content[0].text, pattern);
+    assert.equal(f.nativeCalls.length, before);
+  };
+  worker.thread.projectId = "different-project";
+  await deniesBoth(/unavailable|owned/);
+  worker.thread.projectId = "project";
+  f.store.set("stop:older-worker-request", true);
+  await deniesBoth(/stopped/);
+  f.store.delete("stop:older-worker-request");
+  f.store.set("ordered-work", { items: [{ workId: "older-worker-request", gate: "check" }] });
+  await deniesBoth(/held/);
+  f.store.delete("ordered-work");
+  f.store.set("stopped-run:report-wake", { stopMode: "stop" });
+  await deniesBoth(/stopped|no longer active/);
+});
+
 test("a later project chat message can queue a next step on its existing worker", async (t) => {
   const f = signedWorkerFixture(t);
   const threadId = "neon-worker";
