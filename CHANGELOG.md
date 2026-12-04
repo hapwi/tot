@@ -30,6 +30,8 @@
 - Project bot chats show how many workers are still in progress, even after the bot has finished replying.
 - Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
 - Tot rechecks for the latest desktop release when you choose Download update. If a fleet update confirms a specific version and a newer one appears, Tot asks you to review the updated plan.
+- The attachment and send controls stay in the bottom corners as the composer grows.
+- Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
 
 ## 1.7.0 - 2026-12-04
 

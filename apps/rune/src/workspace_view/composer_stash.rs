@@ -146,7 +146,7 @@ pub(super) fn chip(s: &State, c: &Colors) -> El {
     let open = s.stash.open;
     let chip = button("composer-stash", "Saved prompts", c)
         .help(if cfg!(target_os = "macos") { "Saved prompts · ⌘S to save draft" } else { "Saved prompts · Ctrl+S to save draft" })
-        .child(rune::icon(&crate::icons::ARCHIVE, 15.).color(if open { c.text } else { c.secondary }))
+        .child(crate::icons::steady(&crate::icons::ARCHIVE, 15., if open { c.text } else { c.secondary }))
         .on_press(toggle);
     if open { chip.fill(c.active) } else { chip }
 }
