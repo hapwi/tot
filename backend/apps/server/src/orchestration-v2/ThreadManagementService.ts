@@ -821,10 +821,14 @@ const make = Effect.gen(function* () {
           ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
             candidate.type === "user_message" && candidate.messageId === input.messageId,
         ) ?? null;
+      // Worker reports project as notifications, never as user-message turn items.
+      const queuedNotification =
+        input.mode === "queue" && input.notification !== undefined &&
+        message?.notification !== undefined && run?.userMessageId === message.id;
       if (
         message === undefined ||
         run === undefined ||
-        (turnItem === null && run.status !== "queued")
+        (turnItem === null && run.status !== "queued" && !queuedNotification)
       ) {
         return yield* new ThreadManagementDurableRunProjectionError({
           threadId: input.threadId,

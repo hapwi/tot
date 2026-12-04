@@ -33,9 +33,7 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
   // Relay recovery can outlive the transcript window. A live handoff also needs its original
   // assignment and ancestor handoffs for tool authorization.
   const activeHandoff = recent.messages.some((message) =>
-    message.runId !== null && activeRuns.has(message.runId) &&
-    (message.delegatedCompletion ||
-      (message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId)),
+    message.runId !== null && activeRuns.has(message.runId) && message.delegatedCompletion,
   );
   const recentDeliveries = recoverCompletions || activeHandoff
     ? (yield* readRecords(threadId, ["messages"], {
@@ -44,13 +42,17 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
         messageLimit: 32,
       })).messages
     : [];
-  const reportTaskIds = recent.messages.filter((message) =>
-    message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId &&
-    (recoverCompletions || (message.runId !== null && activeRuns.has(message.runId))),
-  ).slice(-32).flatMap((message) => {
+  const reportTaskIds = [...new Set(recent.messages.flatMap((message) => {
+    if (message.createdBy !== "agent" ||
+        (message.creationSource !== "mcp" && message.creationSource !== "server") ||
+        (!recoverCompletions && (message.runId === null || !activeRuns.has(message.runId))))
+      return [];
     const source = message.notification?.source;
-    return source?.kind === "delegated_task" && "taskIds" in source ? source.taskIds : [];
-  });
+    return source?.kind === "delegated_task" && source.taskIds.length === 1 &&
+      (message.senderThreadId ||
+        (message.creationSource === "server" && message.notification?.outcome === "updated" && source.childThreadId))
+      ? source.taskIds : [];
+  }).slice(-32))];
   const reportTasks = reportTaskIds.length
     ? (yield* readRecords(threadId, ["subagents"], { subagentIds: reportTaskIds })).subagents
     : [];

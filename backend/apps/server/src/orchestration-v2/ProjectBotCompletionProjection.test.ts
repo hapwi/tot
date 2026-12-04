@@ -5,7 +5,8 @@ import { expect, it } from "vite-plus/test";
 import { includeProjectBotCompletions } from "./ProjectBotCompletionProjection.ts";
 import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
 
-it("recovers an old pending request and its exact completed worker after the history window moves", async () => {
+it.each(["mcp", "server", "question"] as const)(
+  "recovers an old project-bot request for a %s worker notification outside bounded history", async (from) => {
   const threadId = "tot-project-bot:calendar";
   const now = DateTime.makeUnsafe("2026-11-22T20:00:00Z");
   const message = (id: string, runId: string, fields = {}) =>
@@ -83,8 +84,13 @@ it("recovers an old pending request and its exact completed worker after the his
   expect(activeWake.messages).toEqual(restored.messages);
 
   const interim = message("worker-question", "worker-question-run", {
-    role: "user", createdBy: "agent", creationSource: "mcp", senderThreadId: "calendar-worker",
-    notification: { source: { kind: "delegated_task", taskIds: [task.id] }, outcome: "updated", summary: "Worker message" },
+    role: "user", createdBy: "agent", creationSource: from === "question" ? "server" : from,
+    ...(from === "question" ? {} : { senderThreadId: "calendar-worker" }),
+    notification: {
+      source: { kind: "delegated_task", taskIds: [task.id],
+        ...(from === "question" ? { childThreadId: "calendar-worker" } : {}) },
+      outcome: "updated", summary: "Worker message",
+    },
   });
   const fromInterim = await Effect.runPromise(includeProjectBotCompletions(
     { ...bounded, messages: [interim], runs: [

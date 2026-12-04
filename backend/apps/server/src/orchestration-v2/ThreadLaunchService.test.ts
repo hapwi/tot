@@ -699,6 +699,40 @@ it.effect.each([" /COMPACT ", "/logout"])(
     }),
 );
 
+it.effect("returns one durable receipt when a queued worker report starts immediately", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = yield* launches.launch(launchInput({
+        command: "project-bot-report:launch", thread: "tot-project-bot:report-test",
+      }));
+      const messageId = MessageId.make("project-bot-report:message");
+      const input = {
+        projectId, threadId, messageId, commandId: CommandId.make("project-bot-report:send"),
+        text: "The fixture check passed.", attachments: [], mode: "queue",
+        createdBy: "agent", creationSource: "server",
+        notification: {
+          source: { kind: "delegated_task", taskIds: [] },
+          outcome: "updated", summary: "Worker message",
+        },
+      } as const;
+      const receipt = yield* threads.sendToThread(input);
+      assert.equal(receipt.delivery, "queued");
+      assert.notEqual(receipt.run.status, "queued");
+      assert.equal(receipt.run.userMessageId, messageId);
+      assert.isNull(receipt.turnItem);
+      const retry = yield* threads.sendToThread(input);
+      assert.equal(retry.run.id, receipt.run.id);
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(projection.runs.filter((run) => run.userMessageId === messageId), 1);
+      assert.lengthOf(projection.turnItems.filter((item) => item.runId === receipt.run.id &&
+        item.type === "notification"), 1);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("keeps native maintenance commands out of steering and restart messages", () =>
   Effect.gen(function* () {
     const harness = makeHarness();
