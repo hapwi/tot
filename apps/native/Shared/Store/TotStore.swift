@@ -148,7 +148,7 @@ final class TotStore {
     }
 
     #if DEBUG
-    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false) {
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false) {
         // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
         let pending: [[String: Any]] = question ? [[
             "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
@@ -168,6 +168,22 @@ final class TotStore {
         var snapshot = payload
         if ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1", let fact = messages.first(where: { WorkerResult($0) != nil }) {
             snapshot["coordinator"] = ["pending": pending, "workerResults": [["messageId": fact.sourceID, "environmentId": "fixture", "threadId": "fixture", "runId": "fixture"]]]
+        }
+        if teamQuestion, var request = pending.first {
+            request["key"] = "fixture-team-question"
+            request["title"] = "Question worker"
+            request["threadId"] = "fixture-asking-worker"
+            request["environmentId"] = "fixture"
+            snapshot["pendingInputs"] = [request]
+            snapshot["coordinator"] = [:]
+            snapshot["agents"] = ["agents": [
+                ["threadId": "fixture-asking-worker", "title": "Question worker", "status": "waiting",
+                 "runId": "asking-run", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture",
+                 "environmentId": "fixture", "attention": "question"],
+                ["threadId": "fixture-other-worker", "title": "Read-only worker", "status": "running",
+                 "runId": "other-run", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture",
+                 "environmentId": "fixture"]
+            ]]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
         if ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1" {

@@ -158,7 +158,7 @@ import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
-import { controlProjectWorker, dismissProjectWorker } from "./chat/project-worker-control.ts";
+import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
@@ -299,7 +299,9 @@ const engine = new Engine(store, t3, notify, {
   hapstackManager: hapstackUpdates,
   workArea,
 });
-const pendingInputs = new PendingInputConnections(store, connections, notify);
+const pendingInputs = new PendingInputConnections(store, connections, notify, (environmentId, threadId) =>
+  projectWorkerQuestions(chatProvider, environmentId, threadId),
+);
 const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
 const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
@@ -3113,6 +3115,14 @@ const server = createServer(async (req, res) => {
       return json(res, 200, result);
     }
     if (url.pathname === "/api/pending-input") {
+      const threadId = url.searchParams.get("threadId");
+      const environmentId = url.searchParams.get("environmentId");
+      if (threadId !== null || environmentId !== null) {
+        if (!threadId || threadId.length > 1000 || !environmentId || environmentId.length > 1000)
+          throw new Error("Choose the exact worker thread and computer.");
+        const requests = await pendingInputs.refreshThread(environmentId, threadId);
+        return json(res, 200, { requests });
+      }
       await pendingInputs.refresh();
       return json(res, 200, { requests: pendingInputs.view() });
     }

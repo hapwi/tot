@@ -111,7 +111,7 @@ struct ProjectActivityView: View {
         let botReferences = shown.environmentId.map { environment in
             threads.map { $0.reference(title: $0.title ?? shown.project ?? "Project bot", environment: environment) }
         } ?? []
-        let references = botReferences + shown.agents.map(\.reference)
+        let references = botReferences + shown.agents.map { reference($0, in: shown) }
         ActivityDrawerContent {
             ActivityDrawerCard {
                 if let bot {
@@ -141,7 +141,7 @@ struct ProjectActivityView: View {
                     }
                 }
                 ForEach(shown.agents) { agent in
-                    NavigationLink(value: agent.reference) {
+                    NavigationLink(value: reference(agent, in: shown)) {
                         ActivityDrawerRow { ProjectWorkerRow(agent) }
                     }.buttonStyle(.plain)
                     .contextMenu {
@@ -156,7 +156,8 @@ struct ProjectActivityView: View {
                         let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
                                                         title: worker.title, status: worker.status,
                                                         driverKind: worker.driverKind, model: worker.model,
-                                                        reasoningLabel: worker.reasoningLabel, projectTitle: shown.project)
+                                                        reasoningLabel: worker.reasoningLabel, projectTitle: shown.project,
+                                                        expectsQuestion: worker.attention == "question")
                         NavigationLink(value: reference) {
                             ActivityDrawerRow { ProjectWorkerRow(worker) }
                         }.buttonStyle(.plain)
@@ -179,6 +180,13 @@ struct ProjectActivityView: View {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
             for reference in references.prefix(5) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
         }
+    }
+
+    private func reference(_ agent: Agent, in group: ProjectActivity) -> WorkerReference {
+        WorkerReference(threadId: agent.threadId, environmentId: agent.environmentId ?? group.environmentId,
+                        title: agent.title, status: agent.status, driverKind: agent.driverKind, model: agent.model,
+                        reasoningLabel: agent.reasoning?.label, projectTitle: agent.projectTitle ?? group.project,
+                        expectsQuestion: agent.attention == "question")
     }
 }
 

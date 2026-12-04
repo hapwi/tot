@@ -566,6 +566,40 @@ final class ViewportTests: XCTestCase {
         capture("working-pill-steady")
     }
 
+    func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Team"].tap()
+        XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 5))
+        let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read-only worker")).firstMatch
+        other.tap()
+        XCTAssertTrue(app.navigationBars["Read-only worker"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["tot.request-dock.send"].exists)
+        XCTAssertFalse(app.textViews["tot.composer"].isHittable)
+        app.navigationBars["Read-only worker"].buttons.firstMatch.tap()
+
+        let asking = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Question worker")).firstMatch
+        XCTAssertTrue(asking.waitForExistence(timeout: 5))
+        XCTAssertTrue(asking.label.contains("Needs your answer"))
+        asking.tap()
+        let card = app.descendants(matching: .any)["tot.request.fixture-team-question"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        let send = card.buttons["tot.request-dock.send"]
+        XCTAssertFalse(send.isEnabled)
+        let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
+        narrow.tap()
+        XCTAssertTrue(narrow.isSelected)
+        XCTAssertTrue(send.isEnabled)
+        let notes = card.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        for _ in 0..<3 where !notes.isHittable { card.swipeUp(velocity: .slow) }
+        notes.tap()
+        notes.typeText("Keep the worker read-only.")
+        XCTAssertEqual(notes.value as? String, "Keep the worker read-only.")
+        XCTAssertTrue(send.isHittable)
+        XCTAssertFalse(app.textViews["tot.composer"].isHittable)
+        capture("project-team-worker-question")
+    }
+
     /// T3 mobile-style docked question: bounded above the keyboard, collapsible without losing the
     /// answers or the chat draft, and arriving or leaving without moving either kind of reader.
     func testDockedQuestionKeepsPlaceAndDrafts() {

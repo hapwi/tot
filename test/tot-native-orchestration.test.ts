@@ -15,7 +15,7 @@ import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
-import { controlProjectWorker, pausedForDiscard } from "../src/chat/project-worker-control.ts";
+import { controlProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
 import { rememberStoppedAgent } from "../src/job-control.ts";
 import {
   isTotConversationThread,
@@ -25,6 +25,8 @@ import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
+import { PendingInputs } from "../src/pending-input.ts";
+import type { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
@@ -1857,6 +1859,53 @@ test("a server question wake reads the exact worker question under the original 
   f.store.set("ordered-work", { items: [{ workId: "input", gate: "check", title: "Hold" }] });
   assert.match((await read()).result.content[0].text, /original request is unavailable, stopped or held/);
   assert.equal(f.nativeCalls.length, 1);
+});
+
+test("opening an asking Project team worker finds and answers its native question without a legacy work row", async (t) => {
+  const f = workerQuestionFixture(t);
+  const { threadId, requestId } = f.target;
+  const questions = [
+    { id: "scope", header: "Scope", question: "Which scope?", options: [{ label: "Narrow", value: "narrow" }], allowCustomAnswer: false },
+    ...f.questions,
+  ];
+  const replies: unknown[] = [];
+  const t3 = {
+    connection: () => ({ environmentId: "native" }),
+    call: async (name: string, input: { threadId: string; requestId: string; answers?: unknown }) => {
+      assert.equal(input.threadId, threadId);
+      assert.equal(input.requestId, requestId);
+      if (name === "t3_pending_request_read") return { requestId, questions };
+      assert.equal(name, "t3_pending_request_respond");
+      replies.push(input.answers);
+      f.question.status = "resolved";
+      return { sequence: 42 };
+    },
+  } as unknown as T3;
+  const pending = new PendingInputs(f.store, t3, undefined, (environment, thread) =>
+    projectWorkerQuestions(f.chat, environment, thread));
+  assert.ok(!pending.targets().some((target) => target.threadId === threadId));
+  assert.deepEqual(await pending.refreshThread("another-worker"), []);
+  assert.equal(await projectWorkerQuestions(f.chat, "another-host", threadId), null);
+  const [card] = await pending.refreshThread(threadId);
+  assert.equal(card?.requestId, requestId);
+  assert.equal(card.nativeRunId, "worker-run");
+  assert.deepEqual(card.questions, questions);
+  assert.deepEqual(pending.view().map((item) => item.threadId), [threadId]);
+  const response = { key: card.key, schemaHash: card.schemaHash!, answers: { scope: "narrow", url: "https://example.com/" } };
+
+  f.store.set("stopped-run:worker-run", { stopMode: "pause" });
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.store.delete("stopped-run:worker-run");
+  f.question.kind = "command";
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.question.kind = "user_input";
+  f.question.nodeId = "other-run";
+  await assert.rejects(pending.respond(response), /no longer open on its authorized run/);
+  f.question.nodeId = "worker-root";
+  assert.deepEqual(replies, []);
+  assert.deepEqual(await pending.respond(response), { status: "answered", sequence: 42 });
+  assert.deepEqual(structuredClone(replies), [response.answers]);
+  assert.deepEqual(await pending.refreshThread(threadId), []);
 });
 
 test("the project bot can answer its pending worker question without exposing raw mutations", async (t) => {
