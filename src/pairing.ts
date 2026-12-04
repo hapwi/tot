@@ -377,8 +377,10 @@ export class Pairing {
     if (this.pending.size >= 20)
       throw new Error("Too many pending invitations. Wait for their expiry.");
     const code = secret();
+    const invitationId = randomUUID();
     const expiresAt = this.now() + 300000;
     this.pending.set(digest(code), {
+      invitationId,
       origin: approvedOrigin,
       label: label.trim(),
       scopes: access === "read" ? ["read"] : PAIRING_SCOPES,
@@ -386,6 +388,7 @@ export class Pairing {
     });
     return {
       protocol: "tot-pairing-v1",
+      invitationId,
       endpoint: this.endpoint,
       instanceId: this.instanceId,
       origin: approvedOrigin,
@@ -446,6 +449,7 @@ export class Pairing {
     const accessToken = secret();
     const device = {
       deviceId: randomUUID(),
+      invitationId: grant.invitationId,
       instanceId: this.instanceId,
       endpoint: this.endpoint,
       origin: grant.origin,

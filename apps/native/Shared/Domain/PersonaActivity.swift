@@ -54,6 +54,8 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     }
     var workers: [Worker] = []
     var teams: [Team] = []
+    var pinned = false
+    var lastActivityAtMs: UInt64 = 0
     var mainProjectThread: Thread? { threads.first { $0.id == mainProjectThreadId } }
     var visibleThreads: [Thread] {
         let active = threads.filter { $0.id != mainProjectThreadId && ($0.isWorking || $0.needsInput || $0.waitingForWorkers == true) }

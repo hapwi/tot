@@ -726,6 +726,11 @@ test("invitations expire while trusted pairings persist and revocation fails clo
       response(),
       new URL("https://private.example/pairing/exchange"),
     );
+    const paired = JSON.parse(body);
+    assert.equal(paired.invitationId, fresh.invitationId);
+    assert.notEqual(paired.invitationId, grant.invitationId);
+    assert.equal(pairing.list().devices[0]?.invitationId, fresh.invitationId);
+    assert.equal(JSON.stringify(pairing.list()).includes(fresh.code), false);
     const device = pairedClient(JSON.parse(body));
     const authenticated = Object.assign(new IncomingMessage(new Socket()), {
       method: "GET",

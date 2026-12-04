@@ -10,8 +10,10 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    /// Tot chat pushed over the Rune workspace, for the session it belongs to.
-    @State private var chatSession: ObjectIdentifier?
+    /// Keep Rune mounted after first opening Channels so project drafts survive a trip home.
+    @State private var workspaceOpened = false
+    @State private var workspaceVisible = false
+    @State private var channelsRequest = 0
     @State private var channelsOpen = false
     @State private var runeUnavailable: ObjectIdentifier?
     @State private var channelThread: WorkerReference?
@@ -64,14 +66,14 @@ struct RootView: View {
         guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
         if channelsOpen && horizontal < -32 {
             setChannelsOpen(false)
-        } else if !channelsOpen && !runeIsRoot && store.connection != nil && !showPairing
+        } else if !channelsOpen && !workspaceVisible && store.connection != nil && !showPairing
                     && store.phase != "Pairing required" && value.startLocation.x <= 25 && horizontal > 36 {
-            setChannelsOpen(true)
+            openChannels()
         }
     }
 
     private var channelButton: some View {
-        Button { setChannelsOpen(true) } label: { Label("Channels", totIcon: .sidebar) }
+        Button(action: openChannels) { Label("Channels", totIcon: .sidebar) }
             .accessibilityIdentifier("tot.channels")
     }
 
@@ -95,19 +97,21 @@ struct RootView: View {
                         ToolbarItem(placement: .topBarLeading) { channelButton }
                         ToolbarItem(placement: .topBarTrailing) { moreMenu(includeNativeChat: false) }
                     }
-            } else if let api = store.api, runeIsRoot {
-                // Rune owns the paired iPhone Tot chat, channels and approvals. Native Swift chat
-                // stays available as an explicit secondary action for attachments, dictation and
-                // notification jumps.
-                runeWorkspace(api)
-                    .navigationDestination(item: $chatSession) { selected in
-                        if ObjectIdentifier(api) == selected { conversation }
-                    }
             } else {
-                conversation
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) { channelButton }
+                ZStack {
+                    if let api = store.api, runeAvailable, workspaceOpened {
+                        runeWorkspace(api)
+                            .opacity(workspaceVisible ? 1 : 0)
+                            .allowsHitTesting(workspaceVisible)
+                            .accessibilityHidden(!workspaceVisible)
                     }
+                    if !workspaceVisible {
+                        conversation.toolbar {
+                            ToolbarItem(placement: .topBarLeading) { channelButton }
+                        }
+                    }
+                }
+                .toolbar(workspaceVisible ? .hidden : .visible, for: .navigationBar)
             }
         }
         .sheet(item: $channelThread) { thread in
@@ -136,7 +140,10 @@ struct RootView: View {
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
             if BrowserAddress.permits(url) {
-                browser.open(url.absoluteString); showBrowser = true
+                browser.open(url.absoluteString)
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { showBrowser = true }
                 return .handled
             }
             // System handler for the scanner's Settings URL only. Chat and web links cannot open other schemes.
@@ -186,22 +193,30 @@ struct RootView: View {
         #endif
     }
 
-    /// Whether Rune is this session's root, with Tot chat pushed over it.
-    private var runeIsRoot: Bool {
+    private var runeAvailable: Bool {
         store.api.map { ObjectIdentifier($0) != runeUnavailable && RuneWorkspaceView.canOpen($0.record) } ?? false
     }
 
-    /// Brings Tot chat forward for a jump, question or composer request.
+    private func openChannels() {
+        if runeAvailable && store.state != nil {
+            channelsRequest &+= 1
+            workspaceOpened = true
+            workspaceVisible = true
+        } else {
+            setChannelsOpen(true)
+        }
+    }
+
+    /// Brings the native conversation and Liquid Glass composer forward.
     private func showChat() {
         setChannelsOpen(false)
-        chatSession = runeIsRoot ? sessionID : nil
+        workspaceVisible = false
     }
 
     private var conversation: some View {
         ConversationView(questionTarget: $questionTarget)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {
@@ -244,14 +259,18 @@ struct RootView: View {
             ZStack(alignment: .topTrailing) {
                 RuneWorkspaceView(connection: api.record, visible: scenePhase == .active
                     && !channelsOpen && !showBrowser && !showPairing && section == nil
-                    && chatSession == nil && channelThread == nil && activityProject == nil
+                    && workspaceVisible && channelThread == nil && activityProject == nil
                     && notificationRoutine == nil && notificationWorker == nil,
+                    channelsRequest: channelsRequest,
                     openSection: { destination in
                         guard store.api === api else { return }
                         section = destination
-                    }) {
+                    }, openMain: { if store.api === api { showChat() } }) {
                     guard store.api === api else { return }
                     runeUnavailable = ObjectIdentifier(api)
+                    workspaceOpened = false
+                    workspaceVisible = false
+                    setChannelsOpen(true)
                 }
                 .ignoresSafeArea(.container, edges: .bottom)
                 GlassEffectContainer(spacing: 8) {
@@ -266,13 +285,14 @@ struct RootView: View {
                 .padding(.horizontal, 14)
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
     }
 
     private func clearHostNavigation() {
         voice.cancel()
         voice.endedReason = nil
-        chatSession = nil
+        workspaceVisible = false
+        workspaceOpened = false
+        channelsRequest = 0
         channelsOpen = false
         channelThread = nil
         runeUnavailable = nil
@@ -290,7 +310,7 @@ struct RootView: View {
     }
 
     @ViewBuilder private func moreMenu(includeNativeChat: Bool) -> some View {
-        let openNativeChat: (() -> Void)? = includeNativeChat ? { chatSession = sessionID } : nil
+        let openNativeChat: (() -> Void)? = includeNativeChat ? { showChat() } : nil
         #if canImport(UIKit)
         MoreMenuButton(api: store.api, onOpenNativeChat: openNativeChat) { section = $0 }
             .frame(width: 44, height: 44)
@@ -298,7 +318,7 @@ struct RootView: View {
         #else
         Menu {
             if let openNativeChat {
-                Button(action: openNativeChat) { Label("Attachments & dictation", totIcon: .attach) }
+                Button(action: openNativeChat) { Label("Tot chat", totIcon: .chat) }
                     .accessibilityIdentifier("tot.native-chat")
             }
             Button { section = .threads } label: { Label("Threads", totIcon: .threads) }
@@ -414,11 +434,10 @@ private struct MoreMenuButton: UIViewRepresentable {
             var children: [UIMenuElement] = []
             if onOpenNativeChat != nil {
                 let nativeChat = UIAction(
-                    title: "Attachments & dictation",
-                    image: TotIcon.attach.uiImage,
+                    title: "Tot chat",
+                    image: TotIcon.chat.uiImage,
                     identifier: UIAction.Identifier("tot.native-chat")
                 ) { _ in self.onOpenNativeChat?() }
-                nativeChat.subtitle = "Classic chat"
                 children.append(nativeChat)
             }
             children.append(contentsOf: [

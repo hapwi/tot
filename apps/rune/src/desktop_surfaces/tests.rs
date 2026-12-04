@@ -1318,6 +1318,25 @@ fn own_device_pairing_qr_expiry_redaction_and_tailscale_network_mode() {
             .any(|el| el.key.as_deref() == Some("pairing-copy-link"))
     );
 
+    // Only the receipt for the displayed invitation closes the QR, not another device
+    // with the same label. A consumed invitation never keeps showing its copy action.
+    let mut receipt = MachinesSnapshot::default();
+    receipt.devices.push(PairedDeviceEntry {
+        label: "My iPhone".into(),
+        invitation_id: Some("unrelated".into()),
+        ..Default::default()
+    });
+    let surfaces = &mut rt.state.surfaces;
+    let active = surfaces.active_pairing.as_mut().unwrap();
+    active.payload.invitation_id = Some("expected".into());
+    assert!(!surfaces.apply_pairing_receipt(&receipt));
+    receipt.devices[0].invitation_id = Some("expected".into());
+    assert!(surfaces.apply_pairing_receipt(&receipt));
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(rt.find("pairing-connected").is_some());
+    assert!(rt.find("pairing-copy-link").is_none());
+
     // Closing Settings clears active pairing state.
     rt.state.surfaces.close();
     assert!(rt.state.surfaces.active_pairing.is_none());

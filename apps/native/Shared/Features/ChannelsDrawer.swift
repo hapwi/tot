@@ -131,6 +131,10 @@ struct ChannelsDrawer: View {
         HStack(spacing: 8) {
             ProjectIconView(projectId: channel.id, size: 20)
             Text(channel.title).lineLimit(1)
+            if channel.pinned {
+                Spacer(minLength: 4)
+                TotIcon.pin.image(14).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+            }
         }
     }
 

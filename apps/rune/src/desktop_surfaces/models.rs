@@ -1368,6 +1368,8 @@ pub struct HostMachineInfo {
 pub struct PairedDeviceEntry {
     pub device_id: String,
     #[serde(default)]
+    pub invitation_id: Option<String>,
+    #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub device_label: String,
@@ -1387,6 +1389,8 @@ pub struct PairedDeviceEntry {
 #[serde(rename_all = "camelCase")]
 pub struct PairingCodePayload {
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation_id: Option<String>,
     pub endpoint: String,
     pub instance_id: String,
     pub origin: String,

@@ -1018,24 +1018,24 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         }
         let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
         let slot_key = format!("sidebar-status/{}", p.id);
-        if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
-            // Active status (working spinner, attention, paused, etc.) takes over the rightmost slot.
-            item = item.children(unread)
-                .child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
-        } else if p.pinned {
-            // Quiet pin sits in the rightmost trailing slot when idle.
-            item = item.children(unread).child(
-                el().key(slot_key)
+        let status = activity::channel_sidebar_status(p, &s.decisions);
+        if status.is_some() || p.pinned {
+            item = item.children(unread);
+            if let Some(state) = status {
+                item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key.clone()));
+            }
+            // On the phone a running project is still visibly pinned, even while showing activity.
+            if p.pinned && (s.embedded || status.is_none()) {
+                let pin = el().key(format!("sidebar-pin/{}", p.id))
                     .size(16., 16.)
                     .center()
-                    .child(
-                        el().key(format!("sidebar-pin/{}", p.id))
-                            .size(16., 16.)
-                            .center()
-                            .help("Pinned")
-                            .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75))),
-                    ),
-            );
+                    .help("Pinned")
+                    .label("Pinned")
+                    .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75)));
+                item = item.child(if status.is_none() {
+                    el().key(slot_key).size(16., 16.).center().child(pin)
+                } else { pin });
+            }
         } else {
             item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
         }
@@ -1897,7 +1897,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
     let work_lingering = s.work_area_state.reveal.lingering();
-    let work_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
+    let work_motion: rune::Anim = if reduced_motion || s.work_area_state.is_browser_visible() {
+        rune::Anim::INSTANT
+    } else {
+        RAIL_MOTION.into()
+    };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     let chrome_end = width - chrome_right - inset;

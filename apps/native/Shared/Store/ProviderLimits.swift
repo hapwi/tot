@@ -58,13 +58,11 @@ final class ProviderLimits {
     @discardableResult
     func load(fresh: Bool = false) -> Task<Void, Never>? {
         guard !closed else { return nil }
-        guard authorized else {
-            erase(); notice = "Viewing account limits requires a full-control pairing with your Tot host."
-            return nil
-        }
+        // The connected host is authoritative. A saved device record may be stale;
+        // never use it to deny a live read or to restore data it no longer grants.
         if !restored {
             restored = true
-            if let cache, let data = try? Data(contentsOf: cache), data.count <= 2_000_000 {
+            if authorized, let cache, let data = try? Data(contentsOf: cache), data.count <= 2_000_000 {
                 snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
             }
         }
@@ -79,10 +77,10 @@ final class ProviderLimits {
                 if let feed { data = try await feed.read(using: api) }
                 else {
                     do {
-                        if fresh { try await api.post("/api/usage/refresh", [:]) }
+                        if fresh && authorized { try await api.post("/api/usage/refresh", [:]) }
                         data = try await api.getData("/api/usage/limits")
-                    } catch TotError.http(let status, let detail) where status == 404 ||
-                        (status == 403 && detail == "This device has not been approved for this action.") {
+                    } catch TotError.http(let status, let detail) where authorized && (status == 404 ||
+                        (status == 403 && detail == "This device has not been approved for this action.")) {
                         try Task.checkCancellation()
                         let legacy = DesktopLimitsFeed()
                         feed = legacy
@@ -99,7 +97,11 @@ final class ProviderLimits {
             } catch {
                 guard !Task.isCancelled, !closed else { return }
                 if case let .http(code, _) = error as? TotError, [401, 403].contains(code) { erase() }
-                notice = error.localizedDescription
+                if case .http(403, _) = error as? TotError {
+                    notice = "On your host, open Settings → Machines and create a Chat and control pairing code for this iPhone."
+                } else {
+                    notice = error.localizedDescription
+                }
             }
         }
         return read

@@ -149,7 +149,12 @@ struct BrowserView: View {
     }
 
     private var closeButton: some View {
-        Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
+        Button("Close browser", systemImage: "xmark") {
+            model.stop()
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dismiss() }
+        }
             .labelStyle(.iconOnly)
             .accessibilityIdentifier("tot.browser-close")
     }

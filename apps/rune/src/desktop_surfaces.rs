@@ -205,6 +205,9 @@ pub struct DesktopSurfacesState {
     pub(crate) pairing_client_origin_open: bool,
     pub(crate) pairing_client_origin: TextEdit,
     pub(crate) active_pairing: Option<ActivePairingCode>,
+    pub(crate) paired_device_label: Option<String>,
+    pairing_watch: Latest<Result<MachinesSnapshot, String>>,
+    next_pairing_check: f64,
     pub(crate) pairing_copied: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) pairing_now_ms_override: Option<u64>,
@@ -415,6 +418,9 @@ impl DesktopSurfacesState {
             pairing_client_origin_open: false,
             pairing_client_origin: TextEdit::new(""),
             active_pairing: None,
+            paired_device_label: None,
+            pairing_watch: Latest::default(),
+            next_pairing_check: 0.,
             pairing_copied: false,
             pairing_now_ms_override: None,
             network_options_open: false,
@@ -483,6 +489,7 @@ impl DesktopSurfacesState {
         self.plugins_load.set_waker(waker.clone());
         self.apps_load.set_waker(waker.clone());
         self.host_devices_load.set_waker(waker.clone());
+        self.pairing_watch.set_waker(waker.clone());
         self.updates_load.set_waker(waker.clone());
         self.client_update_check.set_waker(waker.clone());
         self.client_update_download.set_waker(waker.clone());
@@ -577,6 +584,8 @@ impl DesktopSurfacesState {
     pub fn close(&mut self) -> bool {
         self.pending_credit_redeem = None;
         self.active_pairing = None;
+        self.paired_device_label = None;
+        self.pairing_watch.cancel();
         self.pairing_panel_open = false;
         self.pairing_copied = false;
         self.fleet.confirm = None;
@@ -862,9 +871,28 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
+        if let Some(Ok(machines)) = self.pairing_watch.take()
+            && self.apply_pairing_receipt(&machines)
+        {
+            if let Some(data) = &mut self.host_devices_data {
+                data.machines = Some(machines);
+            }
+            changed = true;
+        }
+        if self.is_waiting_for_pairing() && now >= self.next_pairing_check
+            && !self.pairing_watch.is_pending()
+        {
+            self.next_pairing_check = now + 1.5;
+            let client = self.client.clone();
+            self.pairing_watch.request((), move |_| client.fetch_machines());
+        }
+
         if let Some(result) = self.host_devices_load.take() {
             match result {
                 Ok(data) => {
+                    if let Some(machines) = &data.machines {
+                        self.apply_pairing_receipt(machines);
+                    }
                     self.sync_network_drafts_from(&data);
                     self.host_devices_data = Some(data);
                     self.set_settings_read_error(SettingsTab::HostDevices, None);
@@ -1123,6 +1151,8 @@ impl DesktopSurfacesState {
                 }
                 Ok(MutationOutcome::PairingCreated(code)) => {
                     self.active_pairing = Some(code);
+                    self.paired_device_label = None;
+                    self.next_pairing_check = now;
                     self.pairing_copied = false;
                     self.settings_notice = Some("Pairing code ready. Scan or copy on your other device.".into());
                     self.settings_error = None;
@@ -2538,6 +2568,30 @@ impl DesktopSurfacesState {
     // Host & devices + Updates actions
     // -----------------------------------------------------------------------
 
+    pub(crate) fn is_waiting_for_pairing(&self) -> bool {
+        self.active == Some(DesktopSurface::Settings)
+            && self.settings_tab == SettingsTab::HostDevices
+            && self.pairing_panel_open
+            && self.active_pairing.as_ref().is_some_and(|code|
+                code.payload.invitation_id.is_some() && !code.is_expired(self.pairing_now_ms()))
+    }
+
+    fn apply_pairing_receipt(&mut self, machines: &MachinesSnapshot) -> bool {
+        let Some(invitation) = self.active_pairing.as_ref().and_then(|code| code.payload.invitation_id.as_ref())
+        else { return false; };
+        let Some(device) = machines.devices.iter().find(|device|
+            device.revoked_at.is_none() && device.invitation_id.as_ref() == Some(invitation))
+        else { return false; };
+        let label = if device.label.is_empty() { &device.device_label } else { &device.label };
+        self.paired_device_label = Some(if label.is_empty() { "Device".into() } else { label.clone() });
+        self.active_pairing = None;
+        self.pairing_copied = false;
+        self.pairing_panel_open = false;
+        self.settings_notice = None;
+        self.settings_error = None;
+        true
+    }
+
     pub(crate) fn pairing_now_ms(&self) -> u64 {
         self.pairing_now_ms_override.unwrap_or_else(current_epoch_ms)
     }
@@ -2549,6 +2603,7 @@ impl DesktopSurfacesState {
             return;
         }
         self.pairing_panel_open = !self.pairing_panel_open;
+        self.paired_device_label = None;
         if !self.pairing_panel_open {
             self.active_pairing = None;
             self.pairing_copied = false;
