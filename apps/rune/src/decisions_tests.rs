@@ -975,6 +975,9 @@ fn drawer_choice_and_multiline_draft_wait_for_explicit_send() {
         };
         rt.frame(0.);
         let single_line_height = bounds(&rt, field_key)[3];
+        let radio = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("opt/worker:wk-key-1/q-branch/0")).unwrap();
+        assert_eq!(radio.role, "radio", "Rune should expose single choices as radios");
         assert!(!rt.state.can_submit_question(&id));
         click(&mut rt, "opt/worker:wk-key-1/q-branch/0");
         assert!(rt.state.is_option_selected(&id, "q-branch", "main"));

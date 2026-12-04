@@ -2605,7 +2605,7 @@ where
                 .items_start()
                 .radius(8.)
                 .continuous_corners()
-                .role(if multi { "checkbox" } else { "radio_button" })
+                .role(if multi { "checkbox" } else { "radio" })
                 .checked(selected)
                 .label(option.label.clone())
                 .focusable(true)
