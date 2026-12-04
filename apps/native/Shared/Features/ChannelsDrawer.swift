@@ -51,7 +51,12 @@ struct ChannelsDrawer: View {
                 .background(theme.card, in: .rect(cornerRadius: 12))
             }
             VStack(alignment: .leading, spacing: 1) {
-                drawerRow("Tot chat", icon: .chat, id: "tot.channels.main", action: main)
+                drawerRow(id: "tot.channels.main", action: main) {
+                    HStack(spacing: 10) {
+                        CompanionView().frame(width: 22, height: 22).accessibilityHidden(true)
+                        Text("Tot chat")
+                    }
+                }
                 drawerRow("In flight", icon: .inFlight, id: "tot.channels.in-flight", action: inFlight)
             }
             ScrollView {
@@ -86,9 +91,15 @@ struct ChannelsDrawer: View {
             }
             .scrollIndicators(.hidden)
             Divider()
-            VStack(alignment: .leading, spacing: 1) {
-                drawerRow("Usage", icon: .limits, id: "tot.channels.usage", action: usage)
-                drawerRow("Settings", icon: .settings, id: "tot.channels.settings", action: settings)
+            HStack(spacing: 6) {
+                drawerRow("Usage", icon: .usage, id: "tot.channels.usage", action: usage)
+                Button(action: settings) {
+                    Label("Settings", totIcon: .settings).labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .background(theme.card, in: .rect(cornerRadius: 9))
+                .accessibilityIdentifier("tot.channels.settings")
             }
         }
         .padding(12)

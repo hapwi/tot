@@ -4,12 +4,12 @@ import Foundation
 import Observation
 
 /// A Live Voice call with the main Tot chat. The Tot host runs the call: it hears the caller
-/// through OpenAI, sends each request to the chat in order and reads Tot's reply back. The phone
-/// streams audio and shows the host's state.
+/// through OpenAI, hands off requests that need tools and reads the results back. The phone
+/// streams audio and shows the host’s state.
 @MainActor @Observable
 final class LiveVoice {
     enum Phase: String {
-        case connecting, listening, hearing, thinking, needsInput = "needs-input", speaking, closing
+        case connecting, listening, hearing, thinking, needsInput = "needs-input", speaking, snoozed, announcing, closing
 
         func label(muted: Bool) -> String {
             switch self {
@@ -19,6 +19,8 @@ final class LiveVoice {
             case .thinking: "Tot is working"
             case .needsInput: "Tot needs your input in the chat"
             case .speaking: "Tot is speaking"
+            case .snoozed: "Snoozed · Mic off"
+            case .announcing: "Reading update · Mic off"
             case .closing: "Ending…"
             }
         }
@@ -34,6 +36,8 @@ final class LiveVoice {
     private(set) var caption: Caption?
     private(set) var notice: String?
     private(set) var muted = false
+    private(set) var resultReady = false
+    var isSnoozed: Bool { phase == .snoozed || phase == .announcing }
     /// Why the last call ended on its own, until dismissed or another call starts.
     var endedReason: String?
 
@@ -60,6 +64,7 @@ final class LiveVoice {
         caption = nil
         notice = nil
         muted = false
+        resultReady = false
         endedReason = nil
         observeAudioSession()
         deadline = Task { [weak self] in
@@ -103,9 +108,14 @@ final class LiveVoice {
     }
 
     func toggleMute() {
-        guard active, phase != .closing else { return }
+        guard active, phase != .closing, !isSnoozed else { return }
         muted.toggle()
         audio?.setMuted(muted)
+    }
+
+    func wake() {
+        guard active, isSnoozed else { return }
+        send(["type": "wake"])
     }
 
     /// Ends the call after the host finishes any request the caller had just spoken.
@@ -134,6 +144,12 @@ final class LiveVoice {
     private func handle(_ message: URLSessionWebSocketTask.Message, socket: URLSessionWebSocketTask) {
         switch message {
         case .data(let pcm):
+            guard phase != .closing else { return }
+            if audio == nil && isSnoozed {
+                // Create a playback-only audio session only when a result actually speaks.
+                audio = try? LiveVoiceAudio(capturesMicrophone: false)
+                if audio == nil { notice = "Couldn’t play the update. It’s available in Tot chat." }
+            }
             audio?.play(pcm)
         case .string(let text):
             guard let event = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
@@ -142,6 +158,7 @@ final class LiveVoice {
                 if !connected {
                     connected = true
                     audio?.connect { frame in socket.send(.data(frame)) { _ in } }
+                    send(["type": "snooze-capable", "announce": true])
                 }
                 if phase != .closing, let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
                     phase = next
@@ -150,6 +167,24 @@ final class LiveVoice {
                 caption = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
                     : Caption(fromTot: (event["caption"] as? [String: Any])?["speaker"] as? String == "tot", text: words)
                 notice = event["notice"] as? String
+                resultReady = event["ready"] as? Bool == true
+                if phase == .snoozed { stopAudio() }
+            case "mic":
+                guard phase != .closing, let on = event["on"] as? Bool else { return }
+                if on {
+                    guard audio?.capturesMicrophone != true else { return }
+                    stopAudio()
+                    do {
+                        let capture = try LiveVoiceAudio()
+                        capture.setMuted(muted)
+                        capture.connect { frame in socket.send(.data(frame)) { _ in } }
+                        audio = capture
+                    } catch {
+                        interrupted(Self.reason(for: error))
+                    }
+                } else {
+                    stopAudio()
+                }
             case "flush":
                 audio?.flush()
             case "ended":
@@ -162,7 +197,7 @@ final class LiveVoice {
         }
     }
 
-    private func send(_ command: [String: String]) {
+    private func send(_ command: [String: Any]) {
         guard let socket, let data = try? JSONSerialization.data(withJSONObject: command),
               let text = String(data: data, encoding: .utf8) else { return }
         socket.send(.string(text)) { _ in }
@@ -177,8 +212,7 @@ final class LiveVoice {
         deadline = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        audio?.stop()
-        audio = nil
+        stopAudio()
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
         urlSession?.invalidateAndCancel()
@@ -188,6 +222,12 @@ final class LiveVoice {
         caption = nil
         notice = nil
         endedReason = reason
+    }
+
+    private func stopAudio() {
+        let prior = audio
+        audio = nil
+        prior?.stop()
     }
 
     private func observeAudioSession() {
@@ -204,7 +244,8 @@ final class LiveVoice {
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] _ in
                 guard AVAudioSession.sharedInstance().currentRoute.inputs.isEmpty else { return }
                 MainActor.assumeIsolated {
-                    self?.interrupted("Voice stopped because the microphone disconnected.")
+                    guard let self, self.audio?.capturesMicrophone == true else { return }
+                    self.interrupted("Voice stopped because the microphone disconnected.")
                 }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in

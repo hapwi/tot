@@ -15,44 +15,63 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private let playFormat: AVAudioFormat
     private let shared = Mutex(Shared())
 
-    init() throws {
+    let capturesMicrophone: Bool
+
+    init(capturesMicrophone: Bool = true) throws {
+        guard let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000,
+                                             channels: 1, interleaved: false) else {
+            throw TotError.message("Tot couldn’t prepare voice playback.")
+        }
+        self.playFormat = playFormat
+        self.capturesMicrophone = capturesMicrophone
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        var tapped = false
         do {
+            if capturesMicrophone {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            } else {
+                // A ready-result announcement has no input node, tap or recording session.
+                try session.setCategory(.playback, mode: .default)
+            }
             try session.setActive(true)
+            if capturesMicrophone {
+                guard session.isInputAvailable else {
+                    throw TotError.message("iOS hasn’t made a microphone available. Try the iPhone microphone or a headset that supports calls.")
+                }
+                try installCapture()
+                tapped = true
+            }
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+            engine.prepare()
+            try engine.start()
+            player.play()
         } catch {
-            throw TotError.message("The microphone is busy. Finish any call or Siri request and try again.")
+            if tapped { engine.inputNode.removeTap(onBus: 0) }
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            if let error = error as? TotError { throw error }
+            throw TotError.message(capturesMicrophone
+                ? "The microphone could not start. Finish any other call or Siri request and try again."
+                : "Voice playback could not start.")
         }
-        guard session.isInputAvailable else {
-            throw TotError.message("iOS hasn’t made a microphone available. Try the iPhone microphone or a headset that supports calls.")
-        }
+    }
+
+    private func installCapture() throws {
         let input = engine.inputNode
         try input.setVoiceProcessingEnabled(true)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true),
-              let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: format, to: target) else {
             throw TotError.message("Tot couldn’t prepare the microphone.")
         }
         converter.downmix = true
-        self.playFormat = playFormat
         let capture = Capture(converter: converter, target: target, ratio: 24_000 / format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
             guard let self, let send = self.shared.withLock({ $0.muted ? nil : $0.send }),
                   let frame = capture.convert(buffer) else { return }
             send(frame)
         }
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            throw TotError.message("The microphone could not start. Try again.")
-        }
-        player.play()
     }
 
     /// Microphone frames go to `send` from the audio thread once the call is connected.
@@ -85,7 +104,7 @@ final class LiveVoiceAudio: @unchecked Sendable {
 
     func stop() {
         shared.withLock { $0 = Shared(muted: true, send: nil) }
-        engine.inputNode.removeTap(onBus: 0)
+        if capturesMicrophone { engine.inputNode.removeTap(onBus: 0) }
         player.stop()
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

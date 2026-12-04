@@ -284,7 +284,6 @@ fn peak_level(peak: f32) -> u8 {
 
 enum Command {
     Mute(bool),
-    Snooze,
     Wake,
     End,
 }
@@ -360,10 +359,6 @@ impl VoiceCall {
     }
 
     /// Closes the host's paid GPT-Live session and turns the microphone off.
-    pub fn snooze(&self) {
-        let _ = self.commands.send(Command::Snooze);
-    }
-
     /// Starts a fresh GPT-Live session for the same call.
     pub fn wake(&self) {
         if let Ok(mut snapshot) = self.shared.lock() {
@@ -825,7 +820,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
         loop {
             match commands.try_recv() {
                 Ok(Command::Mute(muted)) => audio.muted.store(muted, Ordering::Relaxed),
-                Ok(Command::Snooze) => socket.send(Message::text(r#"{"type":"snooze"}"#)).map_err(|_| lost())?,
                 Ok(Command::Wake) => socket.send(Message::text(r#"{"type":"wake"}"#)).map_err(|_| lost())?,
                 Ok(Command::End) | Err(TryRecvError::Disconnected) => {
                     if ending.is_none() {

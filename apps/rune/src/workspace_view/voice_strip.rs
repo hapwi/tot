@@ -271,12 +271,6 @@ fn toggle_mute(s: &mut State) {
     }
 }
 
-fn snooze(s: &mut State) {
-    if let Some((call, _)) = &s.voice {
-        call.snooze();
-    }
-}
-
 fn wake(s: &mut State) {
     if let Some((call, shown)) = &mut s.voice {
         shown.phase = Phase::Connecting;
@@ -491,14 +485,8 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         } else {
             control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
         };
-        let snoozable = shown.live && !shown.phase.snoozed()
-            && !matches!(shown.phase, Phase::Connecting | Phase::Closing);
         let actions = row().w_full().gap(8.).items_center()
             .child(first.disabled(closing).grow(1.).min_w(0.).w(0.))
-            .children(snoozable.then(|| {
-                control(c, "voice-snooze", Some("Snooze"), "Snooze call and turn the microphone off", None, ControlTone::Plain, snooze)
-                    .grow(1.).min_w(0.).w(0.)
-            }))
             .child(control(c, "voice-end", Some(if closing { "Ending…" } else { "End" }),
                 if closing { "Ending call" } else { "End call" }, Some(&icons::PHONE_OFF), ControlTone::Danger, end)
                 .disabled(closing).grow(1.).min_w(0.).w(0.));

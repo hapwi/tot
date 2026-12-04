@@ -4,7 +4,8 @@ import UIKit
 @_silgen_name("tot_rune_create")
 private func createRuneWorkspace(_ bytes: UnsafePointer<UInt8>, _ length: Int,
                                  _ context: UnsafeRawPointer,
-                                 _ isVisible: @convention(c) (UnsafeRawPointer) -> UInt8) -> UnsafeMutableRawPointer?
+                                 _ isVisible: @convention(c) (UnsafeRawPointer) -> UInt8,
+                                 _ openDestination: @convention(c) (UnsafeRawPointer, UInt8) -> Void) -> UnsafeMutableRawPointer?
 
 @_silgen_name("rune_ios_view_set_keyboard_inset")
 private func setRuneKeyboardInset(_ view: UnsafeMutableRawPointer, _ points: Float)
@@ -15,12 +16,14 @@ private func destroyRuneWorkspace(_ view: UnsafeMutableRawPointer)
 struct RuneWorkspaceView: UIViewRepresentable {
     let connection: ConnectionRecord
     let visible: Bool
+    let openSection: @MainActor (TotSection) -> Void
     var onUnavailable: (@MainActor () -> Void)? = nil
 
     @MainActor final class Coordinator {
         // Keep Rune's original +1 until dismantle. SwiftUI holds its own reference to the UIView.
         var ownedView: UnsafeMutableRawPointer?
         var visible = false
+        var openSection: (@MainActor (TotSection) -> Void)?
         var keyboardObservers: [NSObjectProtocol] = []
 
         func observeKeyboard(for view: UIView) {
@@ -70,13 +73,24 @@ struct RuneWorkspaceView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         context.coordinator.visible = visible
+        context.coordinator.openSection = openSection
         if Self.canOpen(connection),
            let data = try? JSONEncoder().encode(connection),
            let pointer = data.withUnsafeBytes({ bytes -> UnsafeMutableRawPointer? in
                guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return nil }
-               return createRuneWorkspace(start, bytes.count, Unmanaged.passUnretained(context.coordinator).toOpaque()) { pointer in
-                   MainActor.assumeIsolated { Unmanaged<Coordinator>.fromOpaque(pointer).takeUnretainedValue().visible ? 1 : 0 }
-               }
+               return createRuneWorkspace(
+                   start, bytes.count, Unmanaged.passUnretained(context.coordinator).toOpaque(),
+                   { pointer in
+                       MainActor.assumeIsolated { Unmanaged<Coordinator>.fromOpaque(pointer).takeUnretainedValue().visible ? 1 : 0 }
+                   },
+                   { pointer, destination in
+                       MainActor.assumeIsolated {
+                           let coordinator = Unmanaged<Coordinator>.fromOpaque(pointer).takeUnretainedValue()
+                           guard let section = [0: TotSection.limits, 1: .settings][Int(destination)] else { return }
+                           Task { @MainActor [weak coordinator] in coordinator?.openSection?(section) }
+                       }
+                   }
+               )
            }) {
             context.coordinator.ownedView = pointer
             let view = Unmanaged<UIView>.fromOpaque(pointer).takeUnretainedValue()
@@ -99,6 +113,7 @@ struct RuneWorkspaceView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.visible = visible
+        context.coordinator.openSection = openSection
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {

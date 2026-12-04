@@ -108,7 +108,7 @@ struct State {
     read_receipts: HashMap<String, String>,
     unread_visit: Option<UnreadVisit>,
     window_focused: bool,
-    phone_visible: Option<Box<dyn Fn() -> bool>>,
+    phone_host: Option<PhoneHost>,
     next_history_read: f64,
     chat_updates: Option<host::chat_updates::ChatUpdates>,
     next_chat_update: f64,
@@ -464,7 +464,7 @@ impl State {
     }
 
     fn mark_visible_reply_read(&mut self) -> bool {
-        if self.phone_visible.as_ref().is_some_and(|visible| !visible()) || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
+        if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
             !workspace_view::conversation_shown(self) || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { .. } | UnreadVisit::Placed { reveal: true, .. })) { return false; }
         // Scroll geometry updates before the at-bottom notification is dispatched.
@@ -1527,7 +1527,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.decisions.refresh_if_idle();
     }
-    if s.window_actions.visible && s.phone_visible.as_ref().is_none_or(|visible| visible()) && s.catalog.ordered_chat_delivery {
+    if s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)()) && s.catalog.ordered_chat_delivery {
         if s.chat_updates.is_none() && let Some(wake) = &s.wake {
             s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone());
         }
@@ -1688,14 +1688,14 @@ fn workspace(
     client: desktop_surfaces::DesktopClient,
     work_area_client: work_area_client::WorkAreaClient,
     can_answer: bool,
-    phone_visible: Option<Box<dyn Fn() -> bool>>,
+    phone_host: Option<PhoneHost>,
     can_chat: bool,
     can_operate: bool,
     desktop_navigation: bool,
     hosting_here: bool,
     startup: Option<local_startup::Startup>,
 ) -> App<State> {
-    let embedded = phone_visible.is_some();
+    let embedded = phone_host.is_some();
     let spec = AppSpec {
         fonts: APP_FONTS,
         families: APP_FAMILIES,
@@ -1718,7 +1718,7 @@ fn workspace(
         let cache = startup_cache::StartupCache::for_host(&host.cache_identity);
         let mut state = State::new(host, client, embedded, can_chat);
         state.local_startup = startup;
-        state.phone_visible = phone_visible;
+        state.phone_host = phone_host;
         if let Some(storage) = visit_storage {
             state.visits = storage.read();
             state.visit_storage = Some(storage);
@@ -1786,7 +1786,7 @@ impl State {
             read_receipts: HashMap::new(),
             unread_visit: None,
             window_focused: true,
-            phone_visible: None,
+            phone_host: None,
             next_history_read: 0.,
             chat_updates: None,
             next_chat_update: 0.,
@@ -2070,11 +2070,24 @@ impl SetupOrb {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum PhoneDestination {
+    Usage,
+    Settings,
+}
+
+struct PhoneHost {
+    visible: Box<dyn Fn() -> bool>,
+    open: Box<dyn Fn(PhoneDestination)>,
+}
+
 /// The UIKit host passes its paired connection over this in-process call on the main thread.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
-    context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8) -> *mut std::ffi::c_void {
+    context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8,
+    open_destination: extern "C" fn(*const std::ffi::c_void, u8)) -> *mut std::ffi::c_void {
     if data.is_null() || len == 0 || len > 65536 {
         return std::ptr::null_mut();
     }
@@ -2084,8 +2097,11 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
         .and_then(|record| record.host().ok())
         .map(|(host, client, work_area_client, can_answer, can_chat, can_operate)| {
             // Swift retains the coordinator until it destroys this view. Rune calls this on the UIKit thread.
-            let visible = Box::new(move || is_visible(context) != 0);
-            workspace(host, client, work_area_client, can_answer, Some(visible), can_chat, can_operate, false, false, None)
+            let phone = PhoneHost {
+                visible: Box::new(move || is_visible(context) != 0),
+                open: Box::new(move |destination| open_destination(context, destination as u8)),
+            };
+            workspace(host, client, work_area_client, can_answer, Some(phone), can_chat, can_operate, false, false, None)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())
