@@ -812,6 +812,13 @@ mod imp {
             true
         });
         let observer = out.clone();
+        view.connect_web_process_terminated(move |_, _| {
+            observer.post(Event::Failed {
+                id,
+                error: "The browser page stopped unexpectedly. Reload to try again.".into(),
+            });
+        });
+        let observer = out.clone();
         view.connect_key_press_event(move |view, key| {
             let Some(shortcut) = shortcut(key) else {
                 if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
@@ -1046,6 +1053,13 @@ mod imp {
                         native.active.set(None);
                         native.window.hide();
                     }
+                    if previous != id
+                        && let Some(previous) = previous
+                        && let Some([width, height]) = t.parked_sizes.get(&previous).copied()
+                        && let Some(view) = gtk_view(t, previous)
+                    {
+                        view.size_allocate(&gtk::Allocation::new(0, 0, width, height));
+                    }
                     return;
                 }
                 // WebKitGTK views in X11 children don't reliably repaint after wry's
@@ -1063,9 +1077,16 @@ mod imp {
             }
             Cmd::ParkSize { id, size: [w, h] } => {
                 t.parked_sizes.insert(id, [w, h]);
-                if t.native.is_none() && t.shown != Some(id) && !t.floating.as_ref().is_some_and(|window| window.id == id)
-                    && let Some(view) = t.views.get(&id) {
-                    let _ = view.set_bounds(bounds([PARKED[0], PARKED[1], w, h]));
+                if t.shown != Some(id) && !t.floating.as_ref().is_some_and(|window| window.id == id)
+                    && let Some(view) = t.views.get(&id)
+                {
+                    if t.native.is_some() {
+                        // An unmapped Wayland window does not negotiate a viewport with the
+                        // compositor. Give its background page a layout without showing it.
+                        view.webview().size_allocate(&gtk::Allocation::new(0, 0, w, h));
+                    } else {
+                        let _ = view.set_bounds(bounds([PARKED[0], PARKED[1], w, h]));
+                    }
                 }
             }
             Cmd::DeviceNavigate { id, url, live } => {
@@ -1109,25 +1130,30 @@ mod imp {
 
     #[test]
     #[ignore = "requires a Wayland desktop and an isolated TOT_RUNE_BROWSER_DATA"]
-    fn native_wayland_browser_loads_and_parks_a_page() {
+    fn native_wayland_browser_loads_in_background_and_recovers_a_stopped_page() {
         use std::{io::{Read, Write}, net::TcpListener, time::{Duration, Instant}};
 
         assert!(std::env::var_os("TOT_RUNE_BROWSER_DATA").is_some());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let url = format!("http://{}/search?q=tot", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 4096];
-            stream.read(&mut request).unwrap();
-            let page = "<!doctype html><title>Tot browser fixture</title><p>Native Wayland page</p>";
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).unwrap();
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let mut request = [0; 4096];
+                if stream.read(&mut request).is_ok_and(|n| request[..n].starts_with(b"GET /search?")) {
+                    let page = "<!doctype html><title>Tot browser fixture</title><p>Native Wayland search result</p>";
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
         });
         let (send, events) = channel();
         let out = Outbox { send, wake: std::sync::Arc::new(|| {}) };
         let engine = Engine { gtk: gtk_thread(false).unwrap(), out: out.clone() };
         engine.post(Msg::Attach(None, out));
         let id = next_tab_id();
-        engine.send(Cmd::Open { id, url });
+        engine.send(Cmd::Open { id, url: url.clone() });
+        engine.send(Cmd::ParkSize { id, size: [800, 600] });
         let mut committed = false;
         let mut titled = false;
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -1153,10 +1179,56 @@ mod imp {
             receive.recv_timeout(Duration::from_secs(3)).unwrap()
         };
         assert!(!is_visible(), "preparing a page must not show the native window");
+        engine.send(Cmd::DeviceAction {
+            id,
+            request: 1,
+            action: super::safe_action::PageAction::decode("snapshot", &serde_json::Map::new()).unwrap(),
+            url,
+            live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("hidden WebKit page must be reachable by the browser tools") {
+                Event::DeviceAction { request: 1, result } => {
+                    let page = result.expect("missing background page observation");
+                    assert_eq!(page["visibleText"], "Native Wayland search result");
+                    assert!(page["layoutViewport"]["widthCssPx"].as_u64().unwrap_or_default() > 0);
+                    break;
+                }
+                _ => {}
+            }
+        }
         engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5] });
         assert!(is_visible(), "the committed page must be visible");
         engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
         assert!(!is_visible(), "closing must park the native window immediately");
+        gtk::glib::idle_add_once(move || {
+            GTK.with(|gtk| {
+                let gtk = gtk.borrow();
+                let view = &gtk.as_ref().unwrap().current.as_ref().unwrap().views[&id];
+                view.webview().terminate_web_process();
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a terminated WebKit process must report a page failure") {
+                Event::Failed { id: event_id, .. } if event_id == id => break,
+                Event::Stopped(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        engine.send(Cmd::Reload { id, hard: false });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the same tab must commit again on reload") {
+                Event::Committed { id: event_id } if event_id == id => break,
+                Event::Stopped(error) | Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
     }
 
     /// Return X input focus to the Rune toplevel so its text fields receive keys again.

@@ -1746,8 +1746,7 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     if s.window_actions.enabled {
         work_window::update_context(s);
         s.window_actions.set_waker(w);
-        if let Some(hosting) = s.window_actions.hosting
-            && browser::capability() == browser::Capability::Embedded {
+        if let Some(hosting) = s.window_actions.hosting {
             s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
         }
     }

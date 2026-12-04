@@ -649,7 +649,7 @@ export class TotChatRuntime {
       client.close();
     }
   }
-  async start() {
+  async start(signal?: AbortSignal) {
     const runtime = this.store.get("chat-t3-runtime");
     if (!runtime) return;
     await verifyDistribution(runtime);
@@ -661,6 +661,7 @@ export class TotChatRuntime {
       throw new Error(
         "Tot Chat’s installed service identity changed. It was preserved without starting another runtime.",
       );
+    signal?.throwIfAborted();
     await serviceStart(unit);
   }
 }

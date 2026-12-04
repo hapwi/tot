@@ -34,6 +34,7 @@ import {
 } from "./tot-browser.ts";
 import {
   BROWSER_ACT,
+  browserActionTabId,
   browserActionTool,
   prepareBrowserAction,
   runBrowserAction,
@@ -1467,14 +1468,18 @@ export class NativeMcp {
     const { browserComputer = "request", ...input } = args;
     if (browserComputer !== "request" && browserComputer !== "workerHost")
       throw new Error("Choose the requesting computer or the project worker host.");
+    const requestRoute = routes.size === 1 ? routes.values().next().value : undefined;
+    const tabId = name === BROWSER_ACT
+      ? browserActionTabId(input)
+      : typeof input.tabId === "string" ? input.tabId : undefined;
+    // A new device request keeps its own browser. An exact owned tab can still be continued
+    // on its original computer, as can an unambiguous existing session with no device link.
     const retained =
-      browserComputer === "request" && sources.length
-        ? this.browsers?.workerTabClient?.(
-            projection.thread.id,
-            typeof input.tabId === "string" ? input.tabId : undefined,
-          )
+      browserComputer === "request" && sources.length &&
+      (tabId !== undefined || !requestRoute || requestRoute.binding === "unresolved")
+        ? this.browsers?.workerTabClient?.(projection.thread.id, tabId)
         : undefined;
-    if (!sources.length || (!retained && browserComputer === "request" && routes.size !== 1))
+    if (!sources.length || (!retained && browserComputer === "request" && !requestRoute))
       throw new Error(
         "This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.",
       );
@@ -1506,7 +1511,7 @@ export class NativeMcp {
         ? { binding: "host", clientId: null }
         : retained
           ? { binding: "device", clientId: retained }
-          : [...routes.values()][0]!,
+          : requestRoute!,
       projection,
       operation,
       input,

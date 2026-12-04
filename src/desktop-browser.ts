@@ -211,9 +211,11 @@ export class DesktopBrowsers {
       requested: boolean;
     }
   >();
-  constructor(store: Store, chat: T3ChatCoordinator) {
+  private readonly hostHasDesktop: boolean;
+  constructor(store: Store, chat: T3ChatCoordinator, hostHasDesktop = false) {
     this.store = store;
     this.chat = chat;
+    this.hostHasDesktop = hostHasDesktop;
     this.hostOwners = new Map(
       Object.entries(store.get<Record<string, string>>("browser-host-task-owners", {})),
     );
@@ -346,7 +348,8 @@ export class DesktopBrowsers {
   /**
    * Select once for a web/PWA request; explicit desktop requests never use this fallback.
    * `hostOnly` (the native app) never borrows another computer's browser: it uses the registered
-   * hosting browser, or the host's own browser profile when no hosting app ever registered.
+   * hosting browser, or the host's own browser profile on a standalone host. An app-owned host
+   * may be accepting phone requests before its desktop has registered for the first time.
    */
   backgroundClientId(hostOnly = false) {
     const host = this.store.get<string>("desktop-browser-host-client");
@@ -354,14 +357,14 @@ export class DesktopBrowsers {
       (client) => client.response && !client.response.destroyed,
     );
     if (host && connected.some((client) => client.id === host)) return host;
-    if (hostOnly && host)
+    if (hostOnly && (host || this.hostHasDesktop))
       throw new Error(
         "The host computer's Tot browser is offline. Open Tot on the host computer, then retry; no other computer's browser was used.",
       );
     if (hostOnly) return null;
     const other = connected.sort((a, b) => a.id.localeCompare(b.id))[0];
     if (other) return other.id;
-    if (host || this.clients.size)
+    if (host || this.hostHasDesktop || this.clients.size)
       throw new Error(
         "No connected Tot desktop browser is available. Keep Tot open on the main workstation or another connected desktop, then retry from this device.",
       );

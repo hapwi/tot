@@ -44,6 +44,18 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   } as McpTool;
 }
 
+export function browserActionTabId(args: Record<string, unknown>) {
+  const input = isRecord(args.action) && isRecord(args.action.input) ? args.action.input : undefined;
+  const wait = isRecord(args.wait) ? args.wait : undefined;
+  const observation = isRecord(args.observation) ? args.observation : undefined;
+  const targets = [args.tabId, input?.tabId, wait?.tabId, observation?.tabId].filter(
+    (id) => id !== undefined,
+  );
+  if (targets.some((id) => typeof id !== "string" || !id.trim()) || new Set(targets).size > 1)
+    throw new Error("Compound browser steps must target the same explicit tabId.");
+  return targets[0] as string | undefined;
+}
+
 export function prepareBrowserAction(
   tools: McpTool[],
   args: Record<string, unknown>,
@@ -78,11 +90,6 @@ export function prepareBrowserAction(
     if (properties && Object.keys(value).some((key) => !Object.hasOwn(properties, key)))
       throw new Error(`Unsupported preview_${name} input field.`);
   }
-  const targets = [args.tabId, input.tabId, wait?.tabId, observation.tabId].filter(
-    (id) => id !== undefined,
-  );
-  if (targets.some((id) => typeof id !== "string" || !id.trim()) || new Set(targets).size > 1)
-    throw new Error("Compound browser steps must target the same explicit tabId.");
   if (action.kind === "navigate" && input.readiness === undefined)
     input.readiness = "domContentLoaded";
   if (wait) {
@@ -109,7 +116,7 @@ export function prepareBrowserAction(
     action.kind === "resize" || action.kind === "hover" || action.kind === "drag" ||
     (typeof input.x === "number" && typeof input.y === "number");
   return {
-    tabId: targets[0],
+    tabId: browserActionTabId(args),
     operation: `preview_${action.kind}`,
     input,
     wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,

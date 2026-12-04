@@ -322,7 +322,7 @@ test("a project worker for an iPhone request uses only the host browser, and ret
   assert.deepEqual(calls, ["linux-host", "linux-host"]);
 });
 
-test("a new message preserves the worker's claimed Mac tab after a restart", async (t) => {
+test("a fresh browser request uses its sender without losing an explicitly targeted Mac tab", async (t) => {
   const projection = nativeProjection();
   const threadId = projection.thread.id;
   const tab = { threadId, tabId: "preview", clientId: "mac", claimed: true };
@@ -358,6 +358,7 @@ test("a new message preserves the worker's claimed Mac tab after a restart", asy
     store: {
       all: () => [{ id: "work" }],
       get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+      set: (key: string, value: unknown) => values.set(key, value),
     },
     rpc: { runtime: () => ({ environmentId: "local" }) },
   } as unknown as T3ChatCoordinator;
@@ -397,8 +398,15 @@ test("a new message preserves the worker's claimed Mac tab after a restart", asy
   );
   await call();
   values.set("work-client:followup", { nativePreview: true, browserClientId: "linux" });
+  await call();
   await call(true);
+  values.set("work-client:followup", { clientId: "browserless:phone", nativePreview: false });
+  t.mock.method(browsers, "backgroundClientId", (hostOnly: boolean) => {
+    assert.equal(hostOnly, true);
+    return "linux";
+  });
+  await native.projectBrowserCall({}, projection, "tot_browser_open", {}, () => {}, async () => {});
   values.set("stop:work", true);
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
-  assert.deepEqual(calls, ["mac", "mac"]);
+  assert.deepEqual(calls, ["mac", "linux", "mac", "linux"]);
 });
