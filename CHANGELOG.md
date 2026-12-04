@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Unread dots line up with the pin on projects that aren’t pinned or showing activity.
 - Project bots keep native subagent tools when tool discovery fails, and use subagents in the current conversation for isolated tests and independent review.
 
 ## 1.7.0 - 2026-12-04
