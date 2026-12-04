@@ -1240,13 +1240,17 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
         .hover_fill(c.hover)
 }
 
-/// A transcript row's key: the message's id when it has one, so the row keeps its identity
-/// as history refreshes or earlier pages arrive above it.
+fn message_row_id(message: &crate::transcript::Message) -> Option<&str> {
+    if message.role == "user" && !message.is_handoff() {
+        message.delivery_id.as_deref().or(message.id.as_deref())
+    } else {
+        message.id.as_deref()
+    }
+}
+
+/// A local send and its history row share the client delivery ID even if the host item ID differs.
 pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> String {
-    message
-        .id
-        .as_ref()
-        .map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
+    message_row_id(message).map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
 }
 
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
@@ -2554,71 +2558,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(6.)
                 .items_start();
             if mine || handoff {
-                let foldable = if handoff {
-                    body.chars().count() > 96 || body.lines().count() > 1
-                } else {
-                    body.chars().count() > 460 || body.lines().count() > 7
-                };
-                // Expansion follows the message's identity, so it survives refreshes and prepends.
-                let ident = message.id.clone().unwrap_or_else(|| body.to_owned());
-                let folded = foldable && !s.expanded_messages.contains(&ident);
-                let mut copy = label(body, BUBBLE_BODY, c.text)
-                    .wrap_anywhere()
-                    .max_w(bubble_width - 28.)
-                    .selectable(true);
-                if folded {
-                    copy = copy.max_lines(if handoff { 1 } else { 4 });
-                }
-                let mut bubble = col()
-                    .max_w(bubble_width)
-                    .shrink()
-                    .px(14.)
-                    .py(9.)
-                    // Both are messages into this thread, so both sit at the trailing side with
-                    // the tail at the bottom-right; replies from this thread stay at the leading side.
-                    .corners([16., 16., 6., 16.])
-                    .continuous_corners()
-                    .fill(if handoff { c.well } else { c.raised })
-                    .border_gradient(1., if handoff { c.well_top } else { c.shine },
-                        if handoff { c.well_rim } else { c.raised })
-                    .items_start()
-                    .child(copy);
-                if foldable {
-                    // A quiet disclosure under the text. The same keyed control stays focused as it
-                    // flips, and the bubble's top holds still on screen while the text opens or
-                    // closes below it.
-                    let anchor = entry.clone();
-                    bubble = bubble.child(
-                        row()
-                            .key(format!("more/{ident}"))
-                            .h(if s.embedded { 44. } else { 24. })
-                            .mt(4.)
-                            .ml(-6.)
-                            .px(6.)
-                            .gap(4.)
-                            .items_center()
-                            .radius(6.)
-                            .continuous_corners()
-                            .hover_fill(c.hover)
-                            .cursor(Cursor::Pointer)
-                            .role("button")
-                            .label(if folded { "Show full message" } else { "Show less" })
-                            .expanded(!folded)
-                            .focusable(true)
-                            .child(label(if folded { "Show more" } else { "Show less" }, LABEL, c.secondary))
-                            .child(glyph(
-                                if folded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP },
-                                11.,
-                                c.muted,
-                            ))
-                            .on_press_tx(move |s: &mut State, tx| {
-                                tx.keep_on_screen(anchor.clone());
-                                if !s.expanded_messages.remove(&ident) {
-                                    s.expanded_messages.insert(ident.clone());
-                                }
-                            }),
-                    );
-                }
                 item = item.items_end();
                 if handoff {
                     // The sender's own name, from the host's attribution, above its message.
@@ -2635,13 +2574,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
                 }
                 if !body.is_empty() {
-                    item = item.child(bubble);
+                    let ident = message_row_id(message).unwrap_or(body);
+                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c));
                 }
                 if !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
                 if let Some(status) = message.queue_status {
-                    item = item.child(label(status.label(), META, c.muted));
+                    item = item.child(label(status.label(), META, c.muted).role("status"));
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
@@ -2678,7 +2618,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             && !(mine && s.page == Page::Main && message.addressed_recipient().is_some())
             && !body.contains("![") && !body.contains("tot-result");
         let item = if stable {
-            let expanded = s.expanded_messages.contains(message.id.as_deref().unwrap_or(body));
+            let expanded = s.expanded_messages.contains(message_row_id(message).unwrap_or(body));
             let menu = s.message_actions.as_ref().is_some_and(|(page, key)| page == &s.page && key == &entry);
             rune::memo::memo(
                 &entry,
@@ -2697,26 +2637,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    let outgoing = s.outbox.entries(&s.page);
-    if !outgoing.is_empty() {
-        let mut stack = col().key("outgoing").w(column).gap(12.);
-        let mut first_failed_used = false;
-        for entry in outgoing {
-            let primary_failed = entry.is_failed() && !first_failed_used;
-            if primary_failed {
-                first_failed_used = true;
-            }
-            stack = stack.child(outgoing_bubble(
-                s,
-                entry,
-                primary_failed,
-                &c,
-                column,
-                bubble_width,
-            ));
-            rendered_entries += 1;
-        }
-        transcript = transcript.child(stack);
+    let mut first_failed_used = false;
+    for entry in s.outbox.entries(&s.page) {
+        let primary_failed = entry.is_failed() && !first_failed_used;
+        first_failed_used |= primary_failed;
+        transcript = transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width));
+        rendered_entries += 1;
     }
 
     if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
@@ -3152,8 +3078,76 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     slot.child(card)
 }
 
-/// One optimistic user message from the moment it is sent: plain while traveling or waiting
-/// for history confirmation, then with the host's error and Retry / Edit if it failed.
+fn user_text_bubble(
+    s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
+) -> El {
+    let foldable = if handoff {
+        body.chars().count() > 96 || body.lines().count() > 1
+    } else {
+        body.chars().count() > 460 || body.lines().count() > 7
+    };
+    let folded = foldable && !s.expanded_messages.contains(ident);
+    let mut copy = label(body, BUBBLE_BODY, c.text)
+        .wrap_anywhere()
+        .max_w(bubble_width - 28.)
+        .selectable(true);
+    if folded {
+        copy = copy.max_lines(if handoff { 1 } else { 4 });
+    }
+    let mut bubble = col()
+        .max_w(bubble_width)
+        .shrink()
+        .px(14.)
+        .py(9.)
+        // Both are messages into this thread, so both sit at the trailing side with
+        // the tail at the bottom-right; replies from this thread stay at the leading side.
+        .corners([16., 16., 6., 16.])
+        .continuous_corners()
+        .fill(if handoff { c.well } else { c.raised })
+        .border_gradient(1., if handoff { c.well_top } else { c.shine },
+            if handoff { c.well_rim } else { c.raised })
+        .items_start()
+        .child(copy);
+    if foldable {
+        // A quiet disclosure under the text. The same keyed control stays focused as it
+        // flips, and the bubble's top holds still on screen while the text opens or
+        // closes below it.
+        let anchor = entry.to_owned();
+        let ident = ident.to_owned();
+        bubble = bubble.child(
+            row()
+                .key(format!("more/{ident}"))
+                .h(if s.embedded { 44. } else { 24. })
+                .mt(4.)
+                .ml(-6.)
+                .px(6.)
+                .gap(4.)
+                .items_center()
+                .radius(6.)
+                .continuous_corners()
+                .hover_fill(c.hover)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label(if folded { "Show full message" } else { "Show less" })
+                .expanded(!folded)
+                .focusable(true)
+                .child(label(if folded { "Show more" } else { "Show less" }, LABEL, c.secondary))
+                .child(glyph(
+                    if folded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP },
+                    11.,
+                    c.muted,
+                ))
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.keep_on_screen(anchor.clone());
+                    if !s.expanded_messages.remove(&ident) {
+                        s.expanded_messages.insert(ident.clone());
+                    }
+                }),
+        );
+    }
+    bubble
+}
+
 fn outgoing_bubble(
     s: &State,
     entry: &outbox::OutboxEntry,
@@ -3163,40 +3157,24 @@ fn outgoing_bubble(
     bubble_width: f32,
 ) -> El {
     let error = entry.error();
-    let bubble = col()
-        .max_w(bubble_width)
-        .shrink()
-        .px(14.)
-        .py(9.)
-        .corners([16., 16., 6., 16.])
-        .continuous_corners()
-        .fill(c.raised)
-        .border_gradient(1., c.shine, c.raised)
-        .child(
-            label(&entry.text, BUBBLE_BODY, c.text)
-                .wrap_anywhere()
-                .max_w(bubble_width - 28.)
-                .max_lines(8)
-                .selectable(true),
-        );
+    let key = format!("entry/{}", entry.id);
     let dim = |node: El| if error.is_some() { node.layer_opacity(0.7) } else { node };
     let mut item = col()
-        .key(format!("outgoing/{}", entry.id))
+        .key(key.clone())
         .w(column)
         .gap(6.)
         .items_end();
     if let outbox::DeliveryTarget::Addressed(to) = &entry.target {
-        item = item.child(addressed_label(s, to, format!("outgoing/{}/recipient", entry.id), c));
+        item = item.child(addressed_label(s, to, format!("{key}/recipient"), c));
     }
     if let Some(reply) = &entry.reply {
         item = item.child(message_actions::quote(reply, c).max_w(bubble_width));
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {
-        item = item.child(dim(bubble));
+        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c)));
     }
     if !entry.attachments.is_empty() {
-        let key = format!("outgoing/{}", entry.id);
         item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));
     }
     if let Some(error) = error {
@@ -3232,18 +3210,17 @@ fn outgoing_bubble(
         };
         let retry_id = entry.id.clone();
         let edit_id = entry.id.clone();
-        // "Not sent" with Retry / Edit on one line under the bubble, and the host's reason
-        // right-aligned beneath, clamped to two lines. The whole reason stays available as
-        // the tooltip, the accessible label, and by selecting the text.
+        // A failed request can have lost its receipt after the host accepted it.
         let status = row()
             .gap(5.)
             .items_center()
-            .label(format!("Not sent. {error}"))
+            .role("status")
+            .label(format!("Delivery unconfirmed. {error}"))
             .help(error.to_owned())
             .child(glyph(&icons::STATUS_FAILED, 13., c.error))
-            .child(label("Not sent", LABEL, c.text));
+            .child(label("Delivery unconfirmed", LABEL, c.text));
         let reason = label(error, META, c.secondary)
-            .key(format!("outgoing/{}/failure", entry.id))
+            .key(format!("{key}/failure"))
             .align(rune::Align::End)
             .max_w(bubble_width.min(440.))
             .wrap()
@@ -3267,13 +3244,8 @@ fn outgoing_bubble(
                 .child(row().gap(10.).items_center().child(status).child(actions))
                 .child(reason),
         );
-    } else if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
-        let status = if entry.is_queued() { "Waiting to send" }
-            else if entry.is_confirmed() { "Sent" }
-            else { "Sending…" };
-        item = item.child(label(status, META, c.muted));
     } else if entry.is_queued() {
-        item = item.child(label("Queued…", META, c.muted));
+        item = item.child(label("Waiting to send", META, c.muted).role("status"));
     }
     item
 }

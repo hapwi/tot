@@ -1757,7 +1757,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.editor.text, "");
     assert_eq!(rt.state.outbox.entries(&page).len(), 1);
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
-    assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
+    assert!(find(&rt, &format!("entry/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     assert_eq!(send.label.as_deref(), Some("Sending message"));
@@ -1778,8 +1778,8 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.editor.text, "");
     assert_eq!(rt.state.outbox.entries(&page).len(), 2);
     let id2 = rt.state.outbox.entries(&page)[1].id.clone();
-    let r1 = find(&rt, &format!("outgoing/{id1}")).unwrap();
-    let r2 = find(&rt, &format!("outgoing/{id2}")).unwrap();
+    let r1 = find(&rt, &format!("entry/{id1}")).unwrap();
+    let r2 = find(&rt, &format!("entry/{id2}")).unwrap();
     assert!(r1[1] < r2[1], "FIFO visual order broken: {r1:?} vs {r2:?}");
 
     let second = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -2222,6 +2222,93 @@ fn project_agent_prompts_show_the_sender_and_fold_without_changing_main_chat() {
 }
 
 #[test]
+fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
+    for width in [390., 1180.] {
+        for page in [Page::Project("project".into()), Page::Main, Page::Persona { id: "editor".into(), thread: Some("persona-thread".into()) }] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.page = page.clone();
+            let prior = || reply("previous");
+            s.recent_loaded(HistoryPage { messages: vec![prior()], tracked_send: None, older: None });
+            let body = (1..=10).map(|n| format!("Check item {n} in the conversation.")).collect::<Vec<_>>().join("\n");
+            let attachment = json!({"id":"file", "name":"plan.txt", "type":"file", "sizeBytes":42});
+            s.attachments.restore(page.clone(), vec![serde_json::from_value(attachment.clone()).unwrap()]);
+            s.editor = TextEdit::new(&body);
+            assert!(s.send());
+            let id = s.outbox.entries(&page)[0].id.clone();
+            let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
+            settle(&mut rt);
+            let key = format!("entry/{id}");
+            let snapshot = |rt: &Runtime<State>| {
+                let elements = rt.elements();
+                let [_, top, _, height] = find(rt, "transcript").unwrap();
+                assert!(elements.iter().all(|e| e.rect[1] < top || e.rect[1] >= top + height
+                    || !matches!(e.text.as_deref(), Some("Sending…" | "Sent"))), "routine delivery label in {page:?} at {width}");
+                assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
+                assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
+                assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));
+                let [x, y, w, h] = find(rt, &key).expect("stable message key");
+                let [_, prev_y, _, prev_h] = find(rt, "entry/previous").unwrap();
+                [x, y - prev_y - prev_h, w, h]
+            };
+            let optimistic = snapshot(&rt);
+            rt.update(|s, _| {
+                s.outbox.apply_result(&page, &id, Ok(()), &s.host.clone(), None);
+                s.reconcile();
+            });
+            settle(&mut rt);
+            assert_eq!(snapshot(&rt), optimistic, "acknowledgment must not change the row");
+            rt.update(|s, _| {
+                s.recent_loaded(HistoryPage { messages: vec![prior()], tracked_send: None, older: None });
+                s.reconcile();
+            });
+            settle(&mut rt);
+            assert_eq!(snapshot(&rt), optimistic, "history without the echo must keep the message");
+            let echo = || if page == Page::Main {
+                serde_json::from_value(json!({"role":"user", "id":id, "text":body, "photos":[attachment]})).unwrap()
+            } else {
+                serde_json::from_value::<transcript::ThreadItem>(json!({
+                    "type":"user_message", "itemId":"host-item", "clientRequestId":id, "text":body, "photos":[attachment],
+                })).unwrap().present(page == Page::Project("project".into())).unwrap()
+            };
+            for _ in 0..2 {
+                rt.update(|s, _| {
+                    s.recent_loaded(HistoryPage { messages: vec![prior(), echo()], tracked_send: None, older: None });
+                    s.reconcile();
+                });
+                settle(&mut rt);
+                assert_eq!(snapshot(&rt), optimistic, "history must keep the original row footprint");
+            }
+            assert!(rt.state.outbox.entries(&page).is_empty());
+        }
+    }
+}
+
+#[test]
+fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let page = Page::Project("project".into());
+    s.page = page.clone();
+    s.editor = TextEdit::new("First message");
+    assert!(s.send());
+    s.editor = TextEdit::new("Second message");
+    assert!(s.send());
+    let first = s.outbox.entries(&page)[0].id.clone();
+    let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting to send")));
+    rt.update(|s, _| { s.outbox.apply_result(&page, &first, Err("Connection interrupted".into()), &s.host.clone(), None); });
+    settle(&mut rt);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.label.as_deref() == Some("Delivery unconfirmed. Connection interrupted")));
+    for (key, label) in [("retry-send", "Retry"), ("edit-failed", "Edit")] {
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some(key) && e.label.as_deref() == Some(label)));
+    }
+    press(&mut rt, "retry-send");
+    assert_eq!(rt.state.outbox.entries(&page)[0].id, first);
+    assert!(rt.state.outbox.entries(&page)[0].is_queued());
+}
+
+#[test]
 fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
@@ -2247,7 +2334,7 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     settle(&mut rt);
     assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
     assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
-    assert!(find(&rt, "entry/project-input").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
+    assert!(find(&rt, "entry/message").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
 
     rt.update(|s, _| {
         s.recent_loaded(HistoryPage { messages: vec![read(None), reply()], tracked_send: None, older: None });
@@ -2304,7 +2391,7 @@ fn only_a_confirmed_run_shows_working_after_message_acceptance() {
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-button") && e.label.as_deref() == Some("Stop this turn")));
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(&Page::Main, &id, Ok(()), &rt.state.host.clone(), None);
     rt.invalidate();
@@ -2640,7 +2727,7 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     press(&mut rt, "send-button");
     assert!(rt.state.attachments.entries(&Page::Main).is_empty());
     let id = rt.state.outbox.entries(&Page::Main)[0].id.clone();
-    assert!(find(&rt, &format!("outgoing/{id}/files")).is_some());
+    assert!(find(&rt, &format!("entry/{id}/files")).is_some());
     pump(&mut rt, "failed send", |s| s.outbox.first_error(&Page::Main).is_some());
     assert!(find(&rt, "retry-send").is_some());
     settle(&mut rt);
@@ -2665,7 +2752,7 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     settle(&mut rt);
     assert!(find(&rt, &format!("entry/{id}/files")).is_some());
     assert!(find(&rt, &format!("entry/{id}/file/1")).is_some());
-    assert!(find(&rt, &format!("outgoing/{id}")).is_none());
+    assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some(&format!("entry/{id}"))).count(), 1);
 
     // A project bot takes files on its photo route, with the iPhone app's line for no words.
     rt.update(|s, _| s.open(Page::Project("project".into())));

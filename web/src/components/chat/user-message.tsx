@@ -61,6 +61,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   item,
   phase,
   localAttachments,
+  submittedAt,
   context,
 }: {
   messageId: string;
@@ -69,6 +70,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   item?: Extract<TurnItem, { type: "user_message" }>;
   phase?: PendingMessage["phase"];
   localAttachments?: PendingMessage["localAttachments"];
+  submittedAt?: string;
   context?: unknown;
 }) {
   const session = useDirectChat();
@@ -156,7 +158,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       {visibleText && (
         <div className="mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 [@media(hover:none)]:opacity-100 group-hover/message:opacity-100 group-focus-within/message:opacity-100 motion-reduce:transition-none">
           <CopyButton text={visibleText} className="text-muted-foreground" />
-          <MessageTimestamp at={source?.createdAt ?? item?.startedAt} />
+          <MessageTimestamp at={source?.createdAt ?? item?.startedAt ?? submittedAt} />
         </div>
       )}
     </div>

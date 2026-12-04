@@ -1,8 +1,7 @@
 import { actAsReply, type PersonaSummary } from "@/lib/act-as";
 import type { Persona } from "@/components/act-as";
 import type { Projection, TurnItem } from "./projection";
-import type { PendingMessage } from "./session";
-import { mergeOptimisticMessages } from "./timeline-order";
+import { mergeOptimisticMessages, type TimelineEcho } from "./timeline-order";
 import { taskMessage } from "@/lib/task-context";
 import { stripReplyLink } from "./reply-context";
 import { personaSetupMessages, type PersonaSetup } from "@/lib/persona-setup";
@@ -15,7 +14,7 @@ import { isPublishedHtmlItem } from "./visual";
 import { projectBotMessageText } from "@/lib/persona-routing";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
-  | { key: string; kind: "optimistic"; message: PendingMessage }
+  | { key: string; kind: "optimistic"; message: TimelineEcho }
   | { key: string; kind: "visual"; row: ProjectedItem }
   | {
       key: string;
@@ -73,7 +72,7 @@ export function hasVisibleContent(item: TurnItem, source?: Projection["messages"
 export function directTimelineRows(
   items: Projection["visibleTurnItems"],
   resultOnly: ReadonlySet<string> = new Set(),
-  optimistic: readonly PendingMessage[] = [],
+  optimistic: readonly TimelineEcho[] = [],
   messages: Projection["messages"] = [],
   fullActivity = false,
   personas: readonly PersonaSummary[] = [],

@@ -66,7 +66,7 @@ impl OutboxEntry {
         matches!(self.status, EntryStatus::Failed(_))
     }
 
-    /// The host accepted it; history has not shown it yet.
+    #[cfg(test)]
     pub fn is_confirmed(&self) -> bool {
         matches!(self.status, EntryStatus::Confirmed)
     }

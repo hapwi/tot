@@ -7,6 +7,11 @@
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
+### Live Voice
+
+- Tot waits for the verified answer to a project lookup instead of filling the pause. If voice misses a reply, it stays in chat and can be read when you wake the call.
+- Quick returns and Wake use the latest exchanges from the same Tot chat, including posted project replies.
+
 ### iPhone development build
 
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
@@ -83,6 +88,7 @@ GitHub published release `469747035` as Latest stable from `79159183dec048dde076
 
 ### Desktop
 
+- Outgoing messages keep the same bubble when the host accepts them and history updates. Project chats no longer show routine Sending or Sent labels under messages.
 - Worker threads show when history is loading or reconnecting, and keep recent messages on screen during brief interruptions.
 - Previously opened chat photos stay ready when you switch threads. The photo tiles stay in place as previews load.
 - Browser tools can press Enter on a focused page control in Rune. Unsupported key commands are reported without retrying, and page snapshots say what they leave out.
@@ -98,6 +104,10 @@ GitHub published release `469747035` as Latest stable from `79159183dec048dde076
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
 - In flight no longer reports that Tot is offline when only the worker-question check is slow.
 - A compact inset above the composer shows current replies and worker counts together. Click anywhere on it to open worker details. While worker status reconnects, Tot doesn’t show a stale count.
+
+### Web
+
+- Project messages appear immediately and stay in place when history catches up. The Send button keeps its label, and unconfirmed messages can still be retried.
 
 ## 1.11.3 - 2026-12-04
 

@@ -585,13 +585,12 @@ function UserDelivery({
         Queued
       </span>
     );
-  if (!message.localDelivery || message.localDelivery === "accepted")
+  if (message.localDelivery !== "unconfirmed")
     return (
       <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
         {relativeTime(message.created_at)}
       </time>
     );
-  if (message.localDelivery !== "unconfirmed") return null;
   return (
     <>
       <span role="status" title={message.localError}>

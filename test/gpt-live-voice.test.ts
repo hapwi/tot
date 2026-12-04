@@ -217,7 +217,7 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { acknowledgeMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void } = {}) {
+async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void } = {}) {
   const startTime = Date.now();
   let offset = 0;
   const chat = new FakeChat();
@@ -245,7 +245,7 @@ async function harness(t: test.TestContext, options: { acknowledgeMs?: number; s
       identity: { assistant: "Tot", caller: "Pete" },
       safetyIdentifier: "a".repeat(64),
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
-      acknowledgeMs: options.acknowledgeMs ?? 600_000,
+      resultStartMs: options.resultStartMs ?? 10_000,
       announceQuietMs: 60, announceStartMs: 300,
       now: () => (options.manualClock ? startTime : Date.now()) + offset,
       onClose: closed,
@@ -360,7 +360,8 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   h.caller(" the weather in Phoenix", 400);
   h.send({ type: "session.delegation.created", offset_ms: 4_000, delegation: { id: "del_1", type: "delegation", target: "client" } });
   const suppress = await until(() => h.upstream.inbox.of("session.thinking.append")[0], "acknowledgement cancel");
-  assert.deepEqual({ ...suppress, event_id: undefined }, { type: "session.thinking.append", delegation_id: "del_1", content: "", event_id: undefined });
+  assert.equal(suppress.delegation_id, "del_1");
+  assert.match(suppress.content, /Wait for the verified answer/);
   const [[text, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   assert.equal(text, "Can you check the weather in Phoenix if I need a jacket");
   await wait(80);
@@ -399,27 +400,14 @@ test("a second delegation of the same words reuses the dispatch; a genuine follo
   assert.notEqual(h.chat.submits[1]![1], id);
 });
 
-test("a project acceptance receipt is spoken promptly even when a generic acknowledgment stays silent", async (t) => {
-  const tracing = process.env.TOT_VOICE_FIXTURE_TIMING === "1";
-  const h = await harness(t, { acknowledgeMs: 0, manualClock: !tracing });
-  h.caller("Ask Field Notes to fix the login bug.", 0);
-  h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
-  await until(() => h.upstream.inbox.of("session.thinking.append").length === 1, "delegation heard");
-  if (!tracing) h.advance(100);
-  const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "Main Tot intake");
-  await until(() => h.upstream.inbox.of("session.commentary.append").length === 1, "generic acknowledgment");
-  const acceptedAt = performance.now();
-  h.chat.set(id!, { status: "running",
-    // The older path only relayed Main Tot's text. Supply that same text to both traces.
-    messages: tracing ? [{ text: "I sent that to Field Notes.", done: true }] : [],
-    handoffs: [{ id: "receipt", bot: "Field Notes", result: null }] });
-  const accepted = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "the accepted project receipt",
-    tracing ? 6_500 : 650);
-  assert.match(accepted.content, /Field Notes/);
-  if (tracing) console.log(JSON.stringify({
-    phase: "fixture_receipt_to_commentary", ms: Math.round(performance.now() - acceptedAt), received: 1,
-  }));
-  else assert.match(accepted.content, /accepted/i);
+test("Main Tot intake stays quiet until the project bot accepts the request", async (t) => {
+  const h = await harness(t);
+  const id = await pendingRequest(h, "Ask Field Notes to fix the login bug.");
+  await wait(180);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0, "Main Tot intake isn't a spoken handoff");
+  h.chat.set(id, { status: "running", messages: [], handoffs: [{ id: "receipt", bot: "Field Notes", result: null }] });
+  const accepted = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "accepted project receipt");
+  assert.match(accepted.content, /accepted.*Field Notes.*doesn't mean a worker started or finished/);
 });
 
 test("a slow direct send acknowledges hearing the caller but reports the actual blocker", async (t) => {
@@ -446,6 +434,8 @@ test("a project bot's later result is spoken once at a gap while ordinary conver
   h.chat.set(id!, { status: "completed", messages: [{ text: "I sent that to Field Notes.", done: true }], handoffs: [handoff] });
   await until(() => h.upstream.inbox.of("session.commentary.append").length === 1, "handoff confirmation");
   h.tot("I sent that to Field Notes.", 1_200);
+  h.audio(120);
+  await until(() => h.inbox.binaries() === 1, "acknowledgment played");
   // Ordinary talk continues; the caller is mid-sentence when the bot's result lands.
   h.caller("By the way, how's", 3_000);
   await until(() => h.inbox.of("state").some((state) => state.caption?.text === "By the way, how's"), "caller heard");
@@ -453,12 +443,18 @@ test("a project bot's later result is spoken once at a gap while ordinary conver
     handoffs: [{ ...handoff, result: "Fixed the login bug and opened PR 12." }] });
   await wait(20);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "nothing is inserted while the caller talks");
-  h.advance(50);
+  h.advance(100);
+  await wait(30);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "the next short pause isn't a turn boundary");
+  h.advance(100);
   const results = await until(() => h.upstream.inbox.of("session.commentary.append").length === 2 &&
     h.upstream.inbox.of("session.commentary.append"), "project result");
   assert.equal(results[1].delegation_id, "del_1");
-  assert.match(results[1].content, /"Field Notes" reported a result/);
+  assert.match(results[1].content, /Field Notes reports:/);
   assert.match(results[1].content, /Fixed the login bug and opened PR 12\./);
+  h.tot("Field Notes fixed the login bug.", 3_900);
+  h.audio(120);
+  await until(() => h.inbox.binaries() === 2, "project answer audio forwarded");
   h.chat.set(id!, { status: "completed", messages: [{ text: "I sent that to Field Notes.", done: true }],
     handoffs: [{ ...handoff, result: "Fixed the login bug and opened PR 12." }] });
   await wait(100);
@@ -466,22 +462,18 @@ test("a project bot's later result is spoken once at a gap while ordinary conver
   assert.deepEqual(h.chat.submits.length, 1, "Main Tot isn't woken for the bot's result");
 });
 
-test("approvals stay in the chat; a handoff gets one first-person acknowledgment", async (t) => {
-  const h = await harness(t, { acknowledgeMs: 0 });
+test("approvals stay in the chat without an unsupported spoken progress claim", async (t) => {
+  const h = await harness(t);
   h.caller("Deploy to production.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
   const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
-  const progress = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "progress");
-  assert.match(progress.content, /request reached Main Tot only.*I’ll take a look/);
-  await wait(150);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "progress is said once");
-  h.tot("I’ll take a look.", 1_500);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0);
   h.chat.set(id!, { status: "waiting", messages: [],
     pending: [{ kind: "permission", prompt: "Allow: run deploy.sh --prod [Approve] [Deny]", voice: false }] });
-  const asks = await until(() => h.upstream.inbox.of("session.commentary.append").length === 2 &&
+  const asks = await until(() => h.upstream.inbox.of("session.commentary.append").length === 1 &&
     h.upstream.inbox.of("session.commentary.append"), "approval notice");
-  assert.match(asks[1].content, /approval in the chat/);
-  assert.equal(asks[1].content.includes("deploy.sh"), false, "the request's controls are never read");
+  assert.match(asks[0].content, /approval in the chat/);
+  assert.equal(asks[0].content.includes("deploy.sh"), false, "the request's controls are never read");
   assert.equal(h.inbox.of("state").at(-1)!.phase, "needs-input");
 });
 
@@ -817,6 +809,10 @@ test("Wake starts one fresh session with call context and speaks the ready resul
   h.send({ type: "session.closed", reason: "close_requested", usage: { seconds: 125 } });
   h.chat.set(id, { status: "completed", messages: [{ text: "All 214 tests passed.", done: true }] });
   await until(() => h.inbox.of("state").at(-1)!.ready === true, "result ready");
+  h.chat.exchanges.push(
+    { caller: h.chat.submits[0]![0], tot: "All 214 tests passed.", at: Date.now() },
+    { caller: "Which branch did we pick?", tot: "The preview branch.", at: Date.now() },
+  );
   h.client.send(JSON.stringify({ type: "wake" }));
   h.client.send(JSON.stringify({ type: "wake" }));
   const woken = await until(() => h.upstreams[1], "fresh session");
@@ -824,6 +820,8 @@ test("Wake starts one fresh session with call context and speaks the ready resul
   assert.equal(start.session.audio.output.voice, "marin");
   assert.match(start.session.instructions, /snoozed and the caller just woke it/);
   assert.match(start.session.instructions, /Ask Field Notes to run the tests\./, "the call's own context");
+  assert.match(start.session.instructions, /Which branch did we pick.*The preview branch/, "also gets the latest same-chat exchange");
+  assert.doesNotMatch(start.session.instructions, /214 tests/, "the ready result arrives only as commentary");
   assert.deepEqual(mics(h), [false, true], "the microphone opens on Wake");
   h.latest({ type: "session.started", session: { id: "sess_2" } });
   const [result] = await until(() => woken.inbox.of("session.commentary.append").length && woken.inbox.of("session.commentary.append"), "ready result");
@@ -939,9 +937,8 @@ test("a delegated result is relayed outcome-first with its material facts, not r
   const id = await pendingRequest(h, "Is the holiday theme live?");
   h.chat.set(id, { status: "completed", messages: [{ text: holidayReport, done: true }] });
   const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length && h.upstream.inbox.of("session.commentary.append"), "result");
-  assert.match(result.content, /"The holiday theme is built but not deployed\. Production is still on 0\.36\.0\./);
-  assert.match(result.content, /Lead with the outcome or answer/);
-  assert.match(result.content, /one or two short sentences, about 35 words/);
+  assert.equal(result.content, "The holiday theme is built but not deployed. Production is still on 0.36.0.");
+  assert.match(h.start.session.instructions, /one or two short sentences, about 35 words/);
   assert.equal(/vp build|\| Build|```/.test(result.content), false, "no tables, code or tool traces");
   assert.match(h.start.session.instructions, /Relay results like a person, not a chat reader\./);
 });
@@ -960,4 +957,83 @@ test("a snoozed announcement keeps the material facts of the ready result", asyn
   assert.match(say, /built but not deployed\. Production is still on 0\.36\.0\./);
   assert.match(say, /one or two short sentences, about 35 words/);
   assert.equal(/vp build|\| Build/.test(say), false);
+});
+
+test("a rejected project result is retried once as session context, without resending the request", async (t) => {
+  const h = await harness(t);
+  const id = await pendingRequest(h, "Look up the Field Notes build number.");
+  const reply: VoiceReply = { status: "completed", messages: [],
+    handoffs: [{ id: "field-receipt", bot: "Field Notes", result: "The build number is 7426." }] };
+  h.chat.set(id, reply);
+  const bound = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "bound project result");
+  assert.ok(bound.delegation_id);
+  h.send({ type: "error", error: { code: "context_injection_incomplete", client_event_id: bound.event_id } });
+  const retry = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "session-wide retry", 850);
+  assert.equal(retry.delegation_id, null);
+  assert.match(retry.content, /7426/);
+  h.tot("Field Notes is on build 7426.", 1200);
+  h.audio(120);
+  await until(() => h.inbox.binaries() === 1, "result audio forwarded");
+  h.chat.set(id, reply);
+  await wait(180);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  assert.deepEqual(h.chat.reply("work-" + id), reply, "verified result stays in chat");
+  assert.equal(h.chat.submits.length, 1);
+});
+
+test("a result with captions but no audio survives a provider disconnect and plays only on Wake", async (t) => {
+  const h = await harness(t, { snooze: { announce: false } });
+  const id = await pendingRequest(h, "Look up the Field Notes build number.");
+  const reply: VoiceReply = { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] };
+  h.chat.set(id, reply);
+  const original = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "project result");
+  h.send({ type: "session.commentary.appended", client_event_id: original.event_id, start_ms: 1000, end_ms: 1100 });
+  h.tot("The build number is 7426.", 1200);
+  h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
+  h.upstream.socket.close();
+  await until(() => h.inbox.of("state").at(-1)?.ready === true, "unplayed result still ready", 850);
+  assert.equal(h.inbox.binaries(), 0);
+  h.client.send(JSON.stringify({ type: "wake" }));
+  const woken = await until(() => h.upstreams[1], "fresh session");
+  h.latest({ type: "session.started", session: { id: "sess_2" } });
+  const retry = await until(() => woken.inbox.of("session.commentary.append")[0], "ready result on Wake");
+  assert.equal(retry.delegation_id, null);
+  assert.match(retry.content, /7426/);
+  h.latest({ type: "session.output_transcript.delta", delta: "The build number is 7426.", start_ms: 0, end_ms: 200 });
+  h.latest({ type: "session.output_audio.delta", delta: Buffer.alloc(960, 1).toString("base64") });
+  await until(() => h.inbox.binaries() === 1, "result audio forwarded");
+  await wait(180);
+  woken.socket.close();
+  await until(() => h.inbox.of("state").at(-1)?.phase === "snoozed", "second disconnect");
+  assert.equal(h.inbox.of("state").at(-1)?.ready, undefined, "played result is not offered again");
+  assert.deepEqual(h.chat.reply("work-" + id), reply);
+  assert.equal(h.chat.submits.length, 1);
+});
+
+test("a silent accepted result doesn't block the next answer or trigger an automatic retry", async (t) => {
+  const h = await harness(t, { resultStartMs: 240, snooze: { announce: true } });
+  const first = await pendingRequest(h, "Look up the Field Notes build number.");
+  h.chat.set(first, { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] });
+  const sent = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "verified result");
+  h.send({ type: "session.commentary.appended", client_event_id: sent.event_id, start_ms: 1000, end_ms: 1100 });
+  await until(() => h.inbox.of("state").at(-1)?.notice?.includes("didn’t read the reply"), "explicit audio failure");
+  assert.equal(h.inbox.binaries(), 0);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
+
+  h.caller("Is the Notes preview live?", 2000);
+  h.send({ type: "session.delegation.created", delegation: { id: "second" }, offset_ms: 2300 });
+  const [, second] = await until(() => h.chat.submits[1], "next request");
+  h.chat.set(second, { status: "completed", messages: [{ text: "The preview is not live.", done: true }] });
+  const next = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "second ready answer");
+  assert.equal(next.content, "The preview is not live.");
+  h.tot("The preview is not live.", 2500);
+  h.audio(100);
+  await until(() => h.inbox.binaries() === 1, "second answer audio");
+  h.advance(121_000);
+  await until(() => h.upstream.inbox.of("session.close")[0], "normal idle snooze");
+  h.send({ type: "session.closed", reason: "close_requested" });
+  await until(() => h.inbox.of("state").at(-1)?.ready === true, "first result stays ready for Wake");
+  await wait(60);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  assert.equal(h.upstreams.length, 1, "a failed readback doesn't start another paid session");
 });
