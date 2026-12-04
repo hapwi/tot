@@ -592,9 +592,13 @@ final class ViewportTests: XCTestCase {
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
 
+        let send = card.buttons["tot.request-dock.send"]
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled, "Required choice is missing")
         let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
         narrow.tap()
         XCTAssertTrue(narrow.isSelected)
+        XCTAssertTrue(send.isEnabled, "Selecting a choice prepares the answer without submitting it")
         let notes = card.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
         for _ in 0..<3 where !notes.isHittable { card.swipeUp(velocity: .slow) }
         notes.tap()

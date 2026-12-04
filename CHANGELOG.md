@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+Candidate: 1.11.4
+
+### Desktop
+
+- Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
+
 ### iPhone development build
 
+- Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
