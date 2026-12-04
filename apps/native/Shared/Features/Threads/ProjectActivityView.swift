@@ -108,10 +108,14 @@ struct ProjectActivityView: View {
         let channel = bot.flatMap { store.phoneChannel(forProjectBot: $0.id) }
         let known = Set(threads.map(\.id) + shown.agents.map(\.threadId))
         let retained = bot?.workers.filter { !known.contains($0.id) } ?? []
+        let tracked = known.union(retained.map(\.id))
+        let extraWorkers = channel.map { store.composerActivity(channel: $0).workers.filter {
+            $0.environmentId == shown.environmentId && !tracked.contains($0.threadId)
+        } } ?? []
         let botReferences = shown.environmentId.map { environment in
             threads.map { $0.reference(title: $0.title ?? shown.project ?? "Project bot", environment: environment) }
         } ?? []
-        let references = botReferences + shown.agents.map { reference($0, in: shown) }
+        let references = botReferences + shown.agents.map { reference($0, in: shown) } + extraWorkers
         ActivityDrawerContent {
             ActivityDrawerCard {
                 if let bot {
@@ -163,8 +167,13 @@ struct ProjectActivityView: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                ForEach(extraWorkers) { worker in
+                    NavigationLink(value: worker) {
+                        ActivityDrawerRow { ProjectWorkerRow(worker) }
+                    }.buttonStyle(.plain)
+                }
             }
-            if team && shown.agents.isEmpty && retained.isEmpty {
+            if team && shown.agents.isEmpty && retained.isEmpty && extraWorkers.isEmpty {
                 Text("No project workers")
                     .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             } else if current == nil && !team {
@@ -222,6 +231,17 @@ struct ProjectWorkerRow: View {
         ended = worker.timing?.endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
     }
 
+    init(_ worker: WorkerReference) {
+        title = worker.title
+        running = worker.status == "running"
+        status = running ? "Working" : worker.status.capitalized
+        driver = worker.driverKind
+        model = worker.model
+        reasoning = worker.reasoningLabel
+        started = nil
+        ended = nil
+    }
+
     private static func date(_ value: String?) -> Date? {
         guard let value else { return nil }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
@@ -245,7 +265,7 @@ struct ProjectWorkerRow: View {
                         .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground).lineLimit(1)
                 }
                 HStack(spacing: 5) {
-                    Circle().fill(running ? Color.green : theme.mutedForeground)
+                    Circle().fill(running ? theme.settled : theme.mutedForeground)
                         .frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(status)
                 }.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)

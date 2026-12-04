@@ -66,7 +66,7 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
-                        inFlight: { navigateFromChannels { activityDrawer = .inFlight(compact: store.phoneFlightIsEmpty) } },
+                        inFlight: { navigateFromChannels(openInFlight) },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
@@ -348,6 +348,10 @@ struct RootView: View {
         }
     }
 
+    private func openInFlight() {
+        activityDrawer = .inFlight(compact: store.phoneFlightIsEmpty)
+    }
+
     private func openProjectTeam(_ channel: TotStore.PhoneChannel) {
         guard let team = store.phoneProjectTeam(for: channel) else { return }
         activityDrawer = .project(team, team: true)
@@ -396,7 +400,7 @@ struct RootView: View {
         ConversationView(questionTarget: $questionTarget,
                          callDock: phoneChannel == nil ? AnyView(callDock) : nil,
                          composerCovered: phoneChannel != nil,
-                         openProjectActivity: { activityDrawer = .project($0, team: false) })
+                         openActivity: openInFlight)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

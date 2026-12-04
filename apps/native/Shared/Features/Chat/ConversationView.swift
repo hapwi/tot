@@ -32,13 +32,13 @@ struct ConversationView: View {
     @Binding var questionTarget: String?
     private let callDock: AnyView?
     private let composerCovered: Bool
-    private let openProjectActivity: ((ProjectActivity) -> Void)?
+    private let openActivity: () -> Void
     init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil,
-         composerCovered: Bool = false, openProjectActivity: ((ProjectActivity) -> Void)? = nil) {
+         composerCovered: Bool = false, openActivity: @escaping () -> Void) {
         _questionTarget = questionTarget
         self.callDock = callDock
         self.composerCovered = composerCovered
-        self.openProjectActivity = openProjectActivity
+        self.openActivity = openActivity
     }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
@@ -380,7 +380,7 @@ struct ConversationView: View {
                          insertion: reduceMotion ? .identity : .activityPillEntrance(),
                          removal: reduceMotion ? .identity : .activityPillExit()) { connectionNotice }
             }
-            AgentsBar(openProject: openProjectActivity)
+            AgentsBar(openActivity: openActivity)
                 .padding(.horizontal, glassInset)
         }
         .fixedSize(horizontal: false, vertical: true)
