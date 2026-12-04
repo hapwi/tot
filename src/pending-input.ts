@@ -13,6 +13,15 @@ type QuestionTarget = {
   workId: string;
   liveUntil: number;
 };
+type NativeQuestionTarget = {
+  projectId: string;
+  projectTitle: string;
+  title: string;
+  runId: string;
+  requestIds: string[];
+};
+type ResolveNativeQuestions = (environmentId: string, threadId: string) => Promise<NativeQuestionTarget | null>;
+
 const settledWorkerStatuses = new Set([
   "completed",
   "failed",
@@ -130,6 +139,8 @@ export class PendingInputs {
     { promise: ReturnType<PendingInputs["send"]>; fingerprint: string }
   >();
   verified: boolean;
+  private nativeThreads = new Map<string, string>();
+  private nativeQuestions?: ResolveNativeQuestions;
   checked = new Map<string, number>();
   private targetCache?: {
     revision: number;
@@ -138,10 +149,11 @@ export class PendingInputs {
     values: QuestionTarget[];
   };
 
-  constructor(store: Store, t3: T3, notify = () => {}) {
+  constructor(store: Store, t3: T3, notify = () => {}, nativeQuestions?: ResolveNativeQuestions) {
     this.store = store;
     this.t3 = t3;
     this.notify = notify;
+    this.nativeQuestions = nativeQuestions;
     this.polling = null;
     this.responding = new Map();
     this.verified = false;
@@ -256,13 +268,13 @@ export class PendingInputs {
         (r): r is PendingInputRecord & { status: "pending" | "unverified" } =>
           Boolean(r.requestId) &&
           r.environmentId === environmentId &&
-          tracked.has(r.threadId) &&
+          (r.nativeRunId ? this.nativeThreads.get(r.threadId) === environmentId : tracked.has(r.threadId)) &&
           ["pending", "unverified"].includes(r.status),
       )
       .map((r) => ({
         ...r,
-        status: this.verified ? r.status : "unverified",
-        error: this.verified ? r.error : "Checking whether this question is still open…",
+        status: this.verified || r.nativeRunId ? r.status : "unverified",
+        error: this.verified || r.nativeRunId ? r.error : "Checking whether this question is still open…",
       }));
   }
   async verifyTarget(target: QuestionTarget, environmentId: string | undefined) {
@@ -305,15 +317,27 @@ export class PendingInputs {
     });
     return this.polling;
   }
-  async poll() {
+  async refreshThread(threadId: string) {
+    await this.poll(threadId);
+    return this.view().filter((request) => request.threadId === threadId);
+  }
+  async poll(onlyThread?: string) {
     const environmentId = this.environment();
     if (!environmentId) return;
     const before = JSON.stringify(this.view());
+    const tracked = new Map(this.targets().map((target) => [target.threadId, target]));
+    const nativeThreads = new Set(
+      [...this.nativeThreads].filter(([, env]) => env === environmentId).map(([thread]) => thread),
+    );
+    const threadIds = onlyThread
+      ? [onlyThread]
+      : new Set([...tracked.keys(), ...nativeThreads]);
     // Includes terminal runs: message-mode questions can outlive the provider turn.
-    for (const target of this.targets()) {
+    for (const threadId of threadIds) {
       if (this.environment() !== environmentId) return;
+      const target = tracked.get(threadId);
       const observed = this.records().filter(
-        (record) => record.environmentId === environmentId && record.threadId === target.threadId,
+        (record) => record.environmentId === environmentId && record.threadId === threadId,
       );
       const save = (record: PendingInputRecord) => {
         const previous = observed.find((row) => row.key === record.key);
@@ -322,43 +346,40 @@ export class PendingInputs {
           return;
         this.save(record);
       };
-      const key = `${environmentId}:${target.threadId}`;
-      const open = this.records().some(
-        (record) =>
-          record.environmentId === environmentId &&
-          record.threadId === target.threadId &&
-          ["pending", "unverified"].includes(record.status),
-      );
+      const key = `${environmentId}:${threadId}`;
+      const open = observed.some((record) => ["pending", "unverified"].includes(record.status));
       if (
-        !open &&
+        !onlyThread && target && !open &&
         !(target.liveUntil > Date.now()) &&
         Date.now() - (this.checked.get(key) ?? 0) < 120000
       )
         continue;
       this.checked.set(key, Date.now());
       try {
-        // eslint-disable-next-line react-doctor/async-await-in-loop -- each target updates the shared question records before the next thread is listed
-        const { requestIds } = await this.t3.call("t3_pending_request_list", {
-          threadId: target.threadId,
-        });
+        const native = !target || nativeThreads.has(threadId)
+          ? await this.nativeQuestions?.(environmentId, threadId)
+          : null;
+        if (this.environment() !== environmentId) return;
+        if (native?.requestIds.length) this.nativeThreads.set(threadId, environmentId);
+        const requestIds = native?.requestIds ?? (target && !nativeThreads.has(threadId)
+          ? (await this.t3.call("t3_pending_request_list", { threadId })).requestIds
+          : []);
         if (!Array.isArray(requestIds) || requestIds.some((id) => typeof id !== "string"))
           throw new Error("T3 could not verify pending questions.");
-        let origin: Awaited<ReturnType<PendingInputs["verifyTarget"]>> | undefined;
-        if (requestIds.length) {
-          // eslint-disable-next-line react-doctor/async-await-in-loop -- origin is saved onto the records this target is about to update
-          origin = await this.verifyTarget(target, environmentId);
-        }
+        const origin = requestIds.length
+          ? native ?? (target && await this.verifyTarget(target, environmentId))
+          : undefined;
         // Each save read-modify-writes the shared records array, so these reads stay in order.
         for (const requestId of requestIds) {
           if (!origin) throw new Error("The pending question origin is unavailable.");
-          const key = digest([environmentId, target.threadId, requestId]);
+          const key = digest([environmentId, threadId, requestId]);
           const old = observed.find((record) => record.key === key);
           if (old?.status === "answered" || this.responding.has(key)) continue;
           try {
             const questions = checkedQuestions(
               // eslint-disable-next-line react-doctor/async-await-in-loop -- pending-input records are updated one request at a time
               await this.t3.call("t3_pending_request_read", {
-                threadId: target.threadId,
+                threadId,
                 requestId,
               }),
               requestId,
@@ -368,9 +389,12 @@ export class PendingInputs {
               ...old,
               key,
               environmentId,
-              threadId: target.threadId,
+              threadId,
               requestId,
-              ...origin,
+              title: origin.title,
+              projectId: origin.projectId,
+              projectTitle: origin.projectTitle,
+              nativeRunId: native?.runId,
               questions,
               schemaHash: digest(questions),
               status: "pending",
@@ -383,9 +407,12 @@ export class PendingInputs {
               ...old,
               key,
               environmentId,
-              threadId: target.threadId,
+              threadId,
               requestId,
-              ...origin,
+              title: origin.title,
+              projectId: origin.projectId,
+              projectTitle: origin.projectTitle,
+              nativeRunId: native?.runId,
               questions: old?.questions ?? [],
               status: "unverified",
               error: errorMessage(error),
@@ -395,11 +422,12 @@ export class PendingInputs {
         }
         if (this.environment() !== environmentId) return;
         const openStatus = new Set(["pending", "unverified"]);
+        if (!native?.requestIds.length) this.nativeThreads.delete(threadId);
         const requestIdSet = new Set(requestIds);
         for (const old of this.records().filter(
           (r) =>
             r.environmentId === environmentId &&
-            r.threadId === target.threadId &&
+            r.threadId === threadId &&
             openStatus.has(r.status),
         ))
           if (!requestIdSet.has(old.requestId ?? ""))
@@ -411,14 +439,14 @@ export class PendingInputs {
           (r): r is PendingInputRecord & { status: "pending" | "unverified" } =>
             Boolean(r.requestId) &&
             r.environmentId === environmentId &&
-            r.threadId === target.threadId &&
+            r.threadId === threadId &&
             ["pending", "unverified"].includes(r.status),
         );
         for (const record of existing)
           save({ ...record, status: "unverified", error: errorMessage(error) });
       }
     }
-    this.verified = true;
+    if (!onlyThread) this.verified = true;
     if (JSON.stringify(this.view()) !== before) this.notify();
   }
   respond(input: PendingAnswerInput) {
@@ -439,7 +467,8 @@ export class PendingInputs {
     const record = this.records().find((r) => r.key === key);
     const environmentId = this.environment();
     const target = record && this.targets().find((t) => t.threadId === record.threadId);
-    if (!record || !target || record.environmentId !== environmentId || !record.requestId)
+    if (!record || !environmentId || (!target && !record.nativeRunId) ||
+        record.environmentId !== environmentId || !record.requestId)
       throw new Error("This question no longer belongs to the current assignment.");
     if (record.status === "answered") {
       const attempt = this.store.get(`pending-input-attempt:${key}`);
@@ -452,20 +481,31 @@ export class PendingInputs {
       return { status: "answered", sequence: record.sequence };
     }
     if (record.status === "resolved") return { status: "resolved" };
-    await this.verifyTarget(target, environmentId);
     const args = { threadId: record.threadId, requestId: record.requestId };
-    const listed = await this.t3.call("t3_pending_request_list", { threadId: record.threadId });
-    if (!listed.requestIds?.includes(record.requestId)) {
-      this.save({ ...record, status: "resolved", resolvedAt: stamp() });
-      this.notify();
-      return { status: "resolved" };
+    const verifyNative = async () => {
+      const current = await this.nativeQuestions?.(environmentId, record.threadId);
+      if (current?.runId !== record.nativeRunId || current?.projectId !== record.projectId ||
+          !current?.requestIds.includes(args.requestId))
+        throw new Error("This worker question is no longer open on its authorized run. Check status.");
+    };
+    if (record.nativeRunId) {
+      await verifyNative();
+    } else {
+      if (!target) throw new Error("This question no longer belongs to the current assignment.");
+      await this.verifyTarget(target, environmentId);
+      const listed = await this.t3.call("t3_pending_request_list", { threadId: args.threadId });
+      if (!listed.requestIds?.includes(args.requestId)) {
+        this.save({ ...record, status: "resolved", resolvedAt: stamp() });
+        this.notify();
+        return { status: "resolved" };
+      }
     }
     const questions = checkedQuestions(
       await this.t3.call("t3_pending_request_read", args),
-      record.requestId,
+      args.requestId,
     );
     if (digest(questions) !== schemaHash || schemaHash !== record.schemaHash) {
-      await this.refresh();
+      await this.refreshThread(record.threadId);
       throw new Error("The questions changed. Review the current version before sending.");
     }
     const validated = validateAnswers(questions, answers);
@@ -475,11 +515,12 @@ export class PendingInputs {
         "An earlier answer is not confirmed. Its native request must be reconciled before another answer can be sent.",
       );
     // Recheck ownership after asynchronous reads, immediately before the write.
+    if (record.nativeRunId) await verifyNative();
     if (
       this.environment() !== environmentId ||
-      !this.targets().some(
-        (t) => t.threadId === record.threadId && t.projectId === target.projectId,
-      )
+      (!record.nativeRunId && !this.targets().some(
+        (t) => t.threadId === record.threadId && t.projectId === target?.projectId,
+      ))
     )
       throw new Error("The connection or assignment changed. Your answer was not sent.");
     this.store.set(`pending-input-attempt:${key}`, {
@@ -535,11 +576,13 @@ export class PendingInputConnections {
   roles: Connections;
   notify: (() => void) | undefined;
   private byClient = new Map<T3, PendingInputs>();
+  private nativeQuestions?: ResolveNativeQuestions;
 
-  constructor(store: Store, roles: Connections, notify: (() => void) | undefined) {
+  constructor(store: Store, roles: Connections, notify: (() => void) | undefined, nativeQuestions?: ResolveNativeQuestions) {
     this.store = store;
     this.roles = roles;
     this.notify = notify;
+    this.nativeQuestions = nativeQuestions;
   }
   /** The primary worker, the managed runtime and every additional worker environment. */
   get inputs() {
@@ -550,7 +593,7 @@ export class PendingInputConnections {
     return clients.map((client) => {
       let input = this.byClient.get(client);
       if (!input)
-        this.byClient.set(client, (input = new PendingInputs(this.store, client, this.notify)));
+        this.byClient.set(client, (input = new PendingInputs(this.store, client, this.notify, this.nativeQuestions)));
       return input;
     });
   }
@@ -562,6 +605,11 @@ export class PendingInputConnections {
     const results = await Promise.allSettled(this.inputs.map((input) => input.refresh()));
     const failed = results.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
+  }
+  refreshThread(environmentId: string, threadId: string) {
+    const input = this.inputs.find((item) => item.environment() === environmentId);
+    if (!input) throw new Error("This worker computer is no longer connected.");
+    return input.refreshThread(threadId);
   }
   respond(input: PendingAnswerInput) {
     const record = this.store
