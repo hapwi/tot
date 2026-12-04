@@ -2,13 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.11.2
-
-### Desktop and host
-
-- Tot accepts desktop connections sooner after its host relaunches. New browser requests use the sending desktop’s browser, or the host browser when sent from a paired iPhone.
-- Browser tools connect on Linux Wayland, and a stopped browser page shows a reload message in its own tab.
-
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
@@ -49,6 +42,15 @@ Candidate: 1.11.2
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.11.2 - 2026-12-04
+
+GitHub published release `469380649` as Latest stable from `fad38686b3c4a460af476a848fd1f0c671759e49` with 12 verified assets. [Tot 1.11.2](https://github.com/hapwi/tot/releases/tag/v1.11.2)
+
+### Desktop and host
+
+- Tot accepts desktop connections sooner after its host relaunches. New browser requests use the sending desktop’s browser, or the host browser when sent from a paired iPhone.
+- Browser tools connect on Linux Wayland, and a stopped browser page shows a reload message in its own tab.
 
 ## 1.11.1 - 2026-12-04
 
