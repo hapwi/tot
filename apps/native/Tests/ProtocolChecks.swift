@@ -10,6 +10,12 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--chat-attachments") {
+            try await droppedAttachments()
+            try sentPhotoProjection()
+            unreadBoundary()
+            return
+        }
         if CommandLine.arguments.contains("--composer-drop") { try await droppedAttachments(); return }
         if CommandLine.arguments.contains("--thread-text") { try threadText(); return }
         if CommandLine.arguments.contains("--reply-streaming") { replyStreaming(); return }
@@ -22,6 +28,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--request-answers") { try requestAnswers(); return }
         if CommandLine.arguments.contains("--interrupted-photo") { try interruptedPhoto(); return }
         if CommandLine.arguments.contains("--sent-photo-projection") { try sentPhotoProjection(); return }
+        if CommandLine.arguments.contains("--unread-boundary") { unreadBoundary(); return }
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--image-reply") { imageReply(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
@@ -32,6 +39,7 @@ struct ProtocolChecks {
         try fidelity()
         try directSteeringReceipts()
         try sentPhotoProjection()
+        unreadBoundary()
         try requestAnswers()
         try await composerRecovery()
         try await byteFraming()

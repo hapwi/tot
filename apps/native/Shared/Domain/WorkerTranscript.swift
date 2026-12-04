@@ -4,6 +4,25 @@ import Foundation
 /// `web/src/lib/agent-turns.ts` (adapted from T3 MessagesTimeline.logic deriveTurnFolds, MIT) and
 /// the activity labels in `web/src/lib/thread-presentation.ts`.
 enum WorkerTranscript {
+    struct Attachment: Codable, Equatable, Sendable {
+        let id, type, name, mimeType: String
+        let sizeBytes: Int
+
+        func preview(threadId: String, environmentId: String?, itemId: String) -> Photo? {
+            var url = URLComponents()
+            url.path = "/api/agent"
+            url.queryItems = [
+                URLQueryItem(name: "threadId", value: threadId),
+                URLQueryItem(name: "itemId", value: itemId),
+                URLQueryItem(name: "attachmentId", value: id)
+            ]
+            if let environmentId { url.queryItems?.append(URLQueryItem(name: "environmentId", value: environmentId)) }
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let path = url.string else { return nil }
+            return Photo(id: id, type: type, name: name, mimeType: mimeType, sizeBytes: sizeBytes, url: path)
+        }
+    }
+
     struct Item: Codable, Identifiable, Equatable, Sendable {
         let itemId: String?
         let type: String?
@@ -16,6 +35,28 @@ enum WorkerTranscript {
         let position: Int?
         var nextTextOffset: Int?
         var clientRequestId: String?
+        var attachments: [Attachment]? = nil
+
+        func previews(in worker: WorkerReference) -> [Photo] {
+            guard let itemId else { return [] }
+            return (attachments ?? []).compactMap {
+                $0.preview(threadId: worker.threadId, environmentId: worker.environmentId, itemId: itemId)
+            }
+        }
+        mutating func preserveContent(from previous: Item) {
+            clientRequestId = clientRequestId ?? previous.clientRequestId
+            if (attachments?.count ?? 0) < (previous.attachments?.count ?? 0) {
+                attachments = previous.attachments
+            }
+            if let kept = previous.text {
+                if text == nil || (isUser && text?.isEmpty == true) ||
+                    (nextTextOffset != nil && text.map { kept.count > $0.count && kept.hasPrefix($0) } == true) {
+                    text = kept
+                    nextTextOffset = previous.nextTextOffset
+                }
+            }
+        }
+
         var id: String { itemId ?? "position:\(position ?? 0)" }
 
         var isUser: Bool { type == "user_message" || createdBy == "user" }
@@ -37,6 +78,21 @@ enum WorkerTranscript {
         var failed: Bool {
             let value = (status ?? "").lowercased()
             return value.contains("error") || value.contains("fail")
+        }
+    }
+
+    struct Echo: Identifiable {
+        let id: String
+        let text: String
+        let photos: [Photo]
+
+        func isAcknowledged(by item: Item) -> Bool {
+            let files = photos.count(where: \.isFile)
+            let saved = item.attachments ?? []
+            let savedFiles = saved.count { $0.type == "file" }
+            return item.isUser && item.clientRequestId == id &&
+                (text.isEmpty || item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) &&
+                savedFiles >= files && saved.count - savedFiles >= photos.count - files
         }
     }
 
@@ -99,11 +155,13 @@ enum WorkerTranscript {
 
     enum Row: Identifiable {
         case message(Item)
+        case outgoing(Echo)
         case visual(Publication)
         case turn(key: String, items: [Item], label: String, active: Bool, failed: Bool)
         var id: String {
             switch self {
             case .message(let item): item.id
+            case .outgoing(let echo): echo.id
             case .visual(let publication): "visual:" + publication.id
             case .turn(let key, _, _, _, _): key
             }
@@ -175,7 +233,12 @@ enum WorkerTranscript {
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)
                 rows.append(contentsOf: visuals.map(Row.visual))
+                if item.attachments?.isEmpty == false { rows.append(.message(item)) }
                 boundary = id
+            } else if item.isAssistant, item.attachments?.isEmpty == false {
+                flush(closed: true)
+                rows.append(.message(item))
+                boundary = item.id
             } else {
                 if let first = entries.first, first.runId != item.runId {
                     flush(closed: true)

@@ -48,25 +48,85 @@ extension ProtocolChecks {
         print("Picked and dropped photos stay image attachments with matching bytes and MIME. A local text file stays a file and only its temporary copy is removed.")
     }
 
-    static func sentPhotoProjection() throws {
-        let uploaded = Photo(id: "upload", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
-        let stored = Photo(id: "native-image", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
-        let echo = ChatMessage(id: "message", role: "user", text: "Look", work_id: nil, run_id: nil,
-                               created_at: "2026-11-26T10:00:00Z", photos: [uploaded], localEcho: true)
+    @MainActor static func sentPhotoProjection() throws {
+        let uploaded = Photo(id: "upload", type: "image", name: "One.jpg", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
+        let second = Photo(id: "upload-two", type: "image", name: "Two.jpg", mimeType: "image/jpeg", sizeBytes: 9, url: "/api/photo?id=upload-two")
+        let stored = Photo(id: "native-image", type: "image", name: "One.jpg", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
+        let storedTwo = Photo(id: "native-two", type: "image", name: "Two.jpg", mimeType: "image/jpeg", sizeBytes: 9, url: "", threadAttachment: true)
+        let echo = ChatMessage(id: "message", role: "user", text: "Keep this caption", work_id: nil, run_id: nil,
+                               created_at: "2026-11-26T10:00:00Z", photos: [uploaded, second], localEcho: true)
         var saved = echo
         saved.photos = []; saved.localEcho = nil
         func project(_ local: [String: ChatMessage], _ recent: [ChatMessage], _ thread: [ChatMessage]) -> [ChatMessage] {
             ConversationInput(optimistic: local, older: [], recent: recent, replies: [], thread: thread, activity: [:]).project().messages
         }
-        check(project([echo.id: echo], [saved], [saved]).first?.photos == [uploaded], "A text-only update must not erase the upload preview.")
-        var live = saved
-        live.photos = [stored]
-        let confirmed = project([:], [saved], [live])
-        check(confirmed.count == 1 && confirmed.first?.photos == [stored] && confirmed.first?.localEcho != true)
-        live.text = ""
-        check(project([:], [], [live]).first?.photos == [stored], "An image-only native row survives reopening history.")
-        check(try JSONDecoder().decode(Photo.self, from: JSONEncoder().encode(stored)) == stored)
-        print("Sent photos survive text-only updates, native acknowledgement and image-only history")
+        check(project([echo.id: echo], [saved], [saved]).first?.photos == [uploaded, second])
+        saved.photos = [stored]; saved.text = ""
+        check(!saved.hasUserContent(from: echo))
+        let partial = project([echo.id: echo], [saved], [saved])
+        check(partial.count == 1 && partial[0].photos == [uploaded, second] && partial[0].text == "Keep this caption")
+        saved.photos = [stored, storedTwo]; saved.text = echo.text
+        check(saved.hasUserContent(from: echo))
+        let confirmed = project([echo.id: echo], [], [saved])
+        check(confirmed.count == 1 && confirmed[0].photos == [stored, storedTwo] && confirmed[0].localEcho != true)
+        saved.text = ""
+        check(project([:], [], [saved]).first?.photos == [stored, storedTwo])
+        check(try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(saved)) == saved)
+
+        let json = """
+            {"items":[
+                {"itemId":"sent","clientRequestId":"stable-send","type":"user_message","position":0,"text":"Keep this caption",
+                 "attachments":[{"id":"native+one","name":"One.jpg","type":"image","mimeType":"image/jpeg","sizeBytes":8},
+                                {"id":"native-two","name":"Two.png","type":"image","mimeType":"image/png","sizeBytes":9}]},
+                {"itemId":"read","type":"command_execution","position":1,"runId":"run","text":"Check"},
+                {"itemId":"received","type":"assistant_message","position":2,"runId":"run","text":"",
+                 "attachments":[{"id":"received-png","name":"Received.png","type":"image","mimeType":"image/png","sizeBytes":10}]}
+            ]}
+            """
+        let page = try JSONDecoder().decode(WorkerTranscript.Page.self, from: Data(json.utf8))
+        let outgoing = WorkerTranscript.Echo(id: "stable-send", text: echo.text, photos: [uploaded, second])
+        var receipt = page.items[0]
+        receipt.attachments = receipt.attachments.map { Array($0.prefix(1)) }
+        check(!outgoing.isAcknowledged(by: receipt), "A partial page cannot clear the outstanding previews.")
+        receipt = page.items[0]; receipt.text = nil
+        check(!outgoing.isAcknowledged(by: receipt), "An attachment-only receipt cannot clear the caption.")
+        check(outgoing.isAcknowledged(by: page.items[0]))
+        check(!outgoing.isAcknowledged(by: page.items[2]))
+
+        let reloaded = try JSONDecoder().decode(WorkerTranscript.Page.self, from: JSONEncoder().encode(page))
+        let worker = WorkerReference(threadId: "project:thread", environmentId: "exact-host", title: "", status: "")
+        let previews = reloaded.items[0].previews(in: worker)
+        check(previews.map(\.mimeType) == ["image/jpeg", "image/png"])
+        check(previews.first?.url == "/api/agent?threadId=project:thread&itemId=sent&attachmentId=native%2Bone&environmentId=exact-host")
+        let rows = WorkerTranscript.rows(reloaded.items, runs: [], activeRunId: nil)
+        check(rows.compactMap { if case .message(let item) = $0 { item.id } else { nil } } == ["sent", "received"],
+              "An image-only reply stays out of the collapsed work log.")
+        print("Mixed sends preserve both images and text until confirmation; image-only history and typed attachment URLs survive reload.")
+    }
+
+    static func unreadBoundary() {
+        var replies = UnreadReplyBoundary()
+        replies.observe(["existing"])
+        check(replies.first == nil)
+        replies.observe(["old history", "existing", "first arrival", "second arrival"])
+        check(replies.first == "first arrival")
+        replies.observe(["old history", "existing"])
+        replies.observe(["earliest history", "old history", "existing", "first arrival", "second arrival"])
+        check(replies.first == "first arrival", "Reload and paging must not move the marker to another reply.")
+        replies.setActive(true)
+        check(replies.first == nil)
+        replies.observe(["existing", "first arrival", "second arrival", "while focused"])
+        replies.setActive(false)
+        replies.observe(["existing", "first arrival", "second arrival", "while focused"])
+        check(replies.first == nil)
+        replies.observe(["while focused", "after focus"])
+        check(replies.first == "after focus")
+        replies.markRead()
+        replies.observe(["while focused", "after focus"])
+        check(replies.first == nil)
+        replies.observe(["new window one", "new window two"])
+        check(replies.first == "new window one")
+        print("Unread boundary handles ordered arrivals, history insertion, focus, scroll-to-latest and bounded-window catch-up.")
     }
 
     @MainActor static func directSteeringReceipts() throws {

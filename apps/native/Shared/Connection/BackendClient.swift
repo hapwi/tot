@@ -226,7 +226,13 @@ final class BackendClient {
     }
 
     func media(_ path: String) async throws -> Data {
-        guard path.hasPrefix("/api/photo?") || path.hasPrefix("/api/media?") else {
+        let query = path.hasPrefix("/api/agent?") ? URLComponents(string: path)?.queryItems : nil
+        let threadAttachment = query.map { items in
+            ["threadId", "itemId", "attachmentId"].allSatisfy { name in
+                items.contains { $0.name == name && $0.value?.isEmpty == false }
+            }
+        } ?? false
+        guard path.hasPrefix("/api/photo?") || path.hasPrefix("/api/media?") || threadAttachment else {
             throw TotError.message("This attachment address is not supported.")
         }
         let (data, response) = try await session.data(for: request(path))

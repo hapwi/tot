@@ -73,6 +73,34 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
         id.hasPrefix("tot-chat-message:") ? String(id.split(separator: ":", maxSplits: 2).last ?? Substring(id)) : id
     }
 
+    func hasUserContent(from echo: ChatMessage) -> Bool {
+        let expected = echo.photos ?? []
+        let received = photos ?? []
+        let expectedFiles = expected.count(where: \.isFile)
+        let receivedFiles = received.count(where: \.isFile)
+        return (echo.presentationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                !presentationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) &&
+            receivedFiles >= expectedFiles && received.count - receivedFiles >= expected.count - expectedFiles
+    }
+
+    mutating func preserveUserContent(from previous: ChatMessage) {
+        if presentationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text = previous.text
+        }
+        let prior = previous.photos ?? []
+        let fresh = photos ?? []
+        if !prior.isEmpty {
+            let images = fresh.filter { !$0.isFile }
+            let previousImages = prior.filter { !$0.isFile }
+            let files = fresh.filter(\.isFile)
+            let previousFiles = prior.filter(\.isFile)
+            if images.count < previousImages.count || files.count < previousFiles.count {
+                photos = (images.count < previousImages.count ? previousImages : images) +
+                    (files.count < previousFiles.count ? previousFiles : files)
+            }
+        }
+    }
+
     /// A message that is only a task reference shows nothing, as on the web.
     var hasContent: Bool {
         visual != nil || personaSetup != nil || !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false || artifacts?.isEmpty == false || !taskReferences.isEmpty

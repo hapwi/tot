@@ -11,7 +11,7 @@ struct ComposerView: View {
     @Environment(TotStore.self) private var store
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var photo: PhotosPickerItem?
+    @State private var photos: [PhotosPickerItem] = []
     @State private var files = false
     @State private var choosingPhoto = false
     @State private var dropTargeted = false
@@ -55,7 +55,7 @@ struct ComposerView: View {
     }
 
     private var needsExpandedLayout: Bool {
-        !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
+        !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.importingAttachments || store.draft.reply != nil ||
             store.draft.task != nil || !store.draft.extraTasks.isEmpty || store.draft.contextRecords != nil ||
             showsRecipientChips || dynamicTypeSize.isAccessibilitySize
     }
@@ -119,29 +119,46 @@ struct ComposerView: View {
             }.sheetSizing()
         }
         .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing() }
-        .onChange(of: photo) { _, item in
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            photos = []
             Task {
-                defer { photo = nil }
-                do {
-                    guard let item, let data = try await item.loadTransferable(type: Data.self) else { return }
-                    await store.upload(data: data, name: "Photo.jpg", mime: "image/jpeg")
-                } catch { store.error = error.localizedDescription }
+                await store.importAttachments { api in
+                    for item in items {
+                        guard store.api === api else { return }
+                        do {
+                            let data = try await item.attachmentData()
+                            await store.uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
+                        } catch { if store.api === api { store.error = error.localizedDescription } }
+                    }
+                }
             }
         }
-        .fileImporter(isPresented: $files, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             Task {
-                do { await store.upload(fileAt: try result.get()) }
-                catch { store.error = error.localizedDescription }
+                await store.importAttachments { api in
+                    do {
+                        for file in try result.get() {
+                            await store.uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: file) }
+                        }
+                    } catch { if store.api === api { store.error = error.localizedDescription } }
+                }
             }
         }
         .dropDestination(for: DroppedAttachment.self) { items, _ in
-            guard editable, !store.uploading, store.draft.pending == nil else { return false }
+            guard !items.isEmpty, editable, !store.uploading, store.draft.pending == nil else {
+                items.forEach { $0.discardCopy() }
+                return false
+            }
             Task {
-                for item in items {
-                    await importAttachment(item, imageName: "Screenshot.png")
+                defer { items.forEach { $0.discardCopy() } }
+                await store.importAttachments { api in
+                    for item in items {
+                        await store.uploadAttachment(using: api) { try item.preparedForUpload(imageName: "Dropped image") }
+                    }
                 }
             }
-            return !items.isEmpty
+            return true
         } isTargeted: { dropTargeted = $0 }
     }
 
@@ -192,7 +209,13 @@ struct ComposerView: View {
                 HStack { Label("Saved context", totIcon: .attach, size: 16); clearButton("Remove saved context") { store.clearSavedContext() } }
                     .font(.footnote)
             }
-            if !store.draft.photos.isEmpty { attachments }
+            if !store.draft.photos.isEmpty || store.importingAttachments {
+                ComposerAttachmentStrip(photos: store.draft.photos, uploading: store.importingAttachments,
+                                        canRemove: editable && store.draft.pending == nil && !store.uploading) { photo in
+                    Task { await store.remove(photo) }
+                }
+                .padding(.top, 10)
+            }
             if let hint = store.suggestedReply, hint.runId != dismissedSuggestion {
                 HStack {
                     Button { store.composerText = hint.text; focusEditor() } label: {
@@ -241,13 +264,17 @@ struct ComposerView: View {
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
                     Task {
-                        for provider in providers {
-                            do {
-                                let item: DroppedAttachment = try await withCheckedThrowingContinuation { continuation in
-                                    _ = provider.loadTransferable(type: DroppedAttachment.self) { continuation.resume(with: $0) }
-                                }
-                                await importAttachment(item, imageName: "Pasted image.png")
-                            } catch { store.error = error.localizedDescription }
+                        await store.importAttachments { api in
+                            for provider in providers {
+                                guard store.api === api else { return }
+                                do {
+                                    let item = try await DroppedAttachment.load(from: provider)
+                                    defer { item.discardCopy() }
+                                    await store.uploadAttachment(using: api) {
+                                        try item.preparedForUpload(imageName: "Pasted image")
+                                    }
+                                } catch { if store.api === api { store.error = error.localizedDescription } }
+                            }
                         }
                     }
                 }, caretChanged: { caret = $0 }, caretRequest: caretRequest, removeRecipient: removeLastRecipient)
@@ -572,31 +599,6 @@ struct ComposerView: View {
             .disabled(store.draft.pending != nil)
     }
 
-    private var attachments: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(store.draft.photos) { photo in
-                    HStack(spacing: 6) {
-                        if photo.type != "file" {
-                            AttachmentImage(photo: photo, edge: 120).frame(width: 36, height: 36)
-                                .clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
-                        } else {
-                            TotIcon.attach.image(16).accessibilityHidden(true)
-                        }
-                        Text(photo.name).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
-                        Button("Remove \(photo.name)", systemImage: "xmark.circle.fill") { Task { await store.remove(photo) } }
-                            .labelStyle(.iconOnly).foregroundStyle(theme.mutedForeground).frame(width: 44, height: 44)
-                    }
-                    .font(.tot(.caption)).padding(.leading, 6)
-                    .background(theme.muted, in: .rect(cornerRadius: 12))
-                }
-            }.padding(.horizontal, 12)
-        }
-        .scrollIndicators(.hidden)
-        .padding(.top, 10)
-        .disabled(store.draft.pending != nil || store.uploading)
-    }
-
     private var modelControls: some View {
         HStack(spacing: 2) {
             Button { settings = true } label: {
@@ -615,14 +617,6 @@ struct ComposerView: View {
         }
     }
 
-    private func importAttachment(_ item: DroppedAttachment, imageName: String) async {
-        if let data = item.data { await store.upload(data: data, name: imageName, mime: "image/png") }
-        if let file = item.file {
-            await store.upload(fileAt: file)
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        }
-    }
-
     private var attachmentControl: some View {
         let cancelAction: (() -> Void)? = voiceActive ? { dictation.cancel() } : nil
         // Loading older messages doesn't prevent editing or attaching to the current draft.
@@ -633,7 +627,8 @@ struct ComposerView: View {
             case .file: files = true
             }
         }
-        .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
+        .photosPicker(isPresented: $choosingPhoto, selection: $photos, maxSelectionCount: 100,
+                      selectionBehavior: .ordered, matching: .images)
     }
 
     private var emptyInput: Bool {
