@@ -1,7 +1,8 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Web `AgentThreadView`: T3 turn folds over the supported recent-window reads, polled every five
-/// seconds while visible. Verified requests are answered through the host.
+/// Shared transcript for phone channels and workers. Only the enclosing channel view
+/// can send ordinary messages; worker controls here only resolve verified host requests.
 struct WorkerThreadView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -9,6 +10,7 @@ struct WorkerThreadView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let worker: WorkerReference
     var requestKey: String? = nil
+    var channel: TotStore.PhoneChannel? = nil
     @State private var dockFocus: String?
     @State private var viewportHeight: CGFloat = 640
     @State private var items: [WorkerTranscript.Item] = []
@@ -51,6 +53,17 @@ struct WorkerThreadView: View {
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
 
     var body: some View {
+        if channel != nil {
+            transcript
+        } else {
+            transcript
+                .preference(key: FullHeightDetail.self, value: true)
+                .navigationTitle(title).inlineNavigationTitle()
+                .toolbar { workerHeader }
+        }
+    }
+
+    private var transcript: some View {
         ScrollView {
             VStack(spacing: 0) {
                 LazyVStack(alignment: .leading, spacing: 24) {
@@ -60,7 +73,7 @@ struct WorkerThreadView: View {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                     }
                 }
-                .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
+                .frame(maxWidth: 736).frame(maxWidth: .infinity).padding(.horizontal, channel == nil ? 20 : 16).padding(.top, 8)
                 // The trailing space isn't unread content. Observe the end of the displayed
                 // rows separately from the lazy stack's estimated scroll extent.
                 Color.clear.frame(height: 1).accessibilityHidden(true)
@@ -69,7 +82,11 @@ struct WorkerThreadView: View {
             }
             .scrollTargetLayout()
         }
+        .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.always)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
@@ -123,23 +140,6 @@ struct WorkerThreadView: View {
             }
         }
         .background { theme.background.ignoresSafeArea() }
-        .preference(key: FullHeightDetail.self, value: true)
-        .navigationTitle(title).inlineNavigationTitle()
-        .toolbar {
-            // Web header: the thread title, then its project, model and reasoning effort.
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
-                    let detail = [agent?.projectTitle, agent?.model, agent?.reasoning?.label].compactMap { $0 }
-                    if !detail.isEmpty {
-                        Text(detail.joined(separator: " · ")).font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-            }
-        }
         .refreshable { await read() }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onAppear { if !loaded { restore() } }
@@ -156,10 +156,27 @@ struct WorkerThreadView: View {
         }
     }
 
+    @ToolbarContentBuilder
+    private var workerHeader: some ToolbarContent {
+        // Web header: the thread title, then its project, model and reasoning effort.
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: 0) {
+                Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
+                let detail = [agent?.projectTitle, agent?.model, agent?.reasoning?.label].compactMap { $0 }
+                if !detail.isEmpty {
+                    Text(detail.joined(separator: " · ")).font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
+    }
+
     @ViewBuilder
     private var historyHeader: some View {
         VStack(spacing: 10) {
-            if page?.thread?.relationshipToParent == "subagent" {
+            if channel == nil, page?.thread?.relationshipToParent == "subagent" {
                 Text("Subagent · read-only").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
             }
             if let before, before > 0 {
@@ -202,7 +219,7 @@ struct WorkerThreadView: View {
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            footerBar
+            if channel == nil { footerBar }
         }
     }
 
@@ -262,7 +279,7 @@ struct WorkerThreadView: View {
         if item.isUser, !text.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
             VStack(alignment: .trailing, spacing: 4) {
-                if item.isTaskUpdate {
+                if channel == nil && item.isTaskUpdate {
                     Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
                 HStack(spacing: 0) {
@@ -283,7 +300,16 @@ struct WorkerThreadView: View {
                 }
             }
         } else if item.isAssistant {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: channel == nil ? 6 : 8) {
+                if let channel {
+                    HStack(spacing: 8) {
+                        ChannelAvatar(channel: channel, size: 22)
+                        Text(channel.title).lineLimit(1)
+                    }
+                    .font(.tot(.footnote, weight: .medium))
+                    .foregroundStyle(theme.foreground.opacity(0.85))
+                    .accessibilityAddTraits(.isHeader)
+                }
                 ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9))
                 moreText(item)
             }
@@ -445,5 +471,283 @@ private struct WorkerScrollEnd {
             geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height)
         offset = min(geometry.contentOffset.y, bottom)
         atEnd = offset >= bottom - 18 // 16 points after the last row, plus rounding.
+    }
+}
+
+/// Project and persona chats use the same native transcript and material as Tot chat.
+/// Only a registered project bot or persona gets a composer, never a worker.
+struct PhoneChannelView: View {
+    @Environment(TotStore.self) private var store
+    @Environment(\.conversationTheme) private var theme
+    @Environment(\.scenePhase) private var scene
+    let channel: TotStore.PhoneChannel
+    let hostID: String
+    let openChannels: () -> Void
+    let voice: LiveVoice
+    let openVoice: () -> Void
+    let expandVoice: () -> Void
+    let showCallDock: Bool
+    @AppStorage private var text: String
+    @State private var sentThreadId: String?
+    @State private var pendingFiles: [Photo] = []
+    @State private var importing = false
+    @State private var uploading = false
+    @State private var sending = false
+    @State private var attempt: Submission?
+    @State private var error: String?
+    @State private var dictation = ComposerDictation()
+    @State private var showTeam = false
+
+    private struct Receipt: Decodable, Sendable {
+        let delivered: Bool
+        let threadId: String?
+    }
+
+    private struct Submission {
+        let id = UUID().uuidString.lowercased()
+        let text: String
+        let files: [String]
+    }
+
+    init(channel: TotStore.PhoneChannel, hostID: String, openChannels: @escaping () -> Void,
+         voice: LiveVoice, openVoice: @escaping () -> Void, expandVoice: @escaping () -> Void,
+         showCallDock: Bool) {
+        self.channel = channel
+        self.hostID = hostID
+        self.openChannels = openChannels
+        self.voice = voice
+        self.openVoice = openVoice
+        self.expandVoice = expandVoice
+        self.showCallDock = showCallDock
+        _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.id)
+    }
+
+    private var reference: WorkerReference? {
+        if let sentThreadId {
+            return WorkerReference(threadId: sentThreadId, environmentId: store.personaEnvironment,
+                                   title: channel.title, status: "")
+        }
+        return store.phoneThread(for: channel)
+    }
+
+    private var canWrite: Bool { store.connection?.instanceId == hostID && store.connection?.canChat == true }
+    private var hasMessage: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingFiles.isEmpty }
+
+    var body: some View {
+        Group {
+            if let reference {
+                WorkerThreadView(worker: reference, channel: channel).id(reference.id)
+            } else {
+                ContentUnavailableView("No messages yet", systemImage: "bubble.left",
+                                       description: Text("Start a conversation with \(channel.title)."))
+            }
+        }
+        .navigationTitle(channel.title).inlineNavigationTitle()
+        .toolbarBackground(theme.background, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: openChannels) { Label("Channels", totIcon: .sidebar) }
+                    .accessibilityIdentifier("tot.channels")
+            }
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 7) {
+                    ChannelAvatar(channel: channel, size: 24)
+                    Text(channel.title).font(.tot(.subheadline, weight: .semibold)).lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("tot.channel.title")
+            }.sharedBackgroundVisibility(.hidden)
+            if channel.projectId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showTeam = true } label: { Label("Project team", totIcon: .inFlight) }
+                        .accessibilityIdentifier("tot.channel.team")
+                }
+            }
+            if canWrite && !voice.active {
+                ToolbarItem(placement: .topBarTrailing) {
+                    LiveVoiceButton(compact: true, start: openVoice)
+                }.sharedBackgroundVisibility(.hidden)
+            }
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            VStack(spacing: 4) {
+                if showCallDock {
+                    LiveVoiceBar(voice: voice, retry: openVoice, expand: expandVoice)
+                        .padding(.horizontal, 12)
+                }
+                composer
+            }
+        }
+        .background { theme.background.ignoresSafeArea() }
+        .onDisappear { dictation.cancel() }
+        .onChange(of: scene) { _, phase in if phase != .active { dictation.cancel() } }
+        .onChange(of: canWrite) { _, allowed in if !allowed { dictation.cancel() } }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+            Task { await attach(result) }
+        }
+        .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil },
+                                                set: { if !$0 { dictation.notice = nil } })) {
+            Button("OK") { dictation.notice = nil }
+        } message: {
+            Text(dictation.notice ?? "")
+        }
+        .sheet(isPresented: $showTeam) {
+            NavigationStack {
+                List(store.phoneTeam(for: channel.projectId ?? "")) { worker in
+                    NavigationLink(worker.title, value: worker)
+                }
+                .phoneListSurface()
+                .overlay {
+                    if store.phoneTeam(for: channel.projectId ?? "").isEmpty {
+                        ContentUnavailableView("No project workers", systemImage: "person.2")
+                    }
+                }
+                .navigationTitle("Project team").inlineNavigationTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { showTeam = false }
+                } }
+                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+            }
+            .sheetSizing(expandable: true)
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let error {
+                Text(error).font(.tot(.footnote)).foregroundStyle(theme.destructive)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            if !pendingFiles.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(pendingFiles) { file in
+                            Button {
+                                pendingFiles.removeAll { $0.id == file.id }
+                            } label: {
+                                Label(file.name, systemImage: "xmark.circle")
+                                    .font(.tot(.caption)).lineLimit(1)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Remove \(file.name)")
+                        }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                Button { importing = true } label: {
+                    Label("Attach file", systemImage: "plus").labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(!canWrite || uploading || sending)
+                .accessibilityIdentifier("tot.channel.attach")
+                TextField("Message \(channel.title)", text: $text, axis: .vertical)
+                    .font(.tot(.body)).lineLimit(1...6)
+                    .padding(.vertical, 11)
+                    .disabled(!canWrite || sending || dictation.phase != .idle)
+                    .accessibilityIdentifier("tot.channel.composer")
+                Button {
+                    if dictation.phase == .recording { dictation.finish() }
+                    else if hasMessage { Task { await send() } }
+                    else { dictation.start { text = $0 } }
+                } label: {
+                    Group {
+                        if sending || uploading || dictation.phase == .preparing || dictation.phase == .transcribing {
+                            ProgressView().controlSize(.small)
+                        } else if dictation.phase == .recording {
+                            Image(systemName: "stop.fill")
+                        } else {
+                            Image(systemName: hasMessage ? "arrow.up" : "waveform")
+                        }
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .foregroundStyle(theme.background)
+                    .background(theme.foreground, in: .circle)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tot.channel.composer-action")
+                .accessibilityLabel(dictation.phase == .recording ? "Finish dictation" : hasMessage ? "Send" : "Dictate")
+                .disabled(!canWrite || sending || uploading || dictation.phase == .preparing || dictation.phase == .transcribing)
+            }
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        }
+        .padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
+    private func send() async {
+        guard let api = store.api, canWrite, hasMessage, !sending, !uploading else { return }
+        sending = true
+        error = nil
+        defer { sending = false }
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bodyText = message.isEmpty ? "Review these attachments." : message
+        let files = pendingFiles.map(\.id)
+        let submission = attempt.flatMap { $0.text == bodyText && $0.files == files ? $0 : nil }
+            ?? Submission(text: bodyText, files: files)
+        attempt = submission
+        var body: [String: Any] = ["id": channel.id, "text": bodyText, "messageId": submission.id]
+        if channel.projectId == nil, let target = reference { body["threadId"] = target.threadId }
+        if !files.isEmpty { body["photos"] = files }
+        let path = channel.projectId == nil ? "/api/persona-chat" : "/api/project-chat"
+        do {
+            let receipt: Receipt = try await api.postResult(path + (files.isEmpty ? "/message" : "/photo-message"), body)
+            guard store.api === api else { return }
+            guard receipt.delivered else { throw TotError.message("Tot didn’t confirm delivery. Your draft is still here.") }
+            sentThreadId = receipt.threadId ?? sentThreadId
+            text = ""
+            pendingFiles = []
+            attempt = nil
+            try? await store.refresh()
+        } catch {
+            guard store.api === api else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func attach(_ result: Result<URL, any Error>) async {
+        guard let api = store.api, canWrite else { return }
+        uploading = true
+        error = nil
+        defer { uploading = false }
+        do {
+            let url = try result.get()
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let filename = url.lastPathComponent
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            let bytes = try await Task.detached { try Data(contentsOf: url) }.value
+            let attachment = try await api.upload(bytes, name: filename, mime: mime)
+            guard store.api === api else { return }
+            pendingFiles.append(attachment)
+        } catch {
+            guard store.api === api else { return }
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+
+private struct ChannelAvatar: View {
+    @Environment(TotStore.self) private var store
+    let channel: TotStore.PhoneChannel
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let projectId = channel.projectId {
+                ProjectIconView(projectId: projectId, size: size)
+            } else {
+                let profile = store.personaProfiles[channel.id]
+                PersonaTile(id: channel.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                            updatedAt: profile?.updatedAt ?? "", size: size)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct TotApp: App {
     @UIApplicationDelegateAdaptor(NotificationsDelegate.self) private var notificationsDelegate
-    @AppStorage(PhoneAppearance.mode) private var mode = "system"
+    @AppStorage(PhoneAppearance.mode) private var mode = "host"
     @State private var store = TotStore()
 
     var body: some Scene {
@@ -22,7 +22,7 @@ struct TotApp: App {
                 #endif
             }
             .font(.tot(.body))
-            .modifier(ConversationThemeModifier())
+            .modifier(ConversationThemeModifier(preferences: store.state?.preferences))
             .modifier(ProjectLiveActivitySync())
             .environment(store)
             .background { WindowAppearanceBridge(scheme: preferredScheme).allowsHitTesting(false) }
@@ -34,7 +34,11 @@ struct TotApp: App {
         if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE"] == "light" { return .light }
         if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE"] == "dark" { return .dark }
         #endif
-        switch mode { case "light": return .light; case "dark": return .dark; default: return nil }
+        switch mode == "host" ? store.state?.preferences.theme : mode {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
     }
 
 }

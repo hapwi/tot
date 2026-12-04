@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { readlink } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
+import { networkInterfaces } from "node:os";
+import { isIP } from "node:net";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { DiscoveredServers, T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
@@ -19,6 +21,14 @@ type Metadata = Extract<
 >["terminals"];
 const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 const exec = promisify(execFile);
+
+export function isHostPreviewAddress(url: URL) {
+  if (!["http:", "https:"].includes(url.protocol)) return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  return host === "localhost" || host.endsWith(".localhost") ||
+    /^127\.\d+\.\d+\.\d+$/.test(host) || ["::1", "::", "0.0.0.0"].includes(host) ||
+    Boolean(isIP(host) && Object.values(networkInterfaces()).flat().some((row) => row?.address === host));
+}
 
 type PageOwner = { title: string; threadId: string | null; projectId: string };
 
@@ -410,6 +420,33 @@ export class AgentTerminals {
     return (this.pageScan ??= this.scanPages().finally(() => {
       this.pageScan = undefined;
     }));
+  }
+
+  /** Agent-opened dev pages belong to the Tot host, never to the receiving browser's localhost. */
+  async browserPreviewUrl(value: string, threadId: string, projectId?: string) {
+    const local = URL.parse(value);
+    if (!local || !isHostPreviewAddress(local)) return value;
+    if (local.username || local.password) throw new Error("Use a dev preview URL without credentials.");
+    const port = Number(local.port || (local.protocol === "https:" ? 443 : 80));
+    const pages = (await this.getPageScan()).filter((page) =>
+      page.port === port && page.protocol === local.protocol);
+    const sameThread = pages.filter((page) => page.threadId === threadId);
+    const sameProject = projectId ? pages.filter((page) => page.projectId === projectId) : [];
+    const candidates = sameThread.length ? sameThread : sameProject.length ? sameProject : pages;
+    const urls = new Set(candidates.flatMap((page) => {
+      const tailnet = new URL(page.url);
+      if (!tailnet.hostname.endsWith(".ts.net")) return [];
+      const prefix = tailnet.pathname === "/" ? "" : tailnet.pathname.replace(/\/$/, "");
+      tailnet.pathname = local.pathname === "/" && prefix ? prefix : prefix + local.pathname;
+      tailnet.search = local.search;
+      tailnet.hash = local.hash;
+      return [tailnet.href];
+    }));
+    if (urls.size !== 1)
+      throw new Error(urls.size
+        ? "More than one live page matches that port. Use the exact Tailnet link from Live pages."
+        : "This dev server has no verified Tailnet link. Use Live pages to confirm the server is reachable from this host's Tailnet, then open that link.");
+    return urls.values().next().value!;
   }
 
   async sharePreviewLinks(text: string, threadId: string, projectId?: string) {

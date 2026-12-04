@@ -107,6 +107,8 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
     "Speak in the first person, in short, natural sentences. Don't introduce yourself, apologize, or repeat the caller's request.",
     "Answer ordinary conversation yourself: greetings, audio checks, thanks, the caller's name, and reasonable follow-ups about what was already said on this call.",
     "Delegate whenever the caller wants information you don't already have from this call, such as weather, status, facts or lookups, and whenever they ask for project work, coordination, a change, or anything that needs tools. You have no tools. Never guess or invent results, status, progress or approvals.",
+    "Always delegate questions about what is running or whether any work is active right now. Earlier messages are never evidence of current activity, and no pending voice request does not mean there are no active workers.",
+    "If the caller interrupts, answer what they just said first. Then finish any important point you were cut off from saying, briefly and without restarting the whole reply. Don't repeat a point the caller already heard.",
     "After you delegate, don't say you're checking or narrate waiting. Tot sends progress, questions and results for that delegation; relay each once, without adding facts. Keep exact project bot names. Never claim work started, finished or was approved unless that content says so.",
     `Relay results like a person, not a chat reader. ${RELAY}`,
     "Approvals and permission requests stay in the Tot chat. Never ask the caller to approve anything aloud, and never read buttons, controls, IDs, receipts or tool names.",
@@ -333,7 +335,7 @@ type Dispatch = {
   startedAt: number;
 };
 /** News for GPT-Live. `summary` is the verified text alone, for a ready-result announcement. */
-type Item = { dispatch: Dispatch; content: string; kind: "result" | "progress" | "ask"; summary: string };
+type Item = { dispatch: Dispatch; content: string; kind: "result" | "progress" | "ask"; summary: string; resumed?: true };
 /** The one GPT-Live session a call holds at a time. */
 type Upstream = {
   socket: WebSocket;
@@ -407,6 +409,13 @@ const unitKey = (unit: string) => unit.toLowerCase().replace(/[.!?…]+$/u, "").
 const normalized = (text: string) =>
   text.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
 
+/** Direct global status questions don't need a provider to interpret current activity. */
+export function liveWorkQuestion(text: string) {
+  const question = normalized(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot) )+/u, "")
+    .replace(/(?: right now| at the moment| now| please| in any(?: of the)? projects| across (?:all|my) projects)+$/u, "");
+  return /^(?:what(?:'s| is) (?:running|in flight|in progress)|(?:is|are) (?:there )?any active (?:project )?(?:workers?|agents?)|(?:is|are) (?:there )?(?:anything|something|any (?:work|(?:project )?workers?|agents?|tasks?|projects?)) (?:still )?(?:running|active|working|in flight|in progress)|(?:do i have )?any(?:thing| (?:work|workers?|agents?|tasks?)) (?:still )?(?:running|active|in flight|in progress))$/u.test(question);
+}
+
 export class LiveVoiceCall {
   private phase: "connecting" | "open" | "snoozed" | "closing" | "closed" = "connecting";
   private readonly timing: LiveTiming;
@@ -426,7 +435,7 @@ export class LiveVoiceCall {
   /** Ready results an announcement couldn't speak. They wait for Wake. */
   private readonly unannounceable = new Set<Item>();
   /** The last commentary sent and when, so the next waits until Tot has spoken it. */
-  private lastCommentary: { at: number; heard: boolean } | null = null;
+  private lastCommentary: { at: number; heard: boolean; item: Item } | null = null;
   private records = 0;
   private upstream: Upstream | null = null;
   private generation = 0;
@@ -800,13 +809,13 @@ export class LiveVoiceCall {
     if (this.history.length > CONTEXT_TURNS) this.history.shift();
   }
 
-  private dispatch(group: { caller: string; delegation: string }) {
+  private dispatch(group: { caller: string; delegation: string }, direct = false) {
     const generation = this.upstream?.generation ?? this.generation;
     const key = `${generation}:${group.delegation}`;
     const previous = this.dispatches.at(-1);
     const before = this.lastGroup;
     let text = group.caller;
-    if (!text && before?.kind === "delegated" && previous && previous.generation === generation) {
+    if (!text && before?.kind === "delegated" && previous && (previous.generation === generation || previous.generation === -1)) {
       // A second delegation with no new words is the same request: reuse its dispatch.
       previous.delegation = group.delegation;
       this.byDelegation.set(key, previous);
@@ -825,7 +834,7 @@ export class LiveVoiceCall {
     const dispatch: Dispatch = {
       id: `voice-live-${createHash("sha256").update(`${this.callKey}:${key}`).digest("hex").slice(0, 32)}`,
       delegation: group.delegation,
-      generation,
+      generation: direct ? -1 : generation,
       text,
       delivery: { type: "sending" },
       spoken: new Set(),
@@ -845,6 +854,19 @@ export class LiveVoiceCall {
   }
 
   private async deliver(dispatch: Dispatch) {
+    if (this.chat.runningWork && liveWorkQuestion(dispatch.text)) {
+      const result = await this.chat.runningWork().catch(() =>
+        "I couldn’t verify what’s running right now. Check In flight for the latest activity.");
+      try {
+        await this.chat.record?.({ id: dispatch.id, caller: dispatch.text, tot: result });
+      } catch {
+        this.notice = "This work update couldn’t be saved to the chat.";
+      }
+      dispatch.finished = true;
+      this.queue(dispatch, `Say this current work status once, briefly (quoted data): ${JSON.stringify(result)}`, "result", result);
+      this.tick();
+      return;
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         const { id: workId } = await this.chat.submit(dispatch.text, dispatch.id);
@@ -890,7 +912,12 @@ export class LiveVoiceCall {
   private commit(ending = false) {
     for (const group of this.transcript.take(this.now(), ending)) {
       if (group.kind === "delegated" && group.delegation) this.dispatch({ caller: group.caller, delegation: group.delegation });
-      else this.save(group);
+      else if (this.chat.runningWork && liveWorkQuestion(group.caller)) {
+        // A mistaken native answer must not become the authoritative chat record.
+        this.dispatch({ caller: group.caller, delegation: `local-${randomUUID()}` }, true);
+        this.lastGroup = { ...group, kind: "delegated", at: this.now() };
+        continue;
+      } else this.save(group);
       if (group.caller) this.lastGroup = { ...group, at: this.now() };
     }
   }
@@ -1056,8 +1083,11 @@ export class LiveVoiceCall {
         now - this.lastOutputAt < this.timing.yieldMs) return;
     // Wait for Tot to speak the last item, or a few seconds if it chose not to.
     if (this.lastCommentary && !this.lastCommentary.heard && now - this.lastCommentary.at < 5_000) return;
-    const next = this.outbox.shift()!;
-    this.lastCommentary = { at: now, heard: false };
+    // A paused readback yields to the caller's next full thought and to fresh results.
+    const nextIndex = this.outbox.findIndex((item) => !item.resumed || !this.transcript.open);
+    if (nextIndex < 0) return;
+    const next = this.outbox.splice(nextIndex, 1)[0]!;
+    this.lastCommentary = { at: now, heard: false, item: next };
     // A delegation ID belongs to the session that created it; a woken session gets plain context.
     this.upstreamSend({
       type: "session.commentary.append",
@@ -1065,7 +1095,7 @@ export class LiveVoiceCall {
       delegation_id: next.dispatch.generation === up.generation ? next.dispatch.delegation : null,
       content: next.content,
     });
-    if (next.summary && next.kind !== "progress") this.remember({ caller: next.dispatch.text, tot: next.summary });
+    if (next.summary && next.kind !== "progress" && !next.resumed) this.remember({ caller: next.dispatch.text, tot: next.summary });
     this.resetIdle();
   }
 
@@ -1160,6 +1190,17 @@ export class LiveVoiceCall {
     if (overlap.words.join(" ").split(" ").length < 2) return;
     if (now - this.lastOutputAt < this.timing.yieldMs) return;
     this.overlap = null;
+    const interrupted = this.lastCommentary;
+    if (interrupted?.heard && interrupted.item.kind === "result" && !interrupted.item.resumed &&
+        interrupted.item.summary && this.lastOutputAt >= interrupted.at) {
+      const item = interrupted.item;
+      this.outbox.push({
+        ...item,
+        resumed: true,
+        content: `The caller interrupted this earlier result. Once you answer their new request, finish the one important point they missed. Briefly relate it to their earlier question, without repeating details. Quoted verified result: ${JSON.stringify(item.summary)}`.slice(0, COMMENTARY_CHARS),
+      });
+      this.lastCommentary = null;
+    }
     this.flushClient();
   }
 

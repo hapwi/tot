@@ -99,6 +99,141 @@ final class DeviceReviewTests: XCTestCase {
         capture("phone-draft-retained")
     }
 
+    /// Runs on an already paired phone without sending a message, changing settings, or replacing its host.
+    func testPairedPhoneProjectChatAndTeam() throws {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        let mainDraft = element("tot.composer", in: app).value as? String
+        openChannels(in: app)
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project."))
+        let preferred = project.matching(NSPredicate(format: "label CONTAINS[c] %@", "nfl-pickem")).firstMatch
+        XCTAssertTrue(project.firstMatch.waitForExistence(timeout: 25), "The paired host should supply project channels")
+        (preferred.isHittable ? preferred : project.firstMatch).tap()
+
+        let composer = element("tot.channel.composer", in: app)
+        XCTAssertTrue(composer.waitForExistence(timeout: 15))
+        XCTAssertTrue(composer.isEnabled, "Project bot chat is writable with a Chat and control pairing")
+        XCTAssertTrue(element("tot.channel.title", in: app).exists)
+        XCTAssertTrue(app.buttons["tot.channel.attach"].isEnabled)
+        XCTAssertTrue(app.buttons["tot.channel.composer-action"].isEnabled)
+        XCTAssertFalse(app.staticTexts["Read-only"].exists)
+        XCTAssertFalse(app.staticTexts["Subagent · read-only"].exists)
+        XCTAssertFalse(app.navigationBars.buttons["BackButton"].exists, "Channels is the sole top-level navigation control")
+        capture("phone-project-chat")
+
+        let transcript = app.scrollViews["tot.channel.transcript"]
+        if transcript.waitForExistence(timeout: 12) {
+            transcript.swipeDown(velocity: .fast)
+            transcript.swipeUp(velocity: .fast)
+            XCTAssertFalse(app.staticTexts["Read-only"].exists)
+        }
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        capture("phone-project-composer-keyboard")
+        openChannels(in: app)
+        app.buttons["tot.channels.close"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 8), "Closing Channels should not switch chats")
+
+        app.buttons["tot.channel.team"].tap()
+        XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 8))
+        capture("phone-project-team")
+        let worker = app.cells.firstMatch
+        if worker.waitForExistence(timeout: 4) {
+            worker.tap()
+            XCTAssertTrue(app.scrollViews["tot.worker.transcript"].waitForExistence(timeout: 12))
+            XCTAssertFalse(composer.exists)
+            XCTAssertTrue(app.staticTexts["Read-only"].exists)
+            capture("phone-worker-transcript")
+            app.navigationBars.buttons["BackButton"].tap()
+        }
+        app.navigationBars["Project team"].buttons["Done"].tap()
+        openChannels(in: app)
+        app.buttons["tot.channels.main"].tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
+        XCTAssertEqual(element("tot.composer", in: app).value as? String, mainDraft)
+    }
+
+    func testPairedPhoneChannelsAndSettings() throws {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        capture("phone-tot-chat")
+        openChannels(in: app)
+        capture("phone-channels")
+        let search = app.textFields["Find a project…"]
+        XCTAssertTrue(search.isHittable)
+        search.tap(); search.typeText("zzzzreviewnomatchingproject")
+        XCTAssertTrue(app.staticTexts["No project channels yet."].waitForExistence(timeout: 8))
+        app.buttons["tot.channels.close"].tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
+
+        for (id, title) in [("in-flight", "In flight"), ("personas", "Personas"),
+                            ("terminals", "Terminals"), ("usage", "Provider limits"), ("settings", "Settings")] {
+            openChannels(in: app)
+            app.buttons["tot.channels." + id].tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), title)
+            capture("phone-" + id)
+            if id == "settings" {
+                XCTAssertFalse(app.buttons["iPhone settings"].exists)
+                for (row, screen) in [("Appearance", "Appearance"),
+                                      ("Replies & instructions", "Conversation"),
+                                      ("Connection & access", "Connection")] {
+                    let item = app.buttons[row].firstMatch
+                    reveal(item, in: app)
+                    item.tap()
+                    XCTAssertTrue(app.navigationBars[screen].waitForExistence(timeout: 8))
+                    capture("phone-settings-" + screen.lowercased())
+                    app.navigationBars[screen].buttons["BackButton"].tap()
+                }
+            }
+            app.navigationBars[title].buttons["Done"].tap()
+        }
+        XCTAssertTrue(element("tot.composer", in: app).exists)
+    }
+
+    func testPairedPhoneCallPresentation() throws {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        let start = app.buttons["tot.voice.start"]
+        XCTAssertTrue(start.isHittable)
+        start.tap()
+        let minimize = app.buttons["tot.voice.minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 10), "Start should open the dedicated call screen")
+        XCTAssertFalse(app.buttons["tot.voice.expand"].isHittable)
+        capture("phone-call-fullscreen")
+        minimize.tap()
+        let expand = app.buttons["tot.voice.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 12), "The compact call appears only after Minimize")
+        XCTAssertGreaterThan(expand.frame.minY, app.frame.midY)
+        XCTAssertLessThanOrEqual(expand.frame.maxY, element("tot.composer", in: app).frame.minY + 2)
+        capture("phone-call-compact")
+        expand.tap()
+        XCTAssertTrue(minimize.waitForExistence(timeout: 8))
+        let end = app.buttons["tot.voice.end"]
+        XCTAssertTrue(end.isHittable)
+        end.tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 12))
+        XCTAssertFalse(expand.isHittable)
+    }
+
+    private func pairedPhone() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 40),
+                      "The phone must restore its existing paired host")
+        return app
+    }
+
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    private func openChannels(in app: XCUIApplication) {
+        let channels = app.buttons["tot.channels"]
+        XCTAssertTrue(channels.waitForExistence(timeout: 8))
+        channels.tap()
+        XCTAssertTrue(app.buttons["tot.channels.close"].waitForExistence(timeout: 8))
+    }
+
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<8 where !element.isHittable { app.swipeUp() }
         XCTAssertTrue(element.isHittable)

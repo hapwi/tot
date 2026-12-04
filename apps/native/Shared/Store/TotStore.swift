@@ -308,24 +308,75 @@ final class TotStore {
     }
     var personaActivity: [PersonaActivity] { phase == "Connected" ? activePersonas : [] }
     var personaEnvironment: String? { state?.coordinator?.session?.environmentId }
+    struct PhoneChannel: Identifiable, Hashable {
+        let id, title: String
+        let projectId: String?
+        let thread: WorkerReference?
+    }
+
+    var phonePersonas: [PhoneChannel] {
+        personaProfiles.values.filter { $0.projectId == nil }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { profile in
+                let first = activePersonas.first { $0.id == profile.id }?.threads.first
+                return PhoneChannel(id: profile.id, title: profile.name, projectId: nil,
+                    thread: personaEnvironment.flatMap { first?.reference(title: profile.name, environment: $0) })
+            }
+    }
+
+    func phoneThread(for channel: PhoneChannel) -> WorkerReference? {
+        guard let environment = personaEnvironment else { return channel.thread }
+        if let projectId = channel.projectId {
+            return projectBotActivities[projectId]?.mainProjectThread?.reference(title: channel.title, environment: environment)
+                ?? channel.thread
+        }
+        return allPhonePersonaActivities[channel.id]?.threads.first?.reference(title: channel.title, environment: environment)
+            ?? channel.thread
+    }
+
+    func phoneTeam(for projectId: String) -> [WorkerReference] {
+        guard let environment = personaEnvironment else { return [] }
+        return projectBotActivities[projectId]?.workers.map {
+            WorkerReference(threadId: $0.threadId, environmentId: environment, title: $0.title, status: $0.status)
+        } ?? []
+    }
+
+    private var allPhonePersonaActivities: [String: PersonaActivity] = [:]
+    private var phoneVisits: [String: Double] = [:]
+    private var phoneVisitsKey: String? { connection.map { "tot.projects.visited." + $0.instanceId } }
+
+    func visitPhoneProject(_ id: String) {
+        guard let key = phoneVisitsKey else { return }
+        var visits = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        visits[id] = Date.now.timeIntervalSince1970 * 1000
+        phoneVisits = visits
+        UserDefaults.standard.set(visits, forKey: key)
+    }
+
     struct DrawerProjectChannel: Identifiable {
         let id: String
         let title: String
-        let thread: WorkerReference?
+        let channel: PhoneChannel?
         let pinned: Bool
+        let working: Bool
         let lastActivityAtMs: UInt64
     }
 
     func drawerProjectChannels(folders: [ProjectFolder]) -> [DrawerProjectChannel] {
         var titles = Dictionary(folders.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
         for (id, bot) in projectBotActivities { titles[id] = bot.name }
+        _ = phoneVisits
+        let visits = phoneVisitsKey.flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: Double] } ?? [:]
         return titles.map { id, title in
             let thread = personaEnvironment.flatMap { environment in
                 projectBotActivities[id]?.mainProjectThread?.reference(title: title, environment: environment)
             }
             let activity = projectBotActivities[id]
-            return DrawerProjectChannel(id: id, title: title, thread: thread,
-                pinned: activity?.pinned ?? false, lastActivityAtMs: activity?.lastActivityAtMs ?? 0)
+            let channel = activity.map { PhoneChannel(id: $0.id, title: title, projectId: id, thread: thread) }
+            let visited = UInt64(max(0, visits[id] ?? 0))
+            return DrawerProjectChannel(id: id, title: title, channel: channel,
+                pinned: activity?.pinned ?? false, working: activity?.isWorking ?? false,
+                lastActivityAtMs: max(visited, activity?.lastActivityAtMs ?? 0))
         }.sorted {
             if $0.pinned != $1.pinned { return $0.pinned }
             if $0.lastActivityAtMs != $1.lastActivityAtMs { return $0.lastActivityAtMs > $1.lastActivityAtMs }
@@ -995,6 +1046,8 @@ final class TotStore {
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
                 if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
                 let recipients = catalog.personas + (catalog.projectBots ?? [])
+                allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
+                    uniquingKeysWith: { _, new in new })
                 activePersonas = catalog.personas.map(\.activity).filter { $0.isWorking || $0.needsInput }
                 projectBotActivities = Dictionary((catalog.projectBots ?? []).compactMap { bot in
                     bot.projectId.map { ($0, bot.activity) }
@@ -1040,6 +1093,8 @@ final class TotStore {
         personaRevision = nil
         activePersonas = []
         projectBotActivities = [:]
+        allPhonePersonaActivities = [:]
+        phoneVisits = [:]
         personaImages = []
         personaNames = [:]
         personaSummaries = []

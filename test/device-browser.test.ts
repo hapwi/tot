@@ -104,6 +104,13 @@ function fixture(t: test.TestContext) {
   const requests: { name: string; input: Record<string, unknown> }[] = [];
   const sessions: { tabId: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
   const chat = {
+    terminals: {
+      browserPreviewUrl: async (value: string) => {
+        const url = new URL(value);
+        url.hostname = "tot-host.example.ts.net";
+        return url.href;
+      },
+    },
     rpc: {
       request: async (name: string, input: Record<string, unknown>) => {
         requests.push({ name, input });
@@ -913,6 +920,7 @@ test("a desktop open failure reaches Tot without disconnecting the channel or re
   const rejected = assert.rejects(pending, /Protected storage is unavailable/);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const frame = mac.frames.find((frame) => frame.type === "open")!;
+  assert.equal(frame.url, "http://tot-host.example.ts.net:4462/");
   await browsers.event(mac.clientId, mac.auth, {
     type: "error",
     threadId: "parent",
@@ -1381,7 +1389,7 @@ test("idle project workers hand off one same-origin development page and close i
   const device = connect("desktop");
   t.after(() => browsers.close());
   const projectId = "calendar";
-  const url = "http://127.0.0.1:3413/admin";
+  const url = "http://tot-host.example.ts.net:3413/admin";
   const pages = new Map<string, { localTabId: string; url: string; binding: { threadId: string; tabId: string } }>();
   const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
   t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) =>

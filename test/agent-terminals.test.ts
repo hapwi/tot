@@ -133,6 +133,10 @@ test("live pages resolve private proxy and same-port links for running owners", 
       service.sharePreviewLinks(raw, "bot"),
       service.sharePreviewLinks(raw, "another-thread", "nfl"),
       service.sharePreviewLinks(raw, "unrelated"),
+      service.browserPreviewUrl("http://127.0.0.1:3001/pool?q=1#picks", "bot"),
+      service.browserPreviewUrl("http://localhost:3001/preview", "different", "nfl"),
+      service.browserPreviewUrl("http://127.0.0.1:3000/players", "worker"),
+      service.browserPreviewUrl("http://192.0.2.4:3001/pool", "bot"),
       service.sharePreviewLinks(`http://${ip}:3001/game vs http://100.64.0.8:3001/game`, "bot"),
     ]),
     [
@@ -143,6 +147,10 @@ test("live pages resolve private proxy and same-port links for running owners", 
       raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
       raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
       raw,
+      `http://${host}:3001/pool?q=1#picks`,
+      `http://${host}:3001/preview`,
+      `https://${host}:8443/dev/players`,
+      "http://192.0.2.4:3001/pool",
       `http://${host}:3001/game vs http://100.64.0.8:3001/game`,
     ],
   );
@@ -151,6 +159,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port).sort(),
     ["3001", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
   );
+  await assert.rejects(service.browserPreviewUrl("http://localhost:6666/", "bot"), /no verified Tailnet link/);
 });
 
 test("a private terminal relay serves only the original process and closes with its terminal", async (t) => {

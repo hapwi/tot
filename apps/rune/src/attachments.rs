@@ -30,7 +30,6 @@ pub enum DraftStatus {
 enum Source {
     File(PathBuf),
     Screenshot { name: String, bytes: std::sync::Arc<Vec<u8>> },
-    PreviousUpload(Attachment),
 }
 
 impl Source {
@@ -40,10 +39,6 @@ impl Source {
             Self::Screenshot { name, bytes } => host.upload_attachment_bytes(
                 &name, "image/png", bytes.as_ref().clone(),
             ),
-            Self::PreviousUpload(file) => {
-                let bytes = host.attachment_bytes(&file)?;
-                host.upload_attachment_bytes(&file.name, &file.mime_type, bytes)
-            }
         }
     }
 }
@@ -73,7 +68,6 @@ impl DraftAttachment {
         match self.source.as_ref()? {
             Source::File(path) => Some(std::fs::read(path).map_err(|_| "Couldn’t read this file.".to_owned())),
             Source::Screenshot { bytes, .. } => Some(Ok(bytes.as_ref().clone())),
-            Source::PreviousUpload(_) => None,
         }
     }
     pub fn is_image(&self) -> bool {
@@ -357,24 +351,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         list.extend(later);
     }
 
-    /// Editing an unconfirmed worker send creates a new request. Its original upload IDs
-    /// may already be reserved, so stage fresh uploads without touching the original receipt.
-    pub fn restore_for_resend(
-        &mut self, page: P, attachments: Vec<Attachment>, host: &Host, wake: Option<&Waker>,
-    ) {
-        let count = attachments.len();
-        self.restore(page.clone(), attachments);
-        let batch: Vec<_> = self.pages.get_mut(&page).into_iter().flatten()
-            .take(count)
-            .filter_map(|item| {
-                let DraftStatus::Ready(file) = &item.status else { return None; };
-                let source = Source::PreviousUpload(file.clone());
-                item.source = Some(source.clone());
-                item.status = DraftStatus::Uploading;
-                Some((item.id.clone(), source))
-            }).collect();
-        if !batch.is_empty() { self.start(batch, host, wake); }
-    }
+
 }
 
 /// Releases a removed draft upload on the host. Best effort: the host also sweeps unclaimed

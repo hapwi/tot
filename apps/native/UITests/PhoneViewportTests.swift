@@ -193,11 +193,11 @@ final class PhoneViewportTests: XCTestCase {
         capture("history-keyboard-open")
         XCTAssertEqual(anchor.frame.minY, before, accuracy: 2)
         XCTAssertTrue(jump.isHittable)
-        app.totMenu.tap()
+        app.totChannels.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         capture("history-keyboard-closed")
         XCTAssertEqual(anchor.frame.minY, before, accuracy: 2)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)).tap()
+        app.buttons["tot.channels.close"].tap()
         for _ in 0..<6 where jump.exists { transcript.swipeUp(velocity: .fast) }
         XCTAssertTrue(jump.waitForNonExistence(timeout: 4), "Manually returning to latest hides the arrow")
         transcript.swipeDown(velocity: .fast)

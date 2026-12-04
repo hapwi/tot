@@ -136,7 +136,6 @@ pub(super) fn can_start(s: &State) -> bool {
     s.page == Page::Main
         && s.can_chat
         && s.voice.is_none()
-        && s.steer_target().is_none()
         && super::composer_commands::recipient(s).is_none()
 }
 

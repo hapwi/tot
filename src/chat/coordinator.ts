@@ -120,7 +120,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
-import { projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
+import { activeProjectWork, projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -1213,6 +1213,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return args;
   }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (name === "tot_context" && isRecord(args) && args.kind === "active-workers") {
+      const session = this.requireSession(sessionId);
+      const input = this.store.get(`provider-input:${session.activeInputId}`);
+      const work = input && this.work(input.workId);
+      if (!work?.run_id || this.store.get(`report-only:${work.id}`))
+        throw new Error("No live conversation owns this worker inventory read.");
+      const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
+      authority.assertCurrent();
+      const snapshot = await this.rpc.shellSnapshot();
+      authority.assertCurrent();
+      const active = activeProjectWork(this.store, snapshot, typeof args.projectId === "string" ? args.projectId : undefined);
+      const max = typeof args.limit === "number" && Number.isInteger(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 12;
+      return { environmentId: session.environmentId, observedAt: new Date().toISOString(),
+        activeCount: active.length, active: active.slice(0, max), omitted: Math.max(0, active.length - max) };
+    }
     if (name === projectWorkerControlTool.name) {
       if (!isRecord(args)) throw new Error("Choose an exact worker.");
       const session = this.requireSession(sessionId);

@@ -11,6 +11,7 @@ import {
   gptLiveModel,
   LiveTranscript,
   LiveVoiceCall,
+  liveWorkQuestion,
   liveSessionStart,
   voiceEngine,
 } from "../src/voice/gpt-live.ts";
@@ -132,6 +133,7 @@ class FakeChat {
   records: { id: string; caller: string; tot?: string }[] = [];
   recentCalls = 0;
   replyReads = 0;
+  runningWork?: () => Promise<string>;
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
   recent() {
@@ -427,6 +429,52 @@ test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async
   h.caller(" uh", 800);
   await wait(250);
   assert.equal(h.inbox.of("flush").length, 0);
+});
+
+test("a voice status question checks live work even if GPT-Live first tries to answer from chat", async (t) => {
+  const h = await harness(t);
+  const ask = "Okay, is there anything running right now?";
+  assert.equal(liveWorkQuestion(ask), true);
+  assert.equal(liveWorkQuestion("Is there a dev server running right now?"), false);
+  let reads = 0;
+  h.chat.runningWork = async () => {
+    reads++;
+    return "One project thread is running in NFL Pick'em.";
+  };
+  h.caller(ask, 100, 360);
+  h.tot("I don't think anything is running.", 550, 800);
+  const reply = await until(() => h.chat.records[0], "saved live work status");
+  assert.equal(reply.caller, ask);
+  assert.equal(reply.tot, "One project thread is running in NFL Pick'em.");
+  const [update] = await until(() => {
+    const values = h.upstream.inbox.of("session.commentary.append");
+    return values.length && values;
+  }, "live work spoken");
+  assert.match(update.content, /One project thread is running/);
+  assert.equal(reads, 1);
+  assert.deepEqual(h.chat.submits, []);
+});
+
+test("an interrupted verified readback resumes once after the caller's new turn", async (t) => {
+  const h = await harness(t);
+  h.caller("What's the project status?", 100, 400);
+  h.send({ type: "session.delegation.created", delegation: { id: "status" }, offset_ms: 500 });
+  const [, id] = await until(() => h.chat.submits[0], "status request");
+  h.chat.set(id!, { status: "completed", messages: [
+    { text: "The Christmas preview is ready and has not shipped.", done: true },
+  ] });
+  await until(() => h.upstream.inbox.of("session.commentary.append")[0], "first result");
+  h.tot("The Christmas preview", 700, 900);
+  h.audio(1_500);
+  await until(() => h.inbox.binaries() === 1, "result audio");
+  h.caller("wait which project", 1_000, 1_400);
+  await until(() => h.inbox.of("flush").length === 1, "interrupted audio");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
+  h.tot("NFL Pick'em.", 1_500, 1_800);
+  const continuation = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "resume readback");
+  assert.match(continuation.content, /earlier result.*preview is ready and has not shipped/);
+  await wait(300);
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
 });
 
 test("an explicit stop clears audio and asks GPT-Live to stop; mute frames still flow", async (t) => {

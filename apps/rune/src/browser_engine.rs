@@ -132,6 +132,7 @@ pub(crate) enum Shortcut {
     ResetZoom,
     Find,
     Favorite,
+    AttachScreenshot(Option<TabId>),
     MiniChat,
     ExpandWorkArea,
     Back,
@@ -645,6 +646,7 @@ mod imp {
             _ if primary && (v == k::_0 || v == k::KP_0) => Shortcut::ResetZoom,
             _ if primary && !shift && (v == k::m || v == k::M) => Shortcut::MiniChat,
             _ if primary && shift && (v == k::b || v == k::B) => Shortcut::ExpandWorkArea,
+            _ if primary && shift && (v == k::s || v == k::S) => Shortcut::AttachScreenshot(None),
             _ if primary && (v == k::Tab || v == k::ISO_Left_Tab) && shift => Shortcut::PreviousTab,
             _ if primary && v == k::ISO_Left_Tab => Shortcut::PreviousTab,
             _ if primary && v == k::Tab => Shortcut::NextTab,
@@ -794,6 +796,11 @@ mod imp {
                 if shortcut != Shortcut::CloseTab { return gtk::glib::Propagation::Proceed; }
                 observer.post(Event::ReturnFloat { id });
             } else {
+                let shortcut = if matches!(shortcut, Shortcut::AttachScreenshot(_)) {
+                    Shortcut::AttachScreenshot(Some(id))
+                } else {
+                    shortcut
+                };
                 observer.post(Event::Shortcut(shortcut));
             }
             gtk::glib::Propagation::Stop
@@ -1198,12 +1205,18 @@ mod imp {
                     };
                     if !inside { continue; }
                     let mods = input.modifierFlags();
-                    if key && mods.contains(Mods::Command) && !mods.intersects(Mods::Option | Mods::Control)
-                        && input.charactersIgnoringModifiers().is_some_and(|s| s.to_string().eq_ignore_ascii_case("m"))
-                        && !mods.contains(Mods::Shift)
-                    {
-                        out.post(Event::Shortcut(Shortcut::MiniChat));
-                        return std::ptr::null_mut();
+                    if key && mods.contains(Mods::Command) && !mods.intersects(Mods::Option | Mods::Control) {
+                        let shift = mods.contains(Mods::Shift);
+                        if let Some(shortcut) = input.charactersIgnoringModifiers().and_then(|chars| {
+                            match (chars.to_string().to_ascii_lowercase().as_str(), shift) {
+                                ("m", false) => Some(Shortcut::MiniChat),
+                                ("s", true) => Some(Shortcut::AttachScreenshot(Some(id))),
+                                _ => None,
+                            }
+                        }) {
+                            out.post(Event::Shortcut(shortcut));
+                            return std::ptr::null_mut();
+                        }
                     }
                     if super::bot_input(id) {
                         let app_shortcut = key && mods.contains(Mods::Command) &&

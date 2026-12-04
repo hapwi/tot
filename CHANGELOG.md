@@ -2,7 +2,29 @@
 
 ## Unreleased
 
-Candidate: 1.9.1
+Candidate: 1.9.2
+
+### Desktop
+
+- The sidebar and Work area divider slide in and out while browser pages still switch without transitions.
+- Command-Shift-S on Mac attaches the current browser page screenshot to the chat draft again.
+- Worker threads are view-only. The header shows the recorded reasoning level when available, including Antigravity thinking levels reported by the provider.
+- Tot opens local development previews at their verified Tailnet DNS links. If a link is not reachable or a port is ambiguous, Tot asks for the correct link instead of opening the browser’s localhost.
+
+### iPhone development build
+
+- Channels, project chats and worker transcripts use native iPhone scrolling. Closing Channels returns to the same conversation. Worker transcripts stay read-only, and project and persona chats use a compact native header and glass composer with dictation and attachments.
+- The phone follows the host’s appearance by default, with per-phone overrides. All settings are in one place, and Terminals and Usage are in Channels.
+- Calls open straight to a full-screen view with the desktop call orb. The compact controls appear near the composer only after you minimize.
+
+### Live Voice
+
+- Tot chat and Live Voice check the current project inventory for active-worker questions. In flight on iPhone groups live workers by project.
+- If you interrupt a verified result, the full answer stays in chat and Tot can finish the missed point after your next turn.
+
+## 1.9.1 - 2026-12-04
+
+GitHub published release `468903544` as Latest stable from `1a0a80fa4e279789419d8c29d5970d74029486e2` with 12 verified assets. [Tot 1.9.1](https://github.com/hapwi/tot/releases/tag/v1.9.1)
 
 Live Voice keeps the shared host responsive, and desktop pairing and browsing feel more direct.
 

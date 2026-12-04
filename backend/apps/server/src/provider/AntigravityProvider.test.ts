@@ -196,6 +196,27 @@ describe("Antigravity model catalog", () => {
     expect(models.every((model) => !model.isCustom)).toBe(true);
   });
 
+  it("exposes ACP thinking levels only on models that reported them", () => {
+    const neon = { value: "gemini-4-neon", name: "Gemini 4 Neon" };
+    const catalog = { ...modelConfig, currentValue: neon.value, options: [neon, modelOptions[3]!] };
+    const models = buildAntigravityModelsFromSession({
+      configOptions: [catalog, {
+        id: "thought_level", name: "Thinking level", category: "thought_level", type: "select",
+        currentValue: "medium",
+        options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }],
+      }],
+    });
+    expect(models[0]?.capabilities?.optionDescriptors).toEqual([{
+      id: "thought_level", label: "Thinking level", type: "select", currentValue: "medium",
+      options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }],
+    }]);
+    expect(models[1]?.capabilities?.optionDescriptors).toEqual([]);
+    const updated = buildAntigravityModelsFromSession({
+      configOptions: [{ ...catalog, currentValue: modelOptions[3]!.value }],
+    }, models);
+    expect(updated[0]?.capabilities).toEqual(models[0]?.capabilities);
+  });
+
   it("uses legacy session models only when model config is absent", () => {
     const fromLegacy = buildAntigravityModelsFromSession({
       models: sessionSetupResult.models,

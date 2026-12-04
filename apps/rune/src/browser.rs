@@ -792,6 +792,12 @@ impl Browser {
             Shortcut::ResetZoom => self.set_zoom(controls::DEFAULT_ZOOM),
             Shortcut::Find => self.open_find(tx),
             Shortcut::Favorite => self.open_favorite(tx),
+            Shortcut::AttachScreenshot(source) => {
+                if self.tab().is_some_and(|tab| !tab.floating && tab.error.is_none()
+                    && source.is_none_or(|id| id == tab.id)) && self.current_page().is_some() {
+                    self.attach_annotation();
+                }
+            }
             Shortcut::MiniChat | Shortcut::ExpandWorkArea => {
                 self.send(Cmd::FocusParent);
                 let expand = s == Shortcut::ExpandWorkArea;
@@ -831,6 +837,7 @@ impl Browser {
             _ if key.is_command('r') => Shortcut::Reload,
             _ if key.is_command('f') => Shortcut::Find,
             _ if key.is_command('d') => Shortcut::Favorite,
+            _ if key.is_command('s') && m.shift && !m.alt => Shortcut::AttachScreenshot(None),
             _ if key.is_command('=') || key.is_command('+') => Shortcut::ZoomIn,
             _ if key.is_command('-') => Shortcut::ZoomOut,
             _ if key.is_command('0') => Shortcut::ResetZoom,
@@ -1254,6 +1261,36 @@ mod tests {
         assert!(!same_capture_origin("http://example.com/", "https://example.com/"));
         assert!(!same_capture_origin("data:text/html,a", "data:text/html,b"));
         assert!(same_capture_origin("about:blank", "about:blank"));
+    }
+
+    #[test]
+    fn browser_screenshot_shortcut_attaches_to_the_current_chat_draft() {
+        use super::{Browser, Event, Shortcut};
+        use rune::{Key, KeyEvent, Mods, Tx};
+        let mut browser = Browser::new();
+        let target = crate::Page::Project("screenshot-project".into());
+        browser.new_tab("https://example.com");
+        let tab = browser.tab().unwrap().id;
+        browser.set_annotation_target(Some(target.clone()));
+        let mut tx = Tx::default();
+
+        browser.shortcut(Shortcut::AttachScreenshot(Some(tab + 1)), &mut tx);
+        assert!(browser.annotation_pending.is_none());
+        let plain = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Default::default() };
+        assert!(!browser.on_key(&KeyEvent { key: Key::Command('s'), mods: plain }, &mut tx));
+        let chord = KeyEvent { key: Key::Command('s'), mods: Mods { shift: true, ..plain } };
+        assert!(browser.on_key(&chord, &mut tx));
+        let request = browser.annotation_pending.as_ref().unwrap().request;
+        // A native WebView event uses the same path and won't queue a duplicate in flight.
+        browser.shortcut(Shortcut::AttachScreenshot(Some(tab)), &mut tx);
+        assert_eq!(browser.annotation_pending.as_ref().unwrap().request, request);
+        browser.set_annotation_target(Some(crate::Page::Main));
+        browser.apply(Event::AnnotationImage { request, bytes: Ok(vec![1, 2]) });
+        assert_eq!(browser.take_annotation_image(), Some((target, vec![1, 2], String::new())));
+
+        browser.set_annotation_target(None);
+        browser.shortcut(Shortcut::AttachScreenshot(Some(tab)), &mut tx);
+        assert!(browser.annotation_pending.is_none());
     }
 
     #[test]

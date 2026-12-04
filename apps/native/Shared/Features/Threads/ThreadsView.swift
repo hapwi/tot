@@ -4,6 +4,20 @@ import SwiftUI
 struct ThreadsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.scenePhase) private var scene
+    @State private var projectFlight: [FlightProject] = []
+    @State private var flightReadError: String?
+    private struct FlightProject: Decodable, Identifiable, Sendable {
+        let id, name: String
+        let workers: [PersonaActivity.Worker]?
+        let threads: [PersonaActivity.Thread]?
+        var liveWorkers: [PersonaActivity.Worker] { (workers ?? []).filter(\.isWorking) }
+        var liveThreads: [PersonaActivity.Thread] { (threads ?? []).filter { $0.isWorking || $0.needsInput } }
+        var isActive: Bool { !liveWorkers.isEmpty || !liveThreads.isEmpty }
+    }
+    private struct FlightSnapshot: Decodable, Sendable {
+        let projectBots: [FlightProject]
+    }
 
     var inFlightOnly = false
 
@@ -27,18 +41,53 @@ struct ThreadsView: View {
                     }
                 }
             }
-            ForEach(workers) { agent in
+            if inFlightOnly, let environment = store.personaEnvironment {
+                ForEach(projectFlight) { project in
+                    Section {
+                        ForEach(project.liveThreads) { thread in
+                            NavigationLink(value: thread.reference(title: thread.title ?? project.name, environment: environment)) {
+                                flightRow(thread.title ?? "Project bot", status: thread.statusLabel)
+                            }
+                        }
+                        ForEach(project.liveWorkers) { worker in
+                            let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
+                                                            title: worker.title, status: worker.status)
+                            NavigationLink(value: reference) {
+                                if let agent = workers.first(where: { $0.threadId == worker.threadId }) { row(agent) }
+                                else { flightRow(worker.title, status: worker.status.capitalized) }
+                            }
+                        }
+                    } header: {
+                        Text(project.name).font(.tot(.subheadline, weight: .semibold))
+                            .foregroundStyle(theme.foreground)
+                    }
+                    .listRowBackground(theme.card)
+                }
+            }
+            let grouped = Set(projectFlight.flatMap { $0.liveWorkers.map(\.id) + $0.liveThreads.map(\.id) })
+            ForEach(workers.filter { !grouped.contains($0.threadId) }) { agent in
                 NavigationLink(value: agent.reference) { row(agent) }
             }.listRowBackground(theme.card)
+            if let flightReadError {
+                Text(flightReadError).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            }
         }.phoneListSurface()
         .overlay {
-            if workers.isEmpty && (!inFlightOnly || store.personaActivity.isEmpty) && store.localWorkerError == nil {
+            if workers.isEmpty && projectFlight.isEmpty && flightReadError == nil && (!inFlightOnly || store.personaActivity.isEmpty) && store.localWorkerError == nil {
                 ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers", systemImage: "person.2")
             }
         }
         .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(inFlightOnly ? "In flight" : "Workers")
-        .task { await refresh() }
+        .task(id: scene) {
+            guard scene == .active else { return }
+            await refresh()
+            while inFlightOnly && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                await readFlight()
+            }
+        }
         .refreshable { await refresh() }
         .toolbar {
             PhoneToolbarActions {
@@ -64,8 +113,29 @@ struct ThreadsView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func flightRow(_ title: String, status: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.tot(.body, weight: .medium)).lineLimit(2)
+            Text(status).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+        }.padding(.vertical, 2)
+    }
+
+    private func readFlight() async {
+        guard inFlightOnly, let api = store.api else { return }
+        do {
+            let live: FlightSnapshot = try await api.get("/api/act-as")
+            guard store.api === api && !Task.isCancelled else { return }
+            projectFlight = live.projectBots.filter(\.isActive)
+            flightReadError = nil
+        } catch {
+            guard store.api === api && !Task.isCancelled else { return }
+            flightReadError = "Couldn’t refresh project activity. Pull down to retry."
+        }
+    }
+
     private func refresh() async {
         do { try await store.refresh() }
         catch { store.error = error.localizedDescription }
+        await readFlight()
     }
 }

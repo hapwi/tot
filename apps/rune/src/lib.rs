@@ -759,28 +759,6 @@ impl State {
         self.reconcile();
         if !(used_prefetch && fresh_prefetch) && !self.history.is_pending() { self.load(); }
     }
-    fn steer_target(&self) -> Option<(&str, &str)> {
-        let Page::Worker { project, thread } = &self.page else {
-            return None;
-        };
-        let channel = self
-            .catalog
-            .project_bots
-            .iter()
-            .find(|p| p.id == *project)?;
-        let worker = channel.workers.iter().find(|w| w.thread_id == *thread)?;
-        let run = &worker.run;
-        if !self.can_operate
-            || run.paused
-            || !matches!(run.status.as_str(), "running" | "in_progress")
-        {
-            return None;
-        }
-        Some((
-            thread,
-            run.active_run_id.as_deref().or(run.run_id.as_deref())?,
-        ))
-    }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
             .chain(self.references.get(&self.page).into_iter().flatten().map(String::as_str))
@@ -820,6 +798,7 @@ impl State {
         self.retry_entry(None)
     }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
+        if matches!(self.page, Page::Worker { .. }) { return false; }
         let direct = self.outbox.entries(&self.page).iter()
             .find(|entry| entry.is_failed() && id.is_none_or(|wanted| entry.id == wanted))
             .filter(|entry| matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_)))
@@ -840,11 +819,7 @@ impl State {
         else {
             return;
         };
-        if matches!(entry.target, outbox::DeliveryTarget::Worker { .. }) {
-            self.attachments.restore_for_resend(self.page.clone(), entry.attachments, &self.host, self.wake.as_ref());
-        } else {
-            self.attachments.restore(self.page.clone(), entry.attachments);
-        }
+        self.attachments.restore(self.page.clone(), entry.attachments);
         if let Some(reply) = entry.reply { self.reply_drafts.entry(self.page.clone()).or_insert(reply); }
         if self.editor.text.trim().is_empty() {
             self.editor = TextEdit::new(&entry.text);
@@ -857,34 +832,32 @@ impl State {
             }
         }
     }
-    /// Uploads need chat access, and a worker follow-up needs its exact steer target.
+    /// Only conversations the user can write to accept attachments.
     fn accepts_attachments(&self) -> bool {
         self.can_chat
             && match &self.page {
                 Page::Main => true,
                 Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
                 Page::Persona { id, .. } => self.persona(id).is_some(),
-                Page::Worker { .. } => self.steer_target().is_some(),
+                Page::Worker { .. } => false,
             }
     }
     /// Adds picked or dropped files to `page`'s draft and starts their uploads.
     fn attach(&mut self, page: Page, paths: &[std::path::PathBuf]) {
+        if matches!(page, Page::Worker { .. }) { return; }
         self.attachment_note = self
             .attachments
             .add(page.clone(), paths, &self.host, self.wake.as_ref())
             .map(|note| (page, note));
     }
     fn deliver(&mut self, mut text: String) -> bool {
-        let worker = self
-            .steer_target()
-            .map(|(t, r)| (t.to_owned(), r.to_owned()));
+        if matches!(self.page, Page::Worker { .. }) || !self.can_chat { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {
             return false;
         }
-        if (!self.can_chat && worker.is_none())
-            || (text.is_empty() && !with_files)
+        if (text.is_empty() && !with_files)
             || text.chars().count() > 20000
         {
             return false;
@@ -909,12 +882,6 @@ impl State {
                 outbox::DeliveryTarget::Project(id.clone())
             }
             Page::Persona { id, thread } if self.persona(id).is_some() => outbox::DeliveryTarget::Persona { id: id.clone(), thread: thread.clone() },
-            Page::Worker { .. } => {
-                let Some((thread, run)) = worker else {
-                    return false;
-                };
-                outbox::DeliveryTarget::Worker { thread, run }
-            }
             _ => return false,
         };
         let files = if with_files {

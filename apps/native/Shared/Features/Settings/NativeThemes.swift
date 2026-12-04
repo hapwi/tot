@@ -9,9 +9,9 @@ enum PhoneAppearance {
 
 struct NativeThemes: View {
     @Environment(\.conversationTheme) private var theme
-    @AppStorage(PhoneAppearance.mode) private var mode = "system"
-    @AppStorage(PhoneAppearance.light) private var light = "tot-bot"
-    @AppStorage(PhoneAppearance.dark) private var dark = "tot-bot"
+    @AppStorage(PhoneAppearance.mode) private var mode = "host"
+    @AppStorage(PhoneAppearance.light) private var light = "host"
+    @AppStorage(PhoneAppearance.dark) private var dark = "host"
     @AppStorage(PhoneAppearance.motion) private var motion = true
     private let palettes = [
         ("tot-bot", "Tot"), ("t3-code", "T3 Code"), ("t3-chat", "T3 Chat")
@@ -21,13 +21,14 @@ struct NativeThemes: View {
         Form {
             Section {
                 Picker("Mode", selection: $mode) {
+                    Text("Follow host").tag("host")
                     Text("System").tag("system")
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
                 palette("Light theme", $light)
                 palette("Dark theme", $dark)
-            } footer: { Text("These settings apply to this iPhone.") }
+            } footer: { Text("Follow the host, or override these choices just on this iPhone.") }
             .listRowBackground(theme.card)
             Section {
                 PhoneToggle("Animate the orb", isOn: $motion)
@@ -35,15 +36,12 @@ struct NativeThemes: View {
             .listRowBackground(theme.card)
         }
         .phoneListSurface()
-        .onAppear {
-            if !palettes.contains(where: { $0.0 == light }) { light = "tot-bot" }
-            if !palettes.contains(where: { $0.0 == dark }) { dark = "tot-bot" }
-        }
         .navigationTitle("Appearance").inlineNavigationTitle()
     }
 
     private func palette(_ title: String, _ selection: Binding<String>) -> some View {
         Picker(title, selection: selection) {
+            Text("Follow host").tag("host")
             ForEach(palettes, id: \.0) { pair in Text(pair.1).tag(pair.0) }
         }
     }
