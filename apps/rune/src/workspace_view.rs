@@ -34,7 +34,7 @@ pub(crate) mod voice_strip {
     pub(super) fn can_start(_: &State) -> bool { false }
     pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
-    pub(crate) fn poll(_: &mut State) -> bool { false }
+    pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
 }
@@ -757,7 +757,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .child(home_trailing(s, c))
         .hover_group();
     primary = primary.child(if narrow && s.embedded {
-        row().w_full().pr(56.).child(home)
+        row().w_full().pr(112.).child(home)
     } else if !narrow {
         row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 4.).child(home)
     } else {
@@ -1071,10 +1071,30 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
     }
-    if shows_sidebar_footer(s) {
+    if s.phone_host.is_some() {
+        nav = nav.child(phone_sidebar_footer(c));
+    } else if shows_sidebar_footer(s) {
         nav = nav.child(sidebar_footer(s, c));
     }
     nav
+}
+
+/// Keep the same footer destinations as desktop, but present the phone's native sheets.
+fn phone_sidebar_footer(c: &Colors) -> El {
+    use crate::PhoneDestination;
+    let open = |destination| move |s: &mut State| {
+        if let Some(phone) = &s.phone_host { (phone.open)(destination); }
+    };
+    row().key("phone-sidebar-footer").w_full().items_center().gap(6.).mt(8.).mb(4.)
+        .child(utility("phone-usage", "Usage", c)
+            .min_h(44.).grow(1.)
+            .on_press(open(PhoneDestination::Usage))
+            .child(rail_mark(glyph(&icons::USAGE, 16., c.secondary)))
+            .child(label("Usage", NAV_ITEM, c.secondary)))
+        .child(well(utility("phone-settings", "Settings", c)
+            .size(44., 44.).px(0.).justify_center()
+            .on_press(open(PhoneDestination::Settings))
+            .child(glyph(&icons::SETTINGS, 17., c.secondary)), c, 9.))
 }
 
 fn sidebar_footer(s: &State, c: &Colors) -> El {
@@ -1545,7 +1565,7 @@ fn open_channels(c: &Colors) -> El {
             .label("Open channels")
             .focusable(true)
             .on_press(|s: &mut State| s.sidebar = true)
-            .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15))
+            .child(glyph(&icons::SIDEBAR, 17., c.secondary))
             .child(label("Channels", NAV, c.secondary)),
         c,
     )

@@ -32,7 +32,7 @@ test("GPT-Live is the default engine; Realtime is only an explicit rollback", ()
     "a Realtime model never silently runs on GPT-Live");
 });
 
-test("session.start keeps the alloy voice, stores nothing and feeds only bounded saved context", () => {
+test("session.start keeps the marin voice, stores nothing and feeds only bounded saved context", () => {
   const start = liveSessionStart({
     model: GPT_LIVE_MODEL,
     identity: { assistant: "Tot", caller: "Pete" },
@@ -41,8 +41,8 @@ test("session.start keeps the alloy voice, stores nothing and feeds only bounded
   });
   assert.equal(start.type, "session.start");
   assert.equal(start.session.model, "gpt-live-1.1");
-  assert.deepEqual(start.session.audio, { format: { type: "audio/pcm", rate: 24_000 }, output: { voice: "alloy" } });
-  assert.equal(GPT_LIVE_VOICE, "alloy");
+  assert.deepEqual(start.session.audio, { format: { type: "audio/pcm", rate: 24_000 }, output: { voice: "marin" } });
+  assert.equal(GPT_LIVE_VOICE, "marin");
   assert.equal(start.session.store, false);
   assert.deepEqual(start.session.delegation, { type: "client", acknowledgement_delay_ms: 800 });
   assert.equal(start.session.safety_identifier, "f".repeat(64));
@@ -99,6 +99,22 @@ test("a real answer ends the caller's turn; a follow-up is its own bubble; overl
   // No answer yet and the caller stops talking: the bubble stays open until the call ends.
   assert.deepEqual(groups.take(5_000), []);
   assert.deepEqual(groups.take(5_000, true), [{ kind: "unanswered", caller: "And what time is it?", tot: "" }]);
+});
+
+test("output captions arriving first still seal earlier turns before a project delegation", () => {
+  const groups = new LiveTranscript({ settleMs: 10, totIdleMs: 500 });
+  groups.addTot("Hi Pete.", 1_000, 1_400, "t1", 10);
+  groups.addCaller("Hello.", 0, 500, "c1", 20);
+  groups.addTot("I’m Tot.", 2_500, 2_800, "t2", 30);
+  groups.addCaller("Who are you?", 1_800, 2_200, "c2", 40);
+  groups.addCaller("What’s new in the project?", 3_500, 4_100, "c3", 50);
+  groups.delegate("del_project", 4_200, 60);
+  assert.deepEqual(groups.take(100), [
+    { kind: "native", caller: "Hello.", tot: "Hi Pete." },
+    { kind: "native", caller: "Who are you?", tot: "I’m Tot." },
+    { kind: "delegated", caller: "What’s new in the project?", tot: "", delegation: "del_project" },
+  ]);
+  assert.equal(groups.addCaller("Hello.", 0, 520, "late", 150), false);
 });
 
 test("a native answer followed by a delegation of the same words is one request", () => {
@@ -235,10 +251,10 @@ async function harness(t: test.TestContext, options: { acknowledgeMs?: number; s
   return { chat, client, inbox, upstream, upstreams, start, send, latest, caller, tot, audio, calls, advance };
 }
 
-test("a GPT-Live call starts with alloy and its own instructions, and relays audio both ways", async (t) => {
+test("a GPT-Live call starts with marin and its own instructions, and relays audio both ways", async (t) => {
   const h = await harness(t);
   assert.equal(h.start.session.model, "gpt-live-1.1");
-  assert.deepEqual(h.start.session.audio.output, { voice: "alloy" });
+  assert.deepEqual(h.start.session.audio.output, { voice: "marin" });
   assert.equal(h.start.session.store, false);
   assert.match(h.start.session.instructions, /The build passed/);
   assert.deepEqual(h.inbox.of("turns"), [{ type: "turns", owner: "live" }]);
@@ -349,16 +365,16 @@ test("a project bot's later result is spoken once at a gap while ordinary conver
   assert.deepEqual(h.chat.submits.length, 1, "Main Tot isn't woken for the bot's result");
 });
 
-test("approvals stay in the chat; a slow request gets one progress line", async (t) => {
-  const h = await harness(t, { acknowledgeMs: 50 });
+test("approvals stay in the chat; a handoff gets one first-person acknowledgment", async (t) => {
+  const h = await harness(t, { acknowledgeMs: 0 });
   h.caller("Deploy to production.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
   const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   const progress = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "progress");
-  assert.match(progress.content, /still working/);
+  assert.match(progress.content, /Tot accepted this request.*I’ll take a look/);
   await wait(150);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "progress is said once");
-  h.tot("It's still in progress.", 1_500);
+  h.tot("I’ll take a look.", 1_500);
   h.chat.set(id!, { status: "waiting", messages: [],
     pending: [{ kind: "permission", prompt: "Allow: run deploy.sh --prod [Approve] [Deny]", voice: false }] });
   const asks = await until(() => h.upstream.inbox.of("session.commentary.append").length === 2 &&
@@ -549,7 +565,7 @@ test("Wake starts one fresh session with call context and speaks the ready resul
   h.client.send(JSON.stringify({ type: "wake" }));
   const woken = await until(() => h.upstreams[1], "fresh session");
   const start = await until(() => woken.inbox.of("session.start")[0], "session.start");
-  assert.equal(start.session.audio.output.voice, "alloy");
+  assert.equal(start.session.audio.output.voice, "marin");
   assert.match(start.session.instructions, /snoozed and the caller just woke it/);
   assert.match(start.session.instructions, /Ask Field Notes to run the tests\./, "the call's own context");
   assert.deepEqual(mics(h), [false, true], "the microphone opens on Wake");
@@ -580,7 +596,7 @@ test("a snoozed call speaks its own ready result once through a brief muted sess
   const announcer = await until(() => h.upstreams[1], "announcement session");
   const start = await until(() => announcer.inbox.of("session.start")[0], "session.start");
   assert.match(start.session.instructions, /microphone is off/);
-  assert.equal(start.session.audio.output.voice, "alloy");
+  assert.equal(start.session.audio.output.voice, "marin");
   h.latest({ type: "session.started", session: { id: "sess_announce" } });
   assert.match(start.session.input[0].content[0].text, /All 214 tests passed\./);
   const [clock] = await until(() => announcer.inbox.of("session.input_audio.append").length && announcer.inbox.of("session.input_audio.append"), "announcement clock");
@@ -669,7 +685,7 @@ test("a delegated result is relayed outcome-first with its material facts, not r
   const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length && h.upstream.inbox.of("session.commentary.append"), "result");
   assert.match(result.content, /"The holiday theme is built but not deployed\. Production is still on 0\.36\.0\./);
   assert.match(result.content, /Lead with the outcome or answer/);
-  assert.match(result.content, /versions, risks, blockers, caveats/);
+  assert.match(result.content, /one or two short sentences, about 35 words/);
   assert.equal(/vp build|\| Build|```/.test(result.content), false, "no tables, code or tool traces");
   assert.match(h.start.session.instructions, /Relay results like a person, not a chat reader\./);
 });
@@ -686,6 +702,6 @@ test("a snoozed announcement keeps the material facts of the ready result", asyn
   h.latest({ type: "session.started", session: { id: "sess_announce" } });
   const say = announcer.inbox.of("session.start")[0]!.session.input[0].content[0].text;
   assert.match(say, /built but not deployed\. Production is still on 0\.36\.0\./);
-  assert.match(say, /Keep every fact that changes the answer/);
+  assert.match(say, /one or two short sentences, about 35 words/);
   assert.equal(/vp build|\| Build/.test(say), false);
 });

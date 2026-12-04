@@ -8,6 +8,7 @@ enum TotIcon: String {
     case more = "hi-more-horizontal"
     case threads = "hi-user-multiple"
     case terminal = "hi-terminal"
+    case usage = "hi-chart-line"
     case limits = "LimitsChart"
     case settings = "hi-settings"
     case attach = "hi-paperclip"

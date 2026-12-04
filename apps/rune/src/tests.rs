@@ -1132,11 +1132,26 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         settle(&mut rt);
         assert!(rt.state.surfaces.is_open());
     }
-    // The embedded iPhone view keeps its own affordances.
-    let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
+    // The phone uses the same ordering with native Usage and Settings sheets.
+    let mut state = state("http://127.0.0.1:1", true);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(None));
+    let capture = opened.clone();
+    state.phone_host = Some(crate::PhoneHost {
+        visible: Box::new(|| true),
+        open: Box::new(move |destination| capture.set(Some(destination as u8))),
+    });
+    let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
     settle(&mut phone);
-    assert!(find(&phone, "sidebar-footer").is_none());
+    let rows = ["main", "open-flight", "open-personas", "phone-usage"]
+        .map(|key| find(&phone, key).unwrap()[1]);
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(find(&phone, "work-area").is_none());
+    press(&mut phone, "phone-usage");
+    assert_eq!(opened.get(), Some(crate::PhoneDestination::Usage as u8));
+    press(&mut phone, "phone-settings");
+    assert_eq!(opened.get(), Some(crate::PhoneDestination::Settings as u8));
+    assert!(!phone.state.surfaces.is_open());
 }
 
 #[test]
@@ -2858,9 +2873,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert_eq!(s.read_receipts["main"], "reply");
     s.read_receipts.clear();
     s.embedded = true;
-    s.phone_visible = Some(Box::new(|| false));
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| false), open: Box::new(|_| {}) });
     assert!(!s.mark_visible_reply_read(), "a Swift sheet covers the conversation");
-    s.phone_visible = Some(Box::new(|| true));
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| true), open: Box::new(|_| {}) });
     assert!(s.mark_visible_reply_read());
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());

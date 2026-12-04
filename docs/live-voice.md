@@ -4,11 +4,11 @@ Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone 
 
 ## How Tot talks on a call
 
-Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with the Alloy voice, the voice earlier Realtime calls used by default. The same voice can sound slightly different on a different model.
+Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
 
 - GPT-Live talks with you directly. A greeting, audio check, thanks, "what's my name?" and follow-ups about what was already said get an answer from the call without waking Main Tot. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - When you want something real, such as weather, project status, a lookup, project work or anything that needs tools, GPT-Live hands the request to Main Tot. Each handoff becomes exactly one Main Tot message with your words, under the normal owner, approval and ordering rules. A repeated or replayed handoff never sends a second message.
-- Tot doesn't announce that it's checking. If Main Tot is still working about 7 seconds later, Tot says once that it's in progress.
+- Tot answers routine conversation directly. If Main Tot accepts a handoff, voice acknowledges it once at a quiet gap. A result that arrives first replaces the acknowledgment.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Supporting detail stays in the chat. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
 - Tot asks you to use the chat only for a permission request or question that holds that request. Approvals stay in the chat; Tot never reads their controls.
@@ -25,15 +25,13 @@ GPT-Live sends your words as timed fragments, not finished turns. Tot groups the
 
 ## Snooze
 
-On Rune desktop, a call snoozes after about 2 minutes without your words or Tot's speech, even while Main Tot or a project bot is still working. It never snoozes while Tot is speaking or you're mid-sentence. Select **Snooze** to snooze sooner.
+On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without your words or Tot's speech, even while Main Tot or a project bot is still working. It never snoozes while Tot is speaking or you're mid-sentence.
 
-- Snoozed, the host closes its GPT-Live session and Rune stops capturing your microphone. The card shows **Snoozed · Mic off**. A snoozed call isn't connected to OpenAI and isn't billed.
+- Snoozed, the host closes its GPT-Live session and the app stops capturing your microphone. The card shows **Snoozed · Mic off**. A snoozed call isn't connected to OpenAI and isn't billed.
 - Results that arrive while snoozed stay in the chat, and the card shows **Result ready**.
 - **Speak when ready:** when a request from this call finishes, Tot reconnects briefly with your microphone still off, speaks the result once, and snoozes again after the audio has played out. The card shows **Speaking a result · Mic off**. That short connection is billed. Progress updates, other chats and retries never reconnect. If the result can't be spoken, it stays ready for Wake. The end of playback is estimated from the audio sent; GPT-Live reports no playback timing.
 - **Wake** starts a fresh GPT-Live session with the call's last few exchanges and any requests still in progress. It doesn't send earlier requests again, and it speaks any ready result once. Selecting Wake while a result is being announced turns that connection into the call.
 - **End** while snoozed removes the card without connecting.
-
-The iPhone app doesn't snooze yet. Its calls end after 2 minutes of quiet with no work in progress, as before.
 
 ## Use your own OpenAI API key
 
@@ -70,13 +68,13 @@ Use the saved key unless you need to override it for one run.
 
 ## Models
 
-The default is GPT-Live 1.1 (`gpt-live-1.1`) over the host's GPT-Live WebSocket, with the Alloy voice. `TOT_OPENAI_VOICE_MODEL` overrides the model and must name a GPT-Live model.
+The default is GPT-Live 1.1 (`gpt-live-1.1`) over the host's GPT-Live WebSocket, with the Marin voice. `TOT_OPENAI_VOICE_MODEL` overrides the model and must name a GPT-Live model.
 
 To roll back to the previous Realtime engine, set `TOT_OPENAI_VOICE_ENGINE=realtime` on the host and restart it. It uses `gpt-realtime-2.1` and `gpt-transcribe`, overridable with `TOT_OPENAI_VOICE_MODEL` and `TOT_OPENAI_VOICE_TRANSCRIBE_MODEL`, and behaves as in Tot 1.8.0, without snooze. A call uses one engine and one paid session at a time. Tot never falls back from one engine to the other.
 
 ## Usage
 
-GPT-Live bills by call duration, per second, not by token. The active rate covers the whole connected time: speech, silence and time spent waiting for Main Tot. Muting your microphone doesn't pause billing. OpenAI's lower standby rate applies only to WebRTC sessions; Tot connects from the host over WebSocket, so it doesn't apply. That's why a quiet call snoozes on desktop and ends on iPhone. [GPT-Live costs](https://developers.openai.com/api/docs/guides/voice-latency-cost), [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+GPT-Live bills by call duration, per second, not by token. The active rate covers the whole connected time: speech, silence and time spent waiting for Main Tot. Muting your microphone doesn't pause billing. OpenAI's lower standby rate applies only to WebRTC sessions; Tot connects from the host over WebSocket, so it doesn't apply. That's why a quiet call snoozes on desktop and iPhone. [GPT-Live costs](https://developers.openai.com/api/docs/guides/voice-latency-cost), [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
 
 Tot doesn't ask OpenAI to store call recordings (`store: false`).
 

@@ -33,6 +33,8 @@ struct LiveVoiceBar: View {
                         .accessibilityIdentifier("tot.voice.status")
                     if let notice = voice.notice {
                         Text(notice).font(.tot(.caption)).foregroundStyle(.orange).lineLimit(2)
+                    } else if voice.phase == .snoozed && voice.resultReady {
+                        Text("Result ready").font(.tot(.caption)).foregroundStyle(.secondary)
                     } else if let caption = voice.caption {
                         Text(caption.text).font(.tot(.caption)).foregroundStyle(.secondary).lineLimit(2)
                             .accessibilityLabel((caption.fromTot ? "Tot: " : "You: ") + caption.text)
@@ -40,7 +42,13 @@ struct LiveVoiceBar: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if voice.phase != .connecting && voice.phase != .closing {
+                if voice.isSnoozed {
+                    Button("Wake") { voice.wake() }
+                        .font(.tot(.footnote, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("tot.voice.wake")
+                } else if voice.phase != .connecting && voice.phase != .closing {
                     icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
                          id: "tot.voice.mute") { voice.toggleMute() }
                 }
@@ -81,7 +89,8 @@ struct LiveVoiceBar: View {
         case .speaking: .accentColor
         case .hearing: .green
         case .needsInput: .orange
-        case .connecting, .closing: .secondary
+        case .connecting, .snoozed, .closing: .secondary
+        case .announcing: .accentColor
         case .listening, .thinking: voice.muted ? .secondary : .primary
         }
     }

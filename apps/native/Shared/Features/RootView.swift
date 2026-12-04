@@ -234,37 +234,37 @@ struct RootView: View {
             }
     }
 
-    @ViewBuilder private func voiceControl(_ api: BackendClient) -> some View {
-        if voice.active || voice.endedReason != nil {
-            LiveVoiceBar(voice: voice) { startMainVoice(api) }
-        } else if api.record.canChat {
-            LiveVoiceButton { startMainVoice(api) }
-        }
-    }
-
-    private func startMainVoice(_ api: BackendClient) {
-        showChat()
-        voice.start(api: api)
-    }
-
     private func runeWorkspace(_ api: BackendClient) -> some View {
-        // Only the Rune canvas extends behind system UI. The More menu must remain
-        // in SwiftUI's safe area with or without a visible navigation bar.
-        ZStack(alignment: .topTrailing) {
-            RuneWorkspaceView(connection: api.record, visible: scenePhase == .active
-                && !channelsOpen && !showBrowser && !showPairing && section == nil
-                && chatSession == nil && channelThread == nil && activityProject == nil
-                && notificationRoutine == nil && notificationWorker == nil) {
-                guard store.api === api else { return }
-                runeUnavailable = ObjectIdentifier(api)
+        // Rune owns the opaque conversation and navigation. Glass controls stay in the
+        // system safe area over the reserved header band, and call status has its own row.
+        VStack(spacing: 0) {
+            LiveVoiceBar(voice: voice) { voice.start(api: api) }
+                .padding(.horizontal, 12)
+                .padding(.bottom, voice.active || voice.endedReason != nil ? 4 : 0)
+            ZStack(alignment: .topTrailing) {
+                RuneWorkspaceView(connection: api.record, visible: scenePhase == .active
+                    && !channelsOpen && !showBrowser && !showPairing && section == nil
+                    && chatSession == nil && channelThread == nil && activityProject == nil
+                    && notificationRoutine == nil && notificationWorker == nil,
+                    openSection: { destination in
+                        guard store.api === api else { return }
+                        section = destination
+                    }) {
+                    guard store.api === api else { return }
+                    runeUnavailable = ObjectIdentifier(api)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if api.record.canChat && !voice.active {
+                            LiveVoiceButton { voice.start(api: api) }
+                        }
+                        moreMenu(includeNativeChat: true)
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.horizontal, 14)
             }
-            .ignoresSafeArea(.container)
-            HStack(alignment: .top, spacing: 8) {
-                voiceControl(api)
-                moreMenu(includeNativeChat: true)
-            }
-            .padding(.top, 8)
-            .padding(.horizontal, 14)
         }
         .toolbar(.hidden, for: .navigationBar)
     }
