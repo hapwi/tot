@@ -1,81 +1,174 @@
 import SwiftUI
 
+/// Native scrolling and navigation, with the same Rune palette and grouped layout in both drawers.
+struct ActivityDrawerContent<Content: View>: View {
+    @Environment(\.conversationTheme) private var theme
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 12, content: content)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+        }
+        .background(theme.activityPanel)
+    }
+}
+
+struct ActivityDrawerCard<Content: View>: View {
+    @Environment(\.conversationTheme) private var theme
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 2, content: content)
+            .padding(4)
+            .background(theme.activityWell, in: RoundedRectangle(cornerRadius: 13))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13).strokeBorder(theme.activityBorder.opacity(0.55))
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+struct ActivityProjectHeader: View {
+    @Environment(\.conversationTheme) private var theme
+    let projectId: String?
+    let title: String
+    var count: Int = 0
+    var status: String? = nil
+    var running = false
+    var needsInput = false
+    var opens = true
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProjectIconView(projectId: projectId, size: 24, name: title)
+            Text(title).font(.tot(.subheadline, weight: .semibold)).lineLimit(2)
+            if count > 0 {
+                Text(count, format: .number).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                    .accessibilityLabel("\(count) active")
+            }
+            Spacer(minLength: 4)
+            if let status, running || needsInput {
+                Circle().fill(needsInput ? theme.waiting : theme.settled)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel(status)
+            }
+            if opens { ActivityDrawerChevron() }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 44)
+        .background(theme.activityHeader, in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ActivityDrawerChevron: View {
+    @Environment(\.conversationTheme) private var theme
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(theme.mutedForeground)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ActivityDrawerRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content().frame(maxWidth: .infinity, alignment: .leading)
+            ActivityDrawerChevron()
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
 struct ProjectActivityView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
     let group: ProjectActivity
+    var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
     @State private var action: Agent?
 
     var body: some View {
-        List { ProjectActivityRows(group: group, action: $action) }
-            .phoneListSurface()
+        let current = store.projectActivity.first { $0.id == group.id }
+        let shown = current ?? group
+        let bot = store.projectBot(for: group) ?? shown.bot
+        let threads = bot?.visibleThreads ?? []
+        let main = bot?.mainProjectThread
+        let channel = bot.flatMap { store.phoneChannel(forProjectBot: $0.id) }
+        let known = Set(threads.map(\.id) + shown.agents.map(\.threadId))
+        let retained = bot?.workers.filter { !known.contains($0.id) } ?? []
+        let botReferences = shown.environmentId.map { environment in
+            threads.map { $0.reference(title: $0.title ?? shown.project ?? "Project bot", environment: environment) }
+        } ?? []
+        let references = botReferences + shown.agents.map(\.reference)
+        ActivityDrawerContent {
+            ActivityDrawerCard {
+                if let bot {
+                    let header = ActivityProjectHeader(projectId: shown.projectId, title: bot.name,
+                        status: main?.statusLabel, running: main?.isWorking == true,
+                        needsInput: main?.needsInput == true,
+                        opens: (channel != nil && openChannel != nil) || (main != nil && shown.environmentId != nil))
+                    if let channel, let openChannel {
+                        Button { openChannel(channel) } label: { header }
+                            .buttonStyle(.plain).accessibilityHint("Open project bot chat")
+                    } else if let environment = shown.environmentId, let main {
+                        NavigationLink(value: main.reference(title: bot.name, environment: environment)) { header }
+                            .buttonStyle(.plain).accessibilityHint("Open project bot")
+                    } else { header }
+                    if let environment = shown.environmentId {
+                        ForEach(threads.filter { $0.id != main?.id }) { thread in
+                            let title = thread.title ?? "Project bot"
+                            NavigationLink(value: thread.reference(title: title, environment: environment)) {
+                                ActivityDrawerRow {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(title).font(.tot(.body, weight: .medium)).lineLimit(2)
+                                        Text(thread.statusLabel).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                ForEach(shown.agents) { agent in
+                    NavigationLink(value: agent.reference) {
+                        ActivityDrawerRow { ProjectWorkerRow(agent) }
+                    }.buttonStyle(.plain)
+                    .contextMenu {
+                        if current != nil, store.canControl(agent) {
+                            Button(agent.resumable == true ? "Resume work" : "Pause work",
+                                   systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
+                        }
+                    }
+                }
+                if let environment = shown.environmentId {
+                    ForEach(retained) { worker in
+                        let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
+                                                        title: worker.title, status: worker.status)
+                        NavigationLink(value: reference) {
+                            ActivityDrawerRow { ProjectWorkerRow(worker) }
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            if current == nil {
+                Text("No longer in flight. The threads are still available.")
+                    .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            }
+        }
         .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .workerActionDialog(action: $action)
-    }
-}
-
-struct ProjectActivityRows: View {
-    @Environment(\.conversationTheme) private var theme
-    @Environment(TotStore.self) private var store
-    let group: ProjectActivity
-    @Binding var action: Agent?
-    private var current: ProjectActivity? { store.projectActivity.first { $0.id == group.id } }
-    var body: some View {
-        let shown = current ?? group
-        let agents = shown.agents
-        let bot = store.projectBot(for: group) ?? shown.bot
-        let threads = bot?.visibleThreads ?? []
-        let knownThreads = Set(threads.map(\.id) + agents.map(\.threadId))
-        let retainedWorkers = bot?.workers.filter { !knownThreads.contains($0.id) } ?? []
-        let botReferences = group.environmentId.map { environment in
-            threads.map { $0.reference(title: $0.title ?? bot?.name ?? "Project bot", environment: environment) }
-        } ?? []
-        let references = botReferences + agents.map(\.reference)
-        Group {
-            if let bot, let environment = group.environmentId, !threads.isEmpty {
-                Section {
-                    ForEach(threads) { thread in
-                        NavigationLink(value: thread.reference(title: thread.title ?? bot.name, environment: environment)) {
-                            HStack(spacing: 12) {
-                                ProjectIconView(projectId: shown.projectId, size: 26, name: shown.project ?? bot.name)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(thread.id == bot.mainProjectThreadId ? bot.name : thread.title ?? bot.name)
-                                        .font(.tot(.body, weight: .medium)).lineLimit(2)
-                                    Text(thread.id == bot.mainProjectThreadId ? "Project bot · \(thread.statusLabel)" : thread.statusLabel)
-                                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                                }
-                            }.padding(.vertical, 4)
-                        }
-                    }
-                }.listRowBackground(theme.card)
-            }
-            if current == nil {
-                Text("This work is no longer in the activity dock. Its conversation is retained.").foregroundStyle(.secondary)
-            }
-            ForEach(agents) { agent in
-                Section {
-                    NavigationLink(value: agent.reference) {
-                        ProjectWorkerRow(agent)
-                    }
-                    if current != nil {
-                        Button(agent.resumable == true ? "Resume work" : "Pause work",
-                               systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
-                            .disabled(!store.canControl(agent))
-                    }
-                }.listRowBackground(theme.card)
-            }
-            if let environment = group.environmentId, !retainedWorkers.isEmpty {
-                Section("Workers") {
-                    ForEach(retainedWorkers) { worker in
-                        NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment, title: worker.title, status: worker.status)) {
-                            ProjectWorkerRow(worker)
-                        }
-                    }
-                }.listRowBackground(theme.card)
-            }
-        }
-        // Listed threads are the likely next open; read their recent window ahead of the tap.
         .task(id: references.map(\.id)) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
             for reference in references.prefix(5) { WorkerThreadCache.warm(reference, instance: instance, api: api) }

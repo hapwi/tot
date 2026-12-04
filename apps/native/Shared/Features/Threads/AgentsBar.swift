@@ -4,6 +4,7 @@ struct AgentsBar: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var openProject: ((ProjectActivity) -> Void)? = nil
     private enum Selection: Identifiable {
         case coordinator, project(ProjectActivity), persona(PersonaActivity), child(ConversationWindow.Child)
 
@@ -89,7 +90,10 @@ struct AgentsBar: View {
 
     private func card(_ selection: Selection, label: String, id: String, hint: String = "Shows work details",
                       @ViewBuilder icon: () -> some View) -> some View {
-        Button { selected = selection } label: {
+        Button {
+            if case .project(let group) = selection, let openProject { openProject(group) }
+            else { selected = selection }
+        } label: {
             HStack(spacing: 8) { icon(); Text(label).font(.tot(.footnote)) }
                 .padding(.horizontal, 12).frame(minHeight: 36)
                 .glassEffect(.regular.interactive(), in: .capsule)
