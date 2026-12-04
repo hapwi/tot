@@ -25,6 +25,7 @@ import { ArrowDownIcon, RefreshCwIcon, ReplyIcon, TriangleAlertIcon } from "@/co
 import { CopyButton } from "@/components/copy-button";
 import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
 import { activeChatRun } from "@/lib/chat/session";
+import type { TimelineEcho } from "@/lib/chat/timeline-order";
 import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
 import {
@@ -347,6 +348,7 @@ export function DirectTimeline({
   surface = "chat",
   openAtLatest = false,
   emptyState,
+  outgoing,
   composerInset,
   scrollToEndRef,
   onError,
@@ -354,6 +356,7 @@ export function DirectTimeline({
   surface?: "chat" | "work-area";
   openAtLatest?: boolean;
   emptyState?: ReactNode;
+  outgoing?: readonly TimelineEcho[];
   composerInset: number;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
   onError: (message: string) => void;
@@ -367,6 +370,7 @@ export function DirectTimeline({
   const [loading, setLoading] = useState(false);
   const [positioned, setPositioned] = useState(false);
   const onListLoad = useCallback(() => setPositioned(true), []);
+  const optimistic = outgoing ?? state.optimistic;
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items);
   const personas = usePersonas();
@@ -378,7 +382,7 @@ export function DirectTimeline({
     const direct = directTimelineRows(
       items,
       resultOnly,
-      state.optimistic,
+      optimistic,
       state.projection?.messages,
       surface === "work-area",
       personas,
@@ -396,7 +400,7 @@ export function DirectTimeline({
   }, [
     items,
     resultOnly,
-    state.optimistic,
+    optimistic,
     state.projection?.messages,
     surface,
     personas,
@@ -410,7 +414,7 @@ export function DirectTimeline({
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(
       `tot:${session.thread.threadId}`,
-      Boolean(state.projection),
+      Boolean(state.projection || optimistic.length),
       smoothFollow,
       openAtLatest,
     );
@@ -651,7 +655,7 @@ export function DirectTimeline({
         >
           {emptyState}
         </div>
-      ) : state.projection ? (
+      ) : state.projection || optimistic.length ? (
         <LegendList<Row>
           ref={listRef}
           data={rows}
@@ -663,7 +667,7 @@ export function DirectTimeline({
           initialScrollAtEnd={initialScrollOffset === undefined}
           maintainScrollAtEnd={timelineFollowOptions(
             following,
-            state.optimistic.length,
+            optimistic.length,
             smoothFollow,
           )}
           maintainScrollAtEndThreshold={1}
@@ -689,7 +693,7 @@ export function DirectTimeline({
           label={surface === "work-area" ? "Loading thread history…" : "Loading conversation…"}
         />
       )}
-      {state.projection && initializing && !showStart && !state.error && (
+      {(state.projection || optimistic.length > 0) && initializing && !showStart && !state.error && (
         // The list stays mounted (invisible) to measure; never leave the window looking empty.
         <HistoryLoading
           label={surface === "work-area" ? "Loading thread history…" : "Loading conversation…"}
@@ -867,6 +871,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
           attachments={row.message.command.attachments}
           phase={row.message.phase}
           localAttachments={row.message.localAttachments}
+          submittedAt={row.message.submittedAt}
           context={row.message.command.context}
         />
       );
