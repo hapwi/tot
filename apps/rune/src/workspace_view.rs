@@ -713,7 +713,7 @@ fn shows_sidebar_footer(s: &State) -> bool {
 
 fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<El> {
     let reply = reply?;
-    (s.read_receipts.get(key).map(String::as_str) != Some(reply)).then(||
+    s.reply_is_unread(key, reply).then(||
         el().key(format!("sidebar-unread/{key}")).size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
