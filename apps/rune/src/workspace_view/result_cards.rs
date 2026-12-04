@@ -13,33 +13,32 @@ const BIG: TextStyle = TextStyle::new(25., 600.).lh(32.);
 const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 
 pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str, message: &crate::transcript::Message) -> El {
-    // Image-rich replies can gain decoded media independently of their text.
-    // Keep that path live without rebuilding every plain-text reply on each poll.
-    if body.contains("![") {
-        let scope = format!("result/{entry}/");
-        let expanded = state.expanded_messages.iter().filter(|key| key.starts_with(&scope)).cloned().collect();
-        let mut markdown = decorated(body, *c, scope, expanded)
-            .missing_image(rune_kit::markdown::MissingImage::AltText);
-        if body.contains("![") && let Some(media) = super::chat_media::inline_message_id(state, message) {
-            let images: std::collections::HashMap<_, _> = state.media.inline_images.iter()
-                .filter(|((id, _), _)| id == &media)
-                .filter_map(|((_, src), image)| Some((src.clone(), image.as_ref()?.clone())))
-                .collect();
-            if !images.is_empty() {
-                markdown = markdown.images(move |src| images.get(src).cloned())
-                    .image_frame(|node, _| node.cursor(Cursor::Default));
-            }
-        }
-        return markdown.render(style);
-    }
     let scope = format!("result/{entry}/");
     let mut expanded: Vec<&str> = state.expanded_messages.iter()
         .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
     expanded.sort_unstable();
-    // Unchanged replies are not parsed/rebuilt for catalog polling, typing, or a new
-    // reply streaming below them. Theme changes and result disclosures invalidate the row.
-    rune::memo::memo(&scope, (body, c.dark, palette, &expanded), || {
-        decorated(body, *c, scope.clone(), expanded.iter().map(|id| (*id).to_owned()).collect()).render(style)
+    let images = if body.contains("![") {
+        super::chat_media::inline_message_id(state, message).map_or_else(Vec::new, |key| {
+            let mut images = state.media.inline_previews(&key)
+                .map(|(src, image)| (src.to_owned(), image.clone())).collect::<Vec<_>>();
+            images.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            images
+        })
+    } else { Vec::new() };
+    let versions: Vec<_> = images.iter().map(|(src, image)| (src.as_str(), image.id())).collect();
+    // A loaded or replaced image invalidates this reply, not every animation frame.
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions), || {
+        let mut markdown = decorated(body, *c, scope.clone(), expanded.iter()
+            .map(|id| (*id).to_owned()).collect());
+        if body.contains("![") {
+            markdown = markdown.missing_image(rune_kit::markdown::MissingImage::AltText);
+            if !images.is_empty() {
+                let images = images.iter().cloned().collect::<std::collections::HashMap<_, _>>();
+                markdown = markdown.images(move |src| images.get(src).cloned())
+                    .image_frame(|node, _| node.cursor(Cursor::Default));
+            }
+        }
+        markdown.render(style)
     })
 }
 
@@ -513,5 +512,54 @@ mod tests {
         for hidden in ["broken private value", "partial open value", "https://example.test", "Weather fixture"] {
             assert!(!rendered.contains(hidden), "unexpected {hidden} in {rendered}");
         }
+    }
+}
+
+#[cfg(test)]
+mod performance {
+    use super::*;
+    use rune::{Cx, Env, Runtime};
+    use std::{cell::Cell, time::Instant};
+
+    struct Fixture { cached: bool, rows: Vec<String>, builds: Cell<usize> }
+
+    fn view(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+        let style = MarkdownStyle::neutral(true);
+        let c = crate::appearance::ThemeColors::new(true);
+        col().w(700.).children(s.rows.iter().enumerate().map(|(i, body)| {
+            let key = format!("reply/{i}");
+            let build = || {
+                s.builds.set(s.builds.get() + 1);
+                decorated(body, c, key.clone(), HashSet::new())
+                    .missing_image(rune_kit::markdown::MissingImage::AltText)
+                    .render(&style)
+            };
+            if s.cached { rune::memo::memo(&key, body, build) } else { build() }
+        }))
+    }
+
+    /// Measures the Markdown subtree, not compositor/GPU presentation or app-wide CPU.
+    #[test]
+    #[ignore]
+    fn image_markdown_frame_fixture() {
+        let mut samples = [Vec::new(), Vec::new()];
+        for pair in 0..6 {
+            for side in [pair % 2, 1 - pair % 2] {
+                let rows = (0..14).map(|i| format!("### Message {i}\n\n{}\n\n![Fixture image {i}](/fixture/img-{i}.png)",
+                    "A worker reply with **detail**, a `code sample` and [a link](https://example.test). ".repeat(9)
+                )).collect();
+                let mut rt = Runtime::new(Fixture { cached: side == 1, rows, builds: Cell::new(0) },
+                    view, (900., 760.), Env::new(true, 1.));
+                for _ in 0..10 { rt.invalidate(); rt.frame(1. / 30.); }
+                assert!(rt.elements().iter().any(|element| element.label.as_deref() == Some("Fixture image 13")));
+                rt.state.builds.set(0);
+                let t = Instant::now();
+                for _ in 0..60 { rt.invalidate(); rt.frame(1. / 30.); }
+                let ms = t.elapsed().as_secs_f64() * 1000. / 60.;
+                assert_eq!(rt.state.builds.get(), if side == 1 { 0 } else { 840 });
+                if pair > 0 { samples[side].push(ms); }
+            }
+        }
+        println!("milliseconds per invalidated frame, direct then memoized: {samples:?}");
     }
 }
