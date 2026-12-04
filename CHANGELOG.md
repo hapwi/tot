@@ -33,6 +33,7 @@ Candidate: 1.11.4
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
+- Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
 - The new-message marker stays in the gap between messages as it appears or clears, so it doesn’t move the transcript.

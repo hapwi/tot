@@ -180,8 +180,13 @@ struct ConversationView: View {
             } action: { previous, next in
                 if tail.atEnd != next.atEnd { tail.atEnd = next.atEnd }
                 if !rows.isEmpty, !tail.landed, tail.following, next.viewportHeight > 0 {
-                    if next.settledAtEnd { tail.landed = true }
-                    else { moveToLatest(animated: false) }
+                    if !next.settledAtEnd { moveToLatest(animated: false) }
+                    // SwiftUI and UIKit can report different safe-area insets. A UIKit scroll
+                    // may already be at its clamped end without another SwiftUI geometry change.
+                    if next.settledAtEnd || scroller.settledAtEnd {
+                        tail.landed = true
+                        tail.atEnd = true
+                    }
                 }
                 if next.atEnd {
                     if !userScrolling, !tail.following { tail.following = true }
@@ -688,6 +693,11 @@ private struct TranscriptJumpButton: View {
 
     var atEnd: Bool? {
         view.map { TranscriptEnd.isAtEnd(offset: $0.contentOffset.y, bottom: bottomOffset(for: $0)) }
+    }
+
+    var settledAtEnd: Bool {
+        guard let view, view.bounds.height > 0, view.contentSize.height > 0 else { return false }
+        return view.contentOffset.y >= bottomOffset(for: view) - 0.5
     }
 
     func moveToBottom(animated: Bool) {

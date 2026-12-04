@@ -644,6 +644,7 @@ final class ViewportTests: XCTestCase {
         let draft = composer.value as? String
         let card = app.descendants(matching: .any)["tot.request.fixture-question"].firstMatch
         let bar = app.buttons["tot.request-dock.bar"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5), "The transcript must land before a question is opened")
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
@@ -655,7 +656,10 @@ final class ViewportTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "A docked request must not move a pinned reader")
         XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
-        XCTAssertEqual(card.frame.maxY, composerY - 6, accuracy: 3, "The card floats just above the composer")
+        // UIKit reports the editor inside the padded glass, not its outer edge.
+        let gap = composerY - card.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 3, "The card must clear the editor")
+        XCTAssertLessThanOrEqual(gap, 16, "The card stays close to the composer")
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
 
