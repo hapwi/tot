@@ -1,6 +1,15 @@
 # Live Voice
 
-Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. The call can answer a greeting or acknowledge a request as soon as the voice provider detects the end of your turn, without waiting for Main Tot. The host sends the finished transcript to Tot chat in order and the call recaps the chat's result as it arrives. Clients never receive the OpenAI key.
+Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. Every spoken turn goes to the same Main Tot conversation, in order and exactly once, and the call speaks Tot's new results as they arrive. Clients never receive the OpenAI key.
+
+## How Tot talks on a call
+
+- Tot speaks in the first person, in short sentences, without apologies, introductions or repeating your request.
+- A bare greeting, audio check or thanks gets an immediate short reply, using the name Tot already has for you, if any. Tot's chat reply to that turn matches what it said aloud.
+- If a request is still running about 1.6 seconds after Tot receives it, Tot says once that it's working on it. It doesn't claim the work started or finished.
+- Each new result is recapped once. A project handoff is confirmed only after the project bot accepts it, using the bot's registered name.
+- Follow-ups such as "what happened with that?" go to the same Main Tot conversation, which resolves them from its own history and tools. Recaps also quote up to three recent exchanges, starting with the last exchange in that chat, as context only.
+- Starting a call sends no history to OpenAI and plays nothing until you speak.
 
 Ask for a quick update or tell Tot what to do. When you ask it to start project work, Tot acknowledges you and sends the request through the project's bot. Tot confirms the handoff once the project bot accepts it, or tells you what's blocking it. Worker results and approvals still use the normal chat and project controls.
 
@@ -43,7 +52,7 @@ The default models are `gpt-realtime-2.1` for the call and `gpt-transcribe` for 
 
 ## Usage
 
-OpenAI charges the voice API key for committed transcription and for Realtime speech. The quick response uses the current turn's audio only. The recap uses the supplied text without the microphone audio or prior Realtime turns. An open Realtime connection and silence rejected by voice detection are not billed as generated speech or committed transcription. A single Realtime session still has a 60-minute provider maximum. [Realtime cost guide](https://developers.openai.com/api/docs/guides/voice-latency-cost?voice-api=realtime), [Realtime sessions](https://developers.openai.com/api/docs/guides/realtime-conversations)
+OpenAI charges the voice API key for committed transcription and for Realtime speech. Short replies and recaps use supplied text only, without the microphone audio or prior Realtime turns. A recap includes at most three short recent exchanges. An open Realtime connection and silence rejected by voice detection are not billed as generated speech or committed transcription. A single Realtime session still has a 60-minute provider maximum. [Realtime cost guide](https://developers.openai.com/api/docs/guides/voice-latency-cost?voice-api=realtime), [Realtime sessions](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
 The selected Tot chat provider separately handles each spoken request and its tools. Project bots and workers still use their configured providers. Tot sends a shorter digest of recent outcomes with voice turns and can look up older work when needed. Voice does not change the selected chat model, skip approvals, or add provider quota.
 
@@ -55,6 +64,6 @@ On a development host, `TOT_HARNESS_PERFORMANCE=1` records numeric `tot.voice.us
 
 - Web and PWA clients don't support Live Voice.
 - On Linux, Rune uses the current default desktop microphone and output through PipeWire's PulseAudio service or PulseAudio when available. It falls back to ALSA without a desktop audio server.
-- To interrupt Tot, start talking. On iPhone, iOS voice processing removes Tot's voice from the microphone, so you can talk over it at any time.
-- Desktop audio has no echo cancellation. While Tot speaks, Rune keeps the microphone from the host and listens locally. If your voice stays about 10 dB louder than Tot's echo for a fifth of a second, Tot stops and the microphone opens, keeping your first words. With headphones or typical laptop speakers this works at a normal speaking voice. On loud external speakers, Tot's echo can mask your voice and Tot keeps talking. Use headphones, lower the volume, or end the call.
+- To interrupt Tot, start talking. **Mute** silences only your microphone. Tot keeps speaking, and anything you said before muting is still sent. On iPhone, iOS voice processing removes Tot's voice from the microphone, so you can talk over it at any time.
+- Desktop audio has no echo cancellation. While Tot speaks, Rune keeps the microphone from the host and listens locally for voiced speech. Short noises such as coughs, taps and clicks don't interrupt Tot. If your voice stays about 10 dB louder than Tot's echo for a fifth of a second, Tot stops and the microphone opens, keeping your first words. With headphones or typical laptop speakers this works at a normal speaking voice. On loud external speakers, Tot's echo can mask your voice and Tot keeps talking. Use headphones, lower the volume, or end the call.
 - The iPhone app has no settings field for the key. Set the key on the host.

@@ -74,11 +74,19 @@ test("input turns release transcripts in commit order exactly once", () => {
 
 class FakeChat {
   submits: string[][] = [];
+  cues: (string | undefined)[] = [];
+  recentCalls = 0;
+  anchor: { caller: string; tot?: string }[] = [];
   failures = 0;
+  recent() {
+    this.recentCalls++;
+    return this.anchor;
+  }
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
-  async submit(text: string, id: string) {
+  async submit(text: string, id: string, cue?: string) {
     this.submits.push([text, id]);
+    this.cues.push(cue);
     if (this.failures-- > 0) throw new Error("Tot Chat is reconnecting.");
     return { id: `work-${id}` };
   }
@@ -142,8 +150,12 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
   });
 }
 
-async function harness(options: { reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number } = {}) {
+async function harness(options: {
+  reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number;
+  identity?: { assistant: string; caller: string | null }; anchor?: { caller: string; tot?: string }[];
+} = {}) {
   const chat = new FakeChat();
+  chat.anchor = options.anchor ?? [];
   const openaiHttp = createServer();
   const openai = new WebSocketServer({
     server: openaiHttp,
@@ -164,6 +176,7 @@ async function harness(options: { reject?: number; retryMs?: number; bargeMs?: n
         finishMs: 400,
         acknowledgeMs: options.acknowledgeMs ?? 60_000,
         ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
+        ...(options.identity ? { identity: options.identity } : {}),
         onClose: closed,
       });
       calls.push(call);
@@ -351,6 +364,53 @@ test("Tot answers a greeting once, then uses the call context and exact bot name
   send({ type: "response.done", response: { id: "request-voice", status: "completed" } });
   assert.equal(calls().length, 2, "one greeting, one grounded handoff, no duplicate reply");
   assert.equal(h.chat.submits.length, 2);
+});
+
+test("a fresh call stays quiet until the caller speaks, then picks up the last exchange for a follow-up", async (t) => {
+  const anchor = [{ caller: "Check the NFL pick'em deploy.", tot: "nfl-pickem is checking production now." }];
+  const h = await harness({ identity: { assistant: "Tot", caller: "Hap" }, anchor });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const update = upstream.inbox.json().find(({ type }) => type === "session.update");
+  assert.deepEqual(upstream.inbox.json().map(({ type }) => type), ["session.update"],
+    "opening a call sends no history, greeting or recap");
+  assert.doesNotMatch(JSON.stringify(update), /pick'em|Hap/);
+  assert.equal(h.chat.recentCalls, 1, "the anchor is read locally once");
+  assert.equal(h.chat.submits.length, 0);
+  assert.equal(inbox.items.some(({ binary }) => binary), false);
+
+  send({ type: "input_audio_buffer.committed", item_id: "follow-up" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "follow-up", transcript: "What happened with that?" });
+  const [text, id] = await inbox.until(() => h.chat.submits[0], "follow-up");
+  assert.equal(text, "What happened with that?", "Main Tot resolves the follow-up in its own session");
+  assert.equal(h.chat.cues[0], undefined);
+  h.chat.set(id!, { status: "completed", messages: [{ text: "Production is on 0.36.0 at commit 7c146ad.", done: true }] });
+  const recap = await upstream.inbox.event("response.create");
+  assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
+    you: "Tot",
+    caller: "Hap",
+    request: "What happened with that?",
+    recent: anchor,
+    update: "Production is on 0.36.0 at commit 7c146ad.",
+    moreInChat: false,
+  });
+});
+
+test("a greeting uses the caller's saved name and tells the chat what was already said", async (t) => {
+  const h = await harness({ identity: { assistant: "Rune", caller: "Hap" } });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "hi" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "hi", transcript: "Hey Rune." });
+  const cue = await upstream.inbox.event("response.create");
+  assert.equal(cue.response.input[0].content[0].text, "Hey Hap, I’m here.");
+  await inbox.until(() => h.chat.submits[0], "greeting");
+  assert.deepEqual(h.chat.cues, ["Hey Hap, I’m here."]);
+  send({ type: "input_audio_buffer.committed", item_id: "real" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "real", transcript: "Hey, check the build." });
+  await inbox.until(() => h.chat.submits[1], "request");
+  assert.equal(h.chat.cues[1], undefined, "a real request is not answered by a cue");
 });
 
 test("Tot acknowledges a slow request at most once and can hear another turn while the work runs", async (t) => {

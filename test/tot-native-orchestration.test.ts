@@ -881,6 +881,8 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.deepEqual(voice.reply(id), { status: "running", messages: [{
     text: "I sent that to Calendar.", done: false,
   }] });
+  assert.deepEqual(voice.recent!(), [{ caller: "Also check the date selector." }],
+    "a new call anchors only on this session's last exchange");
 
   f.store.set("chat-session:session", { ...f.chat.requireSession(), threadId: botThreadId });
   assert.equal(mainVoiceChat(f.chat), null);

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Live Voice keeps talking through coughs, taps and other short noises on desktop, and keeps your first words when you do talk over it. Mute now silences only your microphone, so Tot finishes what it was saying.
+- Live Voice talks as Tot in short, friendly first-person replies. It answers a greeting with your saved name, says it's working only when a request takes a moment, and recaps each new result once, with the project bot's exact name. A new call picks up from your last exchange without reading old history aloud.
+
 ## 1.6.0 - 2026-12-04
 
 GitHub published release `468695269` as Latest stable from `1d222d7c71b7f54d8f6bca9b371782efaa7779d4` with twelve verified assets. [Tot 1.6.0](https://github.com/hapwi/tot/releases/tag/v1.6.0)
