@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.11.1
-
-### Desktop
-
-- The sidebar button stays in the top-left corner when the sidebar is closed, even in project and worker chats with a centered header.
-
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
@@ -48,6 +42,14 @@ Candidate: 1.11.1
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.11.1 - 2026-12-04
+
+GitHub published release `469335675` as Latest stable from `4c7f6f5022f8d235f2e1652d594da6fc8f146365` with 12 verified assets. [Tot 1.11.1](https://github.com/hapwi/tot/releases/tag/v1.11.1)
+
+### Desktop
+
+- The sidebar button stays in the top-left corner when the sidebar is closed, even in project and worker chats with a centered header.
 
 ## 1.11.0 - 2026-12-04
 
