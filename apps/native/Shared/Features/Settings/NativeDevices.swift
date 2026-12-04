@@ -44,16 +44,18 @@ struct NativeDevices: View {
         .task(id: store.api?.record.deviceId) { await reloadAll() }
         .refreshable { await reloadAll(discover: true) }
         .sheet(isPresented: $pairing) {
-            if let host { PairDeviceSheet(endpoint: host.host.endpoint) }
+            if let host { PairDeviceSheet(endpoint: host.host.endpoint).phoneDrawerSurface() }
         }
-        .sheet(isPresented: $adding) { AddEnvironmentSheet { label, endpoint in await addEnvironment(label: label, endpoint: endpoint) } }
+        .sheet(isPresented: $adding) {
+            AddEnvironmentSheet { label, endpoint in await addEnvironment(label: label, endpoint: endpoint) }.phoneDrawerSurface()
+        }
         .sheet(isPresented: $linking) {
-            if let links { LinkHostSheet(origin: links.origin) { link in await connectLink(link) } }
+            if let links { LinkHostSheet(origin: links.origin) { link in await connectLink(link) }.phoneDrawerSurface() }
         }
         .sheet(item: Binding(get: { streamSlot.map { StreamSlot(id: $0) } }, set: { streamSlot = $0?.id })) { slot in
             LiveUpdatesSheet(name: environments?.environments.first { $0.key == slot.id }?.label ?? "that computer") { credential in
                 await mutate { try await $0.post("/api/environments/stream", ["slot": slot.id, "credential": credential]); await loadEnvironments() }
-            }
+            }.phoneDrawerSurface()
         }
         .confirmationDialog(revokeTitle, isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
                             titleVisibility: .visible, presenting: revoking) { device in

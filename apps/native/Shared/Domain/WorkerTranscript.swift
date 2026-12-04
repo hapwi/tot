@@ -254,7 +254,7 @@ enum WorkerTranscript {
 /// projection approach, MIT). A bounded, device-protected reading copy: it paints history at once and
 /// every open still refreshes from the host. It is never evidence of a live run's state.
 @MainActor enum WorkerThreadCache {
-    struct Entry: Codable {
+    struct Entry: Codable, Sendable {
         var items: [WorkerTranscript.Item]
         var page: WorkerTranscript.Page?
         var before: Int?
@@ -263,21 +263,47 @@ enum WorkerTranscript {
     }
 
     nonisolated private static let limit = 8
-    private static let maxBytes = 1_500_000
+    nonisolated private static let maxBytes = 1_500_000
     private static var memory: [String: Entry] = [:]
     private static var recent: [String] = []
     private static var warming: Set<String> = []
+    private static var recentReads: [ObjectIdentifier: [String: Task<WorkerTranscript.Page, Error>]] = [:]
 
     static func key(instance: String, worker: WorkerReference) -> String {
         "\(instance):\(worker.environmentId ?? "primary"):\(worker.threadId)"
     }
 
     static func entry(_ key: String) -> Entry? {
-        if let entry = memory[key] { touch(key); return entry }
-        guard let url = file(key), let data = try? Data(contentsOf: url), data.count <= maxBytes,
-              let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
-        memory[key] = entry; touch(key); trimMemory()
+        guard let entry = memory[key] else { return nil }
+        touch(key)
         return entry
+    }
+
+    static func restore(_ key: String) async -> Entry? {
+        if let entry = entry(key) { return entry }
+        guard let url = file(key) else { return nil }
+        let saved = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url), data.count <= maxBytes else { return nil as Entry? }
+            return try? JSONDecoder().decode(Entry.self, from: data)
+        }.value
+        if let entry = entry(key) { return entry }
+        guard let saved, !Task.isCancelled else { return nil }
+        store(saved, key: key, persist: false)
+        return saved
+    }
+
+    static func recentPage(_ worker: WorkerReference, instance: String, api: BackendClient) async throws -> WorkerTranscript.Page {
+        let host = ObjectIdentifier(api)
+        let cacheKey = key(instance: instance, worker: worker)
+        if let task = recentReads[host]?[cacheKey] { return try await task.value }
+        let path = "/api/agent?threadId=\(query(worker))&window=recent"
+        let task = Task { try await api.get(path) as WorkerTranscript.Page }
+        recentReads[host, default: [:]][cacheKey] = task
+        defer {
+            recentReads[host]?[cacheKey] = nil
+            if recentReads[host]?.isEmpty == true { recentReads[host] = nil }
+        }
+        return try await task.value
     }
 
     /// Disclosure changes stay in memory; transcript reads also replace the saved copy.
@@ -297,10 +323,10 @@ enum WorkerTranscript {
         let cacheKey = key(instance: instance, worker: worker)
         guard !warming.contains(cacheKey), entry(cacheKey) == nil else { return }
         warming.insert(cacheKey)
-        let path = "/api/agent?threadId=\(query(worker))&window=recent"
         Task {
             defer { WorkerThreadCache.warming.remove(cacheKey) }
-            guard let page: WorkerTranscript.Page = try? await api.get(path),
+            guard await WorkerThreadCache.restore(cacheKey) == nil,
+                  let page = try? await WorkerThreadCache.recentPage(worker, instance: instance, api: api),
                   WorkerThreadCache.entry(cacheKey) == nil else { return }
             let items = page.items.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
             WorkerThreadCache.store(Entry(items: items, page: page, before: page.historyBefore,

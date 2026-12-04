@@ -25,7 +25,7 @@ struct BrowserSignInPrompts: View {
             }
             .scrollIndicators(.hidden)
             .sheet(item: $selected) { request in
-                BrowserSignInForm(request: request)
+                BrowserSignInForm(request: request).phoneDrawerSurface()
             }
             .onChange(of: requests.map(\.id)) { _, ids in
                 if let selected, !ids.contains(selected.id) { self.selected = nil }
@@ -65,6 +65,7 @@ private struct BrowserSignInForm: View {
                     .disabled(sending || secret.isEmpty || (request.username && username.isEmpty))
                 Button("Decline") { Task { await answer(declined: true) } }.disabled(sending)
             }
+            .phoneListSurface()
             .navigationTitle("Private browser sign-in")
             .navigationBarTitleDisplayMode(.inline)
         }

@@ -19,20 +19,20 @@ struct SettingsView: View {
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }.padding(.vertical, 4)
-                }.listRowBackground(theme.card)
+                }.listRowBackground(theme.activityWell)
             }
             ForEach(groups, id: \.title) { group in
                 let rows = group.rows.filter { query.isEmpty || ($0.title + " " + $0.keywords).localizedStandardContains(query) }
                 if !rows.isEmpty {
                     Section(group.title) {
                         ForEach(rows, id: \.title) { item in row(item) }
-                    }.listRowBackground(theme.card)
+                    }.listRowBackground(theme.activityWell)
                 }
             }
             if query.isEmpty {
                 Section {
                     LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                }.font(.footnote).foregroundStyle(.secondary).listRowBackground(theme.card)
+                }.font(.footnote).foregroundStyle(.secondary).listRowBackground(theme.activityWell)
             }
         }.phoneListSurface()
         .overlay {

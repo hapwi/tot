@@ -347,7 +347,12 @@ final class TotStore {
 
     func phoneProjectIsRunning(_ id: String) -> Bool {
         guard phase == "Connected" else { return false }
-        return projectBotActivities[id]?.isWorking == true || localWorkers.contains { $0.projectId == id && $0.isExecuting }
+        if projectBotActivities[id]?.isWorking == true { return true }
+        // The same grouping as Team also resolves workers whose thread carries only its parent.
+        return projectActivity.contains { group in
+            group.projectId == id && group.environmentId == personaEnvironment &&
+                group.agents.contains { $0.isExecuting && $0.attention == nil }
+        }
     }
 
     func phonePersonaIsRunning(_ id: String) -> Bool {
