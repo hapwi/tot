@@ -1,0 +1,50 @@
+# Persona routing and tools-on browser verification
+
+The persona follow-up uses Hermes at `d7de0f8f4254c5f42598b1a7d96378379e64c11b`, main at `ea41166969afaca090926e87434457c3f0920190`, and PR source at `435f250aab498e7c748321f76d0079a0e6266e16`. The three new regression fixtures also ran on unchanged host/backend code at main `3680dfb7f7f0327cac2e8883686d6706018e13dc`. The main commits between those baselines affected only native frontends and the changelog.
+
+Hermes separates bounded subagents and routine admission from the parent task. Tot already has durable owner and run receipts and separate persona conversations. Use those rather than importing Hermes's agent loop, memory files, skills, or scheduler. The useful changes here are revalidating dispatch authority after preparation and matching a specific accepted child before consuming a result. No Hermes source or prompt text was copied. Pinned Hap Mode 0.6.2 at `59960f8caf3a6891304e51548c24f3bf194a0027` was available. Its Bug Fix playbook guided running the same failing scenario on main before rerunning it on the PR.
+
+## Existing controls and changes
+
+| Surface | Existing path and PR behavior |
+| --- | --- |
+| Main Tot | [Coordinator](../src/chat/coordinator.ts) routes an evidenced `tot_act_as` handoff into the saved persona's own conversation. The persona keeps its identity, configured model, app references and durable thread. Main does not get the helper-only `tot_personas` directory. |
+| Project bot and normal persona | Both already had the signed `tot_personas` advice route. Registered identities and exact provider/session checks remain. Directly addressed personas now validate their configured or explicitly attached project before preparing a send. A conflicting attachment or reuse of a conversation from another project is rejected rather than silently redirected. Independent, unbound personas still use their normal conversation. |
+| Project worker | The [conversation and project-apps gateways](../src/chat/app-connection-gateway.ts) now expose `tot_personas` to an active worker with an exact accepted origin, run and project binding. A real native delegated child can start before the launch reply. That first run must match the accepted delegated task ID, not just a thread or a shared project. Missing or stale provider bindings and stopped or held work do not gain this tool. |
+| Advisory child | [The consultation](../src/chat/persona-collaboration.ts) runs as a native Orchestrator V2 child in the origin's project, with its model/provider and bounded Plan / approval-required modes. The brief carries the bounded question and the saved role instructions, not the other persona's private conversation, memory, workspace, account, app grants, or work in progress. The registered persona thread is not commandeered. A cross-project consultation is advice, not execution in the specialist's project. A separate authorized Tot assignment is needed if that project's resources are necessary. The project gateway recognizes a native consultation ID even before the parent projection is ready and fails closed while the original receipt is missing. It does not add a projection read to ordinary delegated tool calls. |
+| Stops, recovery and routines | The parent retains the exact native task and receives the advisory result through native delivery. An uncertain reply is matched only to its own accepted child or exact stored brief before retry. Earlier unrelated results are not relabeled. The [persona routine runner](../src/chat/persona-threads.ts) rechecks admission following asynchronous preparation, retains an unconfirmed send for reconciliation, and recovers the same occurrence's stable message receipt if its secondary index is missing. Existing accepted work is not dispatched again. Consultations cannot create routines or use the project gateway to call a terminal, browser, peer conversation, account or raw delegation. |
+
+Cross-project advice does not add cross-environment routing. No change to persona memory retrieval was justified by these fixtures. A consultation receives no additional persistent persona memory. Resume of the saved persona conversation remains its existing provider-thread behavior. Routine profile changes between occurrences, provider startup against real connected accounts, and provider-native tools outside the tested gateway are not covered by these claims.
+
+## Deterministic before and after
+
+| Check | Main | PR |
+| --- | --- | --- |
+| Accepted worker with an independent and a linked persona available | `tot_personas` is absent from the eligible worker catalog. | Both appear for an accepted worker. Native handoff uses the worker's project and verified model. Stale session, absent binding, forged target project, changed child project, missing child receipt, forbidden tool calls, and stopped request are denied. |
+| A transport reply is lost and an unrelated task has no child thread ID | Reading the result returns the unrelated text `Not this result`. | It remains pending until its own native projection can link the child. Reconciliation reports that child's result without a second dispatch. |
+| Cancel a persona routine while thread preparation yields | One `message.dispatch` is sent after the stop. | Zero message dispatches. The routine inspects the original accepted outcome if its auxiliary index is lost. |
+
+The focused Node selection on main `3680dfb7` passed 249, with one optional Electron test skipped. The same selection at reconciled PR source passed 254 with one skipped. The three adverse cases above failed against unchanged main as intended. These are assertions and fixture results, not estimates of production failure frequency.
+
+```sh
+TMPDIR=/dev/shm node --disable-warning=ExperimentalWarning --test test/{persona-collaboration,personas,tot-native-orchestration,app-connection-gateway,routines,acting-for,device-browser,device-browser-control,device-browser-transport,worker-browser-routing,browser-ownership,browser-action-observation,browser-sign-in}.test.ts
+```
+
+## Live model-selected invocations
+
+Each role ran once per revision in separate ephemeral sessions using existing authorized Claude login, Claude Agent SDK 0.3.276 and the observed model `claude-sonnet-5-5`. Built-ins, external connector servers, shell, browser plugins and persistence were off. A local SDK MCP bridge exposed a small allowlist intersected with each **real source gateway's advertised catalog**. The model chose the calls. Signed scopes, projections, native-tool catalogs and the browser-device transport were development fixtures. Main, bot and persona used `T3ChatCoordinator.handleMcp`; the root worker used `appConnectionGateway`. No production services or user sessions participated.
+
+A fresh Chromium 158.0.8127.107 context per role rendered a loopback-only HTML fixture. Each model read the official shadcn skill via `tot_shadcn_skill`, then called `tot_browser_open → tot_browser_navigate → tot_browser_snapshot → tot_browser_click → tot_browser_snapshot → tot_browser_close`. The first observation showed “Waiting.” The real DOM changed to “OBSIDIAN-42” after one click in each run. Each closed only its new tab. A second synthetic protected tab survived unchanged. The fixture inspected rendered text and accessibility data, not screenshots.
+
+| Role | Main | PR |
+| --- | --- | --- |
+| Main Tot | 7 successful model-selected calls. No `tot_personas` directory. | 7 successful calls, same browser path and catalog boundary. |
+| Project bot | 8 successful calls, including `tot_personas` with `action: list`. | 8 successful calls, same browser and persona lookup behavior. |
+| Root project worker | 7 successful calls. No `tot_personas` directory. | 8 successful calls. The model additionally selected `tot_personas` with `action: list`, which returned the fixture's eligible specialists. |
+| Saved persona | 8 successful calls, including `tot_personas` with `action: list`. | 8 successful calls, same browser and persona lookup behavior. |
+
+In total, eight sessions made 61 successful model-selected calls, including 48 browser calls. No model invoked an adviser, created a routine, attempted sign-in, or accessed an external site. A separate direct gateway check for each role and revision tested a protected tab read, a closed tab read, a disconnected device and a snapshot timeout. All 32 returned errors, not success. The transport injected those failures, not the provider or a production device. Both revisions' real device-control code also passed tests with simulated takeover, required fresh observation after handback, claimed-tab release without closure, stale/disconnected routes, and no replay after an ambiguous action.
+
+A probe can be reproduced by running the signed fixture from `test/tot-native-orchestration.test.ts` with the source gateway and allowing the seven tools named above where advertised, serving the fixture on `127.0.0.1` and forwarding its browser commands to a fresh Chromium page. Use an authorized ephemeral Claude SDK query and capture the call and return at the SDK bridge, not the provider's prose. The live fixture and local logs were kept outside the project at `/dev/shm/tot-1471-lab`. The committed tests do not require a provider account or a browser install.
+
+**Merge-readiness blockers.** The live probes did not exercise native Tot provider launch with tools on for each role, real Electron/Rune control or human handback, or a live specialist child and its return through V2. The optional Electron test could not run because this checkout/host lacked the Electron executable. No installed service was started or restarted and no existing user browser was touched. The device/control test suite covers handback with a fake transport, not an actual desktop. Other providers, authenticated external connectors, and real credential inputs are outside this evidence. Browser behavior was unchanged in the measured flows. The verified functional change is worker discovery and bounded persona routing, not a universal browser improvement.
