@@ -833,15 +833,13 @@ struct PhoneChannelView: View {
     }
 
     private func attachPhoto(_ photo: PhotosPickerItem) async {
-        guard !uploading, let api = store.api, canWrite else { return }
+        guard !uploading, !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
         defer { uploading = false; pickedPhoto = nil }
         do {
             guard let data = try await photo.loadTransferable(type: Data.self) else { return }
-            let attachment = try await api.upload(data, name: "Photo.jpg", mime: "image/jpeg")
-            guard store.api === api else { return }
-            pendingFiles.append(attachment)
+            await uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -932,10 +930,15 @@ struct PhoneChannelView: View {
     }
 
     private func uploadImportedAttachment(_ item: DroppedAttachment, imageName: String, api: BackendClient) async {
+        await uploadAttachment(using: api) { try item.preparedForUpload(imageName: imageName) }
+    }
+
+    private func uploadAttachment(
+        using api: BackendClient,
+        prepare: @escaping @Sendable () throws -> ImagePreparation.Attachment
+    ) async {
         do {
-            let prepared = try await Task.detached(priority: .userInitiated) {
-                try item.preparedForUpload(imageName: imageName)
-            }.value
+            let prepared = try await Task.detached(priority: .userInitiated, operation: prepare).value
             guard store.api === api, canWrite else { return }
             let attachment = try await api.upload(prepared.data, name: prepared.name, mime: prepared.mime)
             guard store.api === api else { return }
@@ -947,20 +950,13 @@ struct PhoneChannelView: View {
     }
 
     private func attach(_ result: Result<URL, any Error>) async {
-        guard let api = store.api, canWrite else { return }
+        guard !uploading, !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
         defer { uploading = false }
         do {
             let url = try result.get()
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let filename = url.lastPathComponent
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            let bytes = try await Task.detached { try Data(contentsOf: url) }.value
-            let attachment = try await api.upload(bytes, name: filename, mime: mime)
-            guard store.api === api else { return }
-            pendingFiles.append(attachment)
+            await uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: url) }
         } catch {
             guard store.api === api else { return }
             self.error = error.localizedDescription

@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 extension ProtocolChecks {
     static func droppedAttachments() async throws {
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
+        let picked = try ImagePreparation.attachment(png, name: "Photo")
+        check(picked.name == "Photo.jpg" && picked.mime == "image/jpeg")
+        check(picked.data.starts(with: [0xff, 0xd8, 0xff]), "A screenshot picked from Photos must not send PNG bytes as JPEG.")
         let image: DroppedAttachment
         do { image = try await DroppedAttachment(importing: png, contentType: .png) }
         catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
@@ -19,6 +22,9 @@ extension ProtocolChecks {
         let photoFile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
         try png.write(to: photoFile)
         defer { try? FileManager.default.removeItem(at: photoFile) }
+        let pickedFile = try ImagePreparation.attachment(fileAt: photoFile)
+        check(pickedFile.name == photoFile.deletingPathExtension().lastPathComponent + ".jpg")
+        check(pickedFile.mime == "image/jpeg" && pickedFile.data.starts(with: [0xff, 0xd8, 0xff]))
         let fileImage = try await DroppedAttachment(importing: photoFile, contentType: .item)
         defer { fileImage.discardCopy() }
         let fileImageUpload = try fileImage.preparedForUpload(imageName: "Dropped image")
@@ -39,7 +45,7 @@ extension ProtocolChecks {
             file.discardCopy()
             check(!FileManager.default.fileExists(atPath: copy.path) && FileManager.default.fileExists(atPath: input.path))
         }
-        print("Dropped PNG and JPEG stay image attachments. A local text file stays a file and only its temporary copy is removed.")
+        print("Picked and dropped photos stay image attachments with matching bytes and MIME. A local text file stays a file and only its temporary copy is removed.")
     }
 
     static func sentPhotoProjection() throws {
