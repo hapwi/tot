@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Live Voice can answer a greeting or acknowledge a request before Main Tot finishes. It sends the transcript to Tot chat in order and gives you a spoken recap as results arrive.
+- Live Voice on Linux follows the desktop’s default audio devices through PipeWire or PulseAudio when available. The desktop call panel shows the Tot bot orb and keeps Mute and End together.
+
 ## 1.5.1 - 2026-12-04
 
 GitHub published release `468583810` as Latest stable from `b33f3c16e5e49f4dc506ac29b1ec442b39af0c06` with twelve verified assets. [Tot 1.5.1](https://github.com/hapwi/tot/releases/tag/v1.5.1)

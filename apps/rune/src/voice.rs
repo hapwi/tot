@@ -4,7 +4,8 @@
 //! Desktop microphones have no echo cancellation here, so the microphone is held from the host
 //! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
 //! voice that stays clearly louder than Tot's own echo stops Tot and opens the microphone with
-//! the words already said. The Interrupt control stays for speakers loud enough to mask a voice.
+//! the words already said. Speakers loud enough to mask the caller's voice can keep Tot talking;
+//! End stops the call.
 
 use crate::host::Host;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -25,8 +26,8 @@ use tungstenite::{Error, Message, client::IntoClientRequest, http::header::SEC_W
 
 const PROTOCOL: &str = "tot-voice-v1";
 const RATE: u32 = 24_000;
-/// 40 ms of 24 kHz mono samples per frame sent to the host.
-const FRAME: usize = 960;
+/// 20 ms of 24 kHz mono samples per frame sent to the host.
+const FRAME: usize = 480;
 /// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
 const ECHO_TAIL_MS: u64 = 300;
 /// Microphone audio held while Tot speaks, so a barge-in keeps its first words.
@@ -215,7 +216,6 @@ fn peak_level(peak: f32) -> u8 {
 
 enum Command {
     Mute(bool),
-    Interrupt,
     End,
 }
 
@@ -289,10 +289,6 @@ impl VoiceCall {
         let _ = self.commands.send(Command::Mute(muted));
     }
 
-    pub fn interrupt(&self) {
-        let _ = self.commands.send(Command::Interrupt);
-    }
-
     pub fn end(&self) {
         if let Ok(mut snapshot) = self.shared.lock() {
             snapshot.phase = Phase::Closing;
@@ -334,6 +330,16 @@ fn microphone_error(error: cpal::Error) -> String {
     }
 }
 
+fn call_stream_config(device: &cpal::SupportedStreamConfig, host: cpal::HostId) -> cpal::StreamConfig {
+    let buffer_size = match host {
+        // The server default can queue seconds of silence ahead of the first reply.
+        #[cfg(target_os = "linux")]
+        cpal::HostId::PulseAudio => cpal::BufferSize::Fixed((device.sample_rate() / 50).max(1)),
+        _ => cpal::BufferSize::Default,
+    };
+    cpal::StreamConfig { buffer_size, ..device.config() }
+}
+
 impl Audio {
     fn open() -> Result<Self, String> {
         let system = cpal::default_host();
@@ -342,6 +348,8 @@ impl Audio {
         let input_config = input.default_input_config().map_err(microphone_error)?;
         let output_config = output.default_output_config()
             .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
+        let input_stream_config = call_stream_config(&input_config, system.id());
+        let output_stream_config = call_stream_config(&output_config, system.id());
 
         let muted = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(Mutex::new(None));
@@ -367,10 +375,12 @@ impl Audio {
             preroll: VecDeque::with_capacity(PREROLL),
         };
         let input_stream = match input_config.sample_format() {
-            SampleFormat::F32 => build_input::<f32>(&input, input_config.config(), capture, failed.clone()),
-            SampleFormat::I16 => build_input::<i16>(&input, input_config.config(), capture, failed.clone()),
-            SampleFormat::U16 => build_input::<u16>(&input, input_config.config(), capture, failed.clone()),
-            SampleFormat::I32 => build_input::<i32>(&input, input_config.config(), capture, failed.clone()),
+            SampleFormat::F32 => build_input::<f32>(&input, input_stream_config, capture, failed.clone()),
+            SampleFormat::U8 => build_input::<u8>(&input, input_stream_config, capture, failed.clone()),
+            SampleFormat::I16 => build_input::<i16>(&input, input_stream_config, capture, failed.clone()),
+            SampleFormat::I24 => build_input::<cpal::I24>(&input, input_stream_config, capture, failed.clone()),
+            SampleFormat::U16 => build_input::<u16>(&input, input_stream_config, capture, failed.clone()),
+            SampleFormat::I32 => build_input::<i32>(&input, input_stream_config, capture, failed.clone()),
             _ => return Err("This microphone’s audio format isn’t supported.".into()),
         }?;
         let play = Playback {
@@ -381,10 +391,12 @@ impl Audio {
             clock,
         };
         let output_stream = match output_config.sample_format() {
-            SampleFormat::F32 => build_output::<f32>(&output, output_config.config(), play, failed.clone()),
-            SampleFormat::I16 => build_output::<i16>(&output, output_config.config(), play, failed.clone()),
-            SampleFormat::U16 => build_output::<u16>(&output, output_config.config(), play, failed.clone()),
-            SampleFormat::I32 => build_output::<i32>(&output, output_config.config(), play, failed.clone()),
+            SampleFormat::F32 => build_output::<f32>(&output, output_stream_config, play, failed.clone()),
+            SampleFormat::U8 => build_output::<u8>(&output, output_stream_config, play, failed.clone()),
+            SampleFormat::I16 => build_output::<i16>(&output, output_stream_config, play, failed.clone()),
+            SampleFormat::I24 => build_output::<cpal::I24>(&output, output_stream_config, play, failed.clone()),
+            SampleFormat::U16 => build_output::<u16>(&output, output_stream_config, play, failed.clone()),
+            SampleFormat::I32 => build_output::<i32>(&output, output_stream_config, play, failed.clone()),
             _ => return Err("This speaker’s audio format isn’t supported.".into()),
         }?;
         input_stream.play().map_err(microphone_error)?;
@@ -646,10 +658,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
         loop {
             match commands.try_recv() {
                 Ok(Command::Mute(muted)) => audio.muted.store(muted, Ordering::Relaxed),
-                Ok(Command::Interrupt) => {
-                    audio.flush();
-                    socket.send(Message::text(json!({"type": "interrupt"}).to_string())).map_err(|_| lost())?;
-                }
                 Ok(Command::End) | Err(TryRecvError::Disconnected) => {
                     if ending.is_none() {
                         ending = Some(Instant::now());
@@ -732,6 +740,18 @@ fn lost() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_voice_uses_short_device_buffers() {
+        let device = cpal::SupportedStreamConfig::new(
+            2, 48_000, cpal::SupportedBufferSize::Unknown, SampleFormat::I24,
+        );
+        assert_eq!(call_stream_config(&device, cpal::HostId::PulseAudio).buffer_size,
+            cpal::BufferSize::Fixed(960));
+        assert_eq!(call_stream_config(&device, cpal::HostId::Alsa).buffer_size,
+            cpal::BufferSize::Default);
+    }
 
     /// Deterministic noise in -1..1.
     struct Noise(u64);
