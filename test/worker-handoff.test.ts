@@ -654,13 +654,12 @@ test("a worker manages its own project's routines only with the user's words fro
     interactionMode: "default" as const,
   });
   scheduler.liveProjectTarget = async (id) => target(id);
-  scheduler.projectTarget = (id) => target(id);
   f.gateway.routines = scheduler;
   f.store.put("work", {
     ...f.store.all("work", "id=?", "A")[0],
     request: "Run the nightly tests every day at 2am, and pause it over the holidays.",
   });
-  const other = scheduler.command(
+  const other = (await scheduler.prepareCommand(
     {
       action: "create",
       clientRequestId: "other",
@@ -671,7 +670,7 @@ test("a worker manages its own project's routines only with the user's words fro
       projectId: "other",
     },
     "A", // Sharing the originating work ID does not make this the worker's routine.
-  ) as { id: string };
+  ))() as { id: string };
   const base = { capability: f.capability.A, threadId: "thread-A" };
   const created = await f.call("tot_routine", {
     ...base,
@@ -753,4 +752,21 @@ test("a worker manages its own project's routines only with the user's words fro
   });
   // B works in the same project, so the project's routine is in scope with B's own user words.
   assert.equal((fromB.ok as { deleted: boolean }).deleted, true);
+
+  scheduler.liveProjectTarget = async (projectId) => {
+    f.store.set("stop:A", true);
+    return target(projectId);
+  };
+  const stopped = await f.call("tot_routine", {
+    ...base,
+    action: "create",
+    clientRequestId: "stop-during-lookup",
+    evidence: "Run the nightly tests every day at 2am",
+    title: "Nightly tests",
+    prompt: "Report failures.",
+    timeZone: "America/Phoenix",
+    schedule: { type: "fixed_time", timeOfDay: "02:00" },
+  });
+  assert.match(stopped.error!, /stopped/);
+  assert.deepEqual(scheduler.list().map(({ id }) => id), [other.id]);
 });

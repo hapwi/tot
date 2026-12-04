@@ -242,7 +242,7 @@ export class WorkerGateway {
     if (name === "tot_routine") {
       // The run's accepted dispatch names the request it acts for, so a follow-up's own words
       // authorize within this project without another handoff. A stopped request authorizes nothing.
-      const bound =
+      const binding = () =>
         worker.runId && worker.environmentId
           ? actingFor(this.store, {
               environmentId: worker.environmentId,
@@ -250,8 +250,21 @@ export class WorkerGateway {
               runId: worker.runId,
             })
           : null;
+      const bound = binding();
       if (bound?.stopped) throw new Error("This run's request was stopped.");
-      return this.routine(workId, worker.projectId, args, bound?.originId);
+      return this.routine(workId, worker.projectId, args, bound?.originId, () => {
+        const current = workerForCapability(
+          this.store, workerEnvironmentIds(this.store), args.capability, worker.threadId,
+        );
+        const currentBinding = binding();
+        if (
+          current.workId !== workId ||
+          current.worker.runId !== worker.runId ||
+          currentBinding?.originId !== bound?.originId ||
+          currentBinding?.stopped
+        )
+          throw new Error("This run's scheduling request changed or was stopped.");
+      });
     }
     throw new Error("Tot offers only tot_report, tot_proof and tot_routine here.");
   }
@@ -260,7 +273,8 @@ export class WorkerGateway {
     workId: string,
     projectId: string | null | undefined,
     args: Record<string, unknown>,
-    originId?: string,
+    originId: string | undefined,
+    assertCurrent: () => void,
   ) {
     const scheduler = this.routines;
     if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
@@ -315,8 +329,9 @@ export class WorkerGateway {
     if (extra.length) throw new Error(`Unsupported routine fields: ${extra.join(", ")}.`);
     const input = Object.fromEntries(Object.entries(args).filter(([key]) => allowed.includes(key)));
     const command = { ...input, ...(action === "create" ? { projectId } : {}) };
-    await scheduler.validateTarget(command);
-    return scheduler.command(command, workId);
+    const commit = await scheduler.prepareCommand(command, workId);
+    assertCurrent();
+    return commit();
   }
   /** The same reporting operation over local HTTP, for a worker whose T3 has no Tot MCP server. */
   async report(req: IncomingMessage, res: ServerResponse<IncomingMessage>, body: unknown) {

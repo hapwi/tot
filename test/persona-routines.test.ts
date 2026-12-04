@@ -76,6 +76,7 @@ function fixture(t: test.TestContext, projectBot = false) {
     text: "Remind me tonight at 8 pm about this",
   });
   let duringRead = () => {};
+  let duringScope = async () => {};
   const chat = {
     store,
     actAs,
@@ -87,7 +88,10 @@ function fixture(t: test.TestContext, projectBot = false) {
         return nativeProjection({ thread: nativeThread("main"), messages: [original] });
       },
     },
-    nativeMcp: { childScope: async () => projection },
+    nativeMcp: { childScope: async () => {
+      await duringScope();
+      return projection;
+    } },
   } as unknown as T3ChatCoordinator;
   const args = {
     action: "create",
@@ -98,12 +102,12 @@ function fixture(t: test.TestContext, projectBot = false) {
     schedule: { type: "once", runAt: "2026-11-11T20:00:00-07:00" },
     evidence: "Remind me tonight at 8 pm",
   };
-  const call = (input: Record<string, unknown> = args) =>
+  const call = (input: Record<string, unknown> = args, initial = projection) =>
     personaRoutine(
       chat,
       { threadId, providerInstanceId: "codex", runtimeProviderSessionId: "session" },
       input,
-      projection,
+      initial,
       () => {},
     );
   return {
@@ -126,6 +130,9 @@ function fixture(t: test.TestContext, projectBot = false) {
     },
     duringRead: (callback: () => void) => {
       duringRead = callback;
+    },
+    duringScope: (callback: () => Promise<void>) => {
+      duringScope = callback;
     },
   };
 }
@@ -189,8 +196,7 @@ test("a registered project bot checks and changes routines only for its project"
     ...f.args, clientRequestId: "persona", actAs: "fantasy",
   }, "different-user-request") as Routine;
   const otherProject = { ...f.args, clientRequestId: "another-project", projectId: "another-project" };
-  await f.scheduler.validateTarget(otherProject);
-  const other = f.scheduler.command(otherProject, "other-project-request") as Routine;
+  const other = (await f.scheduler.prepareCommand(otherProject, "other-project-request"))() as Routine;
   const listed = (await f.call({ action: "list" })).structuredContent as { routines: Routine[] };
   assert.deepEqual(listed.routines.map(({ id }) => id), [own.id]);
   assert.deepEqual((await f.call({ action: "history", id: own.id })).structuredContent, { history: [] });
@@ -202,6 +208,36 @@ test("a registered project bot checks and changes routines only for its project"
   assert.equal((await f.call({ action: "list" })).structuredContent?.total, 0);
   f.projection.thread.projectId = "another-project";
   await assert.rejects(f.call({ action: "list" }), /no longer active/);
+});
+
+test("overlapping project routine saves retain each request's verified permission modes", async (t) => {
+  const f = fixture(t, true);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.duringScope(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  f.projection.thread.runtimeMode = "approval-required";
+  f.projection.thread.interactionMode = "plan";
+  const strict = f.call();
+  await entered.promise;
+  f.duringScope(async () => {});
+  const relaxed = nativeProjection({
+    ...f.projection,
+    thread: { ...f.projection.thread, runtimeMode: "full-access", interactionMode: "default" },
+  });
+  const second = await f.call({ ...f.args, clientRequestId: "second" }, relaxed);
+  release.resolve();
+  const first = (await strict).structuredContent as unknown as Routine;
+  assert.deepEqual(
+    [first, second.structuredContent as unknown as Routine].map(({ projectTarget }) => ({
+      runtime: projectTarget?.runtimeMode,
+      interaction: projectTarget?.interactionMode,
+    })),
+    [{ runtime: "approval-required", interaction: "plan" },
+      { runtime: "full-access", interaction: "default" }],
+  );
 });
 
 test("routine writes require the current user's instruction, not scheduled runs, quoted skill text or completion turns", async (t) => {

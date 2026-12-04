@@ -461,8 +461,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         const verified = await authority.verify();
         authority.assertCurrent();
-        await this.routines.validateTarget(
+        const commit = await this.routines.prepareCommand(
           rawArgs,
+          work.id,
           isRecord(verified) &&
             isRecord(verified.thread) &&
             typeof verified.thread.runtimeMode === "string" &&
@@ -474,6 +475,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             : undefined,
         );
         authority.assertCurrent();
+        return commit();
       }
       return this.routines.command(rawArgs, work.id);
     }

@@ -111,7 +111,7 @@ export class RoutineChatRunner implements RoutineRunner {
     await this.chat.reconcile(session.id);
   }
 
-  async start(run: RoutineRun) {
+  async start(run: RoutineRun, mayDispatch: () => boolean) {
     if (!this.ready() || this.inspect(run).status !== "pending") return;
     if (run.event?.taskId && continuationGate(this.chat.store, run.event.taskId)) return;
     if (run.projectId) {
@@ -120,6 +120,12 @@ export class RoutineChatRunner implements RoutineRunner {
           throw new Error("This project occurrence has no valid explicit project owner.");
         const current = await this.resolveProject(run.projectId);
         if (
+          !mayDispatch() ||
+          !this.ready() ||
+          this.inspect(run).status !== "pending" ||
+          (run.event?.taskId && continuationGate(this.chat.store, run.event.taskId))
+        ) return;
+        if (
           current.projectId !== run.projectId ||
           current.environmentId !== run.projectTarget.environmentId ||
           current.workspaceRoot !== run.projectTarget.workspaceRoot
@@ -127,9 +133,9 @@ export class RoutineChatRunner implements RoutineRunner {
           throw new Error(
             "The scheduled project environment or folder changed; choose the project again before scheduling new work.",
           );
-        if (!this.ready()) return;
         this.chat.store.set(`project-routine-error:${run.id}`, null);
       } catch (error) {
+        if (!mayDispatch()) return;
         this.chat.store.set(
           `project-routine-error:${run.id}`,
           error instanceof Error ? error.message : "The scheduled project is unavailable.",

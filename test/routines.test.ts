@@ -261,6 +261,25 @@ test("unchanged running routine polls perform no writes or client invalidations"
   assert.equal(f.calls.length, 1);
 });
 
+test("deleting one due routine while another starts does not strand the next due routine", async (t) => {
+  const f = fixture(t);
+  const first = f.create();
+  const deleted = f.scheduler.command({ ...f.input, clientRequestId: "deleted" }, "user-source") as Routine;
+  const next = f.scheduler.command({ ...f.input, clientRequestId: "next" }, "user-source") as Routine;
+  const start = f.runner.start;
+  f.runner.start = async (run) => {
+    if (run.routineId === first.id)
+      f.scheduler.command({ action: "delete", id: deleted.id }, "user-source");
+    await start(run);
+  };
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.deepEqual(f.calls.map(({ routineId }) => routineId), [first.id, next.id]);
+  f.reopen();
+  await f.scheduler.tick();
+  assert.deepEqual(f.calls.map(({ routineId }) => routineId), [first.id, next.id]);
+});
+
 test("daily and weekday schedules follow timezone changes and avoid repeated fall-back hours", () => {
   assert.equal(
     nextRoutineAt(
@@ -607,7 +626,7 @@ test("routine dispatch uses a Tot system control and the existing journal, never
     },
   } as unknown as T3ChatCoordinator;
   const runner = new RoutineChatRunner(chat);
-  await runner.start(run);
+  await runner.start(run, () => true);
   assert.equal(dispatched, 1);
   assert.equal(f.store.get(`work-kind:${run.id}`), "routine-control");
   assert.equal(f.store.get(`work-source:${run.id}`)?.environmentId, "tot");
@@ -724,11 +743,11 @@ test("a routine's native dispatch is journaled as a Tot notification and uncerta
     },
   } as unknown as T3ChatCoordinator;
   const runner = new RoutineChatRunner(chat);
-  await assert.rejects(runner.start(run), /lost acknowledgement/);
+  await assert.rejects(runner.start(run, () => true), /lost acknowledgement/);
   assert.equal(runner.inspect(run).status, "unconfirmed");
   const inputKey = `provider-input:${session.activeInputId}` as const;
   session = { ...session, state: "idle", activeInputId: null };
-  await runner.start(run);
+  await runner.start(run, () => true);
   assert.equal(sends, 1);
 
   // Replay the old host's saved waiting row and the later native result turn.
@@ -750,7 +769,7 @@ test("a routine's native dispatch is journaled as a Tot notification and uncerta
     f.store.set("chat-run:tot-session:result", { id: "result", userMessageId: "report", status });
     assert.equal(runner.inspect(run).status, expected);
   }
-  await runner.start(run);
+  await runner.start(run, () => true);
   assert.equal(sends, 1);
 });
 

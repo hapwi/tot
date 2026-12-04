@@ -13,6 +13,8 @@ The desktop browser leaves the chat composer alone, and project bots default to 
 ### Host
 
 - Project bots send implementation to Tot’s worker threads by default, even for small fixes. Related changes stay with the worker already doing the work.
+- Pausing a project routine before it starts prevents that run from starting later. Deleting one routine no longer delays other routines that are due.
+- Project routines keep the approval and Plan settings of the request that saved them, even when two requests arrive together.
 
 ### iPhone development build
 
