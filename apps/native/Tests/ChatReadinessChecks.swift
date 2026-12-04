@@ -46,7 +46,10 @@ private final class GrantFixture: URLProtocol, @unchecked Sendable {
             var granted = false
             let channel = ConversationSocket(api: api, target: target, configuration: config,
                                             onWriteAvailability: { if $0 { granted = true } })
+            channel.pause()
             await channel.warm()
+            precondition(!granted, "A backgrounded socket must not connect")
+            await channel.retryIfNeeded()
             precondition(granted == (host == "verified"), "Unexpected chat readiness for \(host)")
             channel.close(); history.cancel(); api.close()
         }

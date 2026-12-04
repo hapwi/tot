@@ -8,6 +8,7 @@
 
 ### iPhone development build
 
+- The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
 - Project activity and Team show project and provider icons, worker models, reasoning and elapsed time when available.
 - The Personas picker uses saved avatars, and Channels uses desktop-style project initials and a compact reconnecting row.

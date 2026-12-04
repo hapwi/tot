@@ -350,6 +350,10 @@ final class TotStore {
         return projectBotActivities[id]?.isWorking == true || localWorkers.contains { $0.projectId == id && $0.isExecuting }
     }
 
+    func phonePersonaIsRunning(_ id: String) -> Bool {
+        phase == "Connected" && allPhonePersonaActivities[id]?.isWorking == true
+    }
+
     func phoneChannel(forProjectBot id: String) -> PhoneChannel? {
         guard let entry = projectBotActivities.first(where: { $0.value.id == id }) else { return nil }
         return PhoneChannel(id: id, title: entry.value.name, projectId: entry.key, thread: nil)
@@ -654,6 +658,7 @@ final class TotStore {
 
     private func activate(_ record: ConnectionRecord) throws {
         let savedDraft = try ComposerDraft.load(for: record.instanceId)
+        retireConversationSocket()
         streamID = nil; api?.close(); refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]; knownOrder = []
@@ -700,7 +705,7 @@ final class TotStore {
         } else {
             // The app may be suspended right after this; write the reading copy before returning.
             saveConversationSnapshot(immediately: true)
-            retireConversationSocket(keepMessages: true)
+            conversationSocket?.pause()
             persist(immediately: true)
             streamID = nil
             connectionTask?.cancel(); connectionTask = nil
@@ -1420,7 +1425,7 @@ final class TotStore {
         }
         threadProjection = feed
         feed.receivePersonas(Array(personaProfiles.values))
-        let channel = ConversationSocket(api: api, target: target, onThreadEvent: { [weak feed] data in feed?.receive(data) },
+        let channel = ConversationSocket(api: api, target: target, onThreadBatch: { [weak feed] data in feed?.receiveBatch(data) },
                                          onWriteAvailability: { [weak self] ready in
             guard self?.feedID == id else { return }
             self?.chatWriteReady = ready

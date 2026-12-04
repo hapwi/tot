@@ -3,8 +3,8 @@ import Foundation
 /// A foreground connection to the same Orchestrator V2 command stream used by Tot desktop.
 ///
 /// One authenticated socket carries both `orchestration.dispatchCommand` writes and a bounded
-/// `orchestration.subscribeThread` stream for the conversation thread. Each stream item is passed
-/// raw to `onThreadEvent`; the owner keeps the projection. A receipt finishes on the server's
+/// `orchestration.subscribeThread` stream for the conversation thread. Ordered batches reach
+/// `onThreadBatch`; the owner keeps the projection. A receipt finishes on the server's
 /// `Exit`, or when the thread shows a user message with the exact same id. A command is never
 /// resent: an unconfirmed write either reconciles against the thread or fails after a deadline.
 @MainActor
@@ -21,11 +21,12 @@ final class ConversationSocket {
 
     private static let receiptDeadline: Duration = .seconds(45)
     private static let reconciliationGrace: Duration = .seconds(10)
+    private static let replayBatchLimit = 64
 
     let target: ConversationTarget
     private let api: BackendClient
     private let session: URLSession
-    private let onThreadEvent: @MainActor (Data) -> Void
+    private let onThreadBatch: @MainActor (Data) -> Void
     private let onWriteAvailability: @MainActor (Bool) -> Void
     private let onAvailability: @MainActor (Bool) -> Void
     private var opening: Task<URLSessionWebSocketTask, Error>?
@@ -34,6 +35,7 @@ final class ConversationSocket {
     private var heartbeat: Task<Void, Never>?
     private var lastFrame = ContinuousClock.now
     private var closed = false
+    private var paused = false
     private var requestNumber = 0
     /// Keyed by message id, so a message id can only be in flight once.
     private var writes: [String: Write] = [:]
@@ -42,25 +44,36 @@ final class ConversationSocket {
     private var itemReads: [String: ItemReceipt.Continuation] = [:]
     private var subscription: String?
     private var synchronized = false
-    /// Last applied thread sequence; resubscriptions resume after it.
+    /// The cursor belongs to the retained projection. Flush received items to it before disconnecting.
     private var sequence: Int?
+    private var threadBatch: [[String: Any]] = []
     private var subscribeFailures = 0
     private var resubscribe: Task<Void, Never>?
     private var reconnectAttempts = 0
     private var reconnect: Task<Void, Never>?
 
     init(api: BackendClient, target: ConversationTarget, configuration: URLSessionConfiguration = .ephemeral,
-         onThreadEvent: @escaping @MainActor (Data) -> Void = { _ in },
+         onThreadBatch: @escaping @MainActor (Data) -> Void = { _ in },
          onWriteAvailability: @escaping @MainActor (Bool) -> Void = { _ in },
          onAvailability: @escaping @MainActor (Bool) -> Void = { _ in }) {
         self.api = api
         self.target = target
-        self.onThreadEvent = onThreadEvent
+        self.onThreadBatch = onThreadBatch
         self.onWriteAvailability = onWriteAvailability
         self.onAvailability = onAvailability
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 12
         session = URLSession(configuration: configuration, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }
+
+    /// Release the connection while iOS is backgrounded, but keep its cursor and projection.
+    func pause() {
+        guard !closed else { return }
+        paused = true
+        opening?.cancel()
+        reconnect?.cancel(); reconnect = nil
+        resubscribe?.cancel(); resubscribe = nil
+        if let socket { disconnect(socket) }
     }
 
     func close() {
@@ -76,6 +89,7 @@ final class ConversationSocket {
 
     /// Opens the socket and its thread subscription. Call again on return to the foreground.
     func warm() async {
+        guard !closed, !paused else { return }
         reconnectAttempts = 0
         subscribeFailures = 0
         do {
@@ -86,7 +100,9 @@ final class ConversationSocket {
 
     /// Wake a pending retry without disturbing a healthy socket or an in-flight message receipt.
     func retryIfNeeded() async {
-        guard !closed, !synchronized else { return }
+        guard !closed else { return }
+        paused = false
+        guard !synchronized else { return }
         reconnect?.cancel(); reconnect = nil
         resubscribe?.cancel(); resubscribe = nil
         await warm()
@@ -105,12 +121,13 @@ final class ConversationSocket {
     }
 
     private func connect() async throws -> URLSessionWebSocketTask {
-        guard !closed else { throw CancellationError() }
+        guard !closed, !paused else { throw CancellationError() }
         if let socket { return socket }
         if let opening { return try await opening.value }
         let attempt = Task {
             let grant = try api.request("/api/chat/browser-session", method: "POST", data: Data("{}".utf8))
             let (data, response) = try await session.data(for: grant)
+            try Task.checkCancellation()
             try api.validate(response, data: data)
             guard try JSONDecoder().decode(ConversationTarget.self, from: data) == target else {
                 throw TotError.message("The host conversation changed. Reopen chat to reconnect.")
@@ -130,7 +147,8 @@ final class ConversationSocket {
             }
             address.scheme = "wss"; address.path = "/ws"
             address.queryItems = [.init(name: "wsTicket", value: ticket.ticket), .init(name: "orchestrationProtocol", value: "2")]
-            guard let url = address.url, !closed else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard let url = address.url, !closed, !paused else { throw CancellationError() }
             let channel = session.webSocketTask(with: url)
             socket = channel
             channel.resume()
@@ -312,7 +330,7 @@ final class ConversationSocket {
     // MARK: Thread subscription
 
     private func subscribe(_ channel: URLSessionWebSocketTask) {
-        guard !closed, socket === channel, subscription == nil else { return }
+        guard !closed, !paused, socket === channel, subscription == nil else { return }
         resubscribe?.cancel(); resubscribe = nil
         let id = nextRequestId()
         subscription = id
@@ -324,6 +342,7 @@ final class ConversationSocket {
     }
 
     private func subscriptionEnded(on channel: URLSessionWebSocketTask) {
+        flushThreadBatch()
         subscription = nil
         synchronized = false
         onAvailability(false)
@@ -351,20 +370,32 @@ final class ConversationSocket {
             sequence = Self.int(item["snapshotSequence"]) ?? sequence
             if let projection = item["projection"] as? [String: Any] { confirmed = Self.userMessageIds(projection: projection) }
         case "synchronized":
+            flushThreadBatch()
             synchronized = true
             onAvailability(true)
-        default: break
+        default: return
         }
         subscribeFailures = 0
         reconnectAttempts = 0
-        if JSONSerialization.isValidJSONObject(item), let data = try? JSONSerialization.data(withJSONObject: item) {
-            onThreadEvent(data)
+        if kind != "synchronized" {
+            threadBatch.append(item)
+            // Publish a cold snapshot immediately. Replay publishes at the completion
+            // marker or in bounded groups, even when split across transport chunks.
+            if kind == "snapshot" || threadBatch.count >= Self.replayBatchLimit { flushThreadBatch() }
         }
         for id in confirmed { settle(id, nil) }
         if kind == "synchronized" {
             // The thread is current. Writes whose receipt was lost and are still missing get a short grace.
             for (id, write) in writes where write.requestId == nil { reschedule(id, after: Self.reconciliationGrace) }
         }
+    }
+
+    private func flushThreadBatch() {
+        guard !threadBatch.isEmpty else { return }
+        if let data = try? JSONSerialization.data(withJSONObject: threadBatch) {
+            onThreadBatch(data)
+        }
+        threadBatch.removeAll(keepingCapacity: true)
     }
 
     private static func userMessageIds(event: [String: Any]) -> Set<String> {
@@ -478,6 +509,7 @@ final class ConversationSocket {
                     guard let requestId else { continue }
                     if requestId == subscription {
                         for value in frame["values"] as? [Any] ?? [] { receive(value) }
+                        if synchronized { flushThreadBatch() }
                     }
                     // The server holds the next chunk until this one is acknowledged.
                     if self.socket === channel { send(["_tag": "Ack", "requestId": requestId], on: channel) }
@@ -515,6 +547,7 @@ final class ConversationSocket {
 
     private func disconnect(_ channel: URLSessionWebSocketTask) {
         guard self.socket === channel else { return }
+        flushThreadBatch()
         socket = nil
         routeProbe?.cancel(); routeProbe = nil
         onWriteAvailability(false)
@@ -533,7 +566,7 @@ final class ConversationSocket {
     }
 
     private func scheduleReconnect() {
-        guard !closed, reconnect == nil else { return }
+        guard !closed, !paused, reconnect == nil else { return }
         reconnectAttempts += 1
         let delay = Self.backoff(reconnectAttempts, base: 0.5, cap: 15)
         reconnect = Task { [weak self] in

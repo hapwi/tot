@@ -12,6 +12,7 @@ struct WorkerThreadView: View {
     var requestKey: String? = nil
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
+    var sentMessageRevision = 0
     @State private var newReplies = UnreadReplyBoundary()
     @State private var dockFocus: String?
     @State private var viewportHeight: CGFloat = 640
@@ -47,6 +48,18 @@ struct WorkerThreadView: View {
     }
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
+    private var activelyUpdating: Bool {
+        if agent?.isExecuting == true || activeRunId != nil { return true }
+        if let project = channel?.projectId { return store.phoneProjectIsRunning(project) }
+        if let channel { return store.phonePersonaIsRunning(channel.id) }
+        return false
+    }
+
+    private struct RefreshKey: Equatable {
+        let scene: ScenePhase
+        let working: Bool
+        let sentMessageRevision: Int
+    }
 
     var body: some View {
         if channel != nil {
@@ -139,13 +152,14 @@ struct WorkerThreadView: View {
         .refreshable { await read() }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onAppear { if !loaded { restore() } }
-        // Web agent-thread: the first read never waits; the repeating refresh pauses in the background.
-        .task(id: scenePhase) {
+        // Read immediately on open, foreground, a confirmed send, or a change in work
+        // status. Keep idle threads on the slower cadence.
+        .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
             guard scenePhase == .active else { return }
             if !loaded { restore() }
             await read()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
                 guard !Task.isCancelled else { return }
                 await read()
             }
@@ -381,6 +395,8 @@ struct WorkerThreadView: View {
         do {
             let suffix = older ? "&beforePosition=\(before ?? 0)" : after.map { "&afterPosition=\($0)" } ?? "&window=recent"
             let next: WorkerTranscript.Page = try await api.get("/api/agent?threadId=\(threadQuery)\(suffix)")
+            try Task.checkCancellation()
+            guard store.api === api else { return }
             let updated = merge(next.items)
             if older || after == nil { before = next.historyBefore }
             if !older, let last = next.items.last?.position { after = max(0, last - 1) }
@@ -396,6 +412,7 @@ struct WorkerThreadView: View {
             }
         } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled, store.api === api else { return }
             loaded = true
             self.error = error.localizedDescription
         }
@@ -480,6 +497,7 @@ struct PhoneChannelView: View {
     let showCallDock: Bool
     @AppStorage private var text: String
     @State private var sentThreadId: String?
+    @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
     @State private var importing = false
     @State private var uploading = false
@@ -529,7 +547,8 @@ struct PhoneChannelView: View {
     var body: some View {
         Group {
             if let reference {
-                WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused).id(reference.id)
+                WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
+                                 sentMessageRevision: sentMessageRevision).id(reference.id)
             } else {
                 ContentUnavailableView("No messages yet", systemImage: "bubble.left",
                                        description: Text("Start a conversation with \(channel.title)."))
@@ -711,6 +730,7 @@ struct PhoneChannelView: View {
             guard store.api === api else { return }
             guard receipt.delivered else { throw TotError.message("Tot didn’t confirm delivery. Your draft is still here.") }
             sentThreadId = receipt.threadId ?? sentThreadId
+            sentMessageRevision += 1
             text = ""
             pendingFiles = []
             attempt = nil

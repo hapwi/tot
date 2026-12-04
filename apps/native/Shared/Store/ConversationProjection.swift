@@ -25,7 +25,7 @@ struct ConversationWindow: Decodable, Sendable {
 @MainActor final class ConversationProjection {
     private typealias HistoryReceipt = AsyncStream<Bool>.Continuation
     private enum Input: Sendable {
-        case event(Data)
+        case batch(Data)
         case visual(Data, ConversationVisual.Lookup)
         case personas(Data)
         case history(Data, String, HistoryReceipt)
@@ -50,9 +50,9 @@ struct ConversationWindow: Decodable, Sendable {
                 let result: JSValue?
                 let receipt: HistoryReceipt?
                 switch event {
-                case .event(let data):
+                case .batch(let data):
                     receipt = nil
-                    result = projection?.invokeMethod("receive", withArguments: [String(decoding: data, as: UTF8.self), target.threadId, target.environmentId])
+                    result = projection?.invokeMethod("receiveBatch", withArguments: [String(decoding: data, as: UTF8.self), target.threadId, target.environmentId])
                 case .visual(let data, let lookup):
                     receipt = nil
                     result = projection?.invokeMethod("receiveVisual", withArguments: [String(decoding: data, as: UTF8.self), lookup.threadId, lookup.itemId, target.environmentId])
@@ -72,7 +72,7 @@ struct ConversationWindow: Decodable, Sendable {
         }
     }
 
-    func receive(_ event: Data) { input.yield(.event(event)) }
+    func receiveBatch(_ batch: Data) { input.yield(.batch(batch)) }
     func receiveVisual(_ item: Data, lookup: ConversationVisual.Lookup) { input.yield(.visual(item, lookup)) }
     func receivePersonas(_ profiles: [PersonaProfile]) {
         struct Evidence: Encodable { let id, name, updatedAt: String }
