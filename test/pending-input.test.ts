@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import type { InputQuestion } from "../web/src/lib/api.ts";
-import { PendingInputs, validateAnswers } from "../src/pending-input.ts";
+import { PendingInputs, readPendingInputCollection, validateAnswers } from "../src/pending-input.ts";
 import { buildAnswers, resolveAnswer, selectOption } from "../web/src/lib/pending-input.ts";
 
 const questions: InputQuestion[] = [
@@ -35,6 +35,28 @@ const questions: InputQuestion[] = [
   },
 ];
 const answers = { "choice id": " one ", many: [" A ", "B"], text: "  exact initial\n" };
+
+test("reading worker questions stays available while a worker check stalls and recovers", async (t) => {
+  const f = fixture(t);
+  const call = f.pending.t3.call.bind(f.pending.t3);
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  t.mock.method(f.pending.t3, "call", async (...args: Parameters<typeof call>) => {
+    await gate;
+    return Reflect.apply(call, undefined, args);
+  });
+  f.setOpen(["request"]);
+  assert.deepEqual(readPendingInputCollection(f.pending), { requests: [] });
+  await Promise.resolve();
+  assert.ok(f.pending.polling, "the slow worker is still being checked after the host has replied");
+  finish();
+  await f.pending.polling;
+  const [request] = readPendingInputCollection(f.pending).requests;
+  assert.equal(request?.status, "pending");
+  assert.deepEqual(request?.questions, questions);
+  await Promise.resolve();
+  await f.pending.polling;
+});
 
 test("legacy question ownership reads environment IDs without hydrating conversation text", (t) => {
   const f = fixture(t);

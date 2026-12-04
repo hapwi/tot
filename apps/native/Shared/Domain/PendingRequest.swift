@@ -7,11 +7,13 @@ struct PendingRequest: Decodable, Identifiable, Sendable {
     let title: String?
     let summary: String?
     let status: String
+    let responding: Bool?
     let live: Bool?
     /// Tot Chat marks questions that do not pause its current run as non-blocking.
     let blocking: Bool?
     let schemaHash: String?
     let projectTitle: String?
+    let projectId: String?
     let environmentId: String?
     let threadId: String?
     var workerReference: WorkerReference? {

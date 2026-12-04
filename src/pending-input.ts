@@ -20,7 +20,10 @@ type NativeQuestionTarget = {
   runId: string;
   requestIds: string[];
 };
-type ResolveNativeQuestions = (environmentId: string, threadId: string) => Promise<NativeQuestionTarget | null>;
+type ResolveNativeQuestions = (
+  environmentId: string,
+  threadId: string,
+) => Promise<NativeQuestionTarget | null>;
 
 const settledWorkerStatuses = new Set([
   "completed",
@@ -140,6 +143,7 @@ export class PendingInputs {
   >();
   verified: boolean;
   private nativeThreads = new Map<string, string>();
+  private nativeAttention = { environmentId: "", threads: new Set<string>() };
   private nativeQuestions?: ResolveNativeQuestions;
   checked = new Map<string, number>();
   private targetCache?: {
@@ -273,6 +277,7 @@ export class PendingInputs {
       )
       .map((r) => ({
         ...r,
+        ...(this.responding.has(r.key) ? { responding: true } : {}),
         status: this.verified || r.nativeRunId ? r.status : "unverified",
         error: this.verified || r.nativeRunId ? r.error : "Checking whether this question is still open…",
       }));
@@ -317,6 +322,10 @@ export class PendingInputs {
     });
     return this.polling;
   }
+  observeNativeQuestions(environmentId: string, threads: Iterable<string>) {
+    if (this.environment() === environmentId)
+      this.nativeAttention = { environmentId, threads: new Set(threads) };
+  }
   async refreshThread(threadId: string) {
     await this.poll(threadId);
     return this.view().filter((request) => request.threadId === threadId);
@@ -326,12 +335,19 @@ export class PendingInputs {
     if (!environmentId) return;
     const before = JSON.stringify(this.view());
     const tracked = new Map(this.targets().map((target) => [target.threadId, target]));
-    const nativeThreads = new Set(
-      [...this.nativeThreads].filter(([, env]) => env === environmentId).map(([thread]) => thread),
-    );
+    const nativeThreads = new Set([
+      ...[...this.nativeThreads].filter(([, env]) => env === environmentId).map(([thread]) => thread),
+      ...this.records().filter((record) =>
+        record.environmentId === environmentId && record.nativeRunId &&
+        (record.status === "pending" || record.status === "unverified"),
+      ).map((record) => record.threadId),
+    ]);
+    const attention = this.nativeAttention.environmentId === environmentId
+      ? this.nativeAttention.threads
+      : new Set<string>();
     const threadIds = onlyThread
       ? [onlyThread]
-      : new Set([...tracked.keys(), ...nativeThreads]);
+      : new Set([...tracked.keys(), ...nativeThreads, ...attention]);
     // Includes terminal runs: message-mode questions can outlive the provider turn.
     for (const threadId of threadIds) {
       if (this.environment() !== environmentId) return;
@@ -349,14 +365,14 @@ export class PendingInputs {
       const key = `${environmentId}:${threadId}`;
       const open = observed.some((record) => ["pending", "unverified"].includes(record.status));
       if (
-        !onlyThread && target && !open &&
+        !onlyThread && target && !open && !attention.has(threadId) &&
         !(target.liveUntil > Date.now()) &&
         Date.now() - (this.checked.get(key) ?? 0) < 120000
       )
         continue;
       this.checked.set(key, Date.now());
       try {
-        const native = !target || nativeThreads.has(threadId)
+        const native = !target || nativeThreads.has(threadId) || attention.has(threadId)
           ? await this.nativeQuestions?.(environmentId, threadId)
           : null;
         if (this.environment() !== environmentId) return;
@@ -459,8 +475,12 @@ export class PendingInputs {
         throw new Error("An earlier answer is still being confirmed.");
       return existing.promise;
     }
-    const promise = this.send(input).finally(() => this.responding.delete(input.key));
+    const promise = this.send(input).finally(() => {
+      this.responding.delete(input.key);
+      this.notify();
+    });
     this.responding.set(input.key, { promise, fingerprint });
+    this.notify();
     return promise;
   }
   async send({ key, schemaHash, answers }: PendingAnswerInput) {
@@ -606,6 +626,10 @@ export class PendingInputConnections {
     const failed = results.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
   }
+  observeNativeQuestions(environmentId: string, threads: Iterable<string>) {
+    this.inputs.find((item) => item.environment() === environmentId)
+      ?.observeNativeQuestions(environmentId, threads);
+  }
   refreshThread(environmentId: string, threadId: string) {
     const input = this.inputs.find((item) => item.environment() === environmentId);
     if (!input) throw new Error("This worker computer is no longer connected.");
@@ -620,4 +644,10 @@ export class PendingInputConnections {
     if (!target) throw new Error("This pending question has no authorized environment.");
     return target.respond(input);
   }
+}
+
+/** A slow worker computer must not make the connected Tot host appear offline. */
+export function readPendingInputCollection(source: Pick<PendingInputConnections, "view" | "refresh">) {
+  void Promise.resolve().then(() => source.refresh()).catch(() => {});
+  return { requests: source.view() };
 }

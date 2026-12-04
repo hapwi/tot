@@ -57,6 +57,22 @@ struct ConversationView: View {
                 }
             }
             .overlayPreferenceValue(TranscriptBoundsKey.self) { bounds in
+                if let anchor = bounds.composer {
+                    GeometryReader { surface in
+                        let composer = surface[anchor]
+                        let glassInset = bounds.glass.map { max(0, surface[$0].minX - composer.minX) } ?? 0
+                        Color.clear.allowsHitTesting(false)
+                            .overlay(alignment: .topLeading) {
+                                // These controls extend into the transcript, beyond the composer's hit region.
+                                dockCards(height: dockViewport.visibleHeight, glassInset: glassInset)
+                                    .frame(width: composer.width)
+                                    .alignmentGuide(.top) { $0[.bottom] }
+                                    .offset(x: composer.minX, y: composer.minY - Self.cardGap)
+                            }
+                    }
+                }
+            }
+            .overlayPreferenceValue(TranscriptBoundsKey.self) { bounds in
                 if let dock = bounds.dock {
                     GeometryReader { surface in
                         let cards = bounds.cards.map { surface[$0] }
@@ -324,7 +340,6 @@ struct ConversationView: View {
     }
 
     private var composerDock: some View {
-        let visibleHeight = dockViewport.visibleHeight
         let lift = dockViewport.keyboardLift
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
@@ -334,13 +349,6 @@ struct ConversationView: View {
                          onFocus: { newReplies.setActive($0) })
                 .transformEnvironment(\.chatCovered) { $0 = $0 || composerCovered || openWorker != nil }
                 .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
-        }
-        .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
-            GeometryReader { dock in
-                let glassInset = glass.map { max(0, dock[$0].minX) } ?? 0
-                Color.clear.allowsHitTesting(false)
-                    .overlay(alignment: .top) { dockCards(height: visibleHeight, glassInset: glassInset) }
-            }
         }
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
@@ -375,7 +383,6 @@ struct ConversationView: View {
         // Card changes animate locally; nothing outside the cards moves with them.
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: DockLayout(store: store, requests: docked))
         .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.cards = $1 }
-        .alignmentGuide(.top) { $0[.bottom] - (cardSlot - Self.cardGap) }
     }
 
     private func transcriptRow(_ row: ConversationRow, isLatest: Bool) -> some View {
@@ -750,11 +757,12 @@ private struct DockLayout: Equatable {
 }
 
 /// Resolve the last row and the dock together so keyboard and scroll changes share a coordinate space.
-private struct TranscriptBoundsKey: PreferenceKey {
+struct TranscriptBoundsKey: PreferenceKey {
     struct Bounds {
         var latest: Anchor<CGRect>?
         var dock: Anchor<CGRect>?
         var composer: Anchor<CGRect>?
+        var glass: Anchor<CGRect>?
         var cards: Anchor<CGRect>?
         var voice: Anchor<CGRect>?
     }
@@ -766,6 +774,7 @@ private struct TranscriptBoundsKey: PreferenceKey {
         value.latest = next.latest ?? value.latest
         value.dock = next.dock ?? value.dock
         value.composer = next.composer ?? value.composer
+        value.glass = next.glass ?? value.glass
         value.cards = next.cards ?? value.cards
         value.voice = next.voice ?? value.voice
     }

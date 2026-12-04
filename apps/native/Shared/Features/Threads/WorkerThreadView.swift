@@ -63,6 +63,9 @@ struct WorkerThreadView: View {
     }
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
+    private var requests: [DockedRequest] {
+        store.dockedRequests(for: worker, projectId: channel?.projectId)
+    }
     private var activelyUpdating: Bool {
         if agent?.isExecuting == true || activeRunId != nil { return true }
         if let project = channel?.projectId { return store.phoneProjectIsRunning(project) }
@@ -128,7 +131,7 @@ struct WorkerThreadView: View {
             .padding(.trailing, 16)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: requests.map(\.id))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         .background { theme.background.ignoresSafeArea() }
         .onChange(of: scenePhase == .active && (channel == nil ? following && !userScrolling : composerActive),
@@ -156,11 +159,11 @@ struct WorkerThreadView: View {
         }
         .task(id: scenePhase) {
             if scenePhase == .active, channel == nil, worker.expectsQuestion,
-               store.dockedRequests(for: worker).isEmpty {
+               requests.isEmpty {
                 await checkWorkerQuestion()
             }
         }
-        .onChange(of: store.dockedRequests(for: worker).isEmpty, initial: true) { _, empty in
+        .onChange(of: requests.isEmpty, initial: true) { _, empty in
             if !empty { openedQuestion = true }
         }
         .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
@@ -295,7 +298,7 @@ struct WorkerThreadView: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
             }
-            if loaded && items.isEmpty && outgoing.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
+            if loaded && items.isEmpty && outgoing.isEmpty && error == nil && requests.isEmpty {
                 Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
             }
@@ -305,7 +308,7 @@ struct WorkerThreadView: View {
 
     /// Only actionable requests and recoverable errors need space below the transcript.
     private var footer: some View {
-        let docked = store.dockedRequests(for: worker)
+        let docked = requests
         return VStack(spacing: 0) {
             DockSlot(present: !docked.isEmpty) {
                 RequestDock(requests: docked, maxHeight: min(520, max(200, viewportHeight * 0.6)), focus: $dockFocus)
@@ -723,6 +726,14 @@ struct PhoneChannelView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             callDock
+            if reference == nil, let projectId = channel.projectId {
+                let requests = store.projectRequests(projectId, environment: store.personaEnvironment)
+                if !requests.isEmpty {
+                    RequestDock(requests: requests, maxHeight: 320, focus: .constant(nil))
+                        .frame(maxWidth: 720).frame(maxWidth: .infinity)
+                        .padding(.horizontal, 12).padding(.bottom, 8)
+                }
+            }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { composer }
         .measureComposerViewport(dockViewport)

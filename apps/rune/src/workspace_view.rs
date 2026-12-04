@@ -2814,19 +2814,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.
+    let environment_id = &s.catalog.environment_id;
+    let thread_scope = |thread_id: String| DrawerScope::Thread {
+        thread_id,
+        environment_id: environment_id.clone(),
+    };
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
-        Page::Worker { thread, .. } => Some(DrawerScope::Thread(thread.clone())),
+        Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
         Page::Persona { .. } => persona_thread.map(str::to_owned)
-            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(DrawerScope::Thread),
-        Page::Project(_) => project.map(|p| DrawerScope::Project {
-            project_id: p.project_id.clone().unwrap_or_else(|| p.id.clone()),
-            thread_ids: p
-                .thread_id
-                .iter()
-                .cloned()
-                .chain(p.workers.iter().map(|w| w.thread_id.clone()))
-                .collect(),
+            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
+        Page::Project(_) => project.and_then(|p| p.project_id.clone()).map(|project_id| DrawerScope::Project {
+            project_id,
+            environment_id: environment_id.clone(),
         }),
     };
     if let Some(drawer) = scope.filter(|_| !compact).and_then(|scope| {

@@ -223,7 +223,7 @@ export function QuestionCard({
   const question = request.questions[Math.min(index, request.questions.length - 1)];
   const answer = question && drafts[question.id];
   const complete = buildAnswers(request.questions, drafts);
-  const blocked = submitting || checking || request.status !== "pending";
+  const blocked = submitting || checking || request.responding === true || request.status !== "pending";
   const change = (value: NonNullable<typeof answer>) => {
     const next = { ...drafts, [question.id]: value };
     setDrafts(next);
@@ -290,7 +290,7 @@ export function QuestionCard({
       data-question-thread={request.threadId}
       data-question-environment={request.environmentId}
       role="group"
-      aria-busy={submitting}
+      aria-busy={submitting || request.responding}
       tabIndex={-1}
       aria-label={`Question: ${request.title}`}
       className="tot-request flex max-h-[min(32rem,calc(var(--tot-viewport-height,100dvh)*0.65))] min-h-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset md:max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))]"
@@ -311,7 +311,7 @@ export function QuestionCard({
           index={index}
           blocked={blocked}
           checking={checking}
-          submitting={submitting}
+          submitting={submitting || request.responding === true}
           complete={complete}
           onCheck={() => void check()}
           onChange={change}

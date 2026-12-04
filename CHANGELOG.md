@@ -8,6 +8,7 @@ Candidate: 1.11.4
 
 - Project errors and the Codex sign-in page identify Tot when you are using Tot’s host, not a separate T3 Code instance.
 - You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
+- Worker questions appear in Tot chat and in the project chat that owns them. Answer from either place and the question closes in both.
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
 
 ### Live Voice
@@ -25,6 +26,7 @@ Candidate: 1.11.4
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
+- In flight no longer reports that Tot is offline when only the worker-question check is slow.
 
 ### iPhone development build
 

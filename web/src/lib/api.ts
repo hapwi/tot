@@ -621,6 +621,7 @@ export type PendingInput = {
   questions: InputQuestion[];
   schemaHash?: string;
   status: "pending" | "unverified";
+  responding?: boolean;
   error?: string | null;
   firstSeenAt: string;
 };
