@@ -998,7 +998,9 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   const delegateTool = tools.find((tool: { name: string }) => tool.name === "delegate_task");
-  assert.match(delegateTool?.description, /shared local folder with inherited access/);
+  assert.match(delegateTool?.description, /subagent owned by this project conversation/);
+  assert.match(delegateTool?.description, /worktree isolation when the task writes or requires a clean checkout/);
+  assert.match(delegateTool?.description, /For ongoing implementation, delegate to the owning worker/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));
   const shadcn = await f.invoke("tot_shadcn_skill", { document: "rules/composition.md" }, claims);
