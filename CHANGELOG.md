@@ -2,17 +2,10 @@
 
 ## Unreleased
 
-Candidate: 1.10.3
-
-Tot remembers what you’ve read when you update or reopen the desktop app.
-
-### Desktop
-
-- Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
-- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
-
 ### iPhone development build
 
+- Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
+- Provider limits shows the reset credit balance beside a compact Use credit button.
 - Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
 - Marking messages read clears the divider without shifting the conversation.
 - Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
@@ -48,6 +41,17 @@ Tot remembers what you’ve read when you update or reopen the desktop app.
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.3 - 2026-12-04
+
+GitHub published release `469292083` as Latest stable from `6d6284a6053ae370e46f57e0633d23515ae31388` with 12 verified assets. [Tot 1.10.3](https://github.com/hapwi/tot/releases/tag/v1.10.3)
+
+Tot remembers what you’ve read when you update or reopen the desktop app.
+
+### Desktop
+
+- Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
+- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
 
 ## 1.10.2 - 2026-12-04
 

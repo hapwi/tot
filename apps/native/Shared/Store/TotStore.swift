@@ -339,6 +339,17 @@ final class TotStore {
         }
     }
 
+    var phoneFlightWorkers: [Agent] {
+        localWorkers.filter { $0.isExecuting || $0.attention == "approval" || $0.attention == "question" }
+    }
+
+    var phoneFlightIsEmpty: Bool {
+        phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
+            (phoneFlightProjects.isEmpty && !personaActivity.contains { persona in
+                persona.visibleThreads.contains { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }
+            }))
+    }
+
     var phoneFlightIsRunning: Bool {
         guard phase == "Connected" else { return false }
         return localWorkers.contains(where: \.isExecuting) || activePersonas.contains(where: \.isWorking)

@@ -98,13 +98,17 @@ private struct UsageAccountCard: View {
                     Text("No usage windows reported yet.").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 }
                 if let credits = account.credits, credits > 0, account.creditId != nil, !account.stale {
-                    Button(action: redeem) {
-                        Text("Use a reset credit (\(credits) available)")
-                            .font(.tot(.footnote, weight: .medium))
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            creditBalance(credits).fixedSize()
+                            Spacer(minLength: 4)
+                            useCreditButton.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            creditBalance(credits)
+                            useCreditButton
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(theme.foreground)
-                    .disabled(!canRedeem)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,6 +117,24 @@ private struct UsageAccountCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.usage.account")
+    }
+
+    private func creditBalance(_ credits: Int) -> some View {
+        Text(credits == 1 ? "1 reset credit available" : "\(credits) reset credits available")
+            .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+    }
+
+    private var useCreditButton: some View {
+        Button(action: redeem) {
+            Text("Use credit").font(.tot(.caption, weight: .semibold))
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(theme.activityHeader, in: .capsule)
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRedeem)
+        .opacity(canRedeem ? 1 : 0.5)
+        .accessibilityLabel("Use a reset credit")
     }
 }
 
