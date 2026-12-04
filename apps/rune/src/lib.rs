@@ -658,6 +658,9 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
+        if page == Page::Main && let Some(phone) = &self.phone_host {
+            (phone.open)(PhoneDestination::Main);
+        }
         if !workspace_view::conversation_shown(self) {
             self.unread_visit = None;
         }
@@ -1118,6 +1121,14 @@ impl State {
         self.pins.close_menu();
         self.terminals_menu.toggle(self.work_area_state.client(), self.wake.as_ref());
     }
+    fn poll_work_area_reveal(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        let open = self.work_area && !self.embedded;
+        if self.work_area_state.is_browser_visible() {
+            self.work_area_state.reveal.snap(open)
+        } else {
+            self.work_area_state.reveal.poll(open, now, tx)
+        }
+    }
     fn open_work_area(&mut self) {
         // Opening a tool is a layout change, not navigation. Prefer a split wherever it fits.
         self.work_area_state.bench.expanded = false;
@@ -1274,6 +1285,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
     }
     let mut changed = false;
+    if s.phone_host.as_ref().is_some_and(|phone| (phone.take_channels_request)()) {
+        s.sidebar = true;
+        s.pins.close_menu();
+        changed = true;
+    }
     let mut unread_inputs_changed = false;
     if let Some(position) = s.restore_scroll.take() {
         match position {
@@ -1369,7 +1385,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.close_work_area();
         changed = true;
     }
-    changed |= s.work_area_state.reveal.poll(s.work_area && !s.embedded, now, tx);
+    changed |= s.poll_work_area_reveal(now, tx);
     for project_id in s.work_area_state.take_project_visits() {
         changed |= s.visit_work_area_project(&project_id);
     }
@@ -1646,6 +1662,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(d) = s.work_area_state.refresh_live_pages(new_tab, project, std::time::Instant::now()) {
         next_wake = next_wake.min(d);
     }
+    if s.surfaces.is_waiting_for_pairing() {
+        next_wake = next_wake.min(Duration::from_secs(1));
+    }
     tx.wake_after(next_wake);
     changed
 }
@@ -1712,9 +1731,7 @@ fn workspace(
         ..AppSpec::new("Tot", (960., 680.), || unreachable!(), view)
     };
     let app = App::new(spec).init(move || {
-        let visit_storage = if embedded { None } else {
-            project_visits::ProjectVisits::for_host(&host.project_visit_identity())
-        };
+        let visit_storage = project_visits::ProjectVisits::for_host(&host.project_visit_identity());
         let cache = startup_cache::StartupCache::for_host(&host.cache_identity);
         let mut state = State::new(host, client, embedded, can_chat);
         state.local_startup = startup;
@@ -2075,11 +2092,13 @@ impl SetupOrb {
 enum PhoneDestination {
     Usage,
     Settings,
+    Main,
 }
 
 struct PhoneHost {
     visible: Box<dyn Fn() -> bool>,
     open: Box<dyn Fn(PhoneDestination)>,
+    take_channels_request: Box<dyn Fn() -> bool>,
 }
 
 /// The UIKit host passes its paired connection over this in-process call on the main thread.
@@ -2087,7 +2106,8 @@ struct PhoneHost {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
     context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8,
-    open_destination: extern "C" fn(*const std::ffi::c_void, u8)) -> *mut std::ffi::c_void {
+    open_destination: extern "C" fn(*const std::ffi::c_void, u8),
+    take_channels_request: extern "C" fn(*const std::ffi::c_void) -> u8) -> *mut std::ffi::c_void {
     if data.is_null() || len == 0 || len > 65536 {
         return std::ptr::null_mut();
     }
@@ -2100,6 +2120,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
             let phone = PhoneHost {
                 visible: Box::new(move || is_visible(context) != 0),
                 open: Box::new(move |destination| open_destination(context, destination as u8)),
+                take_channels_request: Box::new(move || take_channels_request(context) != 0),
             };
             workspace(host, client, work_area_client, can_answer, Some(phone), can_chat, can_operate, false, false, None)
         })

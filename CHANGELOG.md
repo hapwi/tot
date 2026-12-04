@@ -2,11 +2,26 @@
 
 ## Unreleased
 
-- Live Voice no longer scans host settings on incoming audio. Project replies still reach the call, including after snooze, without starving chat requests on other devices.
+Candidate: 1.9.1
 
-- On iPhone, Rune keeps the desktop sidebar order and Hugeicons, with Usage and Settings opening native sheets. Liquid Glass call controls stay alongside Rune without switching chats.
-- On desktop and iPhone, GPT-Live snoozes automatically. A waiting result can briefly wake the speaker without opening the mic. The call card keeps Wake and End without a manual Snooze button.
-- Live Voice uses GPT-Live’s default Marin voice, acknowledges real handoffs once, and keeps routine spoken updates short. Earlier spoken turns stay out of new project requests.
+Live Voice keeps the shared host responsive, and desktop pairing and browsing feel more direct.
+
+### Live Voice
+
+- Fixed a problem where a call could stall the host and leave other devices reconnecting.
+- Tot uses GPT-Live’s default Marin voice, acknowledges accepted handoffs once, and gives short spoken updates. Earlier conversation stays out of new project requests.
+- Calls still snooze automatically. Wake and End stay available without a manual Snooze button.
+
+### Desktop
+
+- Pairing confirms when your other device connects, removes the used code, and keeps the link behind a Copy button.
+- The browser opens and closes without sliding the page around. Websites keep their own animations.
+
+### iPhone development build
+
+- Main chat opens with the native Liquid Glass composer, including dictation and attachments. The locally rendered Rune workspace uses the phone’s display scale, keeps pins visible during work, and remembers recent projects.
+- Usage checks access with the paired host. Refreshing provider data or spending reset credits still requires full control.
+- A quiet call can automatically snooze, turn off the microphone, and briefly wake the speaker for a requested result.
 
 ## 1.9.0 - 2026-12-04
 

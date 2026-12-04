@@ -103,6 +103,11 @@ pub fn settings_host_devices_body<S: 'static>(
 
             let mut card = col().w_full().padding(12.).gap(10.);
 
+            if let Some(label) = &s.paired_device_label {
+                card = card.child(txt(&format!("{label} connected"), LABEL, c.working)
+                    .key("pairing-connected").w_full().wrap());
+            }
+
             // Deliberate pairing panel (never auto-generated or displayed until user clicks)
             if can_manage_devices && s.pairing_panel_open {
                 card = card.child(own_device_pairing_panel(
@@ -1031,10 +1036,11 @@ fn own_device_pairing_panel<S: 'static>(
                     .gap(8.)
                     .items_center()
                     .child(
-                        txt(&active.link, META, c.secondary)
+                        txt("Single-use pairing link", META, c.secondary)
                             .grow(1.)
                             .shrink()
-                            .min_w(0.),
+                            .min_w(0.)
+                            .wrap(),
                     )
                     .child(copy_btn),
             );
@@ -1048,7 +1054,7 @@ fn own_device_pairing_panel<S: 'static>(
                         "Create a new one to pair a device.".to_owned()
                     } else {
                         format!(
-                            "Point your iPhone’s camera at the code, use Scan QR code in Tot on your Mac or iPhone, or paste the link there. Works once, over Tailscale, with no other approval; expires in {rem_min} min."
+                            "Scan the code or paste the link into Tot on your other device. This code expires in {rem_min} min."
                         )
                     },
                     META,

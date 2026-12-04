@@ -418,6 +418,13 @@ impl Reveal {
     pub fn lingering(&self) -> bool {
         self.toggled_at.is_some()
     }
+    /// A native browser surface must land at its final bounds in the same frame.
+    pub fn snap(&mut self, open: bool) -> bool {
+        let toggled = self.toggled_at.take().is_some();
+        let changed = std::mem::replace(&mut self.open, open) != open;
+        toggled || changed
+    }
+
     /// Notes a toggle in the frame it happens (the app's poll runs before that commit) and
     /// drops the far side once the motion has ended. True when what the view mounts changed.
     pub fn poll(&mut self, open: bool, now: f64, tx: &mut rune::Tx) -> bool {

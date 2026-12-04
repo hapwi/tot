@@ -1417,7 +1417,7 @@ fn closing_the_work_area_keeps_its_tabs_and_asks_once() {
 
 /// Only the Work area's reveal, so these frames show its motion without host traffic.
 fn reveal_poll(s: &mut crate::State, now: f64, tx: &mut Tx) -> bool {
-    s.work_area_state.reveal.poll(s.work_area, now, tx)
+    s.poll_work_area_reveal(now, tx)
 }
 
 /// `[x, w, opacity]` of `key` this frame, if mounted.
@@ -1509,31 +1509,30 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
 }
 
 #[test]
-fn a_loaded_page_follows_the_sliding_work_area_frame_by_frame() {
+fn browser_opens_and_parks_without_a_panel_transition() {
     let mut rt = app(1400.);
     rt.poll = Some(reveal_poll);
     rt.state.browser.new_tab("https://example.com/");
     rt.state.work_area_state.show_browser();
     settle_app(&mut rt);
-    rt.key(chord('e', false));
-    let mut xs = Vec::new();
-    for i in 0..24 {
+
+    for _ in 0..2 {
+        rt.key(chord('e', false));
+        let mut positions = Vec::new();
+        for _ in 0..5 {
+            rt.frame(1. / 60.);
+            let drawn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("browser-viewport"))
+                .expect("viewport on the first frame").rect;
+            let native = rt.state.browser.native_rect();
+            assert_eq!(native, drawn);
+            assert!(drawn[0] < 1400.);
+            positions.push(drawn);
+        }
+        assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+        rt.key(chord('e', false));
         rt.frame(1. / 60.);
-        let drawn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("browser-viewport")).expect("viewport").rect;
-        let native = rt.state.browser.native_rect();
-        eprintln!("page open #{i:02} viewport x={:7.1} native x={:7.1} w={:6.1}", drawn[0], native[0], native[2]);
-        // The native page is placed where Rune drew the viewport this frame (one frame behind at most).
-        assert!((native[0] - drawn[0]).abs() < 0.5 && (native[2] - drawn[2]).abs() < 0.5, "{native:?} vs {drawn:?}");
-        xs.push(native[0]);
+        assert!(!on(&rt, "browser-viewport"), "closing parks the page in the first frame");
     }
-    assert!(xs[1] > xs[23] + 100., "the page slides in with its panel: {xs:?}");
-    rt.key(chord('e', false));
-    let mut out = Vec::new();
-    for _ in 0..24 {
-        rt.frame(1. / 60.);
-        out.push(rt.state.browser.native_rect()[0]);
-    }
-    assert!(out[23] > out[0] + 100., "and slides out with it before it parks: {out:?}");
 }
 
 /// A disposable `/api/workbench/live-pages` that counts reads and can answer slowly or fail.

@@ -312,6 +312,8 @@ final class TotStore {
         let id: String
         let title: String
         let thread: WorkerReference?
+        let pinned: Bool
+        let lastActivityAtMs: UInt64
     }
 
     func drawerProjectChannels(folders: [ProjectFolder]) -> [DrawerProjectChannel] {
@@ -321,8 +323,12 @@ final class TotStore {
             let thread = personaEnvironment.flatMap { environment in
                 projectBotActivities[id]?.mainProjectThread?.reference(title: title, environment: environment)
             }
-            return DrawerProjectChannel(id: id, title: title, thread: thread)
+            let activity = projectBotActivities[id]
+            return DrawerProjectChannel(id: id, title: title, thread: thread,
+                pinned: activity?.pinned ?? false, lastActivityAtMs: activity?.lastActivityAtMs ?? 0)
         }.sorted {
+            if $0.pinned != $1.pinned { return $0.pinned }
+            if $0.lastActivityAtMs != $1.lastActivityAtMs { return $0.lastActivityAtMs > $1.lastActivityAtMs }
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
@@ -970,6 +976,8 @@ final class TotStore {
                 let description: String?; let threadId: String?
                 let projectId: String?
                 let projectBot: Bool?
+                let pinned: Bool?
+                let lastActivityAtMs: UInt64?
                 let teams: [PersonaActivity.Team]?
                 let workers: [PersonaActivity.Worker]?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
@@ -979,7 +987,8 @@ final class TotStore {
                         candidates.append(.init(threadId: threadId, title: "Main conversation", working: working, attention: attention))
                     }
                     return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
-                                           threads: candidates, workers: workers ?? [], teams: teams ?? [])
+                                           threads: candidates, workers: workers ?? [], teams: teams ?? [],
+                                           pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
                 }
             }
             struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }

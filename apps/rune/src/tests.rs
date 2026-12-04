@@ -1139,6 +1139,7 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     state.phone_host = Some(crate::PhoneHost {
         visible: Box::new(|| true),
         open: Box::new(move |destination| capture.set(Some(destination as u8))),
+        take_channels_request: Box::new(|| false),
     });
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
@@ -1152,6 +1153,8 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     press(&mut phone, "phone-settings");
     assert_eq!(opened.get(), Some(crate::PhoneDestination::Settings as u8));
     assert!(!phone.state.surfaces.is_open());
+    press(&mut phone, "main");
+    assert_eq!(opened.get(), Some(crate::PhoneDestination::Main as u8));
 }
 
 #[test]
@@ -2873,9 +2876,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert_eq!(s.read_receipts["main"], "reply");
     s.read_receipts.clear();
     s.embedded = true;
-    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| false), open: Box::new(|_| {}) });
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| false), open: Box::new(|_| {}), take_channels_request: Box::new(|| false) });
     assert!(!s.mark_visible_reply_read(), "a Swift sheet covers the conversation");
-    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| true), open: Box::new(|_| {}) });
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| true), open: Box::new(|_| {}), take_channels_request: Box::new(|| false) });
     assert!(s.mark_visible_reply_read());
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());

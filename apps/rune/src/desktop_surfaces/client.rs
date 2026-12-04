@@ -861,11 +861,15 @@ impl DesktopClient {
     // Host & devices
     // -----------------------------------------------------------------------
 
+    pub fn fetch_machines(&self) -> Result<MachinesSnapshot, String> {
+        self.get_json("/api/machines")
+    }
+
     pub fn fetch_host_devices(&self) -> Result<HostDevicesSnapshot, String> {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let machines = self.get_json::<MachinesSnapshot>("/api/machines").ok();
+        let machines = self.fetch_machines().ok();
         let environments = self.get_json::<EnvironmentsSnapshot>("/api/environments").ok();
         let host_links = self.get_json::<HostLinksSnapshot>("/api/host-links").ok();
         if machines.is_none() && environments.is_none() && host_links.is_none() {

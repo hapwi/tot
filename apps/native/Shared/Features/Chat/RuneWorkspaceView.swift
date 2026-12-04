@@ -5,7 +5,11 @@ import UIKit
 private func createRuneWorkspace(_ bytes: UnsafePointer<UInt8>, _ length: Int,
                                  _ context: UnsafeRawPointer,
                                  _ isVisible: @convention(c) (UnsafeRawPointer) -> UInt8,
-                                 _ openDestination: @convention(c) (UnsafeRawPointer, UInt8) -> Void) -> UnsafeMutableRawPointer?
+                                 _ openDestination: @convention(c) (UnsafeRawPointer, UInt8) -> Void,
+                                 _ takeChannelsRequest: @convention(c) (UnsafeRawPointer) -> UInt8) -> UnsafeMutableRawPointer?
+
+@_silgen_name("rune_ios_view_wake")
+private func wakeRuneWorkspace(_ view: UnsafeMutableRawPointer)
 
 @_silgen_name("rune_ios_view_set_keyboard_inset")
 private func setRuneKeyboardInset(_ view: UnsafeMutableRawPointer, _ points: Float)
@@ -14,9 +18,12 @@ private func setRuneKeyboardInset(_ view: UnsafeMutableRawPointer, _ points: Flo
 private func destroyRuneWorkspace(_ view: UnsafeMutableRawPointer)
 
 struct RuneWorkspaceView: UIViewRepresentable {
+    @Environment(\.displayScale) private var displayScale
     let connection: ConnectionRecord
     let visible: Bool
+    let channelsRequest: Int
     let openSection: @MainActor (TotSection) -> Void
+    let openMain: @MainActor () -> Void
     var onUnavailable: (@MainActor () -> Void)? = nil
 
     @MainActor final class Coordinator {
@@ -24,6 +31,9 @@ struct RuneWorkspaceView: UIViewRepresentable {
         var ownedView: UnsafeMutableRawPointer?
         var visible = false
         var openSection: (@MainActor (TotSection) -> Void)?
+        var openMain: (@MainActor () -> Void)?
+        var channelsRequest = 0
+        var wantsChannels = false
         var keyboardObservers: [NSObjectProtocol] = []
 
         func observeKeyboard(for view: UIView) {
@@ -74,6 +84,9 @@ struct RuneWorkspaceView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         context.coordinator.visible = visible
         context.coordinator.openSection = openSection
+        context.coordinator.openMain = openMain
+        context.coordinator.channelsRequest = channelsRequest
+        context.coordinator.wantsChannels = channelsRequest != 0
         if Self.canOpen(connection),
            let data = try? JSONEncoder().encode(connection),
            let pointer = data.withUnsafeBytes({ bytes -> UnsafeMutableRawPointer? in
@@ -86,14 +99,31 @@ struct RuneWorkspaceView: UIViewRepresentable {
                    { pointer, destination in
                        MainActor.assumeIsolated {
                            let coordinator = Unmanaged<Coordinator>.fromOpaque(pointer).takeUnretainedValue()
-                           guard let section = [0: TotSection.limits, 1: .settings][Int(destination)] else { return }
-                           Task { @MainActor [weak coordinator] in coordinator?.openSection?(section) }
+                           Task { @MainActor [weak coordinator] in
+                               switch destination {
+                               case 0: coordinator?.openSection?(.limits)
+                               case 1: coordinator?.openSection?(.settings)
+                               case 2: coordinator?.openMain?()
+                               default: break
+                               }
+                           }
+                       }
+                   },
+                   { pointer in
+                       MainActor.assumeIsolated {
+                           let coordinator = Unmanaged<Coordinator>.fromOpaque(pointer).takeUnretainedValue()
+                           guard coordinator.wantsChannels else { return 0 }
+                           coordinator.wantsChannels = false
+                           return 1
                        }
                    }
                )
            }) {
             context.coordinator.ownedView = pointer
             let view = Unmanaged<UIView>.fromOpaque(pointer).takeUnretainedValue()
+            // Rune's Metal layer follows UIView.contentScaleFactor. Use the current
+            // SwiftUI display's backing scale, not an upscaled one-pixel-per-point surface.
+            view.contentScaleFactor = displayScale
             context.coordinator.observeKeyboard(for: view)
             return view
         }
@@ -114,6 +144,15 @@ struct RuneWorkspaceView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.visible = visible
         context.coordinator.openSection = openSection
+        context.coordinator.openMain = openMain
+        var wake = uiView.contentScaleFactor != displayScale
+        if wake { uiView.contentScaleFactor = displayScale }
+        if context.coordinator.channelsRequest != channelsRequest {
+            context.coordinator.channelsRequest = channelsRequest
+            context.coordinator.wantsChannels = true
+            wake = true
+        }
+        if wake, let pointer = context.coordinator.ownedView { wakeRuneWorkspace(pointer) }
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {

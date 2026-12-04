@@ -11,8 +11,10 @@ export interface PairedDevice {
   expiresAt: number | null;
   revokedAt: number | null;
   tokenHash: string;
+  invitationId?: string;
 }
 export interface PairingGrant {
+  invitationId: string;
   origin: string;
   label: string;
   scopes: string[];
@@ -20,6 +22,7 @@ export interface PairingGrant {
 }
 export interface PairingInvitation {
   protocol: "tot-pairing-v1";
+  invitationId?: string;
   endpoint: string;
   instanceId: string;
   origin: string;
