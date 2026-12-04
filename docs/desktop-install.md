@@ -157,6 +157,14 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser is embedded on X11 or XWayland. If Tot cannot connect to XWayland, it opens pages in a separate Tot Browser window on native Wayland. Browser tools work in both modes. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
 
+Web video on Linux also depends on the desktop's GStreamer plugins, which Tot does not install.
+If an X post or another site reports that video cannot play, compare a local H.264/AAC MP4 in
+WebKit before changing site settings. On Arch, `gst-inspect-1.0` can check for `qtdemux`,
+`avdec_h264`, `avdec_aac` and `autoaudiosink`. Arch lists
+[`gst-plugins-good` and `gst-libav`](https://archlinux.org/packages/extra/x86_64/webkit2gtk-4.1/)
+as optional WebKitGTK media packages. If local playback works, the affected post may still depend
+on its format, network access, sign-in or [X's playback settings](https://help.x.com/en/using-x/x-videos).
+
 Build on the target operating system using the locked Rust and Node dependencies.
 
 ```sh

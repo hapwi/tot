@@ -15,6 +15,7 @@ import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
 import { desktopBrowserKey, readBrowserLines } from "../src/shared/browser-transport.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+import { runBrowserAction } from "../src/chat/browser-actions.ts";
 
 test("Rune uses the scoped device socket for exact tab actions and managed captures, not CDP", async (t) => {
   const { browsers, runtime } = fixture(t);
@@ -35,6 +36,7 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
   const commands: Record<string, unknown>[] = [];
   let tabId: string | undefined;
   let url: string | undefined;
+  let pressSupported = true;
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
   socket.on("message", (frame) => {
     const message = JSON.parse(frame.toString());
@@ -56,10 +58,13 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       respond({ status: "revealed" });
     } else if (message.operation === "resize") {
       respond({ status: "resized", viewport: { width: 390, height: 844 } });
+    } else if (message.action === "press" && !pressSupported) {
+      respond({ error: "unsupported" });
     } else {
       if (message.action === "navigate") url = message.input.url;
       respond({ status: "acted", data: {
         available: true, tabId, url, tabs: [{ tabId, url }],
+        ...(message.action === "wait_for" && { matched: true }),
         ...(message.input.includeImage && { image: png }),
       } });
     }
@@ -79,6 +84,52 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       /active device socket/);
     assert.equal((await call("preview_navigate", { tabId, url: "https://example.test/next" }))
       .structuredContent?.url, "https://example.test/next");
+    const press = (input: Record<string, unknown> = { key: "Enter" }) => runBrowserAction({
+      tabId,
+      operation: "preview_press",
+      input,
+      wait: { text: "Submitted", timeoutMs: 500 },
+      observation: { includeImage: false },
+      imageRequired: false,
+      recoveryObservation: { includeImage: false },
+    }, () => browsers.pin(clientId, "thread", tabId, "request"), () => {}, invoke);
+    const beforePress = commands.length;
+    const pressed = await press();
+    assert.equal(pressed.isError, false, JSON.stringify(pressed.structuredContent));
+    assert.deepEqual(commands.slice(beforePress).map((message) => message.action),
+      ["press", "wait_for", "snapshot"]);
+    assert.deepEqual(commands[beforePress]?.input, { key: "Enter" });
+    const beforeRejected = commands.length;
+    const rejected = await press({ key: "Enter", modifiers: ["Control"] });
+    assert.deepEqual(rejected.structuredContent?.action, {
+      status: "failed",
+      error: "Rune supports only Enter without modifiers on the focused page control.",
+    });
+    assert.deepEqual(commands.slice(beforeRejected).map((message) => message.action), ["snapshot"]);
+    pressSupported = false;
+    const unsupported = await press();
+    assert.deepEqual(unsupported.structuredContent?.action, {
+      status: "failed",
+      error: "This browser action or option is unavailable in Rune. No script or debugger command was run.",
+    });
+    pressSupported = true;
+    const changeControl = async (controlledBy: string, controlRevision: number) => {
+      socket.send(JSON.stringify({
+        type: "control-changed", threadId: "thread", tabId, controlledBy, controlRevision, returnedToTot: controlledBy === "tot",
+      }));
+      // A status round trip drains the control event before testing the authority check.
+      const status = await call("preview_status", { tabId });
+      assert.equal(status.structuredContent?.controlledBy, controlledBy);
+    };
+    await changeControl("you", 1);
+    const beforeTakeover = commands.length;
+    const held = await press();
+    assert.match(String(held.structuredContent?.guidance), /user is using this tab/);
+    assert.equal(commands.length, beforeTakeover);
+    await changeControl("tot", 2);
+    await assert.rejects(call("preview_press", { tabId, key: "Enter" }), /fresh snapshot/);
+    await call("preview_snapshot", { tabId });
+    assert.equal((await press({ key: "Enter", modifiers: [] })).isError, false);
     const resized = await call("preview_resize", { tabId, mode: "preset", preset: "iphone-12-pro" });
     assert.deepEqual(resized.structuredContent?.viewport, { width: 390, height: 844 });
     const observation = await call("preview_snapshot", { tabId, includeImage: true });
@@ -234,6 +285,10 @@ test("browser tools see takeover and require a fresh observation on the same tab
   await assert.rejects(lease.run("preview_click", {}, invoke), /fresh snapshot/);
   await lease.run("preview_snapshot", {}, invoke);
   await lease.run("preview_click", {}, invoke);
+  await lease.run("preview_press", { key: "ArrowDown", modifiers: ["Shift"] }, invoke);
+  assert.deepEqual(invoke.mock.calls.at(-1)?.arguments, [
+    "preview_press", { tabId: tab.tabId, key: "ArrowDown", modifiers: ["Shift"] },
+  ]);
   assert.equal(requests.filter(({ name }) => name === "preview.open").length, 1);
 });
 
@@ -1782,6 +1837,9 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   await browsers.callHost("persona", "preview_open", { tabId: "existing" }, invoke);
   assert.equal(received.at(-1)!.reuseExistingTab, true);
   assert.equal(received.at(-1)!.tabId, "existing");
+  const lease = await browsers.pin(null, "persona", "existing");
+  await lease.run("preview_press", { key: "Escape" }, invoke);
+  assert.deepEqual(received.at(-1), { tabId: "existing", key: "Escape" });
 });
 
 test("host browser opens keep the request on its site and only create tabs explicitly", async (t) => {

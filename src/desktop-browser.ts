@@ -18,6 +18,7 @@ import { browserScreenshotDirectory } from "./artifacts.ts";
 
 class BrowserTabRejected extends Error {}
 export class BrowserHeldByUser extends Error {}
+export class BrowserActionUnavailable extends Error {}
 
 type NativeResult = Awaited<ReturnType<T3["rpc"]>>;
 type Tab = DesktopBrowserKey & {
@@ -43,7 +44,7 @@ type Client = { id: string; device: string; response?: BrowserSink; label: strin
 const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
   preview_status: "status", preview_navigate: "navigate", preview_snapshot: "snapshot",
   preview_wait_for: "wait_for", preview_click: "click", preview_type: "type",
-  preview_scroll: "scroll", preview_select: "select",
+  preview_press: "press", preview_scroll: "scroll", preview_select: "select",
 });
 function nativeViewport(args: Record<string, unknown>) {
   const { mode, preset, orientation, width, height } = args;
@@ -860,6 +861,8 @@ export class DesktopBrowsers {
         "load-failed": "The page could not load. Its tab stayed in the background.",
       };
       const message = errors[reply.error] ?? "The desktop rejected this tab request.";
+      if (command.operation === "action" && reply.error === "unsupported")
+        throw new BrowserActionUnavailable(message);
       throw ["changed", "busy", "protected"].includes(reply.error)
         ? new BrowserTabRejected(message)
         : new Error(message);
@@ -1611,7 +1614,14 @@ export class DesktopBrowsers {
     }
     const action = Object.hasOwn(NATIVE_ACTIONS, name) ? NATIVE_ACTIONS[name] : undefined;
     if (!action)
-      throw new Error("This Rune browser action is unavailable. Use navigation, a text snapshot, click, type, select, scroll, resize or a semantic wait.");
+      throw new BrowserActionUnavailable("This action is unavailable in Rune's WebKit browser.");
+    if (action === "press") {
+      if (input.key !== "Enter" || (input.modifiers !== undefined &&
+          (!Array.isArray(input.modifiers) || input.modifiers.length !== 0)) ||
+          Object.keys(input).some((key) => key !== "key" && key !== "modifiers"))
+        throw new BrowserActionUnavailable("Rune supports only Enter without modifiers on the focused page control.");
+      delete input.modifiers;
+    }
     const save = action === "snapshot" && input.save === true;
     const inlineImage = action === "snapshot" && input.includeImage === true;
     const captureRevision = tab.controlRevision;

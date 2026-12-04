@@ -4,6 +4,7 @@
     const body = document.body;
     if (!body) return "null";
     const privateTarget = "input[type=password],input[type=file],input[type=hidden],iframe,object,embed,[autocomplete*=password],[autocomplete=one-time-code],[autocomplete^=cc-]";
+    const textField = "input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url]";
     const forbidden = el => !el || el.closest(privateTarget);
     const visible = el => {
         if (forbidden(el) || !el.getClientRects().length || el.closest("[hidden],[inert],[aria-hidden=true]")) return false;
@@ -13,6 +14,30 @@
     const inViewport = el => {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.left < innerWidth && r.top < innerHeight;
+    };
+    const actionable = el => visible(el) && inViewport(el) &&
+        !el.matches(":disabled") && !el.closest("[aria-disabled=true]");
+    const unobscured = (el, x, y) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(x ?? r.left + r.width / 2, y ?? r.top + r.height / 2));
+    };
+    const click = (el, x, y) => {
+        const label = el.closest("label");
+        const link = el.closest("a");
+        if ((label && forbidden(label.control)) || el.closest("[download]") ||
+            (link && !["http:", "https:"].includes(link.protocol)) || !unobscured(el, x, y)) return false;
+        el.click();
+        return true;
+    };
+    const submit = (form, button) => {
+        const action = new URL((button?.getAttribute("formaction") ?? form.getAttribute("action")) ||
+            location.href, document.baseURI);
+        const target = button?.getAttribute("formtarget") ?? form.getAttribute("target") ??
+            document.querySelector("base[target]")?.target;
+        if (!["http:", "https:"].includes(action.protocol) || (target && target.toLowerCase() !== "_self")) return false;
+        if (button) return actionable(button) && button.type !== "image" && click(button);
+        HTMLFormElement.prototype.requestSubmit.call(form);
+        return true;
     };
     const visibleText = limit => {
         const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -62,6 +87,7 @@
                 visibleText: text.slice(0, 4000),
                 accessibilityTree: tree,
                 interactiveElements: elements,
+                inspectionScope: "Top-level viewport only, with up to 64 controls and no private fields or frame contents.",
                 sourceLengths: { unreadFrames },
                 layoutViewport: { widthCssPx: innerWidth, heightCssPx: innerHeight,
                     horizontalOverflowCssPx: Math.max(0, document.documentElement.scrollWidth - innerWidth),
@@ -95,20 +121,41 @@
             scrollBy({left: dx, top: dy, behavior: "instant"});
             return done({ scrolled: true });
         }
-        if (!visible(el) || !inViewport(el) || el.matches(":disabled") || el.closest("[aria-disabled=true]")) return "null";
+        if (!actionable(el)) return "null";
         if (kind === "click") {
-            const label = el.closest("label");
-            const link = el.closest("a");
-            if ((label && forbidden(label.control)) || el.closest("[download]") ||
-                (link && !["http:", "https:"].includes(link.protocol))) return "null";
-            const r = el.getBoundingClientRect();
-            const hit = document.elementFromPoint(input.x ?? (r.left + r.width / 2), input.y ?? (r.top + r.height / 2));
-            if (!hit || !el.contains(hit)) return "null";
-            el.click();
-            return done({ clicked: true });
+            return click(el, input.x, input.y) ? done({ clicked: true }) : "null";
+        }
+        if (kind === "press" && unobscured(el)) {
+            if (el.form && (el.type === "submit" || el.type === "image")) {
+                return submit(el.form, el) ? done({ pressed: true }) : "null";
+            }
+            if (el.matches("button,a[href],summary,input[type=button],input[type=reset]")) {
+                return click(el) ? done({ pressed: true }) : "null";
+            }
+            if (el.matches(textField) && el.form) {
+                const form = el.form;
+                const button = [...document.querySelectorAll("button,input[type=submit],input[type=image]")]
+                    .find(candidate => candidate.form === form && ["submit", "image"].includes(candidate.type));
+                // Implicit submission without a submitter requires a single blocking field.
+                const blocking = "input:not([type]),input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=date],[type=month],[type=week],[type=time],[type=datetime-local],[type=number])";
+                if (!button && [...form.elements].filter(field => field.matches(blocking)).length !== 1) return "null";
+                return submit(form, button) ? done({ pressed: true }) : "null";
+            }
+            if (el.matches(`${textField},textarea,[contenteditable]`)) {
+                // A custom editor can handle these events, but WebKit grants no trusted key or user activation.
+                const key = type => new KeyboardEvent(type, {key: "Enter", code: "Enter", bubbles: true, cancelable: true, composed: true});
+                el.dispatchEvent(key("keydown"));
+                if (document.activeElement === el && actionable(el) && unobscured(el)) el.dispatchEvent(key("keyup"));
+                return done({ pressed: true });
+            }
         }
         if (kind === "type" && el instanceof HTMLElement && !el.matches("[readonly]")) {
-            if (el.matches("input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],textarea")) {
+            if (!unobscured(el)) return "null";
+            if (el.matches(`${textField},textarea`) || (el.isContentEditable && el.hasAttribute("contenteditable"))) {
+                el.focus({preventScroll: true});
+                if (document.activeElement !== el || !actionable(el) || !unobscured(el)) return "null";
+            }
+            if (el.matches(`${textField},textarea`)) {
                 const prototype = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
                 const set = Object.getOwnPropertyDescriptor(prototype, "value").set;
                 set.call(el, input.clear ? input.text : el.value + input.text);

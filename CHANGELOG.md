@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Desktop and host
+
+- Browser tools can press Enter on a focused page control in Rune. Unsupported key commands are reported without retrying, and page snapshots say what they leave out.
+
 ### iPhone development build
 
 - The project count moves with the Channels sidebar and fades in when it loads late.

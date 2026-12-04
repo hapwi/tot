@@ -1,6 +1,6 @@
 import { isRecord } from "../shared/json.ts";
 import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
-import { BrowserHeldByUser, type DesktopBrowsers } from "../desktop-browser.ts";
+import { BrowserActionUnavailable, BrowserHeldByUser, type DesktopBrowsers } from "../desktop-browser.ts";
 import { browserTiming } from "./browser-performance.ts";
 
 export const BROWSER_ACT = "tot_browser_act";
@@ -247,8 +247,8 @@ export async function runBrowserAction(
       }
     } catch (error) {
       step.error = stepError(error);
-      if (error instanceof BrowserHeldByUser) {
-        heldByUser = true;
+      if (error instanceof BrowserHeldByUser || error instanceof BrowserActionUnavailable) {
+        heldByUser = error instanceof BrowserHeldByUser;
         step.status = "failed";
       }
     }

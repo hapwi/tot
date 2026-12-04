@@ -1129,8 +1129,8 @@ mod imp {
     }
 
     #[test]
-    #[ignore = "requires a Wayland desktop and an isolated TOT_RUNE_BROWSER_DATA"]
-    fn native_wayland_browser_loads_in_background_and_recovers_a_stopped_page() {
+    #[ignore = "requires an isolated Linux display and TOT_RUNE_BROWSER_DATA"]
+    fn native_linux_browser_acts_on_a_background_page_and_recovers() {
         use std::{io::{Read, Write}, net::TcpListener, time::{Duration, Instant}};
 
         assert!(std::env::var_os("TOT_RUNE_BROWSER_DATA").is_some());
@@ -1140,7 +1140,24 @@ mod imp {
             for mut stream in listener.incoming().map_while(Result::ok) {
                 let mut request = [0; 4096];
                 if stream.read(&mut request).is_ok_and(|n| request[..n].starts_with(b"GET /search?")) {
-                    let page = "<!doctype html><title>Tot browser fixture</title><p>Native Wayland search result</p>";
+                    let page = r#"<!doctype html><title>Tot browser fixture</title><p id="result">Native WebKit fixture</p>
+                        <form id="form"><input id="search" aria-label="Search" required>
+                        <button name="which" value="default">Search</button></form>
+                        <input id="editor" aria-label="Custom editor">
+                        <input id="secret" type="password" aria-label="Private password">
+                        <button id="protect" onclick="document.querySelector('#secret').focus()">Focus private field</button>
+                        <button id="overlay" onclick="document.querySelector('dialog').showModal()">Open overlay</button>
+                        <dialog><p>Blocking overlay</p></dialog>
+                        <script>
+                            let submits = 0;
+                            form.onsubmit = event => {
+                                event.preventDefault();
+                                result.textContent = 'Submitted ' + search.value + ' via ' + event.submitter.value + ' (' + (++submits) + ')';
+                            };
+                            editor.onkeydown = event => {
+                                if (event.key === 'Enter') result.textContent = 'Custom Enter: ' + event.isTrusted;
+                            };
+                        </script>"#;
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
                 } else {
                     let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1149,7 +1166,7 @@ mod imp {
         });
         let (send, events) = channel();
         let out = Outbox { send, wake: std::sync::Arc::new(|| {}) };
-        let engine = Engine { gtk: gtk_thread(false).unwrap(), out: out.clone() };
+        let engine = Engine { gtk: gtk_thread(std::env::var_os("WAYLAND_DISPLAY").is_none()).unwrap(), out: out.clone() };
         engine.post(Msg::Attach(None, out));
         let id = next_tab_id();
         engine.send(Cmd::Open { id, url: url.clone() });
@@ -1159,7 +1176,7 @@ mod imp {
         let deadline = Instant::now() + Duration::from_secs(12);
         while !committed || !titled {
             match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("WebKitGTK did not load the Wayland fixture") {
+                .expect("WebKitGTK did not load the fixture") {
                 Event::Committed { id: event_id } if event_id == id => committed = true,
                 Event::Title { id: event_id, title } if event_id == id && title == "Tot browser fixture" => titled = true,
                 Event::Stopped(error) | Event::Failed { error, .. } => panic!("{error}"),
@@ -1179,26 +1196,48 @@ mod imp {
             receive.recv_timeout(Duration::from_secs(3)).unwrap()
         };
         assert!(!is_visible(), "preparing a page must not show the native window");
-        engine.send(Cmd::DeviceAction {
-            id,
-            request: 1,
-            action: super::safe_action::PageAction::decode("snapshot", &serde_json::Map::new()).unwrap(),
-            url,
-            live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        });
-        let deadline = Instant::now() + Duration::from_secs(4);
-        loop {
-            match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("hidden WebKit page must be reachable by the browser tools") {
-                Event::DeviceAction { request: 1, result } => {
-                    let page = result.expect("missing background page observation");
-                    assert_eq!(page["visibleText"], "Native Wayland search result");
-                    assert!(page["layoutViewport"]["widthCssPx"].as_u64().unwrap_or_default() > 0);
-                    break;
+        let scope = uuid::Uuid::new_v4();
+        let mut request = 0;
+        let mut act = |kind, input: serde_json::Value| {
+            request += 1;
+            engine.send(Cmd::DeviceAction {
+                id, request,
+                action: super::safe_action::PageAction::decode(kind, input.as_object().unwrap()).unwrap().in_scope(scope),
+                url: url.clone(),
+                live: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            });
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                match events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_| panic!("WebKit did not finish {kind}")) {
+                    Event::DeviceAction { request: completed, result } if completed == request => return result,
+                    _ => {}
                 }
-                _ => {}
             }
-        }
+        };
+        use serde_json::json;
+        let page = act("snapshot", json!({})).expect("missing background page observation");
+        assert!(page["layoutViewport"]["widthCssPx"].as_u64().unwrap_or_default() > 0);
+        assert!(page["visibleText"].as_str().unwrap().contains("Native WebKit fixture"));
+        assert!(!page["accessibilityTree"].as_str().unwrap().contains("Private password"));
+        let row = page["interactiveElements"].as_array().unwrap().iter()
+            .find(|row| row["name"] == "Search" && row["role"] == "textbox").unwrap();
+        let search = format!("aria-ref={}", row["ref"].as_str().unwrap());
+        assert!(act("press", json!({"key":"Enter"})).is_none());
+        assert!(act("type", json!({"locator":search,"text":"zebra","clear":true})).is_some());
+        assert_eq!(act("press", json!({"key":"Enter"})).unwrap()["pressed"], true);
+        let page = act("snapshot", json!({"confirm":["Submitted zebra via default (1)"]})).unwrap();
+        assert_eq!(page["confirmations"][0]["visibleText"], "found");
+        assert!(act("type", json!({"locator":search,"text":"stale"})).is_none());
+        assert!(act("type", json!({"selector":"#editor","text":"draft"})).is_some());
+        assert!(act("press", json!({"key":"Enter"})).is_some());
+        assert_eq!(act("wait_for", json!({"text":"Custom Enter: false"})).unwrap()["matched"], true);
+        assert!(act("click", json!({"selector":"#protect"})).is_some());
+        assert!(act("press", json!({"key":"Enter"})).is_none());
+        assert!(act("click", json!({"selector":"#overlay"})).is_some());
+        assert!(act("type", json!({"selector":"#search","text":"blocked"})).is_none());
+        assert!(act("press", json!({"key":"Enter"})).is_none());
+        assert!(!is_visible(), "page actions must not reveal the background tab");
         engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5] });
         assert!(is_visible(), "the committed page must be visible");
         engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
