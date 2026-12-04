@@ -55,6 +55,7 @@ pub struct Attachment {
     pub kind: String,
     pub thread_id: Option<String>,
     pub item_id: Option<String>,
+    pub url: Option<String>,
 }
 
 impl Attachment {

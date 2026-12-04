@@ -3749,22 +3749,24 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
 fn chat_previews_survive_desktop_thread_switches_without_resizing() {
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
     let pages = [Page::Main, Page::Project("project".into()),
-        Page::Worker { project: "project".into(), thread: "child".into() }];
-    let threads = [None, Some("bot-thread"), Some("child")];
-    let pngs: Vec<_> = (0..6).map(|i| rune::FramePixels {
+        Page::Worker { project: "project".into(), thread: "child".into() },
+        Page::Persona { id: "editor".into(), thread: Some("persona-thread".into()) }];
+    let threads = [None, Some("bot-thread"), Some("child"), Some("persona-thread")];
+    let pngs: Vec<_> = (0..8).map(|i| rune::FramePixels {
         width: 32 + i, height: 20 + i, scale: 1.,
         rgba: [20 + i as u8 * 25, 100, 180, 255].repeat(((32 + i) * (20 + i)) as usize).into(),
     }.to_png().unwrap()).collect();
     let windows: Vec<_> = threads.iter().enumerate().map(|(index, thread)| {
         let files: Vec<_> = (0..2).map(|n| json!({
-            "id": format!("image-{n}"), "name": format!("Photo {n}"),
+            "id": format!("image-{n}"), "name": format!("Generated image {n}.png"),
+            "url": if index == 0 && n == 0 { Some("/api/media?messageId=images&attachmentId=image-0") } else { None },
             "type": "image", "mimeType": "image/png", "sizeBytes": pngs[2 * index + n].len(),
             "threadId": thread, "itemId": thread.map(|_| "images"),
         })).collect();
         if thread.is_some() {
-            json!({"items": [{"type":"user_message","itemId":"images","text":"Worker fixture","photos":files}]})
+            json!({"items": [{"type":"assistant_message","itemId":"images","text":"Thread fixture","photos":files}]})
         } else {
-            json!({"messages": [{"role":"user","id":"images","text":"Main fixture","photos":files}]})
+            json!({"messages": [{"role":"assistant","id":"images","text":"Main fixture","photos":files}]})
         }
     }).collect();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3794,17 +3796,23 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
                 let index = match args.get("threadId").map(String::as_str) {
                     Some("bot-thread") => 1,
                     Some("child") => 2,
+                    Some("persona-thread") => 3,
                     _ => 0,
                 };
                 let image = args.get("attachmentId").or_else(|| args.get("id"))
                     .and_then(|id| id.strip_prefix("image-")).and_then(|id| id.parse::<usize>().ok());
-                let (mime, body) = if let Some(image) = image {
-                    requested.lock().unwrap().push((index, image));
-                    ("image/png", pngs[2 * index + image].clone())
+                let (status, mime, body) = if let Some(image) = image {
+                    requested.lock().unwrap().push((index, image, url.path().to_owned()));
+                    let published = index == 0 && image == 0;
+                    if published && (url.path() != "/api/media" || args.get("messageId").map(String::as_str) != Some("images")) {
+                        ("404 Not Found", "application/json", br#"{"error":"This image is not an uploaded photo."}"#.to_vec())
+                    } else {
+                        ("200 OK", "image/png", pngs[2 * index + image].clone())
+                    }
                 } else {
-                    ("application/json", windows[index].to_string().into_bytes())
+                    ("200 OK", "application/json", windows[index].to_string().into_bytes())
                 };
-                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = write!(socket, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(&body);
             }
         })
@@ -3844,6 +3852,7 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
     }
     assert_ne!(expected[0], expected[1]);
     assert_ne!(expected[1], expected[2]);
+    assert_ne!(expected[2], expected[3]);
     for (index, page) in pages.iter().enumerate() {
         rt.state.switch_conversation(page.clone());
         assert_eq!(rt.state.messages[0].photos.iter().map(|file| rt.state.media.preview(file).unwrap().id()).collect::<Vec<_>>(), expected[index]);
@@ -3853,9 +3862,85 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
     assert!(another_connection.media.preview(&rt.state.messages[0].photos[0]).is_none());
     let mut fetched = requested.lock().unwrap().clone();
     fetched.sort_unstable();
-    assert_eq!(fetched, [(0,0), (0,1), (1,0), (1,1), (2,0), (2,1)]);
+    assert_eq!(fetched.iter().map(|(page, photo, path)| (*page, *photo, path.as_str())).collect::<Vec<_>>(),
+        [(0,0,"/api/media"), (0,1,"/api/photo"), (1,0,"/api/agent"), (1,1,"/api/agent"),
+         (2,0,"/api/agent"), (2,1,"/api/agent"), (3,0,"/api/agent"), (3,1,"/api/agent")]);
     stopped.store(true, Ordering::Relaxed);
     server.join().unwrap();
+}
+
+#[test]
+fn image_tile_stays_the_same_size_when_loading_fails() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.messages = vec![serde_json::from_value(json!({
+        "id":"reply", "role":"assistant", "text":"",
+        "photos":[{"id":"missing", "type":"image", "name":"Generated image.png",
+                   "mimeType":"image/png", "url":"/api/media?messageId=reply&attachmentId=missing"}],
+    })).unwrap()];
+    let mut rt = Runtime::new(s, view, (1124., 690.), Env::new(true, 1.));
+    assert!(workspace_view::chat_media::load_visible(&mut rt.state));
+    settle(&mut rt);
+    let frame = find(&rt, "entry/reply/file/0").unwrap();
+    assert!(find(&rt, "image-shimmer").is_some());
+    rt.set_system_reduced_motion(true);
+    settle(&mut rt);
+    assert_eq!(find(&rt, "entry/reply/file/0"), Some(frame));
+    assert!(find(&rt, "image-shimmer").is_none());
+
+    let start = Instant::now();
+    while !workspace_view::chat_media::poll(&mut rt.state) {
+        assert!(start.elapsed().as_secs() < 3, "thumbnail did not resolve");
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.set_system_reduced_motion(false);
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(find(&rt, "entry/reply/file/0"), Some(frame));
+    assert!(rt.elements().iter().any(|node| node.text.as_deref() == Some("Image unavailable")));
+    assert!(find(&rt, "image-shimmer").is_none());
+    assert!(!workspace_view::chat_media::load_visible(&mut rt.state), "failure backs off before retry");
+}
+
+#[test]
+fn image_generation_status_requires_current_running_evidence_for_this_thread() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog = serde_json::from_value(json!({
+        "generatingImage":true,
+        "projectBots":[{"id":"project","name":"Project","threadId":"bot-thread","imageGenerations":[
+            {"threadId":"bot-thread","status":"running"},
+            {"threadId":"worker-thread","status":"pending"}
+        ]}],
+        "personas":[{"id":"editor","name":"Editor","threadId":"persona-thread","imageGenerations":[
+            {"threadId":"persona-thread","status":"running"},
+            {"threadId":"persona-side","status":"completed"}
+        ]}]
+    })).unwrap();
+    let mut rt = Runtime::new(s, view, (1124., 690.), Env::new(true, 1.));
+    for (page, visible) in [
+        (Page::Main, true),
+        (Page::Project("project".into()), true),
+        (Page::Worker { project:"project".into(), thread:"worker-thread".into() }, false),
+        (Page::Persona { id:"editor".into(), thread:None }, true),
+        (Page::Persona { id:"editor".into(), thread:Some("persona-side".into()) }, false),
+    ] {
+        rt.state.page = page;
+        rt.invalidate();
+        settle(&mut rt);
+        assert_eq!(find(&rt, "image-generation").is_some(), visible);
+    }
+    rt.state.page = Page::Main;
+    rt.invalidate();
+    settle(&mut rt);
+    let frame = find(&rt, "image-generation").unwrap();
+    assert!(find(&rt, "image-shimmer").is_some());
+    rt.set_system_reduced_motion(true);
+    settle(&mut rt);
+    assert_eq!(find(&rt, "image-generation"), Some(frame));
+    assert!(find(&rt, "image-shimmer").is_none());
+    rt.state.catalog_error = Some("Host disconnected".into());
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "image-generation").is_none());
 }
 
 #[test]

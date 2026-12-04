@@ -1,13 +1,13 @@
 //! Photos and files on a message: the composer's attach control, drop target and removable
 //! draft chips, and the read-only chips a sent message shows.
 
-use super::Colors;
+use super::{Colors, chat_media::Thumbnail};
 use crate::{
     State,
     attachments::{DraftAttachment, DraftStatus},
     transcript::{Attachment, size_label},
 };
-use rune::{Cursor, El, FileDialogOptions, Icon, TextStyle, col, el, icon, row, text};
+use rune::{Cursor, Easing, El, FileDialogOptions, Icon, LoopSpec, TextStyle, col, el, icon, row, text};
 
 const NAME: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const META: TextStyle = TextStyle::new(11., 400.).lh(14.);
@@ -427,6 +427,24 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
         .child(card))
 }
 
+fn image_shimmer(width: f32, height: f32, c: &Colors) -> El {
+    let band = 72.;
+    let clear = c.secondary.alpha(0.);
+    el().key("image-shimmer").size(band, height).absolute(-band, 0.)
+        .linear_gradient(90., [(0., clear), (0.5, c.secondary.alpha(0.14)), (1., clear)])
+        .looping(LoopSpec::slide(1.8, [0., 0.], [1. + width / band, 0.]).easing(Easing::LINEAR))
+}
+
+pub(super) fn generation_status(s: &State, c: &Colors) -> Option<El> {
+    if s.embedded || !s.generating_image() { return None; }
+    let (width, height) = (176., 34.);
+    let title = "Generating image…";
+    Some(el().key("image-generation").size(width, height).clip_rounded(8.)
+        .fill(c.pill).center().role("status").label(title)
+        .children(s.activity.motion_allowed(s.surfaces.motion_enabled()).then(|| image_shimmer(width, height, c)))
+        .child(text(title).font(NAME).color(c.text)))
+}
+
 /// A sent message's files, read-only, keyed under its own entry.
 pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32, trailing: bool, c: &Colors) -> El {
     let mut chips = row()
@@ -442,39 +460,38 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
         .label("Attachments");
     for (index, file) in files.iter().enumerate() {
         let name = if file.name.is_empty() { "Attachment" } else { file.name.as_str() };
-        let mut tile = if file.is_image() {
-            let frame = el().size(width.min(176.), 104.).clip_rounded(10.).fill(c.pill).center();
-            if let Some(image) = s.media.preview(file) {
-                frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-            } else {
-                frame.child(kind_icon(true, c))
-            }
+        let tile_key = format!("{key}/file/{index}");
+        let tile = if file.is_image() {
+            let (width, height) = (width.min(176.), 104.);
+            let frame = el().key(tile_key).size(width, height).clip_rounded(10.).fill(c.pill).center();
+            let (frame, label, help) = match s.media.thumbnail(file) {
+                Thumbnail::Ready(image) => (frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+                    format!("Preview {name}"), format!("Preview {name}")),
+                Thumbnail::Loading => (frame
+                        .children(s.activity.motion_allowed(s.surfaces.motion_enabled()).then(|| image_shimmer(width, height, c)))
+                        .child(text("Loading image…").font(META).color(c.secondary).role("status")),
+                    format!("Loading {name}"), format!("Preview {name}")),
+                Thumbnail::Failed(error) => (frame.child(col().px(6.).gap(4.).items_center()
+                        .child(text("Image unavailable").font(NAME).color(c.text).max_lines(1))
+                        .child(text("Open for details").font(META).color(c.secondary).max_lines(1))),
+                    format!("{name}, image unavailable. Open for details"),
+                    error.to_owned()),
+                Thumbnail::Unrequested => (frame.child(kind_icon(true, c)),
+                    format!("Preview {name}"), format!("Preview {name}")),
+            };
+            let file = file.clone();
+            frame.role("button").focusable(true).cursor(Cursor::Pointer)
+                .label(label).help(help)
+                .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file))
         } else {
-            chip_frame(format!("{key}/file/{index}"), c).pr(10.)
-                .child(kind_icon(file.is_image(), c))
-                .child(names(name,file.size_label(),c.muted,c))
+            let file = file.clone();
+            chip_frame(tile_key, c).pr(10.)
+                .child(kind_icon(false, c))
+                .child(names(name, file.size_label(), c.muted, c))
+                .role("button").focusable(true).cursor(Cursor::Pointer)
+                .label(format!("Save {name}")).help(format!("Save {name}"))
+                .on_press_tx(move |s: &mut State, tx| super::chat_media::save(s, &file, tx))
         };
-        let file = file.clone();
-        if file.is_image() {
-            tile = tile
-                .key(format!("{key}/file/{index}"))
-                .role("button")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .label(format!("Preview {name}"))
-                .help(format!("Preview {name}"))
-                .border(1., c.edge_soft)
-                .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file));
-        } else {
-            tile = tile
-                .key(format!("{key}/file/{index}"))
-                .role("button")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .label(format!("Save {name}"))
-                .help(format!("Save {name}"))
-                .on_press_tx(move |s: &mut State, tx| super::chat_media::save(s, &file, tx));
-        }
         chips = chips.child(tile);
     }
     chips

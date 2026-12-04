@@ -2646,6 +2646,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
+    if let Some(status) = composer_files::generation_status(s, &c) {
+        transcript = transcript.child(el().w(column).child(status));
+        rendered_entries += 1;
+    }
+
     if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()

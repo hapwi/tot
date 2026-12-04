@@ -11,14 +11,14 @@ pub(crate) struct Media {
     previews: PreviewCache<Attachment>,
     inline_images: PreviewCache<InlineKey>,
     inline_refs: Option<Vec<InlineKey>>,
-    inline_preview: Latest<(InlineKey, Option<Image>)>,
+    inline_preview: Latest<(InlineKey, Result<Image, String>)>,
     loading_inline: bool,
     decoder: Arc<ImageCache>,
     next_check: Instant,
     pub viewer: Option<Viewer>,
     full: Latest<(String, Result<Image, String>)>,
-    thumbnail: Latest<(Attachment, Option<Image>)>,
-    loading_thumbnail: bool,
+    thumbnail: Latest<(Attachment, Result<Image, String>)>,
+    pending_thumbnail: Option<Attachment>,
     download: Latest<(Page, Result<(), String>)>,
 }
 
@@ -35,15 +35,31 @@ impl Default for Media {
             viewer: None,
             full: Latest::default(),
             thumbnail: Latest::default(),
-            loading_thumbnail: false,
+            pending_thumbnail: None,
             download: Latest::default(),
         }
     }
 }
 
+pub(super) enum Thumbnail<'a> {
+    Ready(&'a Image),
+    Loading,
+    Failed(&'a str),
+    Unrequested,
+}
+
 impl Media {
     pub fn preview(&self, file: &Attachment) -> Option<&Image> {
         self.previews.get(file, Instant::now())
+    }
+
+    pub(super) fn thumbnail(&self, file: &Attachment) -> Thumbnail<'_> {
+        match self.previews.result(file, Instant::now()) {
+            Some(Ok(image)) => Thumbnail::Ready(image),
+            Some(Err(error)) => Thumbnail::Failed(error),
+            None if self.pending_thumbnail.as_ref() == Some(file) => Thumbnail::Loading,
+            None => Thumbnail::Unrequested,
+        }
     }
 
     pub fn inline_previews<'a>(&'a self, message: &'a str) -> impl Iterator<Item = (&'a str, &'a Image)> {
@@ -189,7 +205,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some((id,thumbnail)) = s.media.thumbnail.take() {
-        s.media.loading_thumbnail = false;
+        s.media.pending_thumbnail = None;
         s.media.previews.insert(id, thumbnail, false, Instant::now());
         changed = true;
     }
@@ -227,18 +243,18 @@ fn inline_refs(s: &State) -> Vec<InlineKey> {
     recent
 }
 
-fn decode(cache: &ImageCache, bytes: Vec<u8>, mime: &str, width: f32) -> Option<Image> {
+fn decode(cache: &ImageCache, bytes: Vec<u8>, mime: &str, width: f32) -> Result<Image, String> {
     let image = if mime.eq_ignore_ascii_case("image/svg+xml") {
         cache.load_mime(bytes, mime, width, 1.)
     } else {
         cache.load_scaled(bytes, width, 1.)
     };
-    image.wait().ok()?;
-    Some(image)
+    image.wait().map_err(|_| "Couldn’t decode this image.".to_owned())?;
+    Ok(image)
 }
 
 /// Warm missing previews for the current conversation, not unrelated threads.
-pub(crate) fn load_visible(s: &mut State) {
+pub(crate) fn load_visible(s: &mut State) -> bool {
     let now = Instant::now();
     s.media.next_check = now + Duration::from_secs(5);
     if s.media.inline_refs.is_none() {
@@ -253,13 +269,13 @@ pub(crate) fn load_visible(s: &mut State) {
             if let Some(wake) = &s.wake { s.media.inline_preview.set_waker(wake.clone()); }
             s.media.loading_inline = true;
             s.media.inline_preview.request(next, move |key| {
-                let image = host.chat_image(&key.0, &key.1).ok()
+                let image = host.chat_image(&key.0, &key.1)
                     .and_then(|(bytes, mime)| decode(&decoder, bytes, &mime, 640.));
                 (key, image)
             });
         }
     }
-    if s.media.loading_thumbnail { return; }
+    if s.media.pending_thumbnail.is_some() { return false; }
     let drafts = s.attachments.entries(&s.page).iter().filter_map(|item| {
         if let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
     });
@@ -272,16 +288,17 @@ pub(crate) fn load_visible(s: &mut State) {
     }
     let next = recent.into_iter().rev()
         .filter(|key| !s.media.previews.touch(key, now)).last().cloned();
-    let Some(item) = next else { return; };
+    let Some(item) = next else { return false; };
     let host = s.host.clone();
     let decoder = s.media.decoder.clone();
     if let Some(wake) = &s.wake { s.media.thumbnail.set_waker(wake.clone()); }
-    s.media.loading_thumbnail = true;
+    s.media.pending_thumbnail = Some(item.clone());
     s.media.thumbnail.request(item, move |item| {
-        let image = host.attachment_bytes(&item).ok()
+        let image = host.attachment_bytes(&item)
             .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, 352.));
         (item, image)
     });
+    true
 }
 
 pub(super) fn save(s: &mut State, file: &Attachment, tx: &mut Tx) {

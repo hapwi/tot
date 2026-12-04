@@ -36,6 +36,7 @@ export type LiveReply = {
 export type LiveActivity = {
   type?: string;
   status?: string | null;
+  generatingImage?: true;
   title: string;
   text?: string;
   createdAt?: string;
