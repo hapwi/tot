@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Closing the sidebar moves its toggle beside the conversation's title, or inside the active panel, and gives the workspace back its full width. Beside a project's team, the toggle stays with the project's title whether the sidebar is open or closed.
+- Closing the sidebar moves its toggle beside the conversation's title, or inside the active panel, and gives the workspace back its full width. Beside a project's team, the closed toggle leads the team's header.
 
 ## 1.5.0 - 2026-12-03
 
