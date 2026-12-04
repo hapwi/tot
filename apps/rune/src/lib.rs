@@ -185,8 +185,6 @@ struct State {
     decisions: decisions::DecisionState,
     /// The native Work area (project tools, agent tabs, launcher, simulator & browser).
     work_area: bool,
-    /// Conversation to restore after the full-width Work area borrowed the main thread for Mini Chat.
-    work_area_chat_return: Option<Page>,
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
@@ -671,7 +669,6 @@ impl State {
         self.in_flight = false;
         self.show_personas = false;
         self.show_companion_pane();
-        self.work_area_chat_return = None;
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
@@ -1090,7 +1087,6 @@ impl State {
     fn show_companion_pane(&mut self) {
         if self.work_area && self.work_area_state.bench.wide.get() {
             self.work_area_state.bench.expanded = false;
-            self.sync_work_area_chat();
         } else {
             self.close_work_area();
         }
@@ -1122,13 +1118,11 @@ impl State {
         self.terminals_menu.toggle(self.work_area_state.client(), self.wake.as_ref());
     }
     fn open_work_area(&mut self) {
-        self.surfaces.close();
-        self.in_flight = false;
-        self.show_personas = false;
-        self.show_team = false;
+        // Opening a tool is a layout change, not navigation. Prefer a split wherever it fits.
+        self.work_area_state.bench.expanded = false;
         self.pins.close_menu();
         self.sidebar = false;
-        let current_project_id = match self.work_area_chat_return.as_ref().unwrap_or(&self.page) {
+        let current_project_id = match &self.page {
             Page::Project(id) | Page::Worker { project: id, .. } => self
                 .catalog
                 .project_bots
@@ -1142,19 +1136,7 @@ impl State {
     }
     fn close_work_area(&mut self) {
         self.work_area = false;
-        self.sync_work_area_chat();
-    }
-    /// The expanded Work area floats the main Tot thread. Restoring the split brings back
-    /// whichever conversation was next to it, with the two drafts kept apart.
-    fn sync_work_area_chat(&mut self) {
-        if self.work_area && !self.narrow.get() && self.work_area_state.bench.overlay() {
-            if self.page != Page::Main {
-                self.work_area_chat_return = Some(self.page.clone());
-                self.switch_conversation(Page::Main);
-            }
-        } else if let Some(page) = self.work_area_chat_return.take() {
-            self.switch_conversation(page);
-        }
+        self.browser.park();
     }
     fn back(&mut self) -> bool {
         if self.message_actions.take().is_some() { return true; }
@@ -1441,11 +1423,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !s.changes_menu.open
         && !s.terminals_menu.open
         && !s.add_project.open
-        && !s.surfaces.is_open()
+        && (!s.surfaces.is_open() || s.work_area_state.bench.split())
         && !s.surfaces.sidebar_update_open()
         && s.media.viewer.is_none()
         && s.pins.menu.is_none()
-        && (s.work_area || s.work_area_state.reveal.lingering())
+        && s.work_area
         && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
@@ -1858,7 +1840,6 @@ impl State {
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
             work_area: false,
-            work_area_chat_return: None,
             work_area_state,
             browser: browser::Browser::new(),
             window_actions: Default::default(),
