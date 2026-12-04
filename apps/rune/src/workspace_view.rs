@@ -109,14 +109,25 @@ fn status_glyph(status: &str, size: f32, c: &Colors) -> El {
     glyph(shape, size, c.status(status)).help(status.to_owned())
 }
 
-/// The lit, inset surface every main pane sits on.
-fn surface(node: El, c: &Colors, radius: f32) -> El {
+/// The shared panel colour and beveled edge, independent of its height above the workspace.
+fn panel_face(node: El, c: &Colors, radius: f32) -> El {
     node.fill(c.panel)
         .radius(radius)
         .continuous_corners()
         .clip_rounded(radius)
         .border_gradient(1., c.edge_top, c.edge)
-        .shadow(1., 3., c.shadow)
+}
+
+fn surface(node: El, c: &Colors, radius: f32) -> El {
+    panel_face(node, c, radius).shadow(1., 3., c.shadow)
+}
+
+/// A broader cast shadow and a close contact shadow lift an overlay without a lighter fill.
+fn floating_surface(node: El, c: &Colors, radius: f32) -> El {
+    let (ambient, contact) = if c.dark { (0.52, 0.56) } else { (0.18, 0.14) };
+    panel_face(node, c, radius)
+        .shadow(10., 30., Color::BLACK.alpha(ambient))
+        .shadow(2., 8., Color::BLACK.alpha(contact))
 }
 
 /// A soft, theme-tinted state pill. Attention uses the same quiet tint as other states, so
@@ -2854,20 +2865,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some([x, y, w, h]) = pip {
         // A sized slot bottom-aligns the card and lets the compact composer take its natural
         // height, including draft attachments, without changing the saved expanded position.
-        let mut chat = col()
+        let mut chat = floating_surface(col()
             .key("mini-chat")
             .role("region")
             .label("Mini chat")
             .w_full()
-            .max_h(h)
-            .radius(16.)
-            .continuous_corners()
-            .clip_rounded(16.)
-            // Raised above whatever it floats over: the browser's start page and the work area
-            // both paint the panel colour, so a panel-coloured card would blend into them.
-            .fill(c.raised)
-            .border_gradient(1., c.edge_top, c.edge)
-            .shadow(12., 40., c.shadow)
+            .max_h(h), &c, 16.)
             .on_background_press(|_: &mut State| {})
             // A native page paints above Rune; it makes room for this frame (see `Browser::occlude`).
             .on_layout(|s: &mut State, rect| {

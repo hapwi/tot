@@ -60,7 +60,7 @@ impl ChangesScope {
     }
 }
 
-/// The launcher's project search field, focused by Open project and its P shortcut.
+/// The launcher's project search field, focused by the P shortcut.
 pub const LAUNCHER_SEARCH_KEY: &str = "launcher-project-search";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

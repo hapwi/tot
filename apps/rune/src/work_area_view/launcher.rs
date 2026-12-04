@@ -2,7 +2,7 @@
 //! pane below the tab strip and scrolling from the top once the pane is too short or narrow.
 //! The project list is searchable in place, most recent first.
 
-use super::{BADGE, BODY, ICON_FOLDER, ICON_PHONE, LABEL, META, SECTION, txt};
+use super::{BADGE, BODY, ICON_PHONE, LABEL, META, SECTION, txt};
 use crate::{
     appearance::ThemeColors,
     browser, icons,
@@ -144,39 +144,16 @@ pub(super) fn launcher_view<S: 'static>(
 ) -> El {
     let projects = wa.available_projects();
     let agent_count = wa.catalog_agents.len();
-    let project_detail = match projects.len() {
-        0 => wa.projects_error.clone().unwrap_or_else(|| "No projects yet".into()),
-        1 => projects[0].title.clone(),
-        _ => String::new(),
-    };
     let agent_detail = match agent_count {
         0 => "No active workers".to_string(),
         1 => "1 project worker".to_string(),
         n => format!("{n} project workers"),
     };
 
-    let single_project = (projects.len() == 1).then(|| (projects[0].id.clone(), projects[0].title.clone()));
     let actions = well(col().key("work-area-launcher-actions"), c)
         .w_full()
         .gap(2.)
         .padding(WELL_PAD)
-        .child(action_row(
-            "launcher-project",
-            "Open project",
-            &project_detail,
-            "P",
-            &ICON_FOLDER,
-            narrow,
-            c,
-            move |s: &mut S, tx: &mut Tx| {
-                let wa = get_mut(s);
-                if let Some((id, title)) = &single_project {
-                    wa.open_project(id, title);
-                } else {
-                    tx.focus(SEARCH_KEY, true);
-                }
-            },
-        ))
         .child(action_row(
             "launcher-browser",
             "New browser tab",
@@ -208,20 +185,16 @@ pub(super) fn launcher_view<S: 'static>(
             move |s: &mut S, _: &mut Tx| get_mut(s).open_simulator(),
         ));
 
-    let mut content = col()
+    let content = col()
         .key("work-area-launcher")
         .w_full()
         .max_w(COLUMN_W + 2. * GUTTER)
         .gap(8.)
         .padding(if narrow { NARROW_GUTTER } else { GUTTER })
-        .child(actions);
-
-    if !projects.is_empty() {
-        content = content
-            .child(el().h(8.))
-            .child(section("Projects", Some(projects.len()), c))
-            .child(project_list(wa, projects, project_marks, c, narrow, get_mut));
-    }
+        .child(actions)
+        .child(el().h(8.))
+        .child(section("Projects", Some(projects.len()), c))
+        .child(project_list(wa, projects, project_marks, c, narrow, get_mut));
 
     // Equal spacers centre the column while the pane has room; once the column is taller than
     // the pane they collapse and the list scrolls from its top instead of clipping above it.
@@ -247,6 +220,7 @@ fn project_list<S: 'static>(
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
+    let has_projects = !projects.is_empty();
     let query = wa.launcher_filter.text.trim().to_lowercase();
     let matches: Vec<_> = projects
         .into_iter()
@@ -322,7 +296,11 @@ fn project_list<S: 'static>(
         .label("Projects")
         .focus_group();
     if matches.is_empty() {
-        let query = wa.launcher_filter.text.trim();
+        let empty = if has_projects {
+            format!("No projects match “{}”", wa.launcher_filter.text.trim())
+        } else {
+            wa.projects_error.clone().unwrap_or_else(|| "No projects yet".into())
+        };
         list = list.child(
             row()
                 .key("launcher-projects-empty")
@@ -332,7 +310,7 @@ fn project_list<S: 'static>(
                 .gap(12.)
                 .items_center()
                 .child(el().w(GLYPH_W))
-                .child(txt(format!("No projects match “{query}”"), LABEL, c.muted).wrap().grow(1.).min_w(0.)),
+                .child(txt(empty, LABEL, c.muted).wrap().grow(1.).min_w(0.)),
         );
     }
     for p in matches {
@@ -361,7 +339,8 @@ fn project_list<S: 'static>(
         }
         list = list.child(item);
     }
-    col().key("work-area-launcher-project-list").w_full().gap(6.).child(search).child(list)
+    col().key("work-area-launcher-project-list").w_full().gap(6.)
+        .children(has_projects.then_some(search)).child(list)
 }
 
 fn open_from_launcher(wa: &mut WorkAreaState, id: &str, title: &str) {

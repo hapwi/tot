@@ -1103,6 +1103,41 @@ fn chord(c: char, shift: bool) -> KeyEvent {
 }
 
 #[test]
+fn floating_work_area_surfaces_use_the_main_conversation_colour() {
+    for dark in [true, false] {
+        let mut rt = app(1400.);
+        rt.set_system_dark(dark);
+        settle_app(&mut rt);
+        let element = |rt: &Runtime<crate::State>, key: &str| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("{key} is missing"))
+        };
+        let panel = element(&rt, "conversation-pane").fill;
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        rt.key(chord('b', true));
+        settle_app(&mut rt);
+        click_app(&mut rt, "work-area-mini-chat-toggle");
+        assert_eq!(element(&rt, "mini-chat").fill, panel);
+
+        rt.state.terminals_menu.open = true;
+        rt.invalidate();
+        settle_app(&mut rt);
+        let terminals = element(&rt, "terminals-menu");
+        assert_eq!(terminals.fill, panel);
+        assert!(terminals.border_color.is_some(), "terminals keep a rim over native content");
+
+        rt.state.terminals_menu.open = false;
+        rt.state.changes_menu.open = true;
+        rt.invalidate();
+        settle_app(&mut rt);
+        let changes = element(&rt, "changes-menu");
+        assert_eq!(changes.fill, panel);
+        assert!(changes.border_color.is_some(), "project changes keeps a rim over native content");
+    }
+}
+
+#[test]
 fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
     let mut rt = app(1400.);
     rt.state.editor = rune::TextEdit::new("half-written reply");
