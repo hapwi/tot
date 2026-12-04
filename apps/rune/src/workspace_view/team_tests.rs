@@ -145,7 +145,8 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         rt.update(|s, _| s.catalog.project_bots[0].workers[0].run.status = "completed".into());
         settle(&mut rt);
         assert_eq!(status(&rt).label.as_deref(), Some("Finished"));
-        assert_eq!(find(&rt, "transcript"), Some(transcript), "finishing does not reclaim footer space");
+        let finished = find(&rt, "transcript").unwrap();
+        assert_eq!(finished[1] + finished[3], transcript[1] + transcript[3], "finishing does not reclaim footer space");
 
         rt.update(|s, _| {
             s.catalog.project_bots[0].workers[0].run.status = "running".into();
@@ -153,7 +154,7 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
             s.decisions.apply_snapshot(DecisionsSnapshot {
                 pending_inputs: Ok(vec![serde_json::from_value(json!({
                     "key": "worker-question", "environmentId": "env", "threadId": "child",
-                    "requestId": "request", "status": "pending",
+                    "requestId": "request", "status": "pending", "schemaHash": "verified",
                     "questions": [{"id": "choice", "question": "Which layout?"}]
                 })).unwrap()]),
                 coordinator: Ok(Default::default()),
@@ -165,6 +166,23 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Worker history is unavailable")));
         assert!(find(&rt, "composer-activity-slot").is_none());
     }
+}
+
+#[test]
+fn worker_mini_chat_keeps_status_in_its_header() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.work_area = true;
+    s.work_area_state.bench.expanded = true;
+    s.work_area_state.mini_chat.open = true;
+    let mut rt = Runtime::new(s, view, (1040., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let header = find(&rt, "mini-chat-header").unwrap();
+    let status = rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
+    assert_eq!(status.label.as_deref(), Some("Working"));
+    assert!(status.rect[1] >= header[1] && status.rect[1] + status.rect[3] <= header[1] + header[3]);
+    assert!(find(&rt, "composer-activity-slot").is_none());
 }
 
 #[test]

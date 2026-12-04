@@ -652,6 +652,10 @@ final class ViewportTests: XCTestCase {
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read-only worker")).firstMatch
         other.tap()
         XCTAssertTrue(app.navigationBars["Read-only worker"].waitForExistence(timeout: 5))
+        let header = app.descendants(matching: .any)["tot.worker-thread.header"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.value as? String, "Working")
+        XCTAssertFalse(app.descendants(matching: .any)["tot.composer-activity"].isHittable)
         XCTAssertFalse(app.buttons["tot.request-dock.send"].isHittable)
         XCTAssertFalse(app.textViews["tot.composer"].isHittable)
         app.navigationBars["Read-only worker"].buttons.firstMatch.tap()
@@ -662,6 +666,7 @@ final class ViewportTests: XCTestCase {
         asking.tap()
         let card = app.descendants(matching: .any)["tot.request.fixture-team-question"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(header.value as? String, "Working")
         let send = card.buttons["tot.request-dock.send"]
         XCTAssertFalse(send.isEnabled)
         let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
