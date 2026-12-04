@@ -499,6 +499,63 @@ mod tests {
     }
 
     #[test]
+    fn attachment_preview_is_modal_above_desktop_chrome() {
+        let mut s = state("http://127.0.0.1:1", false);
+        let host = s.host.clone();
+        let png = include_bytes!("../provider-antigravity.png").to_vec();
+        assert!(s.attachments.add_png(Page::Main, "Pasted image.png", png, &host, None).is_none());
+        let draft = format!("draft-open/{}", s.attachments.entries(&Page::Main)[0].id);
+        let mut rt = Runtime::new(s, view, (1124., 690.), Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.set_titlebar_inset(76.);
+        let key = |key| KeyEvent { key, mods: Default::default() };
+        let chord = |c| KeyEvent { key: Key::Command(c), mods: rune::Mods { cmd: true, ..Default::default() } };
+
+        for (width, height, rail_hidden) in [(1124., 690., false), (960., 620., true)] {
+            rt.state.rail_hidden = rail_hidden;
+            rt.set_viewport((width, height), 1.);
+            rt.invalidate();
+            settle(&mut rt);
+            press(&mut rt, &draft);
+            wait_for_picture(&mut rt);
+
+            let elements = rt.elements();
+            let at = |key| elements.iter().position(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+            for key in ["chrome-band", "sidebar-toggle", "work-area-chrome-lane"] {
+                assert!(at("draft-preview-scrim") > at(key), "the preview paints under {key}");
+            }
+            let tree = rt.accessibility_tree();
+            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Preview Pasted image.png") && n.is_modal()));
+            assert!(!tree.nodes.iter().any(|(_, n)| matches!(n.label(), Some("Hide sidebar" | "Show sidebar"))));
+            for _ in 0..2 {
+                rt.key(key(Key::Tab));
+                rt.frame(0.);
+                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("draft-preview-close")));
+            }
+
+            for c in ['b', 'k', 'e', ','] {
+                rt.key(chord(c));
+                rt.frame(0.);
+                assert_eq!(rt.state.rail_hidden, rail_hidden, "the sidebar changed behind the preview");
+                assert!(!rt.state.work_area && rt.state.surfaces.active().is_none());
+            }
+            press(&mut rt, "sidebar-toggle");
+            settle(&mut rt);
+            assert!(rt.state.media.viewer.is_none(), "a click outside dismisses the preview");
+            assert_eq!(rt.state.rail_hidden, rail_hidden, "dismissal must not toggle the sidebar");
+
+            press(&mut rt, &draft);
+            wait_for_picture(&mut rt);
+            rt.key(key(Key::Escape));
+            settle(&mut rt);
+            assert!(rt.state.media.viewer.is_none());
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+            press(&mut rt, "sidebar-toggle");
+            assert_ne!(rt.state.rail_hidden, rail_hidden, "the sidebar toggle works after dismissal");
+        }
+    }
+
+    #[test]
     fn draft_images_open_larger_before_send_and_close_without_losing_the_draft() {
         // An unreachable host: the paste never uploads, so the preview reads the local bytes.
         let mut s = state("http://127.0.0.1:1", false);
