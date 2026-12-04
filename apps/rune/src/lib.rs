@@ -624,6 +624,7 @@ impl State {
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.activity_workers != self.catalog.activity_workers
+                    || previous.activity_workers_current != self.catalog.activity_workers_current
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas
             }
@@ -1119,7 +1120,7 @@ impl State {
             });
         }
         let activity = activity::composer_activity(self);
-        activity.working || activity.workers > 0
+        activity.spinning()
     }
     /// Shows or hides navigation: the rail on desktop, the channel list on a phone.
     fn toggle_sidebar(&mut self) {

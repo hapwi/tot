@@ -1758,7 +1758,9 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.outbox.entries(&page).len(), 1);
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
-    assert!(find(&rt, "working-indicator").is_some(), "activity starts before the host replies");
+    assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
+    let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    assert_eq!(send.label.as_deref(), Some("Sending message"));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -1915,8 +1917,8 @@ fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
     let indicator = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("working-indicator"))
-        .expect("working-indicator missing on active running thread");
+        .find(|e| e.key.as_deref() == Some("composer-activity"))
+        .expect("activity missing on active running thread");
     assert_eq!(indicator.role, "status");
     assert!(indicator.label.as_deref().unwrap_or("").contains("Working"));
 

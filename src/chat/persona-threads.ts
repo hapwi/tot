@@ -330,7 +330,7 @@ export class PersonaThreads {
   composerWorkers(coordinatorThreadId?: string | null) {
     if (coordinatorThreadId && !this.live) this.listen();
     const workers = this.workspaceWorkers;
-    if (!workers) return [];
+    if (!workers) return null;
     return [...workers].flatMap(([threadId, worker]) => {
       const { status, paused, attention, activeRunId } = worker.run;
       if (status !== "running" || !activeRunId || paused || attention) return [];
@@ -1273,7 +1273,7 @@ export class PersonaThreads {
         );
     };
     if (item.kind === "snapshot") {
-      const previousWorkspaceCount = this.workspaceWorkers?.size ?? 0;
+      const previousWorkspaceCount = this.workspaceWorkers?.size;
       this.workspaceWorkers = new Map();
       const workers = new Map<string, LiveProjectWorker>();
       const hadBots = this.liveProjectBotPhases.size;
@@ -1288,7 +1288,7 @@ export class PersonaThreads {
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
       this.liveProjectWorkers = workers;
-      if (previousWorkspaceCount || this.workspaceWorkers.size || hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
+      if (previousWorkspaceCount === undefined || previousWorkspaceCount || this.workspaceWorkers.size || hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
       return;
     }
     const workers = this.liveProjectWorkers;
