@@ -65,10 +65,15 @@ const CHROME_LIGHTS_X: f32 = 16.;
 const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
 const CHROME_LIGHTS_GAP: f32 = 10.;
 const SIDEBAR_TOGGLE_W: f32 = 32.;
-const SIDEBAR_TOGGLE_H: f32 = 24.;
+const SIDEBAR_TOGGLE_H: f32 = 28.;
+const WORKER_BACK_H: f32 = SIDEBAR_TOGGLE_H;
+const DESKTOP_CHAT_HEADER_TOP: f32 = 9.;
+const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
 const SIDEBAR_HOME_H: f32 = 32.;
 const SIDEBAR_DOCK_INSET: f32 = 12.;
+const SIDEBAR_DOCK_TOP: f32 = 10.;
+const DESKTOP_RAIL_TOP: f32 = SIDEBAR_DOCK_TOP - (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.;
 const SIDEBAR_DOCK_ROOM: f32 = SIDEBAR_TOGGLE_W + 8.;
 const SIDEBAR_DOCK_CLEARANCE: f32 = SIDEBAR_DOCK_INSET + SIDEBAR_DOCK_ROOM;
 const SIDEBAR_DOCK_HEIGHT: f32 = 2. * SIDEBAR_DOCK_INSET + SIDEBAR_TOGGLE_H;
@@ -719,7 +724,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .pl(pad)
         // The panel gap already supplies part of the rail’s trailing inset.
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
-        .pt(if narrow && s.embedded { 6. } else { 0. });
+        .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
@@ -822,6 +827,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     primary = primary.child(flight);
     if !s.embedded {
         let open = s.work_area;
+        let owns_pane = open && (narrow || !s.work_area_state.bench.split());
         let work = utility("work-area", "Work area", c)
             .on_press(|s: &mut State| {
                 // A toggle, like ⌘E. Other sidebar rows leave the Work area open beside them.
@@ -837,13 +843,20 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 if open { "Close work area (⌘E)" } else { "Open work area (⌘E)" }
             } else if open { "Close work area (Ctrl+E)" } else { "Open work area (Ctrl+E)" })
             .min_h(row_h)
+            .hover_fill(if open { c.active } else { c.hover })
             .child(rail_mark(glyph(
                 &icons::WORK_AREA,
                 15.,
                 if open { c.text } else { c.secondary },
             )))
             .child(label("Work area", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }));
-        primary = primary.child(work);
+        primary = primary.child(if owns_pane {
+            rail_selected(work, c)
+        } else if open {
+            selected_fill(work, c)
+        } else {
+            work
+        });
     }
     let foreground = if s.show_personas { c.text } else { c.secondary };
     let mut personas = utility("open-personas", "Personas", c)
@@ -1210,7 +1223,7 @@ fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
     let button = el().key("sidebar-toggle")
         .size(SIDEBAR_TOGGLE_W, SIDEBAR_TOGGLE_H)
         .center()
-        .radius(7.)
+        .radius(9.)
         .continuous_corners()
         .role("button")
         .label(action)
@@ -1223,7 +1236,7 @@ fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
         .cursor(Cursor::Pointer)
         .on_press(State::toggle_sidebar)
         .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary));
-    if narrow && open { button.hover_fill(c.hover) } else { well(button, c, 7.).hover_fill(c.well_hover) }
+    if narrow && open { button.hover_fill(c.hover) } else { well(button, c, 9.).hover_fill(c.well_hover) }
 }
 
 const CHROME_ACTION_GAP: f32 = 2.;
@@ -1862,7 +1875,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let tabs_x = (width - right - inset - pane_width + 4.)
         .max(chrome_start + CHROME_ACTION_W + GROUP_GAP);
     let actions_x = if show_work_tabs { tabs_x - CHROME_ACTION_W - GROUP_GAP } else { chrome_end - CHROME_ACTION_W };
-    let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_INSET];
+    let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_TOP];
     let frame = |root: El, panel_dock: [f32; 2]| {
         let mut window = col()
             .w_full()
@@ -1907,7 +1920,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let [x, y] = if rail {
                 // Share the trailing edge of the rail's search field and project card.
                 [left + rail_width - RAIL_TRAILING_PAD - SIDEBAR_TOGGLE_W,
-                    content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
+                    content_y + DESKTOP_RAIL_TOP + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
             } else if nav_only {
                 [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
             } else {
@@ -2036,12 +2049,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_beside = s.work_area && (bench_split || mini);
     let split_handle = || el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(right + inset + bench_width), None)
-            .radius(4.).h(36.).w(inset).center().frame_motion(work_motion)
-            .role("separator").label("Resize work area")
-            .help("Drag to resize · Double-click to center")
-            .on_double_press(move |s: &mut State| s.work_area_state.bench.width = (bench_row / 2.).round())
+            .h(36.).w(inset).center().frame_motion(work_motion)
+            .role("separator").label("Resize work area. Double-click to center")
+            .hover_group()
+            .on_double_press(|s: &mut State| s.work_area_state.bench.center())
             .cursor(Cursor::ResizeColumn).focusable(true)
-            .focus_fill(c.hover).hover_fill(c.hover)
             .on_drag(move |s: &mut State, d, _| s.work_area_state.bench.resize(bench_row, d.phase, d.dx, d.cancelled()))
             .on_key(move |s: &mut State, ev, _| {
                 let by = if ev.mods.shift { 64. } else { 16. };
@@ -2052,7 +2064,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 true
             })
-            .child(el().size(2., 28.).radius(1.).fill(c.edge));
+            .child(
+                el().key("work-area-resize-grip").size(4., 28.).radius(2.).fill(c.edge)
+                    .child(el().size(4., 28.).radius(2.).fill(c.muted)
+                        .border_gradient(1., c.secondary, c.edge_top).group_opacity(0., 1.)),
+            );
     if s.surfaces.is_open() || s.in_flight || s.show_personas {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
@@ -2141,13 +2157,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // reads as a header control rather than a stray corner button. Tot chat has no header.
     let hang = if s.page == Page::Main { SIDEBAR_DOCK_INSET }
         else { column_edge.max(SIDEBAR_DOCK_CLEARANCE) - SIDEBAR_DOCK_ROOM };
-    let chat_dock = if split { dock } else { [inset + hang, dock[1]] };
+    let chat_dock = if split { dock } else {
+        [inset + hang, if narrow && in_worker && project.is_some() { NARROW_CHAT_HEADER_TOP } else { dock[1] }]
+    };
     let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
     let header_width = (column - leading_room).max(1.);
 
     let mut header_col = col()
         .w(header_width)
-        .pt(if s.embedded { 2. } else if narrow { 8. } else { 9. })
+        .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
+            SIDEBAR_DOCK_TOP
+        } else { DESKTOP_CHAT_HEADER_TOP })
         .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
@@ -2162,7 +2182,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
-                .h(if s.embedded { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { WORKER_BACK_H })
                 .shrink()
                 .min_w(0.)
                 .role("button")

@@ -4,6 +4,9 @@
 
 - Work area lists projects once, in the searchable Projects section below the tool shortcuts.
 - The floating chat matches the main conversation’s colour. Soft shadows separate it and the Agent terminals and Project changes popovers from the workspace behind them.
+- Work area stays visibly selected while open, with a lighter raised treatment beside chat. The resize grip keeps its shape and brightens on hover or keyboard focus.
+- Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
+- The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
 
 ## 1.6.0 - 2026-12-04
 
