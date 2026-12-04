@@ -1190,7 +1190,9 @@ pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> S
 }
 
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
-/// retains focus as it moves between the rail and the active pane.
+/// retains focus as it moves between the rail and the active pane. Beside the project team
+/// it lives in the conversation's header instead, so it is never mounted twice and never
+/// fades: moving between those homes swaps it at once.
 fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
     let open = if narrow { s.sidebar } else { !s.rail_hidden };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
@@ -1210,6 +1212,7 @@ fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
         .focus_ring(2., 1.5, c.secondary)
         .cursor(Cursor::Pointer)
         .on_press(State::toggle_sidebar)
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary));
     if narrow && open { button.hover_fill(c.hover) } else { well(button, c, 7.).hover_fill(c.well_hover) }
 }
@@ -1851,7 +1854,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .max(chrome_start + CHROME_ACTION_W + GROUP_GAP);
     let actions_x = if show_work_tabs { tabs_x - CHROME_ACTION_W - GROUP_GAP } else { chrome_end - CHROME_ACTION_W };
     let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_INSET];
-    let frame = |root: El, panel_dock: [f32; 2]| {
+    // `None` when the conversation's header holds the toggle itself.
+    let frame = |root: El, panel_dock: Option<[f32; 2]>| {
         let mut window = col()
             .w_full()
             .h_full()
@@ -1892,17 +1896,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         if window_band {
-            let [x, y] = if rail {
-                [left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W,
-                    content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else if nav_only {
-                [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else {
-                [left + panel_dock[0], content_y + panel_dock[1]]
-            };
             window = window.child(el().key("chrome-band")
-                .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
-                .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(work_motion));
+                .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag());
+            if let Some(panel_dock) = panel_dock {
+                let [x, y] = if rail {
+                    [left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W,
+                        content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
+                } else if nav_only {
+                    [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
+                } else {
+                    [left + panel_dock[0], content_y + panel_dock[1]]
+                };
+                window = window.child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(work_motion));
+            }
             // Both horizontal endpoints keep the global actions left of the Work area controls.
             // The shared spring preserves that ordering throughout opening and reversal.
             let shown_x = if show_work_tabs { tabs_x } else { chrome_end + inset + 24. };
@@ -2007,18 +2013,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
     };
-    let finish = |root: El, float: Option<El>, panel_dock: [f32; 2]| {
-        frame(root.children(work_layer(float)), if full_work_area { dock } else { panel_dock })
+    let finish = |root: El, float: Option<El>, panel_dock: Option<[f32; 2]>| {
+        frame(root.children(work_layer(float)), if full_work_area { Some(dock) } else { panel_dock })
     };
     // Reserves the split Work area's width so the conversation resizes on the same spring.
     let work_space = || el().key("work-area-space").w(bench_width).h_full();
     if nav_only {
-        return finish(root, None, dock);
+        return finish(root, None, Some(dock));
     }
     // An expanded or narrow Work area covers the conversation, which stays under it only
     // while the panel slides.
     if s.work_area && !bench_split && !mini && !work_lingering {
-        return finish(root, None, dock);
+        return finish(root, None, Some(dock));
     }
     let work_beside = s.work_area && (bench_split || mini);
     let split_handle = || el().key("work-area-resize")
@@ -2061,7 +2067,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if bench_split {
             panels = panels.child(work_space()).child(split_handle());
         }
-        return finish(panels, None, panel_dock);
+        return finish(panels, None, Some(panel_dock));
     }
 
     let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
@@ -2087,9 +2093,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let team = project_team(s, p, &c, bench_row - bench_width, true, docked);
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()).child(split_handle()) } else { root };
-                return finish(root, None, dock);
+                return finish(root, None, Some(dock));
             }
-            return finish(root.child(slot(project_team(s, p, &c, content_width, true, docked))), None, dock);
+            return finish(root.child(slot(project_team(s, p, &c, content_width, true, docked))), None, Some(dock));
         }
         if split {
             root = root.child(slot(project_team(s, p, &c, team_width, false, false)));
@@ -2126,8 +2132,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // reads as a header control rather than a stray corner button. Tot chat has no header.
     let hang = if s.page == Page::Main { SIDEBAR_DOCK_INSET }
         else { column_edge.max(SIDEBAR_DOCK_CLEARANCE) - SIDEBAR_DOCK_ROOM };
-    let chat_dock = [inset + hang + if split { team_width + inset } else { 0. }, dock[1]];
-    let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
+    // Beside the project team, the header holds the toggle whether the sidebar is open or
+    // closed: it moves with this pane and never crosses the team's header mid-slide.
+    let team_dock = split && window_band;
+    let chat_dock = (!team_dock).then_some([inset + hang, dock[1]]);
+    let leading_room = if chat_docked || team_dock { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
     let header_width = (column - leading_room).max(1.);
 
     let mut header_col = col()
@@ -2352,9 +2361,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("conversation-header")
         .w_full()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
-        else { header.items_center() };
-    let header = header.child(header_col.child(heading));
+    let header = if team_dock {
+        // Centre the toggle on the identity's first line.
+        let lead = if in_worker { 9. } else { 9. + (30. - SIDEBAR_TOGGLE_H) / 2. };
+        // The header carries the toggle in and out, so it can't fade either.
+        header.pl(hang).items_start().transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+            .child(row().key("conversation-header-lead").gap(8.).items_start()
+                .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+                .child(sidebar_toggle(s, &c, narrow).mt(lead))
+                .child(header_col.child(heading)))
+    } else if leading_room > 0. {
+        header.pl(SIDEBAR_DOCK_CLEARANCE).items_start().child(header_col.child(heading))
+    } else {
+        header.items_center().child(header_col.child(heading))
+    };
 
     // A scroll view's extent ends at its last child, not its padding, so a real trailing
     // spacer (below) gives the last message its room above the composer. The bottom fade only
@@ -2864,7 +2884,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             chat = chat.h(h);
         }
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
-        return finish(root, Some(float), dock);
+        return finish(root, Some(float), Some(dock));
     }
     if bench_split {
         return finish(root.child(chat_slot(panel_frame(body, &c))).child(work_space()).child(split_handle()), None, chat_dock);

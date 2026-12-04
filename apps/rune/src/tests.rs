@@ -976,6 +976,98 @@ fn sidebar_dock_belongs_to_the_project_thread_even_with_the_team_pane_open() {
 }
 
 #[test]
+fn sidebar_toggle_stays_with_the_project_identity_beside_the_team_in_every_frame() {
+    // Beside the project team the toggle belongs to the conversation's header, open or closed,
+    // so it travels with that pane and never enters the team's header, whichever way it slides.
+    for (size, reduced) in [((1440., 884.), false), ((1180., 760.), false), ((1020., 640.), false), ((1180., 760.), true)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(76.);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+        }
+        settle(&mut rt);
+        let check = |rt: &Runtime<State>, at: &str, team_settled: bool| {
+            let elements = rt.elements();
+            let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
+            assert_eq!(toggles.len(), 1, "{size:?} {at}: exactly one sidebar toggle");
+            let (toggle, alpha) = rt.presented("sidebar-toggle").unwrap();
+            assert_eq!(alpha, 1., "{size:?} {at}: the toggle never fades");
+            let pane = find(rt, "conversation-pane").unwrap();
+            let team = find(rt, "project-team").unwrap();
+            let heading = find(rt, "conversation-heading").unwrap();
+            assert!(toggle[0] >= pane[0] + 12. - 0.5, "{size:?} {at}: {toggle:?} stays inside the conversation {pane:?}");
+            if team_settled {
+                assert!(toggle[0] > team[0] + team[2], "{size:?} {at}: {toggle:?} never enters the team {team:?}");
+                assert!(!overlaps(toggle, team));
+            }
+            assert!((toggle[0] + toggle[2] + 8. - heading[0]).abs() <= 0.5, "{size:?} {at}: the toggle leads the identity");
+            assert!((toggle[1] + toggle[3] / 2. - (heading[1] + heading[3] / 2.)).abs() <= 0.5, "{size:?} {at}: centred on the identity");
+            assert!(toggle[1] > pane[1] && toggle[1] + toggle[3] < pane[1] + 52., "{size:?} {at}: inside the header band");
+            toggle
+        };
+        check(&rt, "open", true);
+        assert!(find(&rt, "project-team").is_some() && !rt.state.rail_hidden);
+        for close in [true, false] {
+            press(&mut rt, "sidebar-toggle");
+            for frame in 0..40 {
+                rt.frame(1. / 60.);
+                check(&rt, &format!("{} frame {frame}", if close { "closing" } else { "opening" }), true);
+            }
+            settle(&mut rt);
+            assert_eq!(rt.state.rail_hidden, close);
+            let label = if close { "Show sidebar" } else { "Hide sidebar" };
+            let node = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-toggle")).unwrap();
+            assert_eq!(node.label.as_deref(), Some(label));
+            check(&rt, "settled", true);
+        }
+
+        // Reverse mid-slide in both directions: it retargets from where it is.
+        for _ in 0..2 {
+            press(&mut rt, "sidebar-toggle");
+            for _ in 0..5 { rt.frame(1. / 60.); }
+            let mid = check(&rt, "before reversal", true);
+            press(&mut rt, "sidebar-toggle");
+            let reversed = check(&rt, "reversal", true);
+            assert!(reduced || ((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.), "{size:?} {reduced}: {mid:?} -> {reversed:?}");
+            for frame in 0..40 {
+                rt.frame(1. / 60.);
+                check(&rt, &format!("reversed frame {frame}"), true);
+            }
+            settle(&mut rt);
+            assert!(!rt.state.rail_hidden);
+        }
+
+        // Leaving and returning to the project swaps homes at once rather than gliding across.
+        press(&mut rt, "main");
+        for frame in 0..30 {
+            rt.frame(1. / 60.);
+            let elements = rt.elements();
+            let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
+            assert_eq!(toggles.len(), 1, "{size:?} to Tot chat frame {frame}: one toggle");
+            assert!(!toggles[0].exiting && toggles[0].opacity == 1. && (0..4).all(|i| (toggles[0].rect[i] - toggles[0].target[i]).abs() <= 0.5), "{size:?} {reduced} frame {frame}: {:?} {} {:?}", toggles[0].rect, toggles[0].opacity, toggles[0].target);
+        }
+        let home = find(&rt, "sidebar-toggle").unwrap();
+        settle(&mut rt);
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), home);
+        press(&mut rt, "project/project");
+        for frame in 0..30 {
+            rt.frame(1. / 60.);
+            // The conversation slides aside as the team returns, carrying the toggle with its identity.
+            let toggle = check(&rt, &format!("returning frame {frame}"), false);
+            let elements = rt.elements();
+            let shown = elements.iter().find(|e| e.key.as_deref() == Some("sidebar-toggle")).unwrap();
+            assert!(!shown.exiting && shown.opacity == 1., "{size:?} returning frame {frame}: no fade in");
+            assert_eq!(toggle, shown.rect);
+        }
+        settle(&mut rt);
+        check(&rt, "back in the project", true);
+    }
+}
+
+#[test]
 fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list() {
     for size in [(1180., 760.), (980., 620.), (760., 520.)] {
         let s = many_projects(30);
