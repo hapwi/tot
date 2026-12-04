@@ -410,7 +410,7 @@ fn header_action<S: 'static>(
         .no_window_drag()
         .focus_ring(1., 0., c.secondary)
         .on_press_tx(press)
-        .child(icon(glyph, 15.).color(if on { c.text } else { c.secondary }));
+        .child(crate::icons::steady(glyph, 15., if on { c.text } else { c.secondary }));
     if let Some(p) = pressed {
         b = b.expanded(p);
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Desktop icons keep their size while the sidebar or Work area slides open or closed. The sidebar toggle, Work area controls and composer buttons no longer shrink by a pixel mid-slide and grow back when they land.
+
 ## 1.6.0 - 2026-12-04
 
 GitHub published release `468695269` as Latest stable from `1d222d7c71b7f54d8f6bca9b371782efaa7779d4` with twelve verified assets. [Tot 1.6.0](https://github.com/hapwi/tot/releases/tag/v1.6.0)

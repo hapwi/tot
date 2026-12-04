@@ -90,7 +90,7 @@ fn label(t: &str, font: TextStyle, color: Color) -> El {
 }
 
 fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
-    icon(i, size).color(color)
+    icons::steady(i, size, color)
 }
 
 /// A state as an icon alone. Its name stays available as the tooltip; rows that contain it
