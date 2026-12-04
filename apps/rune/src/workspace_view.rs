@@ -2705,6 +2705,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
+    // Background work is not part of the bot's reply. Keep its status above the composer,
+    // outside the scrolling transcript, so it remains visible while reading earlier messages.
+    if matches!(&s.page, Page::Project(_)) && let Some(project) = project {
+        let working = project.workers.iter()
+            .filter(|worker| activity::run_is_working(&worker.thread_id, &worker.run, &s.decisions))
+            .count();
+        if working > 0 {
+            body = body.child(activity::project_workers_row(&s.activity, &c, column, working));
+        }
+    }
+
     // Open questions and approvals for this conversation, pinned above the composer.
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
