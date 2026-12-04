@@ -2851,7 +2851,10 @@ fn connecting_voice_hides_waveform_and_timer_until_connected() {
     rt.frame(0.);
     let elements = rt.elements();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Connecting…")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
+    let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
+    assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")), "state stays accessible");
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Connecting…")));
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-waveform")));
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-mute")));
     assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
@@ -2864,7 +2867,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
-    let snapshot = call.snapshot();
+    let mut snapshot = call.snapshot();
+    snapshot.caption = Some((true, "The release build finished.".into()));
     s.voice = Some((call, snapshot));
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
@@ -2872,7 +2876,14 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot is speaking")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
+    let orb = by_key("voice-orb");
+    assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
+    assert!(
+        elements.iter().all(|e| !e.text.as_deref().is_some_and(|text| text.contains("release build"))),
+        "the call shows no transcript"
+    );
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
     let [sx, sy, sw, sh] = by_key("voice-strip").rect;
     let inside_strip = |rect: [f32; 4]| {
@@ -2888,7 +2899,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
             .filter(|e| inside_strip(e.rect))
             .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
     );
-    for key in ["voice-header", "voice-waveform", "voice-interrupt", "voice-mute", "voice-end"] {
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-interrupt")), "talking interrupts Tot");
+    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-mute", "voice-end"] {
         let rect = by_key(key).rect;
         assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
     }

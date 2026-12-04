@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+Candidate: 1.6.0
+
 - The Live Voice phone icon stays visible when you move the pointer onto it in the Tot chat row.
 - Opening an unread conversation shows a New messages divider in the thread and takes you to the new replies.
 - The open sidebar's toggle now lines up with the trailing edge of the project list and search field instead of sitting further in.
 - Built-in Tot tools stay available when another tool catalog fails to load. Personas can look up their routine runs without relying on what was said in the current chat.
+- Live Voice can answer a greeting or acknowledge a request before Main Tot finishes. It sends the transcript to Tot chat in order and gives you a spoken recap as results arrive.
+- Live Voice on Linux follows the desktop’s default audio devices through PipeWire or PulseAudio when available. The desktop call panel shows the Tot bot orb and keeps Mute and End together.
 
 ## 1.5.1 - 2026-12-04
 

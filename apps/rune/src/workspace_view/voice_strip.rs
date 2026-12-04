@@ -2,7 +2,7 @@
 //! inset call panel stays docked in the sidebar (or floats as a movable overlay when hidden).
 use super::{Colors, LABEL, META, glyph, label};
 use crate::{Page, State, icons, voice::{METER_BARS, Phase, Snapshot, VoiceCall}};
-use rune::{Color, Cursor, Drag, El, Icon, Key, Shadow, TextStyle, col, el, row};
+use rune::{Color, Cursor, Drag, El, Icon, Key, LoopSpec, Shadow, TextStyle, col, el, row};
 
 const TIMER: TextStyle = TextStyle::new(12., 500.).lh(16.).mono();
 const CONTROL: TextStyle = TextStyle::new(12.5, 500.).lh(16.);
@@ -60,60 +60,72 @@ enum ControlTone {
     Danger,
 }
 
-struct HeaderSpec {
-    icon: &'static Icon,
-    icon_color: Color,
-    title: &'static str,
-    title_color: Color,
-    tooltip: Option<&'static str>,
+/// The call's own colours: a cyan-to-violet marble that no other Tot surface uses, so a call
+/// reads as a call wherever it floats.
+const ORB_CYAN: &str = "#22D3EE";
+const ORB_VIOLET: &str = "#8B5CF6";
+const ORB_DEEP: &str = "#121A4A";
+const ORB_SIZE: f32 = 20.;
+
+fn orb_color(hex: &str) -> Color {
+    rune::color::hex(hex).unwrap_or(Color::WHITE)
 }
 
-fn call_header_spec(shown: &Snapshot, c: &Colors) -> HeaderSpec {
-    let label = shown.phase.label(shown.muted);
-    match shown.phase {
-        Phase::Connecting | Phase::Closing => HeaderSpec {
-            icon: &icons::VOICE_SIGNAL,
-            icon_color: c.muted,
-            title: label,
-            title_color: c.secondary,
-            tooltip: None,
-        },
-        Phase::Listening if shown.muted => HeaderSpec {
-            icon: &icons::MIC_OFF,
-            icon_color: c.muted,
-            title: label,
-            title_color: c.secondary,
-            tooltip: None,
-        },
-        Phase::Listening | Phase::Hearing => HeaderSpec {
-            icon: &icons::VOICE_SIGNAL,
-            icon_color: c.working,
-            title: label,
-            title_color: c.working,
-            tooltip: None,
-        },
-        Phase::Thinking => HeaderSpec {
-            icon: &icons::VOICE_SIGNAL,
-            icon_color: c.working,
-            title: label,
-            title_color: c.text,
-            tooltip: None,
-        },
-        Phase::Speaking => HeaderSpec {
-            icon: &icons::VOICE_SIGNAL,
-            icon_color: c.accent,
-            title: label,
-            title_color: c.accent,
-            tooltip: None,
-        },
-        Phase::NeedsInput => HeaderSpec {
-            icon: &icons::STATUS_WAITING,
-            icon_color: c.waiting,
-            title: "Needs input",
-            title_color: c.waiting,
-            tooltip: Some(label),
-        },
-    }
+/// What the call is doing, for assistive technology and the orb's tooltip. The panel itself
+/// shows only "Tot bot": the orb, waveform and controls carry the state visually.
+fn call_state(shown: &Snapshot) -> &'static str {
+    shown.phase.label(shown.muted)
+}
+
+/// Tot's voice-only orb. It turns and breathes while the call is live and swells with the
+/// latest audio from either side; while connecting, ending or after a failure it rests dimmed.
+/// Reduce Motion holds both loops at their calm pose.
+fn orb(level: Option<u8>, state: &str) -> El {
+    let (cyan, violet, deep) = (orb_color(ORB_CYAN), orb_color(ORB_VIOLET), orb_color(ORB_DEEP));
+    let live = level.is_some();
+    let swell = 1. + f32::from(level.unwrap_or(0)) / 100. * 0.22;
+    let halo = el()
+        .key("voice-orb-halo")
+        .size(ORB_SIZE, ORB_SIZE)
+        .absolute(0., 0.)
+        .radius(ORB_SIZE / 2.)
+        .radial_gradient([0.5, 0.5], ORB_SIZE / 2., [
+            (0.55, cyan.alpha(0.42)),
+            (1.0, violet.alpha(0.0)),
+        ])
+        .scale(if live { swell + 0.18 } else { 1. })
+        .scale_motion(rune::Spring::new(0.25, 0.0));
+    let halo = if live { halo.looping(LoopSpec::scale(2.6, 0., 0.94, 1.12)) } else { halo.opacity(0.) };
+    let core = el()
+        .key("voice-orb-core")
+        .size(ORB_SIZE - 6., ORB_SIZE - 6.)
+        .absolute(3., 3.)
+        .radius((ORB_SIZE - 6.) / 2.)
+        .fill(deep)
+        .linear_gradient(0.9, [(0.0, cyan), (0.55, violet), (1.0, deep)])
+        .scale(swell)
+        .scale_motion(rune::Spring::new(0.25, 0.0));
+    let core = if live { core.looping(LoopSpec::rotation(7.0)) } else { core.opacity(0.55) };
+    // A soft highlight that stays put while the colours turn beneath it.
+    let gloss = el()
+        .key("voice-orb-gloss")
+        .size(ORB_SIZE - 6., ORB_SIZE - 6.)
+        .absolute(3., 3.)
+        .radius((ORB_SIZE - 6.) / 2.)
+        .radial_gradient([0.34, 0.3], (ORB_SIZE - 6.) * 0.45, [
+            (0.0, Color::WHITE.alpha(if live { 0.55 } else { 0.3 })),
+            (1.0, Color::WHITE.alpha(0.0)),
+        ])
+        .scale(swell)
+        .scale_motion(rune::Spring::new(0.25, 0.0));
+    el().key("voice-orb")
+        .size(ORB_SIZE, ORB_SIZE)
+        .role("status")
+        .label(state)
+        .help(state)
+        .child(halo)
+        .child(core)
+        .child(gloss)
 }
 
 /// Voice talks to the main Tot chat, so it starts from there when the draft is empty.
@@ -255,12 +267,6 @@ fn toggle_mute(s: &mut State) {
     }
 }
 
-fn interrupt(s: &mut State) {
-    if let Some((call, _)) = &s.voice {
-        call.interrupt();
-    }
-}
-
 fn end(s: &mut State) {
     if let Some((call, shown)) = &mut s.voice {
         shown.phase = Phase::Closing;
@@ -343,7 +349,7 @@ pub(super) fn overlay(
                 88.
             };
             base
-                + if shown.caption.is_some() { 38. } else { 0. }
+                + if shown.phase == Phase::NeedsInput { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
         }
         None => 130.,
@@ -359,23 +365,15 @@ pub(super) fn overlay(
     })
 }
 
-fn header(c: &Colors, spec: HeaderSpec, elapsed: Option<u64>, bounds: Option<OverlayBounds>) -> El {
-    let mut title_el = label(spec.title, LABEL, spec.title_color)
-        .grow(1.)
-        .min_w(0.)
-        .single_line()
-        .role("status");
-    if let Some(tip) = spec.tooltip {
-        title_el = title_el.help(tip);
-    }
+fn header(c: &Colors, orb: El, elapsed: Option<u64>, bounds: Option<OverlayBounds>) -> El {
     let mut bar = row()
         .key("voice-header")
         .w_full()
-        .min_h(20.)
-        .gap(6.)
+        .min_h(22.)
+        .gap(8.)
         .items_center()
-        .child(glyph(spec.icon, 14., spec.icon_color))
-        .child(title_el);
+        .child(orb)
+        .child(label("Tot bot", LABEL, c.text).grow(1.).min_w(0.).single_line());
     if let Some(seconds) = elapsed {
         bar = bar.child(
             inset(row().key("voice-timer"), c, 6.)
@@ -418,16 +416,9 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     let floating = bounds.is_some();
     let Some((_, shown)) = &s.voice else {
         let notice = s.voice_notice.as_deref()?;
-        let spec = HeaderSpec {
-            icon: &icons::STATUS_FAILED,
-            icon_color: c.error,
-            title: "Live Voice",
-            title_color: c.text,
-            tooltip: None,
-        };
         return Some(
             shell(c, floating)
-                .child(header(c, spec, None, bounds))
+                .child(header(c, orb(None, "Live Voice stopped"), None, bounds))
                 .child(label(notice, META, c.error).role("alert").w_full().wrap_anywhere().max_lines(4))
                 .child(
                     row()
@@ -443,18 +434,16 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
 
     let closing = shown.phase == Phase::Closing;
     let connected = shown.elapsed_seconds.is_some() && !closing;
-    let mut body = shell(c, floating).child(header(c, call_header_spec(shown, c), shown.elapsed_seconds, bounds));
+    let level = connected.then(|| shown.speaker[METER_BARS - 1].max(if shown.muted { 0 } else { shown.mic[METER_BARS - 1] }));
+    let mut body = shell(c, floating).child(header(c, orb(level, call_state(shown)), shown.elapsed_seconds, bounds));
 
     if connected {
         body = body.child(waveform(shown, c));
     }
-    if let Some((tot, words)) = &shown.caption {
-        let tail: String = words.chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect();
+    // Tot waits on an approval or answer in the chat; the call can't go on without it.
+    if shown.phase == Phase::NeedsInput {
         body = body.child(
-            label(&format!("{} {tail}", if *tot { "Tot:" } else { "You:" }), META, c.secondary)
-                .w_full()
-                .wrap_anywhere()
-                .max_lines(2),
+            label(call_state(shown), META, c.waiting).key("voice-needs-input").w_full().wrap_anywhere().max_lines(2),
         );
     }
     if let Some(notice) = &shown.notice {
@@ -469,19 +458,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     if !closing {
         let mut actions = row().w_full().gap(8.).items_center();
         if connected {
-            // Talking over Tot stops it. The stop button covers speakers loud enough to drown
-            // a voice, since desktop audio has no echo cancellation.
-            if shown.phase == Phase::Speaking {
-                actions = actions.child(control(
-                    c,
-                    "voice-interrupt",
-                    None,
-                    "Interrupt Tot (or start talking)",
-                    Some(&icons::STATUS_STOPPED),
-                    ControlTone::Plain,
-                    interrupt,
-                ));
-            }
+            // Talking over Tot stops it, so the call needs only Mute and End.
             let (mute_label, mute_icon, mute_tone) = if shown.muted {
                 ("Unmute", &icons::MIC_OFF, ControlTone::Held)
             } else {

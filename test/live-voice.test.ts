@@ -64,7 +64,7 @@ test("input turns release transcripts in commit order exactly once", () => {
   assert.deepEqual(turns.finish("b", "second"), []);
   assert.deepEqual(turns.finish("b", "second again"), []);
   assert.equal(turns.unfinished, true);
-  assert.deepEqual(turns.finish("a", " first "), ["first", "second"]);
+  assert.deepEqual(turns.finish("a", " first "), [{ id: "a", text: "first" }, { id: "b", text: "second" }]);
   assert.deepEqual(turns.finish("a", "first"), []);
   assert.equal(turns.unfinished, false);
   turns.commit("c");
@@ -179,7 +179,14 @@ async function harness(options: { reject?: number; retryMs?: number; bargeMs?: n
     await upstream.inbox.event("session.update");
     upstream.socket.send(JSON.stringify({ type: "session.updated" }));
     await inbox.event("state", (event) => event.phase === "listening");
-    const send = (event: object) => upstream.socket.send(JSON.stringify(event));
+    const send = (event: { type: string; response?: { metadata?: object; [key: string]: unknown }; [key: string]: unknown }) => {
+      const response = event.response;
+      if (response && !response.metadata && (event.type === "response.created" || event.type === "response.done")) {
+        const request = upstream.inbox.json().filter(({ type }) => type === "response.create").at(-1);
+        event = { ...event, response: { ...response, metadata: request?.response.metadata } };
+      }
+      upstream.socket.send(JSON.stringify(event));
+    };
     return { client, inbox, upstream, send };
   }
   const close = async () => {
@@ -287,6 +294,73 @@ test("a call submits spoken turns in order exactly once and streams the reply ba
   assert.ok(
     upstream.inbox.json().some((event) => event.type === "conversation.item.delete" && event.item_id === "a"),
   );
+});
+
+test("Tot speaks from committed audio before transcription or the main chat, then relays the result", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const start = (item_id: string) => {
+    send({ type: "input_audio_buffer.speech_started", item_id });
+    send({ type: "input_audio_buffer.speech_stopped", item_id });
+    send({ type: "input_audio_buffer.committed", item_id });
+  };
+  const calls = () => upstream.inbox.json().filter(({ type }) => type === "response.create");
+  const delta = Buffer.alloc(960, 1).toString("base64");
+  start("greeting");
+  const front = await upstream.inbox.until(() => calls()[0], "voice acknowledgement");
+  assert.equal(front.response.conversation, "none");
+  assert.deepEqual(front.response.input, [{ type: "item_reference", id: "greeting" }]);
+  assert.equal(h.chat.submits.length, 0);
+  send({ type: "response.created", response: { id: "greeting-voice" } });
+  send({ type: "response.output_audio.delta", response_id: "greeting-voice", delta });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "audio before transcription");
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "greeting", transcript: "Hello!" });
+  const [, greetingId] = await inbox.until(() => h.chat.submits[0], "durable greeting");
+  h.chat.set(greetingId!, { status: "completed", messages: [{ text: "Hello there!", done: true }] });
+  send({ type: "response.done", response: { id: "greeting-voice", status: "completed" } });
+  await upstream.inbox.event("conversation.item.delete", (event) => event.item_id === "greeting");
+  start("request");
+  const quick = await upstream.inbox.until(() => calls()[1], "second voice acknowledgement");
+  assert.deepEqual(quick.response.input, [{ type: "item_reference", id: "request" }]);
+  send({ type: "response.done", response: { id: "greeting-voice", status: "completed", metadata: front.response.metadata } });
+  send({ type: "response.created", response: { id: "stale", metadata: front.response.metadata } });
+  send({ type: "response.output_audio.delta", response_id: "stale", delta });
+  send({ type: "response.created", response: { id: "request-voice" } });
+  send({ type: "response.output_audio.delta", response_id: "request-voice", delta });
+  const requestTranscript = {
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: "request",
+    transcript: "Check the build.",
+  };
+  send(requestTranscript);
+  send(requestTranscript);
+  const [text, id] = await inbox.until(() => h.chat.submits[1], "foreground audio does not hold Main Tot");
+  assert.equal(text, "Check the build.");
+  assert.equal(inbox.items.filter(({ binary }) => binary).length, 2, "no stale audio reached the client");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The build passed.", done: true }] });
+  send({ type: "response.done", response: { id: "request-voice", status: "completed" } });
+  const recap = await upstream.inbox.until(() => calls()[2], "result recap");
+  assert.match(recap.response.instructions, /in your own words/);
+  assert.equal(recap.response.input[0].content[0].text, "The build passed.");
+  assert.equal(h.chat.submits.length, 2);
+});
+
+test("a rejected quick response leaves the ordinary chat reply available to speak", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const item_id = "greeting";
+  send({ type: "input_audio_buffer.speech_started", item_id });
+  send({ type: "input_audio_buffer.speech_stopped", item_id });
+  send({ type: "input_audio_buffer.committed", item_id });
+  const front = await upstream.inbox.event("response.create");
+  send({ type: "error", error: { code: "invalid_request", event_id: front.event_id } });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Hello!" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "greeting submission");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "Hi there!", done: true }] });
+  const reply = await upstream.inbox.event("response.create", (event) => event.event_id !== front.event_id);
+  assert.match(JSON.stringify(reply), /Hi there!/);
 });
 
 test("the app's speech interrupt holds the next reply for the caller, then resumes if none is heard", async (t) => {
