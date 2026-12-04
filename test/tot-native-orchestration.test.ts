@@ -155,6 +155,9 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "request_secret",
     "t3_thread_send",
     "t3_thread_wait",
+    "t3_pending_request_list",
+    "t3_pending_request_read",
+    "t3_pending_request_respond",
     "t3_thread_send_attachments",
     "t3_thread_organize",
     "t3_worktree_handoff",
@@ -1764,6 +1767,148 @@ function signedWorkerFixture(t: test.TestContext) {
     f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
   return { ...f, botId, call };
 }
+
+function workerQuestionFixture(t: test.TestContext) {
+  const f = signedWorkerFixture(t);
+  const threadId = "asking-worker";
+  const requestId = "request:async-question";
+  const taskId = "delegation";
+  const workerRun = nativeRun("worker-run", threadId, "running", { rootNodeId: "worker-root" });
+  const question: ChatProjection["runtimeRequests"][number] = {
+    id: requestId, nodeId: "worker-root", providerTurnId: null, nativeRequestRef: null,
+    kind: "user_input", status: "pending", responseCapability: { type: "message" },
+    createdAt: "2026-10-20T00:00:00Z", resolvedAt: null,
+  };
+  const target = { threadId, requestId };
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [workerRun],
+    runtimeRequests: [question],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, projectId: "project",
+    originId: "input", route: "child", taskId, dispatch: `project-bot-delegate:${taskId}`,
+  });
+  const bot = f.projections.get(f.botId)!;
+  bot.subagents.push({
+    id: taskId, origin: "app_owned", threadId: f.botId, childThreadId: threadId,
+    runId: "bot-run", status: "running",
+  } as ChatSubagent);
+  const wake = nativeMessage(`message:delegated-task-question:${f.botId}:${requestId}`, {
+    threadId: f.botId, runId: "question-wake", createdBy: "agent", creationSource: "server",
+    notification: {
+      source: { kind: "delegated_task", taskIds: [taskId], childThreadId: threadId },
+      outcome: "updated", summary: "The delegated task has a question",
+    },
+  });
+  const startWake = () => {
+    bot.runs[0]!.status = "completed";
+    bot.messages.push(wake);
+    bot.runs.push(nativeRun("question-wake", f.botId, "running", {
+      ordinal: 2, userMessageId: wake.id, providerThreadId: "bot-provider",
+    }));
+  };
+  let nativeRespondAvailable = true;
+  const questions = [{ id: "url", header: "Site", question: "Which URL should I open?", options: [] }];
+  const client = f.chat.nativeMcp.client({});
+  t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      const result = await client.rpc(...params);
+      if (params[0] === "tools/list")
+        return nativeRespondAvailable ? result : {
+          ...result, tools: result.tools.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
+        };
+      const operation = isRecord(params[1]) ? params[1].name : undefined;
+      if (operation === "t3_pending_request_read")
+        return { structuredContent: { requestId, questions } };
+      if (operation === "t3_pending_request_respond") {
+        question.status = "resolved";
+        return { structuredContent: { sequence: 42 } };
+      }
+      return result;
+    },
+  }));
+  return { ...f, bot, target, worker, question, wake, startWake, questions,
+    disableNativeResponse: () => { nativeRespondAvailable = false; } };
+}
+
+test("a server question wake reads the exact worker question under the original request", async (t) => {
+  const f = workerQuestionFixture(t);
+  f.startWake();
+  const read = () => f.call("t3_pending_request_read", f.target);
+  const opened = await read();
+  assert.deepEqual(opened.result.structuredContent, {
+    requestId: f.target.requestId, questions: f.questions,
+  }, opened.result.content?.[0]?.text);
+
+  const notice = f.wake.notification!;
+  f.wake.notification = { ...notice, source: { ...notice.source, childThreadId: "other-worker" } };
+  assert.match((await read()).result.content[0].text, /original request is unavailable/);
+  f.wake.notification = notice;
+  f.wake.creationSource = "mcp";
+  assert.match((await read()).result.content[0].text, /original request is unavailable/);
+  f.wake.creationSource = "server";
+  f.store.set("stopped-run:bot-run", { stopMode: "pause" });
+  assert.match((await read()).result.content[0].text, /original request is unavailable, stopped or held/);
+  f.store.delete("stopped-run:bot-run");
+  f.store.set("ordered-work", { items: [{ workId: "input", gate: "check", title: "Hold" }] });
+  assert.match((await read()).result.content[0].text, /original request is unavailable, stopped or held/);
+  assert.equal(f.nativeCalls.length, 1);
+});
+
+test("the project bot can answer its pending worker question without exposing raw mutations", async (t) => {
+  const f = workerQuestionFixture(t);
+  const name = "t3_pending_request_respond";
+  const list = async () => (await f.invoke(undefined, {}, {
+    threadId: f.botId, runtimeProviderSessionId: "bot-session",
+  })).result.tools.map((tool: { name: string }) => tool.name);
+  const args = { ...f.target, answers: { url: "https://example.com/" } };
+  const send = await f.call("t3_thread_send", { threadId: f.target.threadId, message: args.answers.url });
+  assert.match(send.result.content[0].text, /pending decision/);
+  assert.ok((await list()).includes(name), "project bot catalog advertises the backend question response");
+  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === name));
+  assert.match((await f.invoke(name, args)).result.content[0].text, /unavailable through this gateway/);
+  f.startWake();
+  const answer = () => f.call(name, args);
+  assert.deepEqual((await answer()).result.structuredContent, { sequence: 42 });
+  assert.deepEqual(f.nativeCalls.map(({ name, arguments: input }) => ({ name, input })), [{ name, input: args }]);
+
+  const checkDenied = async (pattern: RegExp) =>
+    assert.match((await answer()).result.content[0].text, pattern);
+  await checkDenied(/pending user question/);
+  f.question.status = "pending";
+  f.question.kind = "command";
+  await checkDenied(/pending user question/);
+  f.question.kind = "user_input";
+  const lineage = f.worker.thread.lineage;
+  f.worker.thread.lineage = { ...lineage, parentThreadId: "different-bot" };
+  await checkDenied(/owned worker/);
+  f.worker.thread.lineage = lineage;
+  f.store.set("stopped-run:worker-run", { stopMode: "pause" });
+  await checkDenied(/stopped, held or unavailable/);
+  f.store.delete("stopped-run:worker-run");
+
+  f.bot.runs.at(-1)!.status = "completed";
+  f.bot.runs.push(nativeRun("answer-run", f.botId, "running", {
+    ordinal: 3, userMessageId: "new-input", providerThreadId: "bot-provider",
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: f.botId, messageId: "new-input",
+    projectId: "project", originId: "answer", route: "persona", dispatch: "answer",
+  });
+  f.store.set(`persona-request-kind:${f.botId}:new-input`, "routine");
+  await checkDenied(/only questions from its own assignment/);
+  f.store.set(`persona-request-kind:${f.botId}:new-input`, "user");
+  assert.deepEqual((await answer()).result.structuredContent, { sequence: 42 });
+  f.question.status = "pending";
+  f.disableNativeResponse();
+  assert.ok(!(await list()).includes(name));
+  await checkDenied(/does not advertise/);
+  assert.equal(f.nativeCalls.length, 2);
+});
 
 test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
   const f = signedWorkerFixture(t);
