@@ -557,6 +557,7 @@ struct PhoneChannelView: View {
     @State private var importing = false
     @State private var choosingPhoto = false
     @State private var pickedPhoto: PhotosPickerItem?
+    @State private var dropTargeted = false
     @State private var uploading = false
     @State private var sending = false
     @AppStorage private var savedAttempt: Data
@@ -762,6 +763,15 @@ struct PhoneChannelView: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .overlay {
+                RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2)
+                    .opacity(dropTargeted && canWrite && !uploading && !sending ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .dropDestination(for: DroppedAttachment.self) { items, _ in
+                dropAttachments(items)
+            } isTargeted: { dropTargeted = $0 }
             .padding(.horizontal, 12 * (1 - progress))
             .overlayPreferenceValue(ComposerControlSlots.self) { slots in
                 GeometryReader { proxy in
@@ -882,29 +892,57 @@ struct PhoneChannelView: View {
         pendingFiles = submission.files
     }
 
-    private func pasteAttachments(_ providers: [NSItemProvider]) {
-        guard !uploading, let api = store.api, canWrite else { return }
+    private func dropAttachments(_ items: [DroppedAttachment]) -> Bool {
+        guard !items.isEmpty, canWrite, !uploading, !sending, let api = store.api else {
+            items.forEach { $0.discardCopy() }
+            return false
+        }
         uploading = true
+        error = nil
+        Task {
+            defer {
+                items.forEach { $0.discardCopy() }
+                uploading = false
+            }
+            for item in items {
+                guard store.api === api, canWrite else { return }
+                await uploadImportedAttachment(item, imageName: "Dropped image", api: api)
+            }
+        }
+        return true
+    }
+
+    private func pasteAttachments(_ providers: [NSItemProvider]) {
+        guard canWrite, !uploading, !sending, let api = store.api else { return }
+        uploading = true
+        error = nil
         Task {
             defer { uploading = false }
             for provider in providers {
+                guard store.api === api, canWrite else { return }
                 do {
                     let item: DroppedAttachment = try await withCheckedThrowingContinuation { continuation in
                         _ = provider.loadTransferable(type: DroppedAttachment.self) { continuation.resume(with: $0) }
                     }
-                    let attachment: Photo
-                    if let data = item.data {
-                        attachment = try await api.upload(data, name: "Pasted image.png", mime: "image/png")
-                    } else if let file = item.file {
-                        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                        let bytes = try await Task.detached { try Data(contentsOf: file) }.value
-                        attachment = try await api.upload(bytes, name: file.lastPathComponent,
-                            mime: UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
-                    } else { continue }
-                    guard store.api === api else { return }
-                    pendingFiles.append(attachment)
+                    defer { item.discardCopy() }
+                    await uploadImportedAttachment(item, imageName: "Pasted image", api: api)
                 } catch { self.error = error.localizedDescription }
             }
+        }
+    }
+
+    private func uploadImportedAttachment(_ item: DroppedAttachment, imageName: String, api: BackendClient) async {
+        do {
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try item.preparedForUpload(imageName: imageName)
+            }.value
+            guard store.api === api, canWrite else { return }
+            let attachment = try await api.upload(prepared.data, name: prepared.name, mime: prepared.mime)
+            guard store.api === api else { return }
+            pendingFiles.append(attachment)
+        } catch {
+            guard store.api === api else { return }
+            self.error = error.localizedDescription
         }
     }
 

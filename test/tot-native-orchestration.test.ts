@@ -3059,6 +3059,53 @@ test("persona handoff can recover with a quote from the current user message", a
   assert.equal(delivered.mock.callCount(), 1);
 });
 
+test("a persona instruction save keeps exact same-run evidence after a read-only steer", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const saved = actAs.save({
+    id: "fantasy", name: "Fantasy Manager", description: "Reviews rosters.",
+    instructions: "Use Sleeper.", capabilities: ["Fantasy football"],
+  });
+  const request = "Use Covers for player stats. Keep using Sleeper.";
+  f.store.put("work", { ...f.chat.work("input")!, request });
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  observeRequest(f.store, f.session, "input", "run");
+  f.parent.messages.push(
+    nativeMessage("input", { runId: "run", text: request }),
+    nativeMessage("steer", { runId: "run", text: "What are the full instructions?", createdAt: "2026-10-20T00:00:01Z" }),
+  );
+  const change = {
+    action: "save", id: saved.id, name: saved.name, description: saved.description,
+    instructions: "Use Sleeper and Covers.", evidence: request,
+  };
+
+  await f.invoke("tot_act_as", { action: "get", id: saved.id });
+  assert.equal(f.chat.requireSession().activeInputId, "steer");
+  const result = await f.invoke("tot_act_as", change);
+  assert.notEqual(result.result.isError, true, result.result.content[0].text);
+  assert.equal(actAs.get(saved.id).instructions, change.instructions);
+  assert.deepEqual(actAs.get(saved.id).capabilities, saved.capabilities);
+
+  for (const input of [
+    { ...change, evidence: "Use Covers for team stats." },
+    { ...change, id: "new-persona" },
+    { ...change, name: "Renamed persona" },
+    { ...change, apps: [] },
+    { ...change, action: "delete" },
+  ]) {
+    assert.equal((await f.invoke("tot_act_as", input)).result.isError, true, JSON.stringify(input));
+  }
+  const original = f.parent.messages[0]!;
+  f.parent.messages[0] = { ...original, runId: "previous-run" };
+  const differentRun = { ...change, instructions: "Do not save." };
+  assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
+  f.parent.messages[0] = original;
+  f.store.set("stop:input", { requestedAt: "now" });
+  assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
+  assert.equal(actAs.get(saved.id).instructions, change.instructions);
+});
+
 test("a rewritten project handoff retains its verified user wording for worker control", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));

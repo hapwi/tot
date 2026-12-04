@@ -23,6 +23,24 @@ struct DroppedAttachment: Transferable, Sendable {
         })
     }
 
+    func preparedForUpload(imageName: String) throws -> (data: Data, name: String, mime: String) {
+        if let data { return (try ImagePreparation.jpeg(data), imageName + ".jpg", "image/jpeg") }
+        guard let file else { throw TotError.message("Choose a local file to attach.") }
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        guard (values.fileSize ?? Int.max) <= 50 * 1024 * 1024
+        else { throw TotError.message("Choose a file smaller than 50 MiB.") }
+        let type = values.contentType ?? UTType(filenameExtension: file.pathExtension)
+        let bytes = try Data(contentsOf: file)
+        if type?.conforms(to: .image) == true {
+            return (try ImagePreparation.jpeg(bytes), file.deletingPathExtension().lastPathComponent + ".jpg", "image/jpeg")
+        }
+        return (bytes, file.lastPathComponent, type?.preferredMIMEType ?? "application/octet-stream")
+    }
+
+    func discardCopy() {
+        if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    }
+
     private static func importImage(_ data: Data) throws -> Self {
         guard data.count <= 50 * 1024 * 1024 else { throw TotError.message("Choose an image smaller than 50 MiB.") }
         return DroppedAttachment(data: data, file: nil)
