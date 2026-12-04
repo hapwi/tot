@@ -14,7 +14,6 @@ struct RootView: View {
     @State private var channelsDismissal: UUID?
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
-    @State private var pendingPhoneChannel: TotStore.PhoneChannel?
     @State private var surfaceWidth: CGFloat = 0
     @State private var questionTarget: String?
     @State private var activityLink: URL?
@@ -55,12 +54,12 @@ struct RootView: View {
                     let width = min(320, proxy.size.width * 0.84)
                     ChannelsDrawer(
                         close: { closeChannels() },
-                        main: { closeChannels { phoneChannel = nil } },
-                        inFlight: { closeChannels { activityDrawer = .inFlight } },
-                        usage: { closeChannels { section = .limits } },
-                        terminals: { closeChannels { section = .terminals } },
-                        personas: { closeChannels { showPhonePersonas = true } },
-                        settings: { closeChannels { section = .settings } },
+                        main: { closeChannels(); phoneChannel = nil },
+                        inFlight: { closeChannels(); activityDrawer = .inFlight },
+                        usage: { closeChannels(); section = .limits },
+                        terminals: { closeChannels(); section = .terminals },
+                        personas: { closeChannels(); showPhonePersonas = true },
+                        settings: { closeChannels(); section = .settings },
                         openChannel: selectPhoneChannel,
                         activeChannel: phoneChannel?.id
                     )
@@ -98,19 +97,17 @@ struct RootView: View {
         reduceMotion ? nil : .smooth(duration: 0.26, extraBounce: 0)
     }
 
-    private func closeChannels(then action: @escaping () -> Void = {}) {
+    private func closeChannels() {
         guard channelsOpen else { return }
         let dismissal = UUID()
-        let host = sessionID
         // Keep the drawer above the conversation while the offset and scrim animate out.
+        // The destination can already open. Completion only removes the offscreen drawer.
         channelsDismissal = dismissal
         withAnimation(channelsAnimation, completionCriteria: .removed) {
             channelsOpen = false
         } completion: {
             guard channelsDismissal == dismissal else { return }
             channelsDismissal = nil
-            guard sessionID == host else { return }
-            action()
         }
     }
 
@@ -165,11 +162,11 @@ struct RootView: View {
                     }
             }
         }
-        .sheet(isPresented: $showPhonePersonas, onDismiss: openPendingChannel) {
+        .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {
                 List(store.phonePersonas) { persona in
                     Button {
-                        pendingPhoneChannel = persona
+                        selectPhoneChannel(persona)
                         showPhonePersonas = false
                     } label: {
                         HStack(spacing: 12) {
@@ -203,7 +200,7 @@ struct RootView: View {
             .sheetSizing(expandable: true)
         }
         .id(sessionID)
-        .sheet(item: $section, onDismiss: openPendingChannel) { selected in
+        .sheet(item: $section) { selected in
             NavigationStack {
                 destination(selected)
                     .inlineNavigationTitle()
@@ -243,7 +240,7 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
             }.sheetSizing()
         }
-        .sheet(item: $activityDrawer, onDismiss: openPendingChannel) { route in
+        .sheet(item: $activityDrawer) { route in
             NavigationStack {
                 switch route {
                 case .inFlight:
@@ -327,27 +324,18 @@ struct RootView: View {
     }
 
     private func openDrawerChannel(_ channel: TotStore.PhoneChannel) {
-        if phoneChannel?.id != channel.id {
-            warmPhoneChannel(channel)
-            pendingPhoneChannel = channel
-        }
+        if phoneChannel?.id != channel.id { selectPhoneChannel(channel) }
         activityDrawer = nil
     }
 
     private func selectPhoneChannel(_ channel: TotStore.PhoneChannel) {
         warmPhoneChannel(channel)
-        closeChannels { openPhoneChannel(channel) }
+        openPhoneChannel(channel)
     }
 
     private func warmPhoneChannel(_ channel: TotStore.PhoneChannel) {
         guard let api = store.api, let worker = store.phoneThread(for: channel) else { return }
         WorkerThreadCache.warm(worker, instance: api.record.instanceId, api: api)
-    }
-
-    private func openPendingChannel() {
-        guard let channel = pendingPhoneChannel else { return }
-        pendingPhoneChannel = nil
-        openPhoneChannel(channel)
     }
 
     private func openPhoneChannel(_ channel: TotStore.PhoneChannel) {
@@ -366,6 +354,9 @@ struct RootView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
         withAnimation(channelsAnimation) { channelsOpen = true }
+        for entry in store.drawerProjectChannels(folders: []).prefix(2) {
+            if let channel = entry.channel { warmPhoneChannel(channel) }
+        }
     }
 
     private var conversation: some View {
@@ -418,7 +409,6 @@ struct RootView: View {
         channelsDismissal = nil
         phoneChannel = nil
         showPhonePersonas = false
-        pendingPhoneChannel = nil
         showPairing = false
         section = nil
         questionTarget = nil
