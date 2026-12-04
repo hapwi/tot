@@ -30,11 +30,12 @@ export function activeProjectWork(
   if (projectId && !projects.has(projectId)) throw new Error("Choose a registered project on this Tot host.");
   return snapshot.threads.flatMap((thread) => {
     const project = projects.get(thread.projectId);
-    if (!project || (projectId && thread.projectId !== projectId) || !thread.activeRunId ||
+    if (!project || (projectId && thread.projectId !== projectId) ||
         thread.archivedAt || thread.deletedAt || thread.settledAt || thread.settledOverride === "settled" ||
         thread.id.startsWith("tot-chat:")) return [];
     const status = thread.activityRunStatus ?? thread.status;
-    if (!["preparing", "starting", "running", "in_progress", "waiting"].includes(status)) return [];
+    if (!["pending", "queued", "preparing", "starting", "running", "in_progress", "waiting"].includes(status) ||
+        (status === "queued" && thread.heldQueueCount)) return [];
     const worker = workspaceWorkerState(store, thread);
     return [{
       threadId: thread.id, runId: thread.activeRunId, projectId: thread.projectId,

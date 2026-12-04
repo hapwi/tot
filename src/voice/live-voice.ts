@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { directWorkStatus } from "./work-status-question.ts";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -202,6 +203,7 @@ type Turn = {
   text: string;
   delivery:
     | { type: "sending" }
+    | { type: "answered" }
     | { type: "sent"; workId: string }
     | { type: "failed"; reason: string };
   spoken: Set<string>;
@@ -570,6 +572,19 @@ export class VoiceCall {
   }
 
   private async deliver(turn: Turn) {
+    const status = directWorkStatus(this.chat, turn.text);
+    if (status) {
+      const answer = await status;
+      try {
+        await this.chat.record?.({ id: turn.id, caller: turn.text, tot: answer });
+      } catch {
+        this.notice = "This work update couldn’t be saved to the chat.";
+      }
+      turn.cue = answer;
+      turn.delivery = { type: "answered" };
+      this.queueAdvance();
+      return;
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         const { id: workId } = await this.chat.submit(turn.text, turn.id, turn.cue ?? undefined);
@@ -620,6 +635,7 @@ export class VoiceCall {
     while (this.turns.length) {
       const turn = this.turns[0]!;
       if (turn.delivery.type === "sending") return;
+      if (turn.delivery.type === "answered") { this.turns.shift(); continue; }
       if (turn.delivery.type === "failed") {
         this.turns.shift();
         return this.speak(null, turn.delivery.reason);

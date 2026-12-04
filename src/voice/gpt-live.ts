@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { directWorkStatus, isWorkStatusQuestion } from "./work-status-question.ts";
+export { liveWorkQuestion, liveWorkProject } from "./work-status-question.ts";
 import WebSocket, { type RawData } from "ws";
 import {
   voiceIntroduction,
@@ -164,6 +166,8 @@ export function liveSessionStart(options: {
 }
 
 type Fragment = { text: string; start: number; end: number; arrived: number; order: number };
+const LOCAL_WORK_STATUS = "local-work-status-";
+
 type Boundary = { at: number; kind: "native" | "delegated"; delegation?: string; createdAt: number };
 /** One saved caller bubble, with Tot's own spoken reply for a native exchange. */
 export type TranscriptGroup = {
@@ -281,6 +285,18 @@ export class LiveTranscript {
     // A native answer placed after the delegation point gives way to the delegation.
     this.boundaries = this.boundaries.filter((boundary) => boundary.kind === "delegated" || boundary.at <= at);
     this.boundaries.push({ at, kind: "delegated", delegation, createdAt: now });
+  }
+
+  /** Once a complete status question is quiet, the host can answer even without a delegation. */
+  sealWorkQuestion(now: number, gapMs: number) {
+    if (!this.caller.length || now - this.lastCallerArrival < gapMs ||
+        !isWorkStatusQuestion(this.open) || this.boundaries.some((boundary) => boundary.kind === "delegated")) return;
+    this.boundaries = [{
+      at: Math.max(...this.caller.map((entry) => entry.end)) + 1,
+      kind: "delegated",
+      delegation: LOCAL_WORK_STATUS + randomUUID(),
+      createdAt: now - this.timing.settleMs,
+    }];
   }
 
   /** The caller's words not yet saved, for the live caption. */
@@ -427,21 +443,6 @@ const unitKey = (unit: string) => unit.toLowerCase().replace(/[.!?…]+$/u, "").
 const normalized = (text: string) =>
   text.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
 
-/** Direct global status questions don't need a provider to interpret current activity. */
-export function liveWorkQuestion(text: string) {
-  const question = normalized(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot) )+/u, "")
-    .replace(/(?: right now| at the moment| now| please| in any(?: of the)? projects| across (?:all|my) projects)+$/u, "");
-  return /^(?:what(?:'s| is) (?:running|in flight|in progress)|(?:is|are) (?:there )?any active (?:project )?(?:workers?|agents?)|(?:is|are) (?:there )?(?:anything|something|any (?:work|(?:project )?workers?|agents?|tasks?|projects?)) (?:still )?(?:running|active|working|in flight|in progress)|(?:do i have )?any(?:thing| (?:work|workers?|agents?|tasks?)) (?:still )?(?:running|active|in flight|in progress))$/u.test(question);
-}
-
-/** A direct status read for an explicitly named project, without asking its bot. */
-export function liveWorkProject(text: string) {
-  const question = normalized(text).replace(/^(?:(?:ok(?:ay)?|so|hey tot|tot|can you tell me) )+/u, "")
-    .replace(/((?:right now|at the moment|now)) (?:like|i mean) what.*$/u, "$1");
-  return question.match(/(?:^|\bso (?:can you tell me )?)what(?:'s| is) (?:being worked on|running|in flight|in progress) (?:in|on) (?:the )?(.+?) project(?: (?:right now|now|at the moment))?(?:$| like\b| i mean\b)/u)?.[1]
-    ?? question.match(/^what(?:'s| is) (?:being worked on|running|in flight|in progress) (?:in|on) (?:the )?(.+?)(?: right now| at the moment| now)?$/u)?.[1];
-}
-
 export class LiveVoiceCall {
   private phase: "connecting" | "open" | "snoozed" | "closing" | "closed" = "connecting";
   private readonly timing: LiveTiming;
@@ -483,6 +484,8 @@ export class LiveVoiceCall {
   private lastOutputAt = 0;
   /** After an explicit stop, Tot's audio is dropped until its current speech ends. */
   private muteOutput = false;
+  private awaitingWorkStatus = false;
+  private suppressedWorkAudioAt = -Infinity;
   /** Caller words heard while Tot's audio was still queued on the client. */
   private overlap: { since: number; words: string[] } | null = null;
   private submissions: Promise<void> = Promise.resolve();
@@ -751,6 +754,7 @@ export class LiveVoiceCall {
         this.notice = null;
         this.totCaption = "";
         this.caption = { speaker: "you", text: this.transcript.open.slice(-400) };
+        if (this.chat.runningWork && isWorkStatusQuestion(this.transcript.open)) this.awaitingWorkStatus = true;
         // Words heard over Tot's queued audio, unless they repeat Tot's recent words (echo).
         if (overlapping && heard && !backchannel(heard) && !normalized(this.recentTot).includes(heard)) {
           this.overlap ??= { since: now, words: [] };
@@ -764,6 +768,7 @@ export class LiveVoiceCall {
         const start = typeof event.start_ms === "number" ? event.start_ms : now;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         if (!this.transcript.addTot(event.delta, start, end, eventId, now)) break;
+        if (up.mode === "full" && this.awaitingWorkStatus) break;
         this.lastMeaningful = now;
         if (this.lastCommentary) this.lastCommentary.heard = true;
         this.totCaption = (this.totCaption + event.delta).slice(-400);
@@ -774,6 +779,10 @@ export class LiveVoiceCall {
       case "session.output_audio.delta": {
         if (typeof event.delta !== "string") break;
         const audio = Buffer.from(event.delta, "base64");
+        if (up.mode === "full" && this.awaitingWorkStatus) {
+          if (audio.some((byte) => byte !== 0)) this.suppressedWorkAudioAt = now;
+          break;
+        }
         const gap = now - this.lastOutputAt;
         // The live server streams zero-filled idle PCM. Those frames aren't speech, must not
         // advance the idle timer, and cannot mark a result as heard. Preserve natural short gaps.
@@ -886,10 +895,9 @@ export class LiveVoiceCall {
   }
 
   private async deliver(dispatch: Dispatch) {
-    const project = liveWorkProject(dispatch.text);
-    if (this.chat.runningWork && (project || liveWorkQuestion(dispatch.text))) {
-      const result = await this.chat.runningWork(project).catch(() =>
-        "I couldn’t verify what’s running right now. Check In flight for the latest activity.");
+    const status = directWorkStatus(this.chat, dispatch.text);
+    if (status) {
+      const result = await status;
       try {
         await this.chat.record?.({ id: dispatch.id, caller: dispatch.text, tot: result });
       } catch {
@@ -945,14 +953,21 @@ export class LiveVoiceCall {
   }
 
   private commit(ending = false) {
+    if (!ending && this.chat.runningWork)
+      this.transcript.sealWorkQuestion(this.now(), Math.max(this.timing.settleMs, this.timing.gapMs));
     for (const group of this.transcript.take(this.now(), ending)) {
-      if (group.kind === "delegated" && group.delegation) this.dispatch({ caller: group.caller, delegation: group.delegation });
-      else if (this.chat.runningWork && (liveWorkQuestion(group.caller) || liveWorkProject(group.caller))) {
+      if (group.kind === "delegated" && group.delegation) {
+        this.dispatch({ caller: group.caller, delegation: group.delegation }, group.delegation.startsWith(LOCAL_WORK_STATUS));
+      } else if (this.chat.runningWork && isWorkStatusQuestion(group.caller)) {
         // A mistaken native answer must not become the authoritative chat record.
-        this.dispatch({ caller: group.caller, delegation: `local-${randomUUID()}` }, true);
+        this.dispatch({ caller: group.caller, delegation: LOCAL_WORK_STATUS + randomUUID() }, true);
         this.lastGroup = { ...group, kind: "delegated", at: this.now() };
         continue;
-      } else this.save(group);
+      } else {
+        if (group.caller && !this.dispatches.some((dispatch) => !dispatch.finished && isWorkStatusQuestion(dispatch.text)) &&
+            !this.outbox.some((item) => isWorkStatusQuestion(item.dispatch.text))) this.awaitingWorkStatus = false;
+        this.save(group);
+      }
       if (group.caller) this.lastGroup = { ...group, at: this.now() };
     }
   }
@@ -1115,13 +1130,16 @@ export class LiveVoiceCall {
     if (!this.outbox.length || up.announced?.length) return;
     const now = this.now();
     if (now - this.transcript.lastCallerArrival < this.timing.gapMs || now < this.playbackUntil ||
-        now - this.lastOutputAt < this.timing.yieldMs) return;
+        now - Math.max(this.lastOutputAt, this.suppressedWorkAudioAt) < this.timing.yieldMs) return;
     // Wait for Tot to speak the last item, or a few seconds if it chose not to.
     if (this.lastCommentary && !this.lastCommentary.heard && now - this.lastCommentary.at < 5_000) return;
     // A paused readback yields to the caller's next full thought and to fresh results.
-    const nextIndex = this.outbox.findIndex((item) => !item.resumed || !this.transcript.open);
+    const nextIndex = this.outbox.findIndex((item) =>
+      (!item.resumed || !this.transcript.open) &&
+      (!this.awaitingWorkStatus || (item.kind === "result" && isWorkStatusQuestion(item.dispatch.text))));
     if (nextIndex < 0) return;
     const next = this.outbox.splice(nextIndex, 1)[0]!;
+    if (isWorkStatusQuestion(next.dispatch.text)) this.awaitingWorkStatus = false;
     this.lastCommentary = { at: now, heard: false, item: next };
     // A delegation ID belongs to the session that created it; a woken session gets plain context.
     this.upstreamSend({

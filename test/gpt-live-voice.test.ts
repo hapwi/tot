@@ -477,6 +477,7 @@ test("a voice status question checks live work even if GPT-Live first tries to a
   };
   h.caller(ask, 100, 360);
   h.tot("I don't think anything is running.", 550, 800);
+  h.audio(40);
   const reply = await until(() => h.chat.records[0], "saved live work status");
   assert.equal(reply.caller, ask);
   assert.equal(reply.tot, "One project thread is running in NFL Pick'em.");
@@ -485,7 +486,17 @@ test("a voice status question checks live work even if GPT-Live first tries to a
     return values.length && values;
   }, "live work spoken");
   assert.match(update.content, /One project thread is running/);
+  assert.equal(h.inbox.binaries(), 0, "unverified status audio must not reach the phone or desktop");
   assert.equal(reads, 1);
+  assert.deepEqual(h.chat.submits, []);
+});
+
+test("a quiet status question is answered even when GPT-Live never delegates or speaks", async (t) => {
+  const h = await harness(t);
+  h.chat.runningWork = async () => "One project thread is running in Tot.";
+  h.caller("What are we working on right now?", 100, 400);
+  const saved = await until(() => h.chat.records[0], "answer from the host feed");
+  assert.equal(saved.tot, "One project thread is running in Tot.");
   assert.deepEqual(h.chat.submits, []);
 });
 

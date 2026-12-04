@@ -64,7 +64,7 @@ struct ConversationView: View {
                         let dockTop = min(cardTop ?? .infinity, voiceTop ?? .infinity, surface[dock].minY)
                         let latestBottom = bounds.latest.map { surface[$0].maxY }
                         let latestIsReadable = latestBottom.map { $0 <= readableBottom + 2 }
-                        TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable, scrolling: userScrolling) {
+                        TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable) {
                             returnToLatest()
                         }
                         .onChange(of: latestIsReadable, initial: true) { _, readable in
@@ -604,19 +604,18 @@ private struct TranscriptEnd {
 private struct TranscriptJumpButton: View {
     let tail: TranscriptTail
     let latestIsReadable: Bool?
-    let scrolling: Bool
     let scroll: () -> Void
 
     var body: some View {
         // The scroll end includes reserved space that may be empty. The last row and the
         // actual dock contents tell us whether there's anything left to reveal.
         let hasContentBelow = !(latestIsReadable ?? tail.atEnd)
-        JumpToLatestButton(visible: tail.landed && !tail.following && !scrolling && hasContentBelow, scroll: scroll)
+        JumpToLatestButton(visible: tail.landed && !tail.following && hasContentBelow, scroll: scroll)
     }
 }
 
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
-@MainActor private final class TranscriptScroller {
+@MainActor final class TranscriptScroller {
     weak var view: UIScrollView?
 
     var readerControlsScroll: Bool {
@@ -653,7 +652,7 @@ private struct TranscriptJumpButton: View {
     }
 }
 
-private struct TranscriptScrollerLocator: UIViewRepresentable {
+struct TranscriptScrollerLocator: UIViewRepresentable {
     let scroller: TranscriptScroller
 
     func makeUIView(context: Context) -> Probe {

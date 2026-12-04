@@ -17,7 +17,17 @@ struct RootView: View {
     @State private var surfaceWidth: CGFloat = 0
     @State private var questionTarget: String?
     @State private var activityLink: URL?
-    @State private var activityProject: ProjectActivity?
+    private enum ActivityDrawerRoute: Identifiable {
+        case inFlight, project(ProjectActivity, team: Bool)
+
+        var id: String {
+            switch self {
+            case .inFlight: "in-flight"
+            case .project(let project, let team): "\(team ? "team" : "project"):\(project.id)"
+            }
+        }
+    }
+    @State private var activityDrawer: ActivityDrawerRoute?
     @State private var notificationRoutine: NativeNotifications.Route?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
@@ -41,7 +51,16 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { setChannelsOpen(false) },
                         main: { setChannelsOpen(false); phoneChannel = nil },
-                        inFlight: { setChannelsOpen(false); section = .inFlight },
+                        inFlight: {
+                            let host = sessionID
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.23, extraBounce: 0),
+                                          completionCriteria: .removed) {
+                                channelsOpen = false
+                            } completion: {
+                                guard !channelsOpen, sessionID == host else { return }
+                                activityDrawer = .inFlight
+                            }
+                        },
                         usage: { setChannelsOpen(false); section = .limits },
                         terminals: { setChannelsOpen(false); section = .terminals },
                         personas: { setChannelsOpen(false); showPhonePersonas = true },
@@ -120,7 +139,7 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .topBarLeading) { channelButton } }
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
-                                         openChannels: openChannels, voice: voice,
+                                         openChannels: openChannels, openTeam: openProjectTeam, voice: voice,
                                          openVoice: { if let api = store.api { startVoice(api) } },
                                          expandVoice: expandCall, callMotion: callMotion,
                                          showCallDock: callMinimized || voice.endedReason != nil)
@@ -169,11 +188,7 @@ struct RootView: View {
         .id(sessionID)
         .sheet(item: $section, onDismiss: openPendingChannel) { selected in
             NavigationStack {
-                Group {
-                    if selected == .inFlight {
-                        destination(selected).presentationBackground(theme.activityPanel)
-                    } else { destination(selected) }
-                }
+                destination(selected)
                     .inlineNavigationTitle()
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
@@ -210,15 +225,26 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
             }.sheetSizing()
         }
-        .sheet(item: $activityProject, onDismiss: openPendingChannel) { project in
+        .sheet(item: $activityDrawer, onDismiss: openPendingChannel) { route in
             NavigationStack {
-                ProjectActivityView(group: project, openChannel: { channel in
-                    pendingPhoneChannel = channel
-                    activityProject = nil
-                })
+                switch route {
+                case .inFlight:
+                    ThreadsView(inFlightOnly: true, openChannel: openDrawerChannel)
+                        .inlineNavigationTitle()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Done") { activityDrawer = nil } }
+                        }
+                        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+                case .project(let project, let team):
+                    ProjectActivityView(group: project, openChannel: openDrawerChannel, team: team)
+                }
             }
-            .sheetSizing(expandable: true, openingHeight: .fraction(0.68))
+            // One native detent throughout. Pushing a worker cannot resize the sheet
+            // during its presentation animation or send focus back through Channels.
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
             .presentationBackground(theme.activityPanel)
+            .accessibilityAction(.escape) { activityDrawer = nil }
         }
         .onOpenURL { url in
             guard url.scheme == "tot", url.host == "project" else { return }
@@ -277,6 +303,16 @@ struct RootView: View {
         }
     }
 
+    private func openProjectTeam(_ channel: TotStore.PhoneChannel) {
+        guard let team = store.phoneProjectTeam(for: channel) else { return }
+        activityDrawer = .project(team, team: true)
+    }
+
+    private func openDrawerChannel(_ channel: TotStore.PhoneChannel) {
+        if phoneChannel?.id != channel.id { pendingPhoneChannel = channel }
+        activityDrawer = nil
+    }
+
     private func openPendingChannel() {
         guard let channel = pendingPhoneChannel else { return }
         pendingPhoneChannel = nil
@@ -298,7 +334,7 @@ struct RootView: View {
 
     private var conversation: some View {
         ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock),
-                         openProjectActivity: { activityProject = $0 })
+                         openProjectActivity: { activityDrawer = .project($0, team: false) })
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -352,7 +388,7 @@ struct RootView: View {
         notificationWorker = nil
         workerQuestion = nil
         notificationRoutine = nil
-        activityProject = nil
+        activityDrawer = nil
         store.jumpTarget = nil
         showBrowser = false
         if browser.started { browser.stop() }
@@ -368,16 +404,16 @@ struct RootView: View {
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
         setChannelsOpen(false)
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
-        if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
+        if let group = store.projectActivity.first(where: { $0.id == key }) { activityDrawer = .project(group, team: false) }
         else if key.hasPrefix("thread:") {
             // A thread's own activity, keyed "thread:<environment>\u{0}<thread>", opens that exact thread.
-            activityProject = nil
+            activityDrawer = nil
             let parts = key.dropFirst("thread:".count)
                 .split(separator: "\u{0}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             if parts.count == 2 {
                 notificationWorker = store.threadReference(threadId: parts[1], environmentId: parts[0].isEmpty ? nil : parts[0])
             }
-        } else { activityProject = nil }
+        } else { activityDrawer = nil }
     }
 
     private func openNotification() {
@@ -388,7 +424,7 @@ struct RootView: View {
             store.error = "This notification belongs to a different Tot host."; return
         }
         phoneChannel = nil
-        activityProject = nil; section = nil; showBrowser = false
+        activityDrawer = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil
         if let run = route.routineRunId {
@@ -423,11 +459,8 @@ struct RootView: View {
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
         case .settings: SettingsView()
-        case .threads, .inFlight:
-            ThreadsView(inFlightOnly: selected == .inFlight, openChannel: { channel in
-                pendingPhoneChannel = channel
-                section = nil
-            })
+        case .threads:
+            ThreadsView()
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()

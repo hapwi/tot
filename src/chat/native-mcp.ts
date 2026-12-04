@@ -929,7 +929,7 @@ export class NativeMcp {
         child.origin === "app_owned" && child.status === "completed" && child.runId && family.has(child.runId));
       if (!task) throw new Error("Choose a completed worker from this project request.");
       const [shell, worker] = await Promise.all([
-        this.chat.rpc.shellSnapshot({ projectId: projection.thread.projectId }),
+        this.chat.rpc.shellSnapshot(),
         this.chat.rpc.request("orchestration.getThreadProjection", { threadId }),
       ]);
       const project = shell.projects.find((p) => p.id === projection.thread.projectId);
