@@ -2824,6 +2824,62 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
 }
 
 #[test]
+fn desktop_unread_migration_survives_a_cache_reset_and_keeps_real_unread_replies() {
+    use crate::startup_cache::{ReadReceiptStore, StartupCache};
+    let root = std::env::temp_dir().join(format!("tot-read-receipts-{}", uuid::Uuid::new_v4()));
+    let cache_root = root.join("cache");
+    let data_root = root.join("data");
+    let cache = StartupCache::in_root(&cache_root, "old-endpoint");
+    let store = || ReadReceiptStore::in_root(&data_root, "pinned-host");
+    let mut s = state("http://127.0.0.1:1", false);
+    let with_replies = |main: &str| {
+        let mut snapshot = catalog();
+        snapshot.latest_reply_id = Some(main.into());
+        snapshot.project_bots[0].latest_reply_id = Some("new-project".into());
+        snapshot
+    };
+    cache.write_catalog(&serde_json::to_string(&with_replies("old-main")).unwrap());
+    cache.write_receipts(&HashMap::from([("project".into(), "old-project".into())]));
+    s.read_receipt_store = Some(store());
+    s.restore_startup_cache(cache);
+    assert!(!s.reply_is_unread("project", "new-project"), "cached head is not proof of unread");
+    assert!(s.refreshed(Ok(with_replies("new-main"))));
+    assert!(s.reply_is_unread("project", "new-project"), "migration keeps a real unread reply");
+    assert!(s.reply_is_unread("main", "new-main"), "a reply since the cache is new");
+    assert!(!s.reply_is_unread("main", "old-main"), "older untracked history is not replayed as new");
+
+    store().record("main", "new-main").unwrap();
+    store().record("project", "new-project").unwrap();
+    std::fs::remove_dir_all(&cache_root).unwrap();
+    let mut reopened = state("http://127.0.0.1:2", false);
+    reopened.read_receipt_store = Some(store());
+    reopened.restore_startup_cache(StartupCache::in_root(&cache_root, "new-endpoint"));
+    assert!(reopened.refreshed(Ok(with_replies("new-main"))));
+    assert!(!reopened.reply_is_unread("main", "new-main"));
+    assert!(!reopened.reply_is_unread("project", "new-project"));
+    assert_eq!(store().load().unwrap().len(), 2, "advancing one chat preserves other receipts");
+    assert!(ReadReceiptStore::in_root(&data_root, "another-host").load().is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn desktop_unread_starts_from_the_first_live_catalog_without_a_legacy_cache() {
+    let root = std::env::temp_dir().join(format!("tot-read-receipts-{}", uuid::Uuid::new_v4()));
+    let mut s = state("http://127.0.0.1:1", false);
+    s.read_receipt_store = Some(crate::startup_cache::ReadReceiptStore::in_root(&root, "host"));
+    let with_reply = |reply: &str| {
+        let mut snapshot = catalog();
+        snapshot.project_bots[0].latest_reply_id = Some(reply.into());
+        snapshot
+    };
+    s.refreshed(Ok(with_reply("existing")));
+    assert!(!s.reply_is_unread("project", "existing"));
+    s.refreshed(Ok(with_reply("new")));
+    assert!(s.reply_is_unread("project", "new"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     let mut s = state("http://127.0.0.1:1", false);
     s.catalog.latest_reply_id = Some("reply".into());

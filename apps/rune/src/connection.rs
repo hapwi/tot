@@ -454,6 +454,7 @@ pub fn paired_record(saved: Saved) -> Result<Value, String> {
             Ok(json!({
                     "endpoint": endpoint,
                     "instanceId": instance_id,
+                    "deviceId": device_id,
                     "accessToken": access_token,
                     "scopes": scopes,
                     "desktopNavigation": false,

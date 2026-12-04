@@ -106,6 +106,8 @@ struct State {
     persona_marks: HashMap<String, (Option<String>, Option<rune::Image>)>,
     loading_mark: Latest<(Artwork, Option<rune::Image>)>,
     read_receipts: HashMap<String, String>,
+    read_receipt_store: Option<startup_cache::ReadReceiptStore>,
+    read_receipts_initialized: bool,
     unread_visit: Option<UnreadVisit>,
     window_focused: bool,
     phone_host: Option<PhoneHost>,
@@ -392,7 +394,9 @@ impl State {
     /// Paints the last catalog and icons this host served before it answers again, so a cold
     /// start shows the whole sidebar at once. `catalog_loaded` stays false until the live one.
     fn restore_startup_cache(&mut self, cache: startup_cache::StartupCache) {
-        if let Some(catalog) = cache.read_catalog().and_then(|text| serde_json::from_str::<Catalog>(&text).ok()) {
+        let catalog = cache.read_catalog().and_then(|text| serde_json::from_str::<Catalog>(&text).ok());
+        let has_cached_catalog = catalog.is_some();
+        if let Some(catalog) = catalog {
             self.catalog = catalog;
             self.order_visited_projects();
         }
@@ -412,6 +416,45 @@ impl State {
         }
         self.read_receipts = cache.read_receipts();
         self.startup_cache = Some(cache);
+        self.restore_read_receipts(has_cached_catalog);
+    }
+
+    fn restore_read_receipts(&mut self, has_cached_catalog: bool) {
+        if let Some(saved) = self.read_receipt_store.as_ref().and_then(|store| store.load()) {
+            self.read_receipts = saved;
+            self.read_receipts_initialized = true;
+        } else if has_cached_catalog {
+            self.initialize_read_receipts();
+        }
+    }
+
+    fn initialize_read_receipts(&mut self) {
+        let Some(store) = &self.read_receipt_store else { return; };
+        if self.read_receipts_initialized { return; }
+        // Existing receipts still identify genuinely unread replies. For an untracked
+        // chat, start at the known catalog head rather than calling its whole past new.
+        let mut baseline = self.read_receipts.clone();
+        if let Some(reply) = &self.catalog.latest_reply_id {
+            baseline.entry("main".into()).or_insert_with(|| reply.clone());
+        }
+        for (id, reply) in self.catalog.project_bots.iter().map(|p| (&p.id, &p.latest_reply_id))
+            .chain(self.catalog.personas.iter().map(|p| (&p.id, &p.latest_reply_id)))
+        {
+            if let Some(reply) = reply {
+                baseline.entry(id.clone()).or_insert_with(|| reply.clone());
+            }
+        }
+        if let Ok(receipts) = store.initialize(&baseline) {
+            self.read_receipts = receipts;
+            self.read_receipts_initialized = true;
+        }
+    }
+
+    fn reply_is_unread(&self, key: &str, reply: &str) -> bool {
+        // A stale startup snapshot can describe a reply older than a saved receipt.
+        // Treat only a live desktop catalog as evidence of new activity.
+        (self.read_receipt_store.is_none() || self.catalog_loaded)
+            && self.read_receipts.get(key).map(String::as_str) != Some(reply)
     }
     fn sidebar_reply(&self) -> Option<(&str, &str)> {
         match &self.page {
@@ -430,7 +473,7 @@ impl State {
         if self.unread_visit.is_some() { return; }
         let Some((key, latest)) = self.sidebar_reply() else { return; };
         let after = self.read_receipts.get(key).cloned();
-        if after.as_deref() != Some(latest) {
+        if self.reply_is_unread(key, latest) {
             self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 2, live: false });
             self.place_unread_divider();
         }
@@ -442,7 +485,7 @@ impl State {
         }
         let Some((key, latest)) = self.sidebar_reply() else { return; };
         let after = self.read_receipts.get(key).cloned().or(previous_reply);
-        if after.as_deref().is_some_and(|id| id != latest) {
+        if after.as_deref().is_some_and(|id| id != latest) && self.reply_is_unread(key, latest) {
             // A new arrival in an already open chat never jumps a reader down the history.
             self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 0, live: true });
         }
@@ -493,10 +536,16 @@ impl State {
         let [offset, end] = self.transcript_scroll.get();
         if offset + 1. < end { return false; }
         let Some((key, last)) = self.sidebar_reply() else { return false; };
-        if self.read_receipts.get(key).is_some_and(|r| r == last) { return false; }
+        if !self.reply_is_unread(key, last) { return false; }
         if !self.messages.iter().rev().any(|m| m.matches_reply(last)) { return false; }
-        self.read_receipts.insert(key.to_owned(), last.to_owned());
+        let (key, last) = (key.to_owned(), last.to_owned());
+        self.read_receipts.insert(key.clone(), last.clone());
+        // Keep the legacy file usable if durable storage is unavailable or a release
+        // is rolled back, without ever importing it over a newer durable file.
         if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
+        if let Some(store) = &self.read_receipt_store {
+            let _ = store.record(&key, &last);
+        }
         true
     }
 
@@ -510,6 +559,7 @@ impl State {
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_visited_projects();
+                self.initialize_read_receipts();
                 if self.target() != previous_target {
                     self.unread_visit = None;
                     self.history_loaded = false;
@@ -1735,7 +1785,11 @@ fn workspace(
     let app = App::new(spec).init(move || {
         let visit_storage = project_visits::ProjectVisits::for_host(&host.project_visit_identity());
         let cache = startup_cache::StartupCache::for_host(&host.cache_identity);
+        let receipts = (!embedded).then(|| startup_cache::ReadReceiptStore::for_host(
+            host.read_receipt_identity.as_deref().unwrap_or(&host.cache_identity),
+        )).flatten();
         let mut state = State::new(host, client, embedded, can_chat);
+        state.read_receipt_store = receipts;
         state.local_startup = startup;
         state.phone_host = phone_host;
         if let Some(storage) = visit_storage {
@@ -1744,6 +1798,8 @@ fn workspace(
         }
         if let Some(cache) = cache {
             state.restore_startup_cache(cache);
+        } else {
+            state.restore_read_receipts(false);
         }
         state.work_area_state.set_client(work_area_client);
         state.decisions.can_answer = can_answer;
@@ -1803,6 +1859,8 @@ impl State {
             persona_marks: HashMap::new(),
             loading_mark: Latest::default(),
             read_receipts: HashMap::new(),
+            read_receipt_store: None,
+            read_receipts_initialized: false,
             unread_visit: None,
             window_focused: true,
             phone_host: None,
@@ -1914,6 +1972,8 @@ struct PairedConnection {
     scopes: Option<Vec<String>>,
     #[serde(rename = "localInstanceId")]
     local_instance_id: Option<String>,
+    #[serde(rename = "deviceId")]
+    device_id: Option<String>,
     #[serde(default, rename = "desktopNavigation")]
     desktop_navigation: bool,
 }
@@ -1954,7 +2014,11 @@ impl PairedConnection {
             !self.connection.access_token.is_empty(),
         );
         let is_local = self.connection.access_token.is_empty();
+        let read_receipt_identity = self.device_id
+            .filter(|id| !is_local && !id.is_empty() && !self.connection.instance_id.is_empty())
+            .map(|id| format!("paired:{}\n{id}", self.connection.instance_id));
         let mut host = Host::new(self.connection, self.origin.as_deref())?;
+        host.read_receipt_identity = read_receipt_identity;
         if is_local && let Some(instance) = self.local_instance_id {
             host.cache_identity = format!("local:{instance}");
         }
