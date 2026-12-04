@@ -8,6 +8,10 @@
 
 ### iPhone development build
 
+- Persona avatars have an opaque backing so transparent parts don't show the chat underneath.
+- Project and Persona chats use Tot's keyboard and send motion, and the send arrow stays visible until the host confirms delivery.
+- Saved conversations open already positioned, without animating historical messages into place.
+- The minimized call waveform is centered and the pill settles out before giving its space back to the conversation.
 - Project and Persona chats use Tot's native text editor and show sent messages immediately while the host confirms delivery.
 - Project and Persona chats have the same translucent header and centered high-density avatar above a glass name label.
 - Worker drawers keep their transcript and navigation bar on the same canvas, with provider and model details retained after work ends.

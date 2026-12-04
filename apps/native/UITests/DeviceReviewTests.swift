@@ -246,6 +246,14 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Personas"].exists)
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        let action = app.buttons["tot.channel.composer-action"]
+        if action.label == "Dictate" {
+            composer.typeText("Hello")
+            XCTAssertEqual(action.label, "Send")
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
+            XCTAssertEqual(action.label, "Dictate")
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Clearing the draft shouldn't collapse the focused composer")
+        }
         capture("phone-direct-persona")
         openChannels(in: app)
         app.buttons["tot.channels.settings"].tap()

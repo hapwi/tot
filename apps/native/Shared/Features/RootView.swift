@@ -32,12 +32,13 @@ struct RootView: View {
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var voice = LiveVoice()
-    private enum CallPresentation { case closed, fullScreen, compact }
+    private enum CallPresentation { case closed, fullScreen, compact, closingCompact }
     @State private var callPresentation: CallPresentation = .closed
     @Namespace private var callMotion
     @State private var callStarted = Date.now
     private var callExpanded: Bool { callPresentation == .fullScreen }
     private var callMinimized: Bool { callPresentation == .compact }
+    private var callDockClosing: Bool { callPresentation == .closingCompact }
     private var channelsPresented: Bool { channelsOpen || channelsDismissal != nil }
 
     var body: some View {
@@ -89,7 +90,7 @@ struct RootView: View {
             }
         }
         .onChange(of: voice.active) { _, active in
-            if !active { setCallPresentation(.closed) }
+            if !active { closeCallPresentation() }
         }
     }
 
@@ -157,8 +158,7 @@ struct RootView: View {
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam, voice: voice,
                                          openVoice: { if let api = store.api { startVoice(api) } },
-                                         expandVoice: expandCall, endVoice: endCall, callMotion: callMotion,
-                                         showCallDock: callMinimized || voice.endedReason != nil)
+                                         callDock: AnyView(callDock))
                             .id(channel.id)
                             .navigationBarBackButtonHidden()
                     }
@@ -307,17 +307,31 @@ struct RootView: View {
     }
 
     private func endCall() {
-        setCallPresentation(.closed)
+        closeCallPresentation()
         voice.end()
     }
 
+    private func closeCallPresentation() {
+        guard !callDockClosing else { return }
+        guard callMinimized else { setCallPresentation(.closed); return }
+        // Keep the pill and its inset mounted while its chrome leaves, even if the host
+        // has already acknowledged End. Only release the transcript inset afterward.
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28),
+                      completionCriteria: .removed) {
+            callPresentation = .closingCompact
+        } completion: {
+            guard callDockClosing else { return }
+            setCallPresentation(.closed)
+        }
+    }
+
     @ViewBuilder private var callDock: some View {
-        if phoneChannel == nil, let api = store.api {
-            DockSlot(present: (callMinimized && voice.active) || voice.endedReason != nil, insertion: .opacity) {
-                LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, end: endCall, expand: expandCall)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-            }
+        if let api = store.api, callMinimized || callDockClosing || voice.endedReason != nil {
+            LiveVoiceBar(voice: voice, motion: callMotion, compact: callMinimized || callDockClosing,
+                         dismissing: callDockClosing, retry: { startVoice(api) }, end: endCall, expand: expandCall)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .transition(.asymmetric(insertion: .opacity, removal: .identity))
         }
     }
 
@@ -363,7 +377,8 @@ struct RootView: View {
     }
 
     private var conversation: some View {
-        ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock),
+        ConversationView(questionTarget: $questionTarget,
+                         callDock: phoneChannel == nil ? AnyView(callDock) : nil,
                          openProjectActivity: { activityDrawer = .project($0, team: false) })
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
