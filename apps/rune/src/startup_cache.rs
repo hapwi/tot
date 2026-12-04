@@ -3,7 +3,9 @@
 //! catalog and icons replace them as soon as they arrive. Nothing here is authoritative.
 
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const CATALOG: &str = "catalog.json";
@@ -36,18 +38,20 @@ impl StartupCache {
         Some(Self::in_root(&root.join("hosts"), identity))
     }
 
-    fn in_root(root: &Path, identity: &str) -> Self {
+    pub(crate) fn in_root(root: &Path, identity: &str) -> Self {
         Self {
             dir: root.join(digest(identity)),
         }
     }
 
-    pub(crate) fn read_receipts(&self) -> std::collections::HashMap<String, String> {
-        fs::read(self.dir.join("read-receipts.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    pub(crate) fn read_receipts(&self) -> HashMap<String, String> {
+        fs::read(self.dir.join(RECEIPTS)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    pub(crate) fn write_receipts(&self, receipts: &std::collections::HashMap<String, String>) {
-        if let Ok(bytes) = serde_json::to_vec(receipts) { write_atomic(&self.dir, "read-receipts.json", &bytes); }
+    pub(crate) fn write_receipts(&self, receipts: &HashMap<String, String>) {
+        if let Ok(bytes) = serde_json::to_vec(receipts) {
+            let _ = write_atomic(&self.dir, RECEIPTS, &bytes);
+        }
     }
 
     pub(crate) fn read_catalog(&self) -> Option<String> {
@@ -56,7 +60,7 @@ impl StartupCache {
 
     pub(crate) fn write_catalog(&self, text: &str) {
         if self.read_catalog().as_deref() != Some(text) {
-            write_atomic(&self.dir, CATALOG, text.as_bytes());
+            let _ = write_atomic(&self.dir, CATALOG, text.as_bytes());
         }
     }
 
@@ -92,7 +96,7 @@ impl StartupCache {
         bytes.extend_from_slice(mime.as_bytes());
         bytes.push(b'\n');
         bytes.extend_from_slice(data);
-        write_atomic(
+        let _ = write_atomic(
             &self.dir.join("icons"),
             &Self::icon_name(kind, id, version),
             &bytes,
@@ -109,20 +113,89 @@ impl StartupCache {
     }
 }
 
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) {
+/// Read positions are device state, not cached artwork or history. Keep them when the
+/// startup cache is cleared, and import the legacy file only the first time.
+pub(crate) struct ReadReceiptStore {
+    dir: PathBuf,
+}
+
+const RECEIPTS: &str = "read-receipts.json";
+
+impl ReadReceiptStore {
+    pub(crate) fn for_host(identity: &str) -> Option<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let root = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/tot-rune")
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".config"))
+                .join("tot-rune")
+        };
+        Some(Self::in_root(&root.join("read-receipts"), identity))
+    }
+
+    pub(crate) fn in_root(root: &Path, identity: &str) -> Self {
+        Self { dir: root.join(digest(identity)) }
+    }
+
+    pub(crate) fn load(&self) -> Option<HashMap<String, String>> {
+        serde_json::from_slice(&fs::read(self.dir.join(RECEIPTS)).ok()?).ok()
+    }
+
+    pub(crate) fn initialize(&self, receipts: &HashMap<String, String>) -> io::Result<HashMap<String, String>> {
+        let _lock = self.lock()?;
+        if let Some(saved) = self.load() { return Ok(saved); }
+        write_atomic(&self.dir, RECEIPTS, &serde_json::to_vec(receipts)?)?;
+        Ok(receipts.clone())
+    }
+
+    pub(crate) fn record(&self, key: &str, reply: &str) -> io::Result<()> {
+        let _lock = self.lock()?;
+        // Update only the viewed chat. Another window may have read a different chat
+        // after this window loaded its copy of the receipt map.
+        let mut saved = self.load().unwrap_or_default();
+        if saved.get(key).is_some_and(|id| id == reply) { return Ok(()); }
+        saved.insert(key.to_owned(), reply.to_owned());
+        write_atomic(&self.dir, RECEIPTS, &serde_json::to_vec(&saved)?)
+    }
+
+    fn lock(&self) -> io::Result<fs::File> {
+        private_dir(&self.dir)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(self.dir.join("receipts.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+}
+
+fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut dirs = fs::DirBuilder::new();
-    dirs.recursive(true);
+    private_dir(dir)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        dirs.mode(0o700);
+        use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-    }
-    if dirs.create(dir).is_err() {
-        return;
     }
     let tmp = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = options
@@ -132,6 +205,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) {
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
+    result
 }
 
 #[cfg(test)]

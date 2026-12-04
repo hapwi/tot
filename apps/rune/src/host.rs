@@ -29,6 +29,7 @@ pub struct Host {
     origin: Url,
     request_origin: String,
     pub(crate) cache_identity: String,
+    pub(crate) read_receipt_identity: Option<String>,
     client: Client,
     instance: String,
     token: String,
@@ -611,6 +612,7 @@ impl Host {
                 .map(|byte| format!("{byte:02x}")).collect::<String>());
         Ok(Self {
             cache_identity,
+            read_receipt_identity: None,
             window: Default::default(),
             origin,
             request_origin,

@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Updating or reopening Tot preserves which conversations you've read instead of marking old replies as new.
 - In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
 
 ### iPhone development build
