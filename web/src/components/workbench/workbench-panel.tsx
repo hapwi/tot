@@ -20,11 +20,11 @@ import {
   ChevronRightIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  LayoutGridIcon,
   Maximize2Icon,
   Minimize2Icon,
   MessageSquareTextIcon,
   PanelLeft,
-  PanelRightCloseIcon,
   XIcon,
 } from "@/components/icons";
 
@@ -941,7 +941,7 @@ function WorkbenchPanelDetails({
           onReturnToComposer();
         }}
       >
-        <PanelRightCloseIcon />
+        <LayoutGridIcon />
       </Button>
     </div>
   );

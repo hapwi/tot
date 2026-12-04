@@ -108,8 +108,7 @@ pub const STATUS_IDLE: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
 };
 
-/// Right panel for the desktop Work area destination, as on web.
-pub const WORK_AREA: Icon = hugeicons::PANEL_RIGHT_OPEN;
+pub const WORK_AREA: Icon = hugeicons::LAYOUT_GRID;
 
 /// Window with a leading pane, for the sidebar toggle, as on web.
 pub const SIDEBAR: Icon = hugeicons::PANEL_LEFT;

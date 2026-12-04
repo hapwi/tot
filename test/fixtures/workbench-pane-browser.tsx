@@ -8,7 +8,7 @@ import { PreferencesProvider } from "../../web/src/components/preferences";
 import { TooltipProvider } from "../../web/src/components/ui/tooltip";
 import { Button } from "../../web/src/components/ui/button";
 import { AgentTerminalsMenu } from "../../web/src/components/agent-terminals";
-import { SettingsIcon, PanelRightOpenIcon } from "../../web/src/components/icons";
+import { LayoutGridIcon, SettingsIcon } from "../../web/src/components/icons";
 import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
 import {
   surfaces,
@@ -74,7 +74,7 @@ function Fixture() {
                 aria-label="Show work area"
                 onClick={() => dispatch({ type: "open", surface: surfaces.launcher() })}
               >
-                <PanelRightOpenIcon />
+                <LayoutGridIcon />
               </Button>
             )}
           </header>
