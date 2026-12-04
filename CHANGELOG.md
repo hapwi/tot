@@ -2,17 +2,8 @@
 
 ## Unreleased
 
-Candidate: 1.9.5
-
-The desktop browser leaves the chat composer alone, and project bots default to using Tot worker threads.
-
-### Desktop
-
-- Background browser activity no longer forces chat to refresh. On Mac, a page coasting after a scroll no longer takes focus from the composer.
-
 ### Host
 
-- Project bots send implementation to Tot’s worker threads by default, even for small fixes. Related changes stay with the worker already doing the work.
 - Pausing a project routine before it starts prevents that run from starting later. Deleting one routine no longer delays other routines that are due.
 - Project routines keep the approval and Plan settings of the request that saved them, even when two requests arrive together.
 
@@ -28,6 +19,20 @@ The desktop browser leaves the chat composer alone, and project bots default to 
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.9.5 - 2026-12-04
+
+GitHub published release `469121167` as Latest stable from `89a2e52b87ec609d012051d54edfb7dd7f13c3ac` with 12 verified assets. [Tot 1.9.5](https://github.com/hapwi/tot/releases/tag/v1.9.5)
+
+The desktop browser leaves the chat composer alone, and project bots default to using Tot worker threads.
+
+### Desktop
+
+- Background browser activity no longer forces chat to refresh. On Mac, a page coasting after a scroll no longer takes focus from the composer.
+
+### Host
+
+- Project bots send implementation to Tot’s worker threads by default, even for small fixes. Related changes stay with the worker already doing the work.
 
 ## 1.9.4 - 2026-12-04
 
