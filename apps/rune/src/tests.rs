@@ -2943,24 +2943,38 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn connecting_voice_hides_waveform_and_timer_until_connected() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Main;
-    let call = crate::voice::VoiceCall::connecting_fixture();
-    let snapshot = call.snapshot();
-    s.voice = Some((call, snapshot));
-    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let elements = rt.elements();
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
-    let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
-    assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")), "state stays accessible");
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Connecting…")));
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-waveform")));
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-mute")));
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-end") && e.label.as_deref() == Some("End call")));
+fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
+    for sidebar in [true, false] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.sidebar = sidebar;
+        let call = crate::voice::VoiceCall::connecting_fixture();
+        let snapshot = call.snapshot();
+        s.voice = Some((call, snapshot));
+        let mut rt = Runtime::new(s, view, (940., 734.), Env::new(true, 1.));
+        settle(&mut rt);
+        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-mute", "voice-end"];
+        let connecting = keys.map(|key| find(&rt, key).unwrap());
+        let elements = rt.elements();
+        let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
+        assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")));
+        assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
+        let spinner = find(&rt, "voice-connecting-spinner").unwrap();
+        assert!((spinner[0] + spinner[2] / 2. - connecting[1][0] - connecting[1][2] / 2.).abs() < 1.);
+        rt.update(|s, _| {
+            let shown = &mut s.voice.as_mut().unwrap().1;
+            shown.phase = crate::voice::Phase::Listening;
+            shown.elapsed_seconds = Some(0);
+        });
+        settle(&mut rt);
+        assert!(find(&rt, "voice-connecting-spinner").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
+        press(&mut rt, "voice-end");
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Ending call")));
+
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -3028,7 +3042,7 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.9);
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute microphone")));
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
     rt.key(chord('b'));
     rt.frame(1.2);

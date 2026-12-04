@@ -1305,6 +1305,7 @@ const server = createServer(async (req, res) => {
         const ticket = voiceSockets.ticket((client, closed) => {
           const call = new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
             onClose: closed,
+            identity: { assistant: botName(store), caller: rememberedOwnerName(store) },
           });
           if (device)
             pairing.stream(device, {

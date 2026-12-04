@@ -41,7 +41,8 @@ async function createIsolatedRepo(t: test.TestContext) {
   await writeFile(join(root, "package.json"), JSON.stringify({ version: VERSION }) + "\n");
   await writeFile(join(root, "LICENSE"), "MIT Fixture License\n");
   await writeFile(join(root, "desktop/T3-LICENSE.txt"), "T3 Fixture License\n");
-  await writeFile(join(root, "desktop/entitlements.mac.plist"), "<plist/>\n");
+  for (const entitlements of ["entitlements.mac.plist", "entitlements.mac.app.plist"])
+    await cp(join(REPO_ROOT, "desktop", entitlements), join(root, "desktop", entitlements));
   await cp(join(REPO_ROOT, "desktop/icon.png"), join(root, "desktop/icon.png"));
   await cp(
     join(REPO_ROOT, "desktop/assets/tot-linux-icon.png"),
@@ -154,7 +155,9 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
       await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");
     },
     hostSourceDigest: () => "d".repeat(64),
-    signMacBundle: async ({ bundle, identity, notary }) => {
+    signMacBundle: async ({ bundle, identity, notary, entitlements, hostEntitlements }) => {
+      assert.match(await readFile(entitlements, "utf8"), /<key>com.apple.security.device.audio-input<\/key>\s*<true\/>/);
+      assert.doesNotMatch(await readFile(hostEntitlements, "utf8"), /com.apple.security.device.audio-input/);
       order.push("sign");
       signedCalls.push({ bundle, identity, hasNotary: Boolean(notary) });
     },
@@ -204,6 +207,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
 
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
+  assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
 
   const verified = await verifyReleaseAssets({
     root,

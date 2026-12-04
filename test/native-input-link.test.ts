@@ -440,7 +440,12 @@ test("the first browser call of an iPhone request waits for its late device link
   const stopping = firstCall(stopped);
   await tick();
   store.set(`stop:${stopped}`, { requestedAt: "2026-11-19" });
-  await assert.rejects(stopping, unresolved);
+  await assert.rejects(stopping, (error: Error) => {
+    assert.match(error.message, unresolved);
+    assert.match(error.message, /Keep only the browser step pending/);
+    assert.match(error.message, /public URL can still use native fetch or a direct GET with tot_terminal/);
+    return true;
+  });
   const canceled = "7f1a3b5c-4d6e-4f8a-9b0c-3d5e7f9a1b4c";
   intake(canceled);
   const canceling = firstCall(canceled);
