@@ -168,7 +168,7 @@
 		75A0B68F4FFB54311F62E12B = { isa = PBXBuildFile; fileRef = 0E6D93FB62DB9B5C62628EC4; };
 		76C15C389ACF1427E6CAAD25 = { isa = PBXBuildFile; fileRef = 8F6C921B4AADE5168B00DA47; };
 		77AB21DA5B55D720C5C00F24 = { isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = ProjectWorkWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		3C86B9EEA5464A1180000214 = { isa = PBXFileReference; lastKnownFileType = audio.wav; path = "CallConnected.wav"; sourceTree = "<group>"; };
+		3C86B9EEA5464A1180000214 = { isa = PBXFileReference; lastKnownFileType = audio.wav; path = "CallConnectedPhone.wav"; sourceTree = "<group>"; };
 		3C86B9EEA5464A1180000215 = { isa = PBXBuildFile; fileRef = 3C86B9EEA5464A1180000214; };
 		77AF8BA712469A0F6D58DEB0 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
 		786C97E811996775AB13BAD8 = { isa = PBXBuildFile; fileRef = D03C7578B9C590DD7F6558CF; };

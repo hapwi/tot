@@ -36,6 +36,8 @@ struct WorkerThreadView: View {
     @State private var atEnd = true
     @State private var latestReadable = false
     @State private var positioned = false
+    @State private var firstDisplayedID: String?
+    @State private var historyAnchor: String?
     @State private var dragStart: CGFloat?
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
@@ -143,68 +145,81 @@ struct WorkerThreadView: View {
     }
 
     private var transcriptScroll: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                historyHeader
-                ForEach(rows.dropLast(12)) { row in
-                    transcriptRow(row)
+        ScrollViewReader { proxy in
+            let start = firstDisplayedID.flatMap { id in rows.firstIndex { $0.id == id } }
+                ?? max(0, rows.count - TranscriptEnd.historyBatch)
+            ScrollView {
+                // Like Tot chat, measure the bounded page at real height before anchoring to the end.
+                VStack(alignment: .leading, spacing: 0) {
+                    historyHeader(start: start)
+                    ForEach(rows[start...]) { row in
+                        transcriptRow(row).padding(.bottom, TranscriptEnd.rowSpacing)
+                    }
+                    ForEach(outgoing.filter { echo in !items.contains { $0.clientRequestId == echo.id } }) { echo in
+                        ChannelMessageBubble(echo: echo).padding(.bottom, TranscriptEnd.rowSpacing)
+                    }
+                    ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
+                        InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
+                            .padding(.bottom, TranscriptEnd.rowSpacing)
+                    }
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
+                        .onScrollVisibilityChange(threshold: 0.5) { visible in
+                            latestReadable = visible
+                            if visible && !rows.isEmpty { positioned = true }
+                        }
                 }
-                // Mount the recent tail as one measured block. Estimating each message's
-                // height on the initial bottom anchor can leave the entire viewport blank.
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach(rows.suffix(12)) { row in transcriptRow(row) }
-                }
-                ForEach(outgoing.filter { echo in !items.contains { $0.clientRequestId == echo.id } }) { echo in
-                    ChannelMessageBubble(echo: echo)
-                }
-                ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
-                    InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
-                }
-                // The trailing space isn't unread content. Observe the end of the displayed
-                // rows separately from the lazy stack's estimated scroll extent.
-                Color.clear.frame(height: 1).accessibilityHidden(true)
-                    .onScrollVisibilityChange(threshold: 0.5) { latestReadable = $0 }
+                .scrollTargetLayout()
+                .frame(maxWidth: 736).frame(maxWidth: .infinity)
+                .padding(.top, 8)
+                .background { TranscriptScrollerLocator(scroller: scroller) }
             }
-            .scrollTargetLayout()
-            .frame(maxWidth: 736).frame(maxWidth: .infinity)
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 15)
-            .background { TranscriptScrollerLocator(scroller: scroller) }
-        }
-        .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.always)
-        .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .scrollPosition($position, anchor: .bottom)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .alignment)
-        .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
-        .task(id: rows.isEmpty) {
-            guard !positioned, !rows.isEmpty else { return }
-            await Task.yield()
-            guard !Task.isCancelled, !userScrolling else { return }
-            position.scrollTo(edge: .bottom)
-            positioned = true
-        }
-        .onScrollGeometryChange(for: WorkerScrollEnd.Changes.self) { geometry in
-            WorkerScrollEnd(geometry).changes(dragStart: dragStart)
-        } action: { _, next in
-            if atEnd != next.atEnd { atEnd = next.atEnd }
-            if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
-                following = false
+            .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.always)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollPosition($position, anchor: .bottom)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
+            .task(id: rows.isEmpty) {
+                guard !positioned, !rows.isEmpty else { return }
+                await Task.yield()
+                guard !Task.isCancelled, !userScrolling else { return }
+                position.scrollTo(edge: .bottom)
+                if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
             }
-        }
-        .onScrollPhaseChange { _, phase, context in
-            let wasScrolling = userScrolling
-            let end = WorkerScrollEnd(context.geometry)
-            if phase == .tracking || (phase == .interacting && dragStart == nil) { dragStart = end.offset }
-            userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-            if phase == .idle {
-                dragStart = nil
-                if wasScrolling && (end.atEnd || latestReadable) { following = true }
+            .onChange(of: firstDisplayedID) { _, _ in
+                guard let anchor = historyAnchor else { return }
+                historyAnchor = nil
+                if !following { proxy.scrollTo(anchor, anchor: .top) }
             }
+            .onScrollGeometryChange(for: TranscriptEnd.Changes.self) { geometry in
+                TranscriptEnd(geometry).changes(dragStart: dragStart)
+            } action: { previous, next in
+                if atEnd != next.atEnd { atEnd = next.atEnd }
+                if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
+                    following = false
+                } else if !positioned, following, !userScrolling, !rows.isEmpty, next.viewportHeight > 0 {
+                    scroller.moveToBottom(animated: false)
+                } else if positioned, following, !userScrolling, abs(next.viewportHeight - previous.viewportHeight) > 0.5 {
+                    scroller.moveToBottom(animated: false)
+                }
+            }
+            .onScrollPhaseChange { _, phase, context in
+                let wasScrolling = userScrolling
+                let end = TranscriptEnd(context.geometry)
+                if phase == .tracking || (phase == .interacting && dragStart == nil) { dragStart = end.offset }
+                userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                if phase == .idle {
+                    dragStart = nil
+                    if wasScrolling && (end.atEnd || latestReadable) { following = true }
+                }
+            }
+            .refreshable { await read() }
         }
-        .refreshable { await read() }
     }
 
     @ViewBuilder private func transcriptRow(_ row: WorkerTranscript.Row) -> some View {
@@ -235,12 +250,18 @@ struct WorkerThreadView: View {
     }
 
     @ViewBuilder
-    private var historyHeader: some View {
+    private func historyHeader(start: Int) -> some View {
         VStack(spacing: 10) {
-            if let before, before > 0 {
+            if start > 0 || (before ?? 0) > 0 {
                 Button {
                     following = false
-                    Task { await read(older: true) }
+                    guard let anchor = rows[start...].first?.id else { return }
+                    Task {
+                        if start == 0 { await read(older: true) }
+                        guard let index = rows.firstIndex(where: { $0.id == anchor }), index > 0 else { return }
+                        historyAnchor = anchor
+                        firstDisplayedID = rows[max(0, index - TranscriptEnd.historyBatch)].id
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         if readingOlder { ProgressView().controlSize(.mini) }
@@ -506,27 +527,6 @@ struct WorkerThreadView: View {
     }
 }
 
-private struct WorkerScrollEnd {
-    let offset: CGFloat
-    let atEnd: Bool
-
-    struct Changes: Equatable {
-        let atEnd: Bool
-        let draggedIntoHistory: Bool
-    }
-
-    func changes(dragStart: CGFloat?) -> Changes {
-        Changes(atEnd: atEnd, draggedIntoHistory: dragStart.map { offset < $0 - 2 } ?? false)
-    }
-
-    init(_ geometry: ScrollGeometry) {
-        let bottom = max(-geometry.contentInsets.top,
-            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height)
-        offset = min(geometry.contentOffset.y, bottom)
-        atEnd = offset >= bottom - 18 // 16 points after the last row, plus rounding.
-    }
-}
-
 /// Project and persona chats use the same native transcript and material as Tot chat.
 /// Only a registered project bot or persona gets a composer, never a worker.
 struct PhoneChannelView: View {
@@ -625,7 +625,7 @@ struct PhoneChannelView: View {
                     .accessibilityIdentifier("tot.channels")
             }
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 2) {
+                VStack(spacing: 3) {
                     ChannelAvatar(channel: channel, size: 48)
                     Text(channel.title)
                         .font(.tot(.caption, weight: .semibold))
@@ -633,8 +633,8 @@ struct PhoneChannelView: View {
                         .padding(.horizontal, 9).padding(.vertical, 3)
                         .glassEffect(.regular, in: .capsule)
                 }
-                .frame(maxWidth: 142).frame(height: 64)
-                .offset(y: 11)
+                .frame(maxWidth: 142).frame(height: 66)
+                .offset(y: 19)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")

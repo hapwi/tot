@@ -23,7 +23,6 @@ struct ConversationView: View {
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
     @State private var returning = false
     @State private var scroller = TranscriptScroller()
-    private static let historyBatch = 20
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
     @State private var visibleHistoryAnchor: String?
@@ -103,7 +102,7 @@ struct ConversationView: View {
         ScrollViewReader { proxy in
             let allRows = store.conversationRows
             let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
-                ?? max(0, allRows.count - Self.historyBatch)
+                ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
             ScrollView {
                 VStack(spacing: 0) {
@@ -237,7 +236,7 @@ struct ConversationView: View {
                         tail.following = false
                         tail.landed = true
                         lastVisibleRow = saved
-                        firstDisplayedID = store.conversationRows[max(0, index - Self.historyBatch)].id
+                        firstDisplayedID = store.conversationRows[max(0, index - TranscriptEnd.historyBatch)].id
                         await Task.yield()
                         if !Task.isCancelled && !readerTookControl { proxy.scrollTo(saved, anchor: .top) }
                     } else if store.restoredSnapshot && !readerTookControl { return }
@@ -431,7 +430,7 @@ struct ConversationView: View {
         let rows = store.conversationRows
         guard let firstRow, let index = rows.firstIndex(where: { $0.id == firstRow }), index > 0 else { return }
         pageAnchor = firstRow
-        firstDisplayedID = rows[max(0, index - Self.historyBatch)].id
+        firstDisplayedID = rows[max(0, index - TranscriptEnd.historyBatch)].id
     }
 
     /// Truthful stream state while the transcript stays visible (web "Reconnecting…" notice).
@@ -519,7 +518,8 @@ private struct TranscriptRowContent: View, Equatable {
     }
 }
 
-private struct TranscriptEnd {
+struct TranscriptEnd {
+    static let historyBatch = 20
     static let rowSpacing: CGFloat = 16
     static let trailingSpace: CGFloat = 4
     let bottom: CGFloat

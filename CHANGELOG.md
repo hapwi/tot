@@ -2,22 +2,20 @@
 
 ## Unreleased
 
-Candidate: 1.10.2
-
-Tot plays a short connection chime when a Live Voice call is ready.
-
 ### Desktop
 
-- Live Voice plays the same quiet connection chime as iPhone, once per call.
+- In-app updates remove their temporary install files when an update cannot start or the previous version is successfully restored.
 
 ### iPhone development build
 
 - Project and Persona chats use Tot's native text editor and show sent messages immediately while the host confirms delivery.
-- Project chats have a translucent header and a centered project icon above a glass name label.
+- Project and Persona chats have the same translucent header and centered high-density avatar above a glass name label.
 - Worker drawers keep their transcript and navigation bar on the same canvas, with provider and model details retained after work ends.
+- Project, Persona and worker chats open on the latest messages without needing a scroll gesture.
 - A swipe on the Channels drawer dismisses it without opening a project or Persona row.
 - The orb starts with a full-size frame from the live renderer, so it no longer grows out of a flat placeholder.
-- A quiet connection chime follows iPhone sound settings and is accompanied by a light haptic tap. Ending a minimized call dismisses the pill without yanking the composer upward.
+- A quiet connection chime follows iPhone sound settings and is accompanied by two short haptic taps. Ending a minimized call dismisses the pill without yanking the composer upward.
+- The call orb and waveform stay put when the timer and captions appear.
 - Channels slides out while the destination opens. Its inset project list fades at the edges while more projects are offscreen.
 - The Team icon turns green for the same active project work shown in its drawer. Project chats start loading as Channels closes and show a loading state instead of a blank transcript on a cold open.
 - Settings and other iPhone drawers share their Rune surface color with the content inside, including when opening a detail view.
@@ -37,6 +35,16 @@ Tot plays a short connection chime when a Live Voice call is ready.
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.10.2 - 2026-12-04
+
+GitHub published release `469233687` as Latest stable from `5cb24109f94985ed75525d140a1782386f883bd8` with 12 verified assets. [Tot 1.10.2](https://github.com/hapwi/tot/releases/tag/v1.10.2)
+
+Tot plays a short connection chime when a Live Voice call is ready.
+
+### Desktop
+
+- Live Voice plays the same quiet connection chime as iPhone, once per call.
 
 ## 1.10.1 - 2026-12-04
 
