@@ -581,7 +581,7 @@ export class ActAs {
           return {
             ...receipt,
             note: "The project bot accepted this handoff. This does not confirm a worker started.",
-            voiceConfirmation: `I handed that to the ${persona.name} project bot. What else do you need?`,
+            voiceConfirmation: `I sent that to ${persona.name}.`,
           };
         });
       return delivery;

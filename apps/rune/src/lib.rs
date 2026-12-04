@@ -185,8 +185,6 @@ struct State {
     decisions: decisions::DecisionState,
     /// The native Work area (project tools, agent tabs, launcher, simulator & browser).
     work_area: bool,
-    /// Conversation to restore after the full-width Work area borrowed the main thread for Mini Chat.
-    work_area_chat_return: Option<Page>,
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
@@ -503,6 +501,7 @@ impl State {
                 // only because the host supplied a later clock sample.
                 first_load || cleared_error
                     || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
+                    || previous.ordered_persona_delivery != self.catalog.ordered_persona_delivery
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
@@ -670,7 +669,6 @@ impl State {
         self.in_flight = false;
         self.show_personas = false;
         self.show_companion_pane();
-        self.work_area_chat_return = None;
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
@@ -927,8 +925,10 @@ impl State {
             text
         };
         let baseline = self.matching(&text);
-        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))
+            || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
+        self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -974,7 +974,9 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
-            Page::Persona { id, .. } => self.persona(id).is_some_and(|persona| persona.attention.is_some()),
+            Page::Persona { id, thread } => self.persona(id)
+                .and_then(|persona| persona.thread_status(thread.as_deref()))
+                .is_some_and(|status| status != "Working"),
             Page::Worker { .. } => false,
         };
         if blocked { return false; }
@@ -1085,7 +1087,6 @@ impl State {
     fn show_companion_pane(&mut self) {
         if self.work_area && self.work_area_state.bench.wide.get() {
             self.work_area_state.bench.expanded = false;
-            self.sync_work_area_chat();
         } else {
             self.close_work_area();
         }
@@ -1117,13 +1118,11 @@ impl State {
         self.terminals_menu.toggle(self.work_area_state.client(), self.wake.as_ref());
     }
     fn open_work_area(&mut self) {
-        self.surfaces.close();
-        self.in_flight = false;
-        self.show_personas = false;
-        self.show_team = false;
+        // Opening a tool is a layout change, not navigation. Prefer a split wherever it fits.
+        self.work_area_state.bench.expanded = false;
         self.pins.close_menu();
         self.sidebar = false;
-        let current_project_id = match self.work_area_chat_return.as_ref().unwrap_or(&self.page) {
+        let current_project_id = match &self.page {
             Page::Project(id) | Page::Worker { project: id, .. } => self
                 .catalog
                 .project_bots
@@ -1137,19 +1136,7 @@ impl State {
     }
     fn close_work_area(&mut self) {
         self.work_area = false;
-        self.sync_work_area_chat();
-    }
-    /// The expanded Work area floats the main Tot thread. Restoring the split brings back
-    /// whichever conversation was next to it, with the two drafts kept apart.
-    fn sync_work_area_chat(&mut self) {
-        if self.work_area && !self.narrow.get() && self.work_area_state.bench.overlay() {
-            if self.page != Page::Main {
-                self.work_area_chat_return = Some(self.page.clone());
-                self.switch_conversation(Page::Main);
-            }
-        } else if let Some(page) = self.work_area_chat_return.take() {
-            self.switch_conversation(page);
-        }
+        self.browser.park();
     }
     fn back(&mut self) -> bool {
         if self.message_actions.take().is_some() { return true; }
@@ -1436,11 +1423,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !s.changes_menu.open
         && !s.terminals_menu.open
         && !s.add_project.open
-        && !s.surfaces.is_open()
+        && (!s.surfaces.is_open() || s.work_area_state.bench.split())
         && !s.surfaces.sidebar_update_open()
         && s.media.viewer.is_none()
         && s.pins.menu.is_none()
-        && (s.work_area || s.work_area_state.reveal.lingering())
+        && s.work_area
         && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
@@ -1482,7 +1469,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    changed |= workspace_view::voice_strip::poll(s);
+    changed |= workspace_view::voice_strip::poll(s, tx);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed { workspace_view::chat_media::load_visible(s); }
@@ -1535,10 +1522,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.chat_updates = None;
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        let main = !s.history.is_pending() && updates.take(host::chat_updates::MAIN);
-        let projects = !s.refresh.is_pending() && updates.take(host::chat_updates::PROJECTS);
-        if main || projects {
-            if main && s.page == Page::Main && workspace_view::conversation_shown(s) { s.load(); }
+        use host::chat_updates::{MAIN, PROJECTS, THREADS};
+        let (main, threads) = if s.history.is_pending() {
+            (false, false)
+        } else {
+            // A sidebar/catalog read must not delay a message in the open thread.
+            (updates.take(MAIN), updates.take(THREADS))
+        };
+        let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
+        if main || threads || projects {
+            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
+            if visible_thread_changed && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Main | History::Thread(..)) {
+                s.load();
+            }
             if projects { s.refresh_catalog(); }
             s.next_chat_update = now + 0.25;
         }
@@ -1843,7 +1840,6 @@ impl State {
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
             work_area: false,
-            work_area_chat_return: None,
             work_area_state,
             browser: browser::Browser::new(),
             window_actions: Default::default(),
