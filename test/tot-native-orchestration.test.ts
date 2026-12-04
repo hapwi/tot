@@ -31,6 +31,7 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
 import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
+import { taskIssueCommand } from "../src/task-issues.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import {
   nativeMessage,
@@ -861,6 +862,7 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.equal(rejected.result.isError, true);
   assert.match(rejected.result.content[0].text, /queue is held/);
   assert.doesNotMatch(JSON.stringify(rejected), /voiceConfirmation/);
+  assert.equal(voice.reply(id)?.handoffs, undefined, "a refused handoff starts no result watch");
 
   refusal = false;
   const accepted = JSON.parse((await send(spoken)).result.content[0].text);
@@ -872,6 +874,17 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.equal(commands[3]?.text, spoken);
   assert.equal((await send(spoken)).result.isError, undefined);
   assert.equal(commands.length, 4, "duplicate handoffs do not dispatch a second time");
+  assert.deepEqual(voice.reply(id)?.handoffs, [{ id: accepted.messageId, bot: "Calendar", result: null }]);
+  // The bot's reply reaches Main Tot as a separate message; voice reads it through the exact receipt.
+  f.store.put("messages", { id: "act-as-reply:other", project_id: "__workspace__", role: "assistant",
+    text: "Unrelated project news.", work_id: "notification-work", created_at: new Date().toISOString() });
+  f.store.set(`act-as-result:${accepted.messageId}`, { text: "The title is fixed locally.",
+    runId: "bot-run", messageId: "act-as-reply:bot-run", delivered: false });
+  assert.equal(voice.reply(id)?.handoffs?.[0]?.result, null, "a result is used only once it is in the chat");
+  f.store.set(`act-as-result:${accepted.messageId}`, { text: "The title is fixed locally.",
+    runId: "bot-run", messageId: "act-as-reply:bot-run", delivered: true });
+  assert.deepEqual(voice.reply(id)?.handoffs, [{ id: accepted.messageId, bot: "Calendar", result: "The title is fixed locally." }]);
+  assert.equal(voice.reply(next)?.handoffs, undefined, "another voice turn does not inherit the result");
   assert.deepEqual(f.workerCalls, []);
 
   f.chat.receiveMessage(nativeMessage("voice-reply", {
@@ -880,9 +893,25 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   }));
   assert.deepEqual(voice.reply(id), { status: "running", messages: [{
     text: "I sent that to Calendar.", done: false,
-  }] });
+  }], handoffs: [{ id: accepted.messageId, bot: "Calendar", result: "The title is fixed locally." }] });
   assert.deepEqual(voice.recent!(), [{ caller: "Also check the date selector." }],
     "a new call anchors only on this session's last exchange");
+
+  // A run that waits on tools is not a question for the caller; only a request on this exact run is.
+  const waiting = nativeRun("voice-run", mainThreadId, "waiting", {
+    ordinal: 2, userMessageId: id, providerThreadId: "provider-thread",
+  });
+  f.chat.receiveRun(waiting);
+  assert.equal(voice.reply(id)?.status, "waiting");
+  assert.equal(voice.reply(id)?.pending, undefined, "a generic wait does not need the caller");
+  f.chat.receiveRequest({
+    id: "voice-approval", threadId: mainThreadId, kind: "file_change", status: "pending",
+    responseCapability: { type: "live", providerSessionId: "provider-session" },
+  } as never);
+  assert.deepEqual(voice.reply(id)?.pending, [{
+    kind: "permission", prompt: "Tot Chat is waiting for your decision.", voice: false,
+  }]);
+  assert.equal(voice.reply(next)?.pending, undefined, "another turn is not held by this request");
 
   f.store.set("chat-session:session", { ...f.chat.requireSession(), threadId: botThreadId });
   assert.equal(mainVoiceChat(f.chat), null);
@@ -1484,6 +1513,63 @@ function signedWorkerFixture(t: test.TestContext) {
     f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
   return { ...f, botId, call };
 }
+
+test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
+  const f = signedWorkerFixture(t);
+  const bot = f.projections.get(f.botId)!;
+  (bot.providerThreads[0] as { driver?: string }).driver = "cursor";
+  const identity = { environmentId: "native", threadId: f.botId, providerInstanceId: "fixture-provider" };
+  let allowed = true, calls = 0;
+  t.mock.method(f.chat.rpc, "config", async () =>
+    ({ providers: [{ instanceId: "fixture-provider", driver: "cursor", enabled: true, installed: true }] }) as never);
+  f.chat.appConnections = {
+    tools: (source: ConnectionIdentity) =>
+      allowed && JSON.stringify(source) === JSON.stringify(identity)
+        ? [{ name: "app_fixture_lookup", inputSchema: { type: "object" } }] : [],
+    call: async (source: ConnectionIdentity, _name: string, _args: unknown, guard: () => Promise<void>) => {
+      assert.deepEqual(source, identity);
+      if (!allowed) throw new Error("No project bot grant.");
+      await guard();
+      calls++;
+      return { content: [{ type: "text", text: "project service result" }] };
+    },
+  } as unknown as AppConnections;
+  const list = async () => (await f.invoke(undefined, {}, { threadId: f.botId, runtimeProviderSessionId: "bot-session" }))
+    .result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok((await list()).includes("app_fixture_lookup"));
+  assert.equal((await f.call("app_fixture_lookup", {})).result.content[0].text, "project service result");
+  allowed = false;
+  assert.ok(!(await list()).includes("app_fixture_lookup"));
+  assert.equal((await f.call("app_fixture_lookup", {})).result.isError, true);
+  allowed = true;
+  f.store.set("stopped-run:bot-run", { requestedAt: "now" });
+  assert.equal((await f.call("app_fixture_lookup", {})).result.isError, true);
+  f.store.set("stopped-run:bot-run", null);
+  assert.equal(calls, 1);
+  // Execution tools stay with the project's workers.
+  assert.match((await f.call("device_open", {})).result.content[0].text, /owning worker thread/);
+});
+
+test("a project bot reads its own project's local issues but cannot change them or read others", async (t) => {
+  const f = signedWorkerFixture(t);
+  const coordinator = { sourceId: "seed", environmentId: "native", threadId: "tot-chat:main", coordinator: true };
+  const own = taskIssueCommand(f.store, { ...coordinator, projectId: "project" }, "create_issue",
+    { title: "Calendar sync drops events" }) as { key: string };
+  const other = taskIssueCommand(f.store, { ...coordinator, projectId: "elsewhere" }, "create_issue",
+    { projectId: "elsewhere", title: "Unrelated" }) as { key: string };
+  const tools = (await f.invoke(undefined, {}, { threadId: f.botId, runtimeProviderSessionId: "bot-session" }))
+    .result.tools.map((tool: { name: string }) => tool.name);
+  for (const name of ["list_issues", "read_issue", "list_thread_issues"]) assert.ok(tools.includes(name), name);
+  for (const name of ["create_issue", "comment_on_issue", "set_issue_state", "link_issue"]) assert.ok(!tools.includes(name), name);
+  const listed = JSON.parse((await f.call("list_issues", {})).result.content[0].text);
+  assert.deepEqual(listed.issues.map((issue: { key: string }) => issue.key), [own.key]);
+  assert.equal(JSON.parse((await f.call("read_issue", { key: own.key })).result.content[0].text).key, own.key);
+  assert.match((await f.call("read_issue", { key: other.key })).result.content[0].text, /No matching local issue/);
+  assert.match((await f.call("list_issues", { projectId: "elsewhere" })).result.content[0].text, /registered with Tot/);
+  assert.match((await f.call("create_issue", { title: "Bot filed" })).result.content[0].text, /Ask Tot|unavailable/);
+  f.store.set("stopped-run:bot-run", { requestedAt: "now" });
+  assert.equal((await f.call("list_issues", {})).result.isError, true);
+});
 
 test("a later project chat message can queue a next step on its existing worker", async (t) => {
   const f = signedWorkerFixture(t);

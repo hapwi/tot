@@ -2,7 +2,27 @@
 
 ## Unreleased
 
+Candidate: 1.9.0
+
+Live Voice now handles the conversation itself while Main Tot and project bots work in the background.
+
+### Live Voice
+
+- New calls use OpenAI GPT-Live 1.1 with the familiar Alloy voice. Tot answers greetings, your preferred name and simple follow-ups without waiting for Main Tot.
+- Thinking pauses and quick acknowledgments no longer split one spoken thought into several chat messages. Tot hands off requests that need tools once and says the useful result when it comes back, including weather cards and replies from project bots.
+- On desktop, a quiet call snoozes after two minutes, closes the paid voice connection and turns off the microphone. Wake picks up where you left off. A result you asked for can briefly wake the speaker without turning the microphone on, then the call goes back to sleep. End prevents later spoken updates.
+- GPT-Live bills by connected time, including short spoken updates after snooze. Tot continues to use the OpenAI API key saved on your host. Subscription billing is not part of this release.
+
+### Desktop
+
+- Web links in chat, Work area notes, agent tabs and project discussions open in Tot's browser without moving you out of your current conversation or losing the draft.
+- Tot uses Hugeicons for the sidebar, its toggle and other common controls. The Tot orb and project and provider marks stay the same.
 - In Persona chats, the collapsed sidebar toggle stays in the leading corner, like Tot chat.
+
+### Projects and tools
+
+- Tot checks the project name, checkout folder and repository before handing off work. If two projects sound alike, it checks which one you meant rather than sending the request to the wrong bot.
+- Project bots can use shared connections granted to their exact session and read their own project's issues. Existing permissions still apply.
 
 ## 1.8.0 - 2026-12-04
 

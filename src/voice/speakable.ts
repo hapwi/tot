@@ -1,4 +1,7 @@
+import { parseTotResultCard } from "../../backend/packages/shared/src/totResultCard.ts";
+
 const fence = /^ {0,3}(?:```|~~~)/;
+const resultFence = /^ {0,3}(?:```|~~~)\s*tot-result\s*$/i;
 const blockOpen = /^\s*<([a-z][\w-]*)(?:\s[^>]*)?>\s*$/i;
 const voidTags = new Set(["br", "hr", "img", "input", "meta", "link", "source", "wbr"]);
 
@@ -37,23 +40,56 @@ function sentences(text: string, complete: boolean) {
   return done.filter((part) => /[\p{L}\p{N}]/u.test(part));
 }
 
+const sentence = (text: string) => {
+  const spoken = clean(text).replace(/[.!?…]+$/u, "");
+  return spoken ? `${spoken}.` : "";
+};
+
+/**
+ * A short spoken line for a supported result card, built only from its validated fields. Weather is
+ * the only card read aloud: its current reading, the summary and an alert when present. Other cards
+ * stay in the chat.
+ */
+export function cardSpeech(raw: string): string[] {
+  const card = parseTotResultCard(raw);
+  if (card?.type !== "weather") return [];
+  const summary = clean(card.summary ?? "").replace(/[.!?…]+$/u, "");
+  const condition = summary || { clear: "clear", cloudy: "cloudy", rain: "rainy", snow: "snowing",
+    storm: "stormy", fog: "foggy", wind: "windy" }[card.condition];
+  const lead = condition && condition.length <= 60 && !/[.!?]/u.test(condition)
+    ? `It’s ${clean(card.temperature)} and ${condition.charAt(0).toLowerCase()}${condition.slice(1)} in ${clean(card.location)}.`
+    : `It’s ${clean(card.temperature)} in ${clean(card.location)}.`;
+  const alert = card.alert ? sentence(card.alert) : "";
+  return [lead, ...(alert ? [`There’s an alert: ${alert}`] : [])];
+}
+
 /**
  * Spoken units of a Markdown reply, in order. While the reply streams, only units that can no
  * longer change are returned, so a caller can track how many it has already spoken. Code, tables,
- * links, structured cards and tag blocks are never read aloud.
+ * links, tag blocks and structured cards are never read aloud as written; a complete weather card
+ * is spoken as a short summary of its fields.
  */
 export function speechUnits(markdown: string, done: boolean): string[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const tail = done ? null : (lines.pop() ?? "");
   const units: string[] = [];
   let inFence = false;
+  let card: string[] | null = null;
   let inBlock: string | null = null;
   for (const line of lines) {
     if (fence.test(line)) {
+      if (!inFence && resultFence.test(line)) card = [];
+      else if (inFence && card) {
+        units.push(...cardSpeech(card.join("\n")));
+        card = null;
+      }
       inFence = !inFence;
       continue;
     }
-    if (inFence) continue;
+    if (inFence) {
+      card?.push(line);
+      continue;
+    }
     if (inBlock) {
       if (new RegExp(`</${inBlock}\\s*>`, "i").test(line)) inBlock = null;
       continue;

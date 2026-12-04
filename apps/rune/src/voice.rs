@@ -3,9 +3,14 @@
 //!
 //! Desktop microphones have no echo cancellation here, so the microphone is held from the host
 //! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
-//! voice that stays clearly louder than Tot's own echo stops Tot and opens the microphone with
-//! the words already said. Speakers loud enough to mask the caller's voice can keep Tot talking;
-//! End stops the call.
+//! voice that stays clearly louder than Tot's own echo opens the microphone with the words
+//! already said. With GPT-Live the host's session owns turn-taking, so that cue only opens the
+//! microphone and GPT-Live decides whether to yield; the host flushes playback once it has.
+//! With the Realtime rollback the cue also stops Tot locally. Speakers loud enough to mask the
+//! caller's voice can keep Tot talking; End stops the call.
+//!
+//! GPT-Live calls can snooze: the host closes its paid session and this side stops capturing
+//! the microphone until the caller selects Wake.
 
 use crate::host::Host;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -46,6 +51,10 @@ pub enum Phase {
     NeedsInput,
     Speaking,
     Closing,
+    /// GPT-Live only: no provider session and the microphone off until Wake.
+    Snoozed,
+    /// GPT-Live only: a brief output-only connection speaking a ready result, microphone off.
+    Announcing,
 }
 
 impl Phase {
@@ -58,6 +67,8 @@ impl Phase {
             "needs-input" => Self::NeedsInput,
             "speaking" => Self::Speaking,
             "closing" => Self::Closing,
+            "snoozed" => Self::Snoozed,
+            "announcing" => Self::Announcing,
             _ => return None,
         })
     }
@@ -72,7 +83,14 @@ impl Phase {
             Self::NeedsInput => "Tot needs your input in the chat",
             Self::Speaking => "Tot is speaking",
             Self::Closing => "Ending…",
+            Self::Snoozed => "Snoozed · Mic off",
+            Self::Announcing => "Speaking a result · Mic off",
         }
+    }
+
+    /// Snoozed or announcing: the microphone is off and only Wake or End apply.
+    pub fn snoozed(self) -> bool {
+        matches!(self, Self::Snoozed | Self::Announcing)
     }
 }
 
@@ -89,6 +107,10 @@ pub struct Snapshot {
     pub speaker: [u8; METER_BARS],
     /// Set once the call is over, with the reason when it ended on its own or failed.
     pub ended: Option<Option<String>>,
+    /// The host runs GPT-Live, which can snooze.
+    pub live: bool,
+    /// Snoozed with a verified result waiting to be heard.
+    pub ready: bool,
 }
 
 impl Snapshot {
@@ -103,6 +125,8 @@ impl Snapshot {
             mic: [0; METER_BARS],
             speaker: [0; METER_BARS],
             ended: None,
+            live: false,
+            ready: false,
         }
     }
 
@@ -112,7 +136,7 @@ impl Snapshot {
             return false;
         }
         let seconds = Some(now.duration_since(connected_at).as_secs());
-        let mic = if self.muted { 0 } else { mic };
+        let mic = if self.muted || self.phase.snoozed() { 0 } else { mic };
         let changed = self.elapsed_seconds != seconds
             || self.mic.iter().any(|&level| level != mic)
             || self.speaker.iter().any(|&level| level != speaker);
@@ -260,6 +284,8 @@ fn peak_level(peak: f32) -> u8 {
 
 enum Command {
     Mute(bool),
+    Snooze,
+    Wake,
     End,
 }
 
@@ -333,6 +359,19 @@ impl VoiceCall {
         let _ = self.commands.send(Command::Mute(muted));
     }
 
+    /// Closes the host's paid GPT-Live session and turns the microphone off.
+    pub fn snooze(&self) {
+        let _ = self.commands.send(Command::Snooze);
+    }
+
+    /// Starts a fresh GPT-Live session for the same call.
+    pub fn wake(&self) {
+        if let Ok(mut snapshot) = self.shared.lock() {
+            snapshot.phase = Phase::Connecting;
+        }
+        let _ = self.commands.send(Command::Wake);
+    }
+
     pub fn end(&self) {
         if let Ok(mut snapshot) = self.shared.lock() {
             snapshot.phase = Phase::Closing;
@@ -349,7 +388,8 @@ impl Drop for VoiceCall {
 
 /// Microphone capture and speaker playback, held on the call's own thread.
 struct Audio {
-    _input: cpal::Stream,
+    input: cpal::Stream,
+    capturing: bool,
     _output: cpal::Stream,
     frames: Receiver<Vec<i16>>,
     playback: Arc<Mutex<VecDeque<f32>>>,
@@ -497,7 +537,8 @@ impl Audio {
         input_stream.play().map_err(microphone_error)?;
         output_stream.play().map_err(|_| "Tot couldn’t start audio playback.".to_string())?;
         Ok(Self {
-            _input: input_stream,
+            input: input_stream,
+            capturing: true,
             _output: output_stream,
             frames,
             playback,
@@ -520,6 +561,24 @@ impl Audio {
             // Two minutes of queued speech is far beyond any reply; drop the excess.
             let room = (self.output_rate as usize * 120).saturating_sub(queue.len());
             queue.extend(out.into_iter().take(room));
+        }
+    }
+
+    /// Stops or restarts microphone capture. Audio captured before a stop is discarded.
+    fn capture(&mut self, on: bool) -> Result<(), String> {
+        if on == self.capturing {
+            return Ok(());
+        }
+        self.capturing = on;
+        self.barge.store(BARGE_IDLE, Ordering::Relaxed);
+        self.levels.mic.store(0, Ordering::Relaxed);
+        if on {
+            self.frames.try_iter().for_each(drop);
+            self.input.play().map_err(microphone_error)
+        } else {
+            let _ = self.input.pause();
+            self.frames.try_iter().for_each(drop);
+            Ok(())
         }
     }
 
@@ -735,6 +794,11 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| (event["caption"]["speaker"] == "tot", text.to_owned()));
             snapshot.notice = event["notice"].as_str().map(str::to_owned);
+            snapshot.ready = event["ready"] == true;
+            None
+        }
+        Some("turns") => {
+            snapshot.live = event["owner"] == "live";
             None
         }
         Some("ended") => Some(event["reason"].as_str().map(str::to_owned)),
@@ -751,6 +815,9 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let (url, ticket) = host.voice_ticket()?;
     let mut socket = connect(&url, &ticket)?;
     socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
+    // A GPT-Live host may snooze this call and speak a ready result while it is snoozed.
+    socket.send(Message::text(r#"{"type":"snooze-capable","announce":true}"#)).map_err(|_| lost())?;
+    let mut live_turns = false;
     let mut ending: Option<Instant> = None;
     let mut barged_at: Option<Instant> = None;
     let mut next_meter = Instant::now();
@@ -758,6 +825,8 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
         loop {
             match commands.try_recv() {
                 Ok(Command::Mute(muted)) => audio.muted.store(muted, Ordering::Relaxed),
+                Ok(Command::Snooze) => socket.send(Message::text(r#"{"type":"snooze"}"#)).map_err(|_| lost())?,
+                Ok(Command::Wake) => socket.send(Message::text(r#"{"type":"wake"}"#)).map_err(|_| lost())?,
                 Ok(Command::End) | Err(TryRecvError::Disconnected) => {
                     if ending.is_none() {
                         ending = Some(Instant::now());
@@ -792,8 +861,11 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
         if muted {
             let _ = audio.barge.compare_exchange(BARGE_HEARD, BARGE_IDLE, Ordering::Relaxed, Ordering::Relaxed);
         } else if audio.barge.load(Ordering::Relaxed) == BARGE_HEARD && ending.is_none() {
-            // The caller is talking over Tot: stop it here at once, then tell the host.
-            audio.flush();
+            // The caller is talking over Tot. The microphone is now open; with Realtime, stop Tot
+            // here at once. With GPT-Live its session decides and the host flushes once it yields.
+            if stops_tot_locally(live_turns) {
+                audio.flush();
+            }
             audio.barge.store(BARGE_SENT, Ordering::Relaxed);
             barged_at = Some(Instant::now());
             socket.send(Message::text(json!({"type": "interrupt", "by": "speech"}).to_string())).map_err(|_| lost())?;
@@ -803,17 +875,24 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             audio.barge.store(BARGE_IDLE, Ordering::Relaxed);
         }
         for mut frame in audio.frames.try_iter().take(16) {
-            if ending.is_some() { continue; }
+            if ending.is_some() || !audio.capturing { continue; }
             if muted { frame.fill(0); }
             let bytes: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
             socket.send(Message::binary(bytes)).map_err(|_| lost())?;
         }
         match socket.read() {
-            // Tot's audio already in flight when the caller cut in is dropped.
-            Ok(Message::Binary(_)) if barged_at.is_some() => {}
+            // With Realtime, Tot's audio already in flight when the caller cut in is dropped.
+            Ok(Message::Binary(_)) if barged_at.is_some() && stops_tot_locally(live_turns) => {}
             Ok(Message::Binary(pcm)) => audio.play(&pcm),
             Ok(Message::Text(text)) => {
                 let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+                if event["type"] == "turns" {
+                    live_turns = event["owner"] == "live";
+                }
+                if event["type"] == "mic" {
+                    audio.capture(event["on"] != false)?;
+                    continue;
+                }
                 if event["type"] == "flush" {
                     audio.flush();
                     if barged_at.take().is_some() {
@@ -836,6 +915,12 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             Err(_) => return if ending.is_some() { Ok(()) } else { Err(lost()) },
         }
     }
+}
+
+/// Whether a local speech cue stops Tot's playback here before the host confirms. Only the
+/// Realtime rollback does; GPT-Live's session decides turns.
+fn stops_tot_locally(live_turns: bool) -> bool {
+    !live_turns
 }
 
 fn lost() -> String {
@@ -892,6 +977,32 @@ mod tests {
             });
             detector.observe(mic, tot_level(i))
         })
+    }
+
+    #[test]
+    fn gpt_live_owns_turns_so_a_local_cue_never_stops_tot() {
+        assert!(!stops_tot_locally(true));
+        assert!(stops_tot_locally(false), "the Realtime rollback keeps its local stop");
+        let mut snapshot = Snapshot::connecting();
+        let now = Instant::now();
+        assert_eq!(apply(&mut snapshot, &json!({"type": "turns", "owner": "live"}), now), None);
+        assert!(snapshot.live);
+    }
+
+    #[test]
+    fn a_snoozed_call_shows_mic_off_and_a_ready_result() {
+        let mut snapshot = Snapshot::connecting();
+        let now = Instant::now();
+        apply(&mut snapshot, &json!({"type": "state", "phase": "listening", "caption": null, "notice": null}), now);
+        apply(&mut snapshot, &json!({"type": "state", "phase": "snoozed", "caption": null, "notice": null, "ready": true}), now);
+        assert_eq!(snapshot.phase, Phase::Snoozed);
+        assert!(snapshot.ready && snapshot.phase.snoozed());
+        assert_eq!(snapshot.phase.label(false), "Snoozed · Mic off");
+        assert!(!snapshot.sample(now + Duration::from_secs(1), 80, 0) || snapshot.mic.iter().all(|&level| level == 0),
+            "a snoozed call never meters the microphone");
+        apply(&mut snapshot, &json!({"type": "state", "phase": "announcing", "caption": null, "notice": null}), now);
+        assert_eq!(snapshot.phase.label(false), "Speaking a result · Mic off");
+        assert!(!snapshot.ready);
     }
 
     #[test]

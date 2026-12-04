@@ -15,7 +15,7 @@ use super::settings_workspace::{
     settings_routines_body,
 };
 use super::ui::{BODY, LABEL, META, badge_pill, banner, txt};
-use crate::{appearance::ThemeColors, browser, icons};
+use crate::{appearance::ThemeColors, browser, hugeicons, icons};
 use rune::{Curve, Cursor, Easing, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, col, el, icon, row, text_input};
 
 struct SettingsGroup {
@@ -65,28 +65,15 @@ const WIDE_SIDE: f32 = 26.;
 const WIDE_TOP: f32 = 24.;
 const BACK_HEIGHT: f32 = 34.;
 
-macro_rules! glyph {
-    ($name:literal, $body:literal) => {
-        Icon {
-            name: $name,
-            view: 24.,
-            body: concat!(
-                r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">"#,
-                $body,
-                "</g>",
-            ),
-        }
-    };
-}
-
-const MEMORY: Icon = glyph!("settings-memory", r#"<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4ZM5 17h14M9 8h6m-6 4h4"/>"#);
-const APPEARANCE: Icon = glyph!("settings-appearance", r#"<circle cx="12" cy="12" r="9"/><path d="M12 3v18M15 7l3-3m-3 7 5-5m-5 9 6-6m-6 10 6-6"/>"#);
-const PROJECTS: Icon = glyph!("settings-projects", r#"<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>"#);
-const ROUTINES: Icon = glyph!("settings-routines", r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#);
-const PROVIDERS: Icon = glyph!("settings-providers", r#"<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M8 1v4m8-4v4M8 19v4m8-4v4M1 8h4m-4 8h4m14-8h4m-4 8h4"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#);
-const APPS: Icon = glyph!("settings-apps", r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 10v4m4-6v8m4-6v4"/>"#);
-const DEVICES: Icon = glyph!("settings-devices", r#"<path d="M13 18H4V5h15v3M2 18h8"/><rect x="14" y="10" width="7" height="11" rx="1"/><path d="M17 18h1"/>"#);
-const BACK: Icon = glyph!("settings-back", r#"<path d="M19 12H5m6-6-6 6 6 6"/>"#);
+const MEMORY: Icon = hugeicons::BRAIN;
+const APPEARANCE: Icon = hugeicons::PALETTE;
+const PROJECTS: Icon = hugeicons::FOLDER;
+const ROUTINES: Icon = hugeicons::CALENDAR_CLOCK;
+const PROVIDERS: Icon = hugeicons::CPU;
+const APPS: Icon = hugeicons::LAYOUT_GRID;
+const DEVICES: Icon = hugeicons::NETWORK;
+const UPDATES: Icon = hugeicons::DOWNLOAD;
+const BACK: Icon = hugeicons::ARROW_LEFT;
 
 fn tab_icon(tab: SettingsTab) -> &'static Icon {
     match tab {
@@ -101,7 +88,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
         SettingsTab::Apps => &APPS,
         SettingsTab::Browser => &browser::GLOBE,
         SettingsTab::HostDevices => &DEVICES,
-        SettingsTab::Updates => &icons::ARROW_DOWN,
+        SettingsTab::Updates => &UPDATES,
     }
 }
 

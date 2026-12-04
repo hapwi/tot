@@ -1,5 +1,5 @@
 import { workerDetailKind } from "../shared/project-worker-details.ts";
-import { isRecord } from "../shared/json.ts";
+import { projectIdentity } from "./specialist-routing.ts";
 import { createHash } from "node:crypto";
 import type { ActAs, Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
@@ -231,14 +231,16 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
   )
     return [];
   return (store.get("discovery")?.projects ?? []).map((project) => {
-    const identity = "repositoryIdentity" in project ? project.repositoryIdentity : null;
-    const selfSource = isRecord(identity) && identity.canonicalKey === "github.com/hapwi/tot";
+    const { selfSource, folder, repository } = projectIdentity(project);
     return {
       id: projectBotId(connection.environmentId, project.id),
       name: project.title,
       projectId: project.id,
       projectBot: true,
       ...(selfSource ? { selfSource: true as const } : {}),
+      ...(folder || repository
+        ? { projectIdentity: { ...(folder ? { folder } : {}), ...(repository ? { repository } : {}) } }
+        : {}),
       description: selfSource ? "Develops Tot's application source in hapwi/tot." : `Owns work in ${project.title}.`,
       icon: null,
       color: "slate",

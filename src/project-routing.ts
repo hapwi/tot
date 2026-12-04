@@ -15,6 +15,7 @@ import { workerEnvironment, assertWorker, sourceClient, retainedSource } from ".
 import { createHash } from "node:crypto";
 import { normalizeModelSelection } from "./model-options.ts";
 import { defaultWorkerSelection } from "./chat/requested-provider.ts";
+import { projectHandoffConflict, projectIdentity } from "./chat/specialist-routing.ts";
 import { withResolvedEffort } from "./shared/reasoning-effort.ts";
 import { coordinatorSource, retainUnassessedAssignment } from "./coordinator-source.ts";
 import { recordTaskTarget, taskTarget, versionedTitle } from "./task-target.ts";
@@ -896,6 +897,18 @@ export class ProjectRouter {
       (work.project_id !== "__workspace__" && work.project_id !== projectId)
     )
       throw new Error("The project is outside this assignment’s authorized scope.");
+    // A project the user did not select must be the one the request names, not a similar name.
+    // Follow-ups to an accepted owner keep that owner's project.
+    if (intent === "new" && work.project_id !== projectId) {
+      const projects = (store.get(t3.discoveryKey)?.projects ?? []).map(projectIdentity);
+      const conflict = projectHandoffConflict(
+        work.request,
+        projects.find((project) => project.id === projectId)!,
+        projects,
+      );
+      if (conflict)
+        throw new Error(conflict.replace("No handoff was sent.", "No project work was routed."));
+    }
     const priorGoal = goalView(store, work);
     if (priorGoal && priorGoal.projectId !== projectId && !input.coordination)
       throw new Error(

@@ -34,6 +34,8 @@ import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
+import { isLoopbackEndpoint } from "../shared/environments.ts";
+import { lookupNamedProject } from "../chat/local-checkout.ts";
 import type { TotToolArguments, TotToolCall } from "../shared/tool-contracts.ts";
 import type { TaskLifecycle } from "../task-lifecycle.ts";
 import type { AutonomousCoordination } from "../autonomous-coordination.ts";
@@ -1357,12 +1359,23 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         .slice(0, Math.min(args.limit ?? 5, 20))
         .map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot }));
       while (Buffer.byteLength(JSON.stringify(page)) > 7000 && page.length > 1) page.pop();
+      const endpoint = this.worker.connection()?.endpoint;
       return {
         environmentId: this.worker.connection()?.environmentId,
         projects: page,
         hasMore: candidates.length > page.length,
         nextCursor: candidates.length > page.length ? page.at(-1)?.id : null,
         catalogObservedAt: this.worker.catalog()?.checkedAt,
+        // Exact identity for a named project, including an unregistered checkout on this host.
+        ...(args.query && !args.before
+          ? {
+              named: lookupNamedProject(args.query, this.worker.catalog()?.projects ?? [], {
+                local:
+                  isLoopbackEndpoint(endpoint) ||
+                  (Boolean(endpoint) && endpoint === process.env.TOT_T3_PUBLIC_ENDPOINT),
+              }),
+            }
+          : {}),
       };
     }
     if (args.kind === "work") {

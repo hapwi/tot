@@ -508,12 +508,15 @@ export function memorySearchTerms(query: string) {
     )
     .slice(0, 12);
 }
-/** Only the owner's name is always in the main chat context. Other personal facts are retrieved when relevant. */
+/**
+ * Only the owner's name is always in the main chat context. Other personal facts are retrieved when
+ * relevant. A saved preferred name wins over a formal or legal name, whichever was saved last.
+ */
 export function rememberedOwnerName(store: Store): string | null {
   const row = store.db.prepare(
     `SELECT value FROM memory_facts WHERE scope = ? AND category = 'profile' AND status = 'current'
-     AND key IN ('owner.name','user.name','profile.name','user.preferred-name','profile.preferred-name')
-     ORDER BY corrected DESC, updated_at DESC LIMIT 1`,
+     AND key IN ('owner.name','user.name','profile.name','owner.preferred-name','user.preferred-name','profile.preferred-name')
+     ORDER BY key LIKE '%.preferred-name' DESC, corrected DESC, updated_at DESC LIMIT 1`,
   ).get(workspace);
   return safeMemoryText(row?.value) ? row.value.trim().slice(0, 120) : null;
 }

@@ -188,7 +188,7 @@ struct ComposerView: View {
             if let task = store.draft.task { taskPreview(task) }
             ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
             if store.draft.contextRecords != nil {
-                HStack { Label("Saved context", systemImage: "paperclip"); clearButton("Remove saved context") { store.clearSavedContext() } }
+                HStack { Label("Saved context", totIcon: .attach, size: 16); clearButton("Remove saved context") { store.clearSavedContext() } }
                     .font(.footnote)
             }
             if !store.draft.photos.isEmpty { attachments }
@@ -198,7 +198,7 @@ struct ComposerView: View {
                         Label(hint.text, systemImage: "text.bubble").lineLimit(2).multilineTextAlignment(.leading)
                     }
                     Spacer(minLength: 0)
-                    Button("Dismiss suggestion", systemImage: "xmark") { dismissedSuggestion = hint.runId }
+                    Button { dismissedSuggestion = hint.runId } label: { Label("Dismiss suggestion", totIcon: .close) }
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 }.font(.subheadline).padding(.horizontal, 14)
             }
@@ -353,8 +353,8 @@ struct ComposerView: View {
                 Text("Commands").font(.tot(.caption, weight: .medium)).foregroundStyle(theme.mutedForeground)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("Hide commands", systemImage: "xmark") { dismissedSlash = token.key }
-                    .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(theme.mutedForeground)
+                Button { dismissedSlash = token.key } label: { Label("Hide commands", totIcon: .close, size: 16) }
+                    .labelStyle(.iconOnly).foregroundStyle(theme.mutedForeground)
                     .frame(width: 44, height: 36).contentShape(.rect)
             }
             .padding(.leading, 12)
@@ -564,8 +564,8 @@ struct ComposerView: View {
     }
 
     private func clearButton(_ label: String, action: @escaping @MainActor () -> Void) -> some View {
-        Button(label, systemImage: "xmark", action: action)
-            .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(theme.mutedForeground)
+        Button(action: action) { Label(label, totIcon: .close, size: 16) }
+            .labelStyle(.iconOnly).foregroundStyle(theme.mutedForeground)
             .frame(width: 44, height: 44).contentShape(.rect)
             .disabled(store.draft.pending != nil)
     }
@@ -579,7 +579,7 @@ struct ComposerView: View {
                             AttachmentImage(photo: photo, edge: 120).frame(width: 36, height: 36)
                                 .clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
                         } else {
-                            Image(systemName: "paperclip").accessibilityHidden(true)
+                            TotIcon.attach.image(16).accessibilityHidden(true)
                         }
                         Text(photo.name).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                         Button("Remove \(photo.name)", systemImage: "xmark.circle.fill") { Task { await store.remove(photo) } }
@@ -601,7 +601,7 @@ struct ComposerView: View {
                 HStack(spacing: 6) {
                     ProviderMark(driver: store.selectedDriver)
                     Text(store.modelLabel).lineLimit(1)
-                    Image(systemName: "chevron.down").imageScale(.small)
+                    TotIcon.chevronDown.image(14)
                 }
                 .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
@@ -807,8 +807,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
         let showsActivity = uploading && cancel == nil
         if coordinator.showsActivity != showsActivity {
             var configuration = UIButton.Configuration.plain()
-            configuration.image = UIImage(systemName: "plus")
-            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            configuration.image = TotIcon.plus.uiImage(21)
             configuration.showsActivityIndicator = showsActivity
             configuration.baseForegroundColor = .label
             UIView.performWithoutAnimation {

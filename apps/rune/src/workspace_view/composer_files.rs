@@ -13,29 +13,10 @@ const NAME: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const META: TextStyle = TextStyle::new(11., 400.).lh(14.);
 
 /// Paperclip for Attach photos or files.
-const ATTACH: Icon = Icon {
-    name: "attach",
-    view: 16.0,
-    body: r#"<path d="M13 7.4L7.9 12.5C6.6 13.8 4.5 13.8 3.3 12.5C2 11.2 2 9.2 3.3 7.9L8.6 2.6C9.5 1.7 10.9 1.7 11.8 2.6C12.7 3.5 12.7 4.9 11.8 5.8L6.7 10.9C6.2 11.4 5.5 11.4 5 10.9C4.5 10.4 4.5 9.7 5 9.2L9.6 4.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const PHOTO: Icon = Icon {
-    name: "attachment-photo",
-    view: 16.0,
-    body: r#"<rect x="2.2" y="3" width="11.6" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
-<circle cx="6" cy="6.6" r="1.2" fill="currentColor"/>
-<path d="M2.8 11.6L6.4 8.6L8.6 10.4L10.6 8.8L13.2 11" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
-};
-const FILE: Icon = Icon {
-    name: "attachment-file",
-    view: 16.0,
-    body: r#"<path d="M4 2.2H9.2L12.4 5.4V13.8H4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
-<path d="M9 2.4V5.6H12.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
-};
-const REMOVE: Icon = Icon {
-    name: "attachment-remove",
-    view: 16.0,
-    body: r#"<path d="M5 5L11 11M11 5L5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
+const ATTACH: Icon = crate::hugeicons::PAPERCLIP;
+const PHOTO: Icon = crate::hugeicons::IMAGE;
+const FILE: Icon = crate::hugeicons::FILE;
+const REMOVE: Icon = crate::hugeicons::CANCEL;
 
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {

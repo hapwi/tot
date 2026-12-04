@@ -6,6 +6,7 @@ mod browser_engine;
 mod decisions;
 mod desktop_surfaces;
 mod host;
+mod hugeicons;
 mod icons;
 mod local_startup;
 mod orb;
@@ -1134,6 +1135,18 @@ impl State {
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
     }
+    /// Routes an ordinary web link from chat. Desktop opens it as a new Work area browser page
+    /// beside the current conversation; the phone host keeps its own app-link handoff.
+    fn route_chat_link(&mut self, url: &str) -> ChatLink {
+        let url = url.trim();
+        if url.eq_ignore_ascii_case("about:blank") || !browser_engine::allowed(url) {
+            return ChatLink::Blocked;
+        }
+        if self.embedded { return ChatLink::System(url.to_owned()); }
+        if !self.work_area { self.open_work_area(); }
+        self.work_area_state.request_open_url_in_browser(url.to_owned());
+        ChatLink::InApp
+    }
     fn close_work_area(&mut self) {
         self.work_area = false;
         self.browser.park();
@@ -2077,6 +2090,9 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())
 }
+
+#[derive(Debug, PartialEq)]
+enum ChatLink { InApp, System(String), Blocked }
 
 #[cfg(test)]
 mod project_pin_tests;

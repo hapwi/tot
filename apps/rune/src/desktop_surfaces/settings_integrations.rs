@@ -276,11 +276,11 @@ fn voice_key_section<S: 'static>(
         ),
         (true, false) => (
             "Key saved",
-            "Live Voice uses this key on the Tot host. Replace or remove it at any time.",
+            "Live Voice uses this key on the Tot host with GPT-Live, which bills per connected minute, including silence. Replace or remove it at any time.",
         ),
         _ => (
             "Not set",
-            "Live Voice sends call audio from the Tot host to OpenAI with your own API key. The key stays on the host.",
+            "Live Voice sends call audio from the Tot host to OpenAI GPT-Live with your own API key, billed per connected minute. The key stays on the host.",
         ),
     };
     let can_save = !busy && !s.voice_key_input.text.trim().is_empty();

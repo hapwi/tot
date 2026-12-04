@@ -28,36 +28,12 @@ const HEADING: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const ROW: TextStyle = TextStyle::new(13., 500.).lh(18.);
 const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
 
-const RELOAD: Icon = Icon {
-    name: "browser-reload",
-    view: 16.0,
-    body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const BACK: Icon = Icon {
-    name: "browser-back",
-    view: 16.0,
-    body: r#"<path d="M12.5 8H3.5M7.5 4L3.5 8L7.5 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const FORWARD: Icon = Icon {
-    name: "browser-forward",
-    view: 16.0,
-    body: r#"<path d="M3.5 8H12.5M8.5 4L12.5 8L8.5 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const STOP: Icon = Icon {
-    name: "browser-stop",
-    view: 16.0,
-    body: r#"<rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
-};
-const GO: Icon = Icon {
-    name: "browser-go",
-    view: 16.0,
-    body: r#"<path d="M5 11L11 5M6 5H11V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-pub(crate) const GLOBE: Icon = Icon {
-    name: "browser-globe",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2.6 8H13.4M8 2.4C9.7 4.2 9.7 11.8 8 13.6M8 2.4C6.3 4.2 6.3 11.8 8 13.6" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
-};
+const RELOAD: Icon = crate::hugeicons::REFRESH;
+const BACK: Icon = crate::hugeicons::ARROW_LEFT;
+const FORWARD: Icon = crate::hugeicons::ARROW_RIGHT;
+const STOP: Icon = crate::hugeicons::SQUARE;
+const GO: Icon = crate::hugeicons::ARROW_UP_RIGHT;
+pub(crate) const GLOBE: Icon = crate::hugeicons::GLOBE;
 
 /// Whether this process can embed the browser in its window.
 #[derive(Clone, Debug, PartialEq, Eq)]

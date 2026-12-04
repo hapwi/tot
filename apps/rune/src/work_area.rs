@@ -795,6 +795,15 @@ impl WorkAreaState {
         self.pending_open_url = Some(url);
     }
 
+    /// Opens an ordinary web link clicked in Work area Markdown as a new browser page.
+    /// Other schemes stay inert.
+    pub fn open_web_link(&mut self, href: &str) {
+        let url = href.trim();
+        if !url.eq_ignore_ascii_case("about:blank") && crate::browser_engine::allowed(url) {
+            self.request_open_url_in_browser(url.to_owned());
+        }
+    }
+
     pub fn on_open(&mut self, current_project_id: Option<String>, catalog: &Catalog) {
         self.context_project_id = current_project_id;
         self.sync_catalog(catalog);

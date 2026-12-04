@@ -4,11 +4,7 @@ use rune::Latest;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-pub(crate) const ICON_TERMINAL: rune::Icon = rune::Icon {
-    name: "agent-terminals",
-    view: 16.0,
-    body: r#"<rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m5 6 2 2-2 2m3 0h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+pub(crate) const ICON_TERMINAL: rune::Icon = crate::hugeicons::TERMINAL;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

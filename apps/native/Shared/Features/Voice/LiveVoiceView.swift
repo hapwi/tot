@@ -7,8 +7,7 @@ struct LiveVoiceButton: View {
 
     var body: some View {
         Button(action: start) {
-            Label("Start voice", systemImage: "waveform").labelStyle(.iconOnly)
-                .font(.system(size: 16, weight: .medium))
+            Label("Start voice", totIcon: .call).labelStyle(.iconOnly)
                 .frame(width: 44, height: 44)
         }
         .tint(.primary)
@@ -42,12 +41,11 @@ struct LiveVoiceBar: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if voice.phase != .connecting && voice.phase != .closing {
-                    icon(voice.muted ? "Unmute" : "Mute", voice.muted ? "mic.slash.fill" : "mic",
+                    icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
                          id: "tot.voice.mute") { voice.toggleMute() }
                 }
                 Button { voice.end() } label: {
-                    Label("End voice", systemImage: "phone.down.fill").labelStyle(.iconOnly)
-                        .font(.system(size: 15, weight: .semibold))
+                    Label("End voice", totIcon: .callEnd).labelStyle(.iconOnly)
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
                         .background(.red, in: .circle)
@@ -68,7 +66,7 @@ struct LiveVoiceBar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("tot.voice.ended")
                 Button("Try again", action: retry).font(.tot(.footnote, weight: .semibold))
-                icon("Dismiss", "xmark", id: "tot.voice.dismiss") { voice.endedReason = nil }
+                icon("Dismiss", .close, id: "tot.voice.dismiss") { voice.endedReason = nil }
             }
             .padding(.leading, 14)
             .padding(.trailing, 4)
@@ -88,10 +86,9 @@ struct LiveVoiceBar: View {
         }
     }
 
-    private func icon(_ name: String, _ symbol: String, id: String, action: @escaping () -> Void) -> some View {
+    private func icon(_ name: String, _ glyph: TotIcon, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(name, systemImage: symbol).labelStyle(.iconOnly)
-                .font(.system(size: 15, weight: .medium))
+            Label(name, totIcon: glyph).labelStyle(.iconOnly)
                 .frame(width: 40, height: 40)
         }
         .tint(.primary)

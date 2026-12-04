@@ -7,6 +7,7 @@ import {
   namesRecipient,
   personaInvocation,
 } from "../shared/persona-routing.ts";
+import { isRecord } from "../shared/json.ts";
 
 const compact = (value: string, limit: number) =>
   safeMemoryText(value) && !/(?:https?:\/\/|\S+@\S+|\b\d{3,}[- .]\d{3,})/i.test(value)
@@ -30,6 +31,8 @@ type RoutingEntry = {
   description: string;
   projectId?: string;
   selfSource?: true;
+  repository?: string;
+  folder?: string;
   capabilities: string[];
   knowledge: string[];
   knowledgeSource?: "approved project memory";
@@ -80,6 +83,10 @@ export function specialistIndex(
         description: compact(recipient.description, 180),
         ...(recipient.projectId ? { projectId: recipient.projectId } : {}),
         ...(recipient.selfSource ? { selfSource: true as const } : {}),
+        ...(recipient.projectIdentity?.repository
+          ? { repository: recipient.projectIdentity.repository }
+          : {}),
+        ...(recipient.projectIdentity?.folder ? { folder: recipient.projectIdentity.folder } : {}),
         capabilities,
         knowledge: notes.map((row) => String(row.value)),
         ...(notes.length ? { knowledgeSource: "approved project memory" as const } : {}),
@@ -90,6 +97,110 @@ export function specialistIndex(
       },
     ];
   });
+}
+
+export type ProjectNames = {
+  id: string;
+  name: string;
+  selfSource?: true;
+  folder?: string;
+  repository?: string;
+};
+const tokens = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** A registered project's identity for exact named-project matching: title, checkout folder and repository. */
+export function projectIdentity(project: {
+  id: string;
+  title?: string;
+  workspaceRoot?: unknown;
+  repositoryIdentity?: unknown;
+}): ProjectNames {
+  const identity = project.repositoryIdentity;
+  const repository =
+    isRecord(identity) && typeof identity.canonicalKey === "string"
+      ? identity.canonicalKey
+      : undefined;
+  const folder =
+    typeof project.workspaceRoot === "string"
+      ? project.workspaceRoot
+          .split(/[\\/]+/)
+          .filter(Boolean)
+          .at(-1)
+      : undefined;
+  return {
+    id: project.id,
+    name: project.title ?? "",
+    ...(repository === "github.com/hapwi/tot" ? { selfSource: true as const } : {}),
+    ...(folder ? { folder } : {}),
+    ...(repository ? { repository } : {}),
+  };
+}
+
+/** A project's exact names, separators ignored: title, checkout folder, repository and owner/repo. */
+function projectNames(project: ProjectNames) {
+  const repository = project.repository?.split("/").filter(Boolean) ?? [];
+  const names = [project.name, project.folder, repository.at(-1), repository.slice(-2).join(" ")]
+    .flatMap((name) => (name ? [tokens(name)] : []))
+    // One short word ("app", "web") is too common to identify a project on its own.
+    .filter((name) => name.length >= 2 || (name.length === 1 && name[0]!.length >= 5));
+  return [...new Map(names.map((name) => [name.join(" "), name])).values()];
+}
+const windows = (words: string[], size: number) =>
+  Array.from({ length: Math.max(0, words.length - size + 1) }, (_, index) =>
+    words.slice(index, index + size),
+  );
+/** Word count of the longest exact name the request uses for this project; 0 when none. */
+const exactName = (words: string[], project: ProjectNames) =>
+  Math.max(
+    0,
+    ...projectNames(project)
+      .filter((name) => windows(words, name.length).some((window) => window.join(" ") === name.join(" ")))
+      .map((name) => name.length),
+  );
+const namesExactly = (words: string[], project: ProjectNames) => exactName(words, project) > 0;
+/** "t3 tot checker" against "yogi-tot-checker": same length, one word swapped. */
+function nearName(words: string[], project: ProjectNames) {
+  for (const name of projectNames(project)) {
+    if (name.length < 3) continue;
+    const near = windows(words, name.length).find(
+      (window) => window.filter((word, index) => word === name[index]).length === name.length - 1,
+    );
+    if (near) return near.join(" ");
+  }
+  return undefined;
+}
+const repositoryUrls = (text: string) =>
+  [...text.matchAll(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)].map(
+    (match) => `github.com/${match[1]}/${match[2]}`.toLowerCase(),
+  );
+
+const lookupGuidance = (named: string) =>
+  `Resolve "${named}" before any handoff. Call tot_context kind=projects with query set to the name or exact checkout path: named.registered lists exact title, folder or repository matches, and named.localCheckouts lists same-named checkouts beside registered projects on this host with their git origin. If neither answers, use your read-only host tools to locate the named local checkout and verify its folder and git remote origin. A project tool that only covers registered projects is not the limit of your host access. Use only an exact registered match and name its verified repository in the handoff. If the verified checkout is not registered, say so and offer to register it; never register it or pick a similarly named project yourself. If it is still ambiguous, ask one short question naming the candidates. Do the lookup now rather than promising it.`;
+
+/**
+ * Exact named-project identity wins over word overlap, and a near name is never the same
+ * project. Returns why a handoff to `project` does not fit the request, or null.
+ */
+export function projectHandoffConflict(
+  request: string,
+  project: ProjectNames,
+  projects: readonly ProjectNames[],
+): string | null {
+  const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!;
+  const words = tokens(plain);
+  if (namesExactly(words, project)) return null;
+  const label = [project.name, project.repository].filter(Boolean).join(", ");
+  const urls = repositoryUrls(plain);
+  if (project.repository && urls.length && !urls.includes(project.repository.toLowerCase()))
+    return `This request references ${urls.join(", ")}, not ${label}. No handoff was sent. ${lookupGuidance(urls[0]!)}`;
+  const other = projects.find(
+    (candidate) => candidate.id !== project.id && !candidate.selfSource && exactName(words, candidate) >= 2,
+  );
+  if (other)
+    return `This request names ${other.name}, not ${label}. No handoff was sent. Send it to the exactly named project instead.`;
+  const near = nearName(words, project);
+  if (near)
+    return `This request names "${near}", which is not ${label}. No handoff was sent. ${lookupGuidance(near)}`;
+  return null;
 }
 
 const ignored = new Set(
@@ -129,8 +240,12 @@ export function routeSpecialists(
   selection: { id?: string; projectId?: string } = {},
 ) {
   // Approved topics are used to score a route. Keep their wording out of model tool history.
-  const candidate = ({ knowledge: _knowledge, knowledgeSource: _source, ...entry }: RoutingEntry) =>
-    entry;
+  const candidate = ({
+    knowledge: _knowledge,
+    knowledgeSource: _source,
+    folder: _folder,
+    ...entry
+  }: RoutingEntry) => entry;
   const explicit = (entry: RoutingEntry | undefined) => ({
     status: entry ? ("explicit" as const) : ("fallback" as const),
     recipient: entry ? candidate(entry) : undefined,
@@ -158,6 +273,26 @@ export function routeSpecialists(
         (entry) => entry.role === "Project bot" && entry.projectId === selection.projectId,
       ),
     );
+  const projects = entries.filter(
+    (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
+  );
+  const lengths = projects.map((entry) => exactName(tokens(plain), entry));
+  const longest = Math.max(0, ...lengths);
+  // "yogi tot checker" also contains "tot checker"; the longer exact name is the one meant.
+  const named = longest ? projects.filter((_, index) => lengths[index] === longest) : [];
+  if (named.length === 1)
+    return { status: "matched" as const, recipient: candidate(named[0]!), alternatives: [] };
+  const near = projects.flatMap((entry) => {
+    const phrase = named.length ? undefined : nearName(tokens(plain), entry);
+    return phrase ? [{ entry, phrase }] : [];
+  });
+  if (named.length > 1 || near.length)
+    return {
+      status: "fallback" as const,
+      recipient: undefined,
+      alternatives: (named.length ? named : near.map(({ entry }) => entry)).map(candidate),
+      lookup: lookupGuidance(near[0]?.phrase ?? named.map((entry) => entry.name).join(" or ")),
+    };
   const terms = words(plain);
   const ranked = entries
     .filter(entry => !entry.selfSource || !hostTools)

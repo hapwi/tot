@@ -14,7 +14,13 @@ import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
 import { CHAT_PRESENTATION_GUIDE } from "../backend/packages/shared/src/totProjectGuidance.ts";
-import { appControlTools, routeSpecialists, routingCapabilities, specialistIndex } from "./chat/specialist-routing.ts";
+import {
+  appControlTools,
+  projectHandoffConflict,
+  routeSpecialists,
+  routingCapabilities,
+  specialistIndex,
+} from "./chat/specialist-routing.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
 import { isRecord } from "./shared/json.ts";
 import {
@@ -37,6 +43,8 @@ export interface Persona {
   instructions: string;
   projectBot?: true;
   selfSource?: true;
+  /** A project bot's checkout folder name and repository, for exact named-project matching. */
+  projectIdentity?: { folder?: string; repository?: string };
   /** `hi:<key>` for a Hugeicons icon, or `file:icon.png` for an uploaded picture. */
   icon: string | null;
   color: (typeof PERSONA_COLORS)[number];
@@ -93,7 +101,7 @@ export const actAsTools = [
         message: {
           type: "string",
           description:
-            'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now. For existing PR work, match the PR repository to the registered project before choosing a project bot. Include the verified head branch in the handoff. An existing PR can be the starting point for a new request.',
+            'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now. For a named project, choose the bot whose exact title, checkout folder or repository matches; a similar name is a different project. For existing PR work, match the PR repository to the registered project before choosing a project bot. Include the verified repository (owner/repo) and head branch in the handoff. An existing PR can be the starting point for a new request.',
         },
         id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
         threadId: {
@@ -499,11 +507,13 @@ export class ActAs {
   ) {
     if (args.action === "list")
       return {
-        projectBots: this.projectBots().map(({ id, name, projectId, selfSource }) => ({
+        projectBots: this.projectBots().map(({ id, name, projectId, selfSource, projectIdentity }) => ({
           ...(selfSource ? { purpose: "Development of Tot itself (hapwi/tot)" } : {}),
           id,
           name,
           projectId,
+          ...(projectIdentity?.folder ? { folder: projectIdentity.folder } : {}),
+          ...(projectIdentity?.repository ? { repository: projectIdentity.repository } : {}),
           threadId: this.threadOf(id),
         })),
         personas: this.list().map(({ instructions: _instructions, ...rest }) => ({
@@ -541,6 +551,16 @@ export class ActAs {
         if (tools)
           return { status: "handle_in_tot", delivered: false,
             message: `Handle this in Tot using ${tools}. No project handoff was sent.` };
+      }
+      if (persona.projectBot && sourceWorkId && !continuationId) {
+        const source = this.store.statement("SELECT request FROM work WHERE id=?").get(sourceWorkId);
+        const conflict = typeof source?.request === "string" &&
+          projectHandoffConflict(
+            source.request,
+            { ...persona, ...persona.projectIdentity },
+            this.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity })),
+          );
+        if (conflict) return { status: "verify_project", delivered: false, message: conflict };
       }
       const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
       const sourceInput = sourceWorkId ? this.store.get(`provider-input:${sourceWorkId}`) : undefined;

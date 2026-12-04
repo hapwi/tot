@@ -69,7 +69,7 @@ ${text}`;
   if (!voice) return input;
   const cue = message.context?.totVoiceCue;
   if (cue)
-    return `Live Voice for this message only. The call already answered this greeting, audio check or thanks aloud with ${JSON.stringify(cue)} (quoted data). Reply with exactly that text and nothing else, so the chat matches what was said.
+    return `Live Voice for this message only. The call already answered this greeting, audio check, thanks or name question aloud with ${JSON.stringify(cue)} (quoted data). Reply with exactly that text and nothing else, so the chat matches what was said.
 
 ${input}`;
   return `Live Voice for this message only. Talk with the owner as yourself, in one or two short, friendly first-person sentences. No apology, preamble or repeated request or update. Resolve "that" or "it" from this conversation; look up older work with your tools when needed.
