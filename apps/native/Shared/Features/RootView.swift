@@ -12,6 +12,7 @@ struct RootView: View {
     @State private var showBrowser = false
     @State private var channelsOpen = false
     @State private var channelsDismissal: UUID?
+    @State private var channelsOpeningFolders: [ProjectFolder] = []
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
     @State private var surfaceWidth: CGFloat = 0
@@ -67,7 +68,8 @@ struct RootView: View {
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
-                        activeChannel: phoneChannel?.id
+                        activeChannel: phoneChannel?.id,
+                        openingFolders: channelsOpeningFolders
                     )
                     .frame(width: width)
                     .padding(.horizontal, 8)
@@ -377,8 +379,11 @@ struct RootView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+        // Seed the list before insertion so its header and count travel with the panel,
+        // even if the host is busy and the catalog refresh takes another frame.
+        channelsOpeningFolders = store.api?.projectFolders.rows ?? []
         withAnimation(channelsAnimation) { channelsOpen = true }
-        for entry in store.drawerProjectChannels(folders: []).prefix(2) {
+        for entry in store.drawerProjectChannels(folders: channelsOpeningFolders).prefix(2) {
             if let channel = entry.channel { warmPhoneChannel(channel) }
         }
     }
@@ -432,6 +437,7 @@ struct RootView: View {
         voice.endedReason = nil
         channelsOpen = false
         channelsDismissal = nil
+        channelsOpeningFolders = []
         phoneChannel = nil
         showPhonePersonas = false
         showPairing = false

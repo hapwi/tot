@@ -4,6 +4,7 @@
 
 ### iPhone development build
 
+- The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
 - Provider limits shows the reset credit balance beside a compact Use credit button.
 - Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
