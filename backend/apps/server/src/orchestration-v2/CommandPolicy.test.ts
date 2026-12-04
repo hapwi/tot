@@ -172,7 +172,7 @@ it("targets the latest active run for explicit steer and restart intent", () => 
   );
 });
 
-it("keeps a new project request out of a worker handoff turn", () => {
+it("steers a direct user message during a live project handoff without steering background input", () => {
   const projection = dispatchProjection(baseCapabilities);
   const projectBot = {
     ...projection,
@@ -196,6 +196,29 @@ it("keeps a new project request out of a worker handoff turn", () => {
   const deliver = (state: OrchestrationV2ThreadProjection) =>
     CommandPolicy.resolveMessageDispatchIntent(state, { type: "start_immediately" }, "auto");
   assert.deepEqual(deliver(handoff), { type: "queue_after_active" });
+  for (const state of [
+    handoff,
+    { ...handoff, messages: [{
+      ...handoff.messages[0]!,
+      delegatedCompletion: undefined,
+      notification: {
+        source: { kind: "delegated_task" as const, taskIds: [NodeId.make("finished-task")] },
+        outcome: "updated" as const,
+        summary: "Worker reported",
+      },
+    }] },
+  ]) {
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(state, { type: "start_immediately" }, "auto", "user"),
+      { type: "steer_active", targetRunId: activeRunId },
+    );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent({
+        ...state, runs: state.runs.map((run) => ({ ...run, status: "waiting" as const })),
+      }, { type: "start_immediately" }, "auto", "user"),
+      { type: "queue_after_active" },
+    );
+  }
   assert.deepEqual(deliver(projectBot), { type: "steer_active", targetRunId: activeRunId });
 });
 
