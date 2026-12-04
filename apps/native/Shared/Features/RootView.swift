@@ -11,6 +11,7 @@ struct RootView: View {
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
     @State private var channelsOpen = false
+    @State private var channelsDismissal: UUID?
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
     @State private var pendingPhoneChannel: TotStore.PhoneChannel?
@@ -38,42 +39,42 @@ struct RootView: View {
     @State private var callStarted = Date.now
     private var callExpanded: Bool { callPresentation == .fullScreen }
     private var callMinimized: Bool { callPresentation == .compact }
+    private var channelsPresented: Bool { channelsOpen || channelsDismissal != nil }
 
     var body: some View {
         ZStack(alignment: .leading) {
-            content.accessibilityHidden(channelsOpen || callExpanded).allowsHitTesting(!channelsOpen && !callExpanded)
-            if channelsOpen {
-                Color.black.opacity(0.22).ignoresSafeArea()
-                    .onTapGesture { setChannelsOpen(false) }
+            content.accessibilityHidden(channelsPresented || callExpanded)
+                .allowsHitTesting(!channelsPresented && !callExpanded)
+            if channelsPresented {
+                Color.black.opacity(channelsOpen ? 0.22 : 0).ignoresSafeArea()
+                    .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    .zIndex(1)
                 GeometryReader { proxy in
+                    let width = min(320, proxy.size.width * 0.84)
                     ChannelsDrawer(
-                        close: { setChannelsOpen(false) },
-                        main: { setChannelsOpen(false); phoneChannel = nil },
-                        inFlight: {
-                            let host = sessionID
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.23, extraBounce: 0),
-                                          completionCriteria: .removed) {
-                                channelsOpen = false
-                            } completion: {
-                                guard !channelsOpen, sessionID == host else { return }
-                                activityDrawer = .inFlight
-                            }
-                        },
-                        usage: { setChannelsOpen(false); section = .limits },
-                        terminals: { setChannelsOpen(false); section = .terminals },
-                        personas: { setChannelsOpen(false); showPhonePersonas = true },
-                        settings: { setChannelsOpen(false); section = .settings },
-                        openChannel: openPhoneChannel, activeChannel: phoneChannel?.id
+                        close: { closeChannels() },
+                        main: { closeChannels { phoneChannel = nil } },
+                        inFlight: { closeChannels { activityDrawer = .inFlight } },
+                        usage: { closeChannels { section = .limits } },
+                        terminals: { closeChannels { section = .terminals } },
+                        personas: { closeChannels { showPhonePersonas = true } },
+                        settings: { closeChannels { section = .settings } },
+                        openChannel: selectPhoneChannel,
+                        activeChannel: phoneChannel?.id
                     )
-                    .frame(width: min(320, proxy.size.width * 0.84))
+                    .frame(width: width)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .leading)
+                    .offset(x: channelsOpen ? 0 : (direction == .rightToLeft ? 1 : -1) * (width + 24))
                 }
-                .transition(reduceMotion ? .identity : .move(edge: .leading))
+                .accessibilityHidden(!channelsOpen)
+                .allowsHitTesting(channelsOpen)
+                .transition(reduceMotion ? .identity : .asymmetric(insertion: .move(edge: .leading), removal: .identity))
+                .zIndex(2)
             }
         }
         .background { theme.background.ignoresSafeArea() }
@@ -93,8 +94,24 @@ struct RootView: View {
         }
     }
 
-    private func setChannelsOpen(_ open: Bool) {
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.23, extraBounce: 0)) { channelsOpen = open }
+    private var channelsAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.26, extraBounce: 0)
+    }
+
+    private func closeChannels(then action: @escaping () -> Void = {}) {
+        guard channelsOpen else { return }
+        let dismissal = UUID()
+        let host = sessionID
+        // Keep the drawer above the conversation while the offset and scrim animate out.
+        channelsDismissal = dismissal
+        withAnimation(channelsAnimation, completionCriteria: .removed) {
+            channelsOpen = false
+        } completion: {
+            guard channelsDismissal == dismissal else { return }
+            channelsDismissal = nil
+            guard sessionID == host else { return }
+            action()
+        }
     }
 
     private func handleChannelSwipe(_ value: DragGesture.Value) {
@@ -103,8 +120,8 @@ struct RootView: View {
         let leadingDistance = rtl ? surfaceWidth - value.startLocation.x : value.startLocation.x
         guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
         if channelsOpen && horizontal < -32 {
-            setChannelsOpen(false)
-        } else if !channelsOpen && store.connection != nil && !showPairing
+            closeChannels()
+        } else if !channelsPresented && store.connection != nil && !showPairing
                     && store.phase != "Pairing required" && leadingDistance <= 25 && horizontal > 36 {
             openChannels()
         }
@@ -309,8 +326,21 @@ struct RootView: View {
     }
 
     private func openDrawerChannel(_ channel: TotStore.PhoneChannel) {
-        if phoneChannel?.id != channel.id { pendingPhoneChannel = channel }
+        if phoneChannel?.id != channel.id {
+            warmPhoneChannel(channel)
+            pendingPhoneChannel = channel
+        }
         activityDrawer = nil
+    }
+
+    private func selectPhoneChannel(_ channel: TotStore.PhoneChannel) {
+        warmPhoneChannel(channel)
+        closeChannels { openPhoneChannel(channel) }
+    }
+
+    private func warmPhoneChannel(_ channel: TotStore.PhoneChannel) {
+        guard let api = store.api, let worker = store.phoneThread(for: channel) else { return }
+        WorkerThreadCache.warm(worker, instance: api.record.instanceId, api: api)
     }
 
     private func openPendingChannel() {
@@ -320,16 +350,21 @@ struct RootView: View {
     }
 
     private func openPhoneChannel(_ channel: TotStore.PhoneChannel) {
-        setChannelsOpen(false)
+        closeChannels()
         if let projectID = channel.projectId { store.visitPhoneProject(projectID) }
         phoneChannel = channel
     }
 
     private func openChannels() {
+        if channelsOpen {
+            closeChannels()
+            return
+        }
+        guard !channelsPresented else { return }
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
-        setChannelsOpen(!channelsOpen)
+        withAnimation(channelsAnimation) { channelsOpen = true }
     }
 
     private var conversation: some View {
@@ -379,6 +414,7 @@ struct RootView: View {
         callPresentation = .closed
         voice.endedReason = nil
         channelsOpen = false
+        channelsDismissal = nil
         phoneChannel = nil
         showPhonePersonas = false
         pendingPhoneChannel = nil
@@ -402,7 +438,7 @@ struct RootView: View {
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
-        setChannelsOpen(false)
+        closeChannels()
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityDrawer = .project(group, team: false) }
         else if key.hasPrefix("thread:") {

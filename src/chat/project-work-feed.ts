@@ -24,8 +24,9 @@ export class ProjectWorkFeed {
   update(source: object, environment: string | undefined, event: Event) {
     if (!environment) return;
     if (event.kind === "snapshot") {
-      // Repository enrichment frames describe projects but do not replace the thread inventory.
-      if (event.resolvedRepositoryIdentityRoots !== undefined) return;
+      // Enrichment and partial frames do not replace an authoritative work inventory.
+      if (event.resolvedRepositoryIdentityRoots !== undefined ||
+        !Array.isArray(event.snapshot.projects) || !Array.isArray(event.snapshot.threads)) return;
       this.source = source;
       this.environment = environment;
       this.projectRows = new Map(event.snapshot.projects.map((project) => [project.id, project]));

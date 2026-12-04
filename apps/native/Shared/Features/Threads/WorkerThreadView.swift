@@ -33,7 +33,6 @@ struct WorkerThreadView: View {
     @State private var atEnd = true
     @State private var latestReadable = false
     @State private var dragStart: CGFloat?
-    @State private var showLoading = false
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
 
@@ -124,10 +123,15 @@ struct WorkerThreadView: View {
                 if wasScrolling && (end.atEnd || latestReadable) { following = true }
             }
         }
-        .task(id: loaded) {
-            guard !loaded else { return }
-            try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled { showLoading = true }
+        .overlay {
+            if !loaded {
+                ProgressView("Loading conversation…")
+                    .font(.tot(.subheadline))
+                    .foregroundStyle(theme.mutedForeground)
+                    .padding(16)
+                    .accessibilityIdentifier("tot.worker-thread.loading")
+                    .allowsHitTesting(false)
+            }
         }
         // The opened question shows expanded in the dock; the transcript keeps its own place.
         .onAppear { if let requestKey { dockFocus = requestKey } }
@@ -160,12 +164,17 @@ struct WorkerThreadView: View {
         }
         .refreshable { await read() }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
-        .onAppear { if !loaded { restore() } }
+        .onAppear {
+            if !loaded, let cached = WorkerThreadCache.entry(cacheKey) { restore(cached) }
+        }
         // Read immediately on open, foreground, a confirmed send, or a change in work
         // status. Keep idle threads on the slower cadence.
         .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
             guard scenePhase == .active else { return }
-            if !loaded { restore() }
+            if !loaded, let cached = await WorkerThreadCache.restore(cacheKey), !Task.isCancelled, !loaded {
+                restore(cached)
+            }
+            guard !Task.isCancelled else { return }
             await read()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
@@ -195,15 +204,6 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private var historyHeader: some View {
         VStack(spacing: 10) {
-            if !loaded && showLoading {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading conversation…")
-                }
-                .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
-                .padding(.vertical, 48)
-                .accessibilityIdentifier("tot.worker-thread.loading")
-            }
             if let before, before > 0 {
                 Button {
                     following = false
@@ -385,8 +385,7 @@ struct WorkerThreadView: View {
         WorkerThreadCache.store(cacheEntry, key: cacheKey, persist: false)
     }
 
-    private func restore() {
-        guard let cached = WorkerThreadCache.entry(cacheKey) else { return }
+    private func restore(_ cached: WorkerThreadCache.Entry) {
         items = cached.items; page = cached.page; before = cached.before; after = cached.after
         expanded = cached.expanded; loaded = true
         rebuildRows()
@@ -402,8 +401,13 @@ struct WorkerThreadView: View {
         if older { readingOlder = true }
         defer { if older { readingOlder = false } }
         do {
-            let suffix = older ? "&beforePosition=\(before ?? 0)" : after.map { "&afterPosition=\($0)" } ?? "&window=recent"
-            let next: WorkerTranscript.Page = try await api.get("/api/agent?threadId=\(threadQuery)\(suffix)")
+            let next: WorkerTranscript.Page
+            if older || after != nil {
+                let suffix = older ? "&beforePosition=\(before ?? 0)" : "&afterPosition=\(after ?? 0)"
+                next = try await api.get("/api/agent?threadId=\(threadQuery)\(suffix)")
+            } else {
+                next = try await WorkerThreadCache.recentPage(worker, instance: api.record.instanceId, api: api)
+            }
             try Task.checkCancellation()
             guard store.api === api else { return }
             let updated = merge(next.items)
@@ -593,6 +597,7 @@ struct PhoneChannelView: View {
                         }
                         .labelStyle(.iconOnly)
                     }
+                    .tint(running ? .green : nil)
                     .accessibilityValue(running ? "Work running" : "")
                     .accessibilityIdentifier("tot.channel.team")
                 }

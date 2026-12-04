@@ -17,6 +17,7 @@ struct ChannelsDrawer: View {
     let activeChannel: String?
     @State private var query = ""
     @State private var folders: [ProjectFolder] = []
+    @State private var projectOverflow: Edge.Set = []
 
     private var offline: Bool {
         store.api == nil || store.phase != "Connected" || store.restoredSnapshot
@@ -69,43 +70,7 @@ struct ChannelsDrawer: View {
             }
             .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 40)
             .background(theme.card, in: .rect(cornerRadius: 11))
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    let channels = store.drawerProjectChannels(folders: folders).filter {
-                        query.isEmpty || $0.title.localizedStandardContains(query)
-                    }
-                    if !channels.isEmpty {
-                        Text("Projects")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                        ForEach(channels) { channel in
-                            if let route = channel.channel {
-                                drawerRow(id: "tot.channels.project.\(channel.id)", action: { openChannel(route) }) {
-                                    projectLabel(channel)
-                                }
-                                .background(activeChannel == route.id ? theme.muted : .clear,
-                                            in: .rect(cornerRadius: 9))
-                            } else {
-                                projectLabel(channel)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .padding(8)
-                            }
-                        }
-                    } else if !offline {
-                        Text("No project channels yet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(8)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.always)
-            Divider()
+            projectList
             drawerRow("Terminals", icon: .terminal, id: "tot.channels.terminals", action: terminals)
             HStack(spacing: 6) {
                 drawerRow("Usage", icon: .usage, id: "tot.channels.usage", action: usage)
@@ -142,6 +107,79 @@ struct ChannelsDrawer: View {
             guard store.api === api else { return }
             folders = api.projectFolders.rows ?? []
         }
+    }
+
+    private var projectList: some View {
+        let channels = store.drawerProjectChannels(folders: folders).filter {
+            query.isEmpty || $0.title.localizedStandardContains(query)
+        }
+        let rim = RoundedRectangle(cornerRadius: 11)
+        return VStack(spacing: 7) {
+            HStack {
+                Text("Projects").accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !channels.isEmpty { Text(channels.count, format: .number).monospacedDigit() }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(theme.mutedForeground)
+            .padding(.horizontal, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(channels) { channel in
+                        if let route = channel.channel {
+                            drawerRow(id: "tot.channels.project.\(channel.id)", action: { openChannel(route) }) {
+                                projectLabel(channel)
+                            }
+                            .background(activeChannel == route.id ? theme.activityHeader : .clear,
+                                        in: .rect(cornerRadius: 8))
+                        } else {
+                            projectLabel(channel)
+                                .font(.subheadline)
+                                .foregroundStyle(theme.mutedForeground)
+                                .padding(8)
+                        }
+                    }
+                    if channels.isEmpty && !offline {
+                        Text(query.isEmpty ? "No project channels yet." : "No matching projects.")
+                            .font(.footnote)
+                            .foregroundStyle(theme.mutedForeground)
+                            .padding(8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                var edges: Edge.Set = []
+                if geometry.visibleRect.minY > 2 { edges.insert(.top) }
+                if geometry.visibleRect.maxY < geometry.contentSize.height - 2 { edges.insert(.bottom) }
+                return edges
+            } action: { _, edges in
+                projectOverflow = edges
+            }
+            .background(theme.activityWell)
+            .overlay(alignment: .top) {
+                projectFade(.top, from: .top, to: .bottom)
+            }
+            .overlay(alignment: .bottom) {
+                projectFade(.bottom, from: .bottom, to: .top)
+            }
+            .clipShape(rim)
+            .overlay { rim.strokeBorder(theme.activityBorder).allowsHitTesting(false) }
+            .accessibilityIdentifier("tot.channels.projects")
+        }
+    }
+
+    private func projectFade(_ edge: Edge.Set, from: UnitPoint, to: UnitPoint) -> some View {
+        LinearGradient(colors: [theme.activityWell, theme.activityWell.opacity(0)],
+                       startPoint: from, endPoint: to)
+            .frame(height: 15)
+            .opacity(projectOverflow.contains(edge) ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func drawerRow(_ title: String, icon: TotIcon, id: String, action: @escaping () -> Void) -> some View {

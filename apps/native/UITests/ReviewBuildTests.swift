@@ -3,6 +3,40 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testChannelsClosesWithButtonOutsideTapAndSwipe() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].exists {
+            throw XCTSkip("This check needs the iPhone already paired with its Tot host.")
+        }
+        let channels = app.buttons["tot.channels"]
+        XCTAssertTrue(channels.waitForExistence(timeout: 25))
+        let close = app.buttons["tot.channels.close"]
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.45))
+        let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.28))
+        let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.28))
+        let dismissals = [{ close.tap() }, { outside.tap() },
+                          { swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd) }]
+        for (index, dismiss) in dismissals.enumerated() {
+            channels.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 6))
+            XCTAssertFalse(channels.isHittable)
+            if index == 0 {
+                let projects = app.scrollViews["tot.channels.projects"]
+                XCTAssertTrue(projects.waitForExistence(timeout: 6))
+                capture("channels-projects-at-top")
+                projects.swipeUp()
+                XCTAssertTrue(close.isHittable, "Scrolling projects does not move the Channels header")
+                capture("channels-projects-scrolled")
+            }
+            dismiss()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(channels.waitForExistence(timeout: 6))
+            XCTAssertTrue(channels.isHittable)
+        }
+    }
+
     func testActivityDrawersOpenAndCloseWithNativeMotion() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -40,6 +74,8 @@ final class ReviewBuildTests: XCTestCase {
         project.tap()
         let team = app.buttons["tot.channel.team"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["tot.channel.transcript"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.progressIndicators["tot.worker-thread.loading"].waitForNonExistence(timeout: 12))
         let teamDrawer = app.navigationBars["Project team"]
         for cycle in 1...2 {
             team.tap()

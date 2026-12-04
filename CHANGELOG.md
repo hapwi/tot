@@ -12,6 +12,8 @@ Tot answers current work questions from the live host activity feed, in chat and
 
 ### iPhone development build
 
+- Channels slides out before navigation, and its inset project list fades at the edges while more projects are offscreen.
+- The Team icon turns green for the same active project work shown in its drawer. Project chats start loading as Channels closes and show a loading state instead of a blank transcript on a cold open.
 - In flight, Project team and the working cards use the same native drawer. In flight opens after Channels closes, so the two transitions no longer collide.
 - Jump to latest stays visible and tappable while you scroll older messages in Tot, project, Persona and worker threads.
 
