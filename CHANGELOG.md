@@ -2,11 +2,23 @@
 
 ## Unreleased
 
+Candidate: 1.10.0
+
+Project workers can work independently from local Git snapshots, and the desktop browser stays visible when app popovers open.
+
 ### Desktop
 
 - Clicking anywhere in the empty space of the composer puts the cursor back in your draft.
+- Opening Agent terminals or Project changes keeps the webpage visible, and the page follows its pane as it resizes.
+- In flight keeps the sidebar count and row status without repeating how many workers are active at the top.
+
+### Host
+
+- Project implementation workers start from separate snapshots of the current local Git commit. Tot can combine checked worker commits without replacing uncommitted work in the main checkout.
 
 ### iPhone development build
+
+- The In flight drawer uses compact desktop-style project groups with project icons, worker model details and timers.
 
 - The main conversation catches up from where it left off when you return to the app. Project, Persona and worker threads refresh sooner while work is running.
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.

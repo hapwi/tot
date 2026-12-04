@@ -140,6 +140,11 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
     let card_w = (width - 16.).clamp(1., 320.);
     let left = (anchor_end - card_w).clamp(8., (width - card_w - 8.).max(8.));
     let card = floating_surface(col().key("changes-menu")
+        // Leave the native page mounted; only mask the part behind this card.
+        .on_drawn_layout_tx(|s: &mut State, rect, tx| {
+            s.browser.chrome_popup(Some(rect));
+            tx.live_only();
+        })
         .absolute(left, top)
         .w(card_w).max_h((height - top - 8.).max(1.))
         .padding(6.).gap(4.).child(header).child(list), c, 11.);

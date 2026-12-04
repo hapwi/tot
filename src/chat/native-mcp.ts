@@ -1,6 +1,7 @@
 import { checkoutDevCommand } from "./project-files-tool.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectDevServerTool } from "./project-dev-server-tool.ts";
+import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
@@ -117,6 +118,21 @@ const worktreeCleanupTool = {
       auto: { type: "boolean" },
     },
     required: ["threadId"],
+    additionalProperties: false,
+  },
+} satisfies McpTool;
+const projectApplyWorkerTool = {
+  name: "tot_project_apply_worker",
+  description: "Fast-forward the registered local project checkout to a completed worker's verified commit, after reviewing its checks. This never merges divergent work, overwrites local edits, switches branches, or pushes. Pass the exact worker thread, full checked-out refs/heads/ branch, expected main checkout HEAD, and verified worker commit.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      threadId: { type: "string" },
+      expectedBranch: { type: "string" },
+      expectedHead: { type: "string" },
+      workerCommit: { type: "string" },
+    },
+    required: ["threadId", "expectedBranch", "expectedHead", "workerCommit"],
     additionalProperties: false,
   },
 } satisfies McpTool;
@@ -246,6 +262,7 @@ export class NativeMcp {
             description: "Send only the changed instruction to the exact existing worker. Steer now when supported, otherwise queue on that worker. Set afterCurrent for an ordered next step. Report the delivery from the receipt. Never resume a stopped worker.",
           };
         }),
+      projectApplyWorkerTool,
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
             worktreeCleanupTool,
@@ -713,11 +730,12 @@ export class NativeMcp {
       claims.threadId.startsWith("tot-project-bot:");
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
+    const applyWorker = projectBot && name === projectApplyWorkerTool.name;
     const previewCommand = projectBot && name === projectDevServerTool.name;
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand && !reset)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !workerControl && !previewCommand && !reset)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -883,6 +901,55 @@ export class NativeMcp {
       }
       const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+    }
+    if (applyWorker && activeRun) {
+      const { threadId, expectedBranch, expectedHead, workerCommit } = args;
+      if (Object.keys(args).length !== 4 || typeof threadId !== "string" ||
+          typeof expectedBranch !== "string" || typeof expectedHead !== "string" || typeof workerCommit !== "string")
+        throw new Error("Choose a completed worker and supply the exact local branch and commits.");
+      const env = this.chat.requireSession().environmentId;
+      const request = projectBotBinding(this.chat.store, env, projection, activeRun.id);
+      const origin = projectBotOriginRun(projection, activeRun.id);
+      const bot = this.chat.actAs?.threadOwner(projection.thread.id);
+      const check = () => {
+        assertCurrent();
+        const live = projectBotBinding(this.chat.store, env, projection, activeRun.id);
+        const ceilings = [this.chat.requireSession().selection.runtimeMode, this.chat.store.get("chat-access-ceiling")];
+        if (!request || !live || live.originId !== request.originId || live.stopped ||
+            this.chat.rpc.runtime().environmentId !== env ||
+            this.chat.store.get(`stop:${live.originId}`) || continuationGate(this.chat.store, live.originId) ||
+            this.chat.store.get(`report-only:${live.originId}`) ||
+            projection.thread.interactionMode === "plan" || projection.thread.runtimeMode !== "full-access" ||
+            ceilings.some((mode) => mode != null && mode !== "full-access"))
+          throw new Error("Applying a worker result requires an active project request with full access.");
+      };
+      check();
+      const family = new Set(origin && projectBotRuns(projection, origin.id).map((run) => run.id));
+      const task = projection.subagents.find((child) => child.childThreadId === threadId &&
+        child.origin === "app_owned" && child.status === "completed" && child.runId && family.has(child.runId));
+      if (!task) throw new Error("Choose a completed worker from this project request.");
+      const [shell, worker] = await Promise.all([
+        this.chat.rpc.shellSnapshot({ projectId: projection.thread.projectId }),
+        this.chat.rpc.request("orchestration.getThreadProjection", { threadId }),
+      ]);
+      const project = shell.projects.find((p) => p.id === projection.thread.projectId);
+      const run = worker.runs.at(-1);
+      const root = project?.workspaceRoot;
+      const path = worker.thread.worktreePath;
+      if (!project || !root || !path || bot?.projectId !== project.id ||
+          worker.thread.id !== threadId || worker.thread.projectId !== project.id ||
+          worker.thread.lineage.parentThreadId !== projection.thread.id ||
+          worker.thread.lineage.relationshipToParent !== "subagent" ||
+          worker.thread.archivedAt || worker.thread.deletedAt || run?.status !== "completed" ||
+          (run.delegatedTaskId !== task.id && !(run.ordinal === 1 && worker.thread.forkedFrom?.type === "node" &&
+            worker.thread.forkedFrom.nodeId === task.id)))
+        throw new Error("The worker checkout or its completed run has changed.");
+      if (shell.threads.some((thread) => thread.id !== projection.thread.id &&
+          thread.projectId === project.id && thread.activeRunId &&
+          resolve(thread.worktreePath ?? root) === resolve(root)))
+        throw new Error("A worker is still using the main checkout. Keep the integrated commit and wait for that worker to finish.");
+      const result = await applyLocalWorkerCommit({ root, worker: path, expectedBranch, expectedHead, workerCommit }, check);
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     }
     if (cleanup) {
       const { id: sessionId, environmentId } = this.chat.requireSession();

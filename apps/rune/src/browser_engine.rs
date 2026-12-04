@@ -85,6 +85,11 @@ fn site_matches(host: &str, record: &str) -> bool {
     !record.is_empty() && (host == record || (record.contains('.') && host.strip_suffix(&record).is_some_and(|prefix| prefix.ends_with('.'))))
 }
 
+/// Ordered masks for mini chat, browser menu, composer, voice and app chrome popovers.
+pub(crate) type ViewportCuts = [Option<[i32; 4]>; 5];
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CUT_RADII: [i32; 5] = [16, 11, 12, 12, 11];
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
     Open { id: TabId, url: String },
@@ -109,7 +114,7 @@ pub(crate) enum Cmd {
     PrepareFloatVideo { id: TabId },
     ClearFloatVideo { id: TabId },
     /// Physical bounds and cutouts for overlapping Rune controls, relative to the child.
-    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 4] },
+    Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, live: Arc<AtomicBool> },
     DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
@@ -399,7 +404,7 @@ mod linux_actions;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{Cmd, Event, Outbox, PARKED, PageAppearance, Shortcut, TabId, bounds, builder, clear_float_video, filter, linux_filter, next_tab_id, prepare_float_video, video_pip};
+    use super::{Cmd, Event, Outbox, PARKED, PageAppearance, Shortcut, TabId, ViewportCuts, bounds, builder, clear_float_video, filter, linux_filter, next_tab_id, prepare_float_video, video_pip};
     use super::linux_actions as actions;
     use gtk::prelude::*;
     use raw_window_handle::{
@@ -681,7 +686,7 @@ mod imp {
 
     // The X11 child paints above the Rune panel. Shape its own window so the panel
     // is visible around the corners and pointer hits there fall through as well.
-    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 4]) {
+    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: ViewportCuts) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
         let Ok(display) = window.display().downcast::<gdkx11::X11Display>() else { return };
@@ -701,7 +706,7 @@ mod imp {
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
             let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
-            for (hole, radius) in cuts.into_iter().zip([16, 11, 12, 12]) {
+            for (hole, radius) in cuts.into_iter().zip(super::CUT_RADII) {
                 if let Some(hole) = hole {
                     let mut inner = rounded_bands(hole, radius * scale);
                     let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
@@ -1148,9 +1153,9 @@ mod imp {
             receive.recv_timeout(Duration::from_secs(3)).unwrap()
         };
         assert!(!is_visible(), "preparing a page must not show the native window");
-        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 4] });
+        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5] });
         assert!(is_visible(), "the committed page must be visible");
-        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4] });
+        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
         assert!(!is_visible(), "closing must park the native window immediately");
     }
 
@@ -1475,7 +1480,7 @@ mod imp {
                     } else if !already_floating {
                         self.dock(&views);
                         if let Some(view) = views.get(&id) {
-                            self.overlay.borrow_mut().update(view, [0; 4], [None; 4]);
+                            self.overlay.borrow_mut().update(view, [0; 4], [None; 5]);
                             match actions::Floating::start(id, view, self.out.clone()) {
                                 Ok(window) => {
                                     *self.floating.borrow_mut() = Some(window);
@@ -1490,22 +1495,29 @@ mod imp {
                     }
                 }
                 Cmd::Show { id, rect, cuts } => {
-                    self.shown.set(id);
+                    use objc2_quartz_core::CATransaction;
+                    let previous = self.shown.replace(id);
                     let floating = self.floating.borrow().as_ref().map(|window| window.id);
                     let mut overlay = self.overlay.borrow_mut();
-                    overlay.clear();
-                    for (tab, v) in views.iter() {
-                        if Some(*tab) == floating { continue; }
-                        if Some(*tab) == id {
-                            let _ = v.set_bounds(bounds(rect));
-                            overlay.update(v, rect, cuts);
-                            let _ = v.set_visible(true);
-                        } else {
-                            let _ = v.set_visible(false);
-                            let [w, h] = self.parked_sizes.borrow().get(tab).copied().unwrap_or([super::PARKED[2], super::PARKED[3]]);
-                            let _ = v.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
-                        }
+                    CATransaction::begin();
+                    CATransaction::setDisableActions(true);
+                    if let Some(previous) = previous.filter(|tab| Some(*tab) != id && Some(*tab) != floating)
+                        && let Some(view) = views.get(&previous)
+                    {
+                        let _ = view.set_visible(false);
+                        let [w, h] = self.parked_sizes.borrow().get(&previous).copied().unwrap_or([super::PARKED[2], super::PARKED[3]]);
+                        let _ = view.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
                     }
+                    if let Some(id) = id.filter(|tab| Some(*tab) != floating)
+                        && let Some(view) = views.get(&id)
+                    {
+                        let _ = view.set_bounds(bounds(rect));
+                        overlay.update(view, rect, cuts);
+                        let _ = view.set_visible(true);
+                    } else {
+                        overlay.clear();
+                    }
+                    CATransaction::commit();
                 }
                 Cmd::ParkSize { id, size: [w, h] } => {
                     self.parked_sizes.borrow_mut().insert(id, [w, h]);

@@ -3818,6 +3818,21 @@ describe("orchestrator MCP toolkit", () => {
             expect(new Set(teamChildren).size).toBe(2);
             expect(readFileSync(teamDraft, "utf8")).toBe("Existing local edit");
             rmSync(teamDraft);
+            writeFileSync(teamDraft, "Leave the in-progress edit in the registered checkout.");
+            const localHead = execFileSync("git", ["rev-parse", "HEAD"], {
+              cwd: predecessorCheckout, encoding: "utf8",
+            }).trim();
+            const snapshot = yield* invokeAs(botScope, "delegate_task", {
+              task: "Implement an independent change.", mode: "async", role: "implementation",
+              clientRequestId: "default-local-snapshot",
+            });
+            const snapshotResult = yield* decodeDelegateTaskResult(snapshot.structuredContent).pipe(Effect.orDie);
+            const snapshotThread = yield* orchestrator.getThreadProjection(snapshotResult.childThreadId);
+            expect(snapshotThread.runs[0]?.workspacePreparation).toMatchObject({
+              type: "worktree", baseRef: localHead, startFromOrigin: false,
+            });
+            expect(readFileSync(teamDraft, "utf8")).toBe("Leave the in-progress edit in the registered checkout.");
+            rmSync(teamDraft);
             const first = yield* invokeAs(botScope, "delegate_task", {
               task: "Prepare the predecessor.", mode: "wait", clientRequestId: "prepare-predecessor",
             });
