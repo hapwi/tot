@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.9.0
+## 1.9.0 - 2026-12-04
+
+GitHub published release `468850171` as Latest stable from `1183c47c450968a2c0ba44340b358ea892e44c3e` with 12 verified assets. [Tot 1.9.0](https://github.com/hapwi/tot/releases/tag/v1.9.0)
 
 Live Voice now handles the conversation itself while Main Tot and project bots work in the background.
 
