@@ -58,12 +58,13 @@
 - The call orb moves down from the chat header when you start a call, and settles into the compact pill as it unfolds when you minimize. The waveform follows what is playing as well as what the mic hears, without repeating status text.
 - The Tot orb has a placeholder on cold start and crossfades between the call and chat states.
 - Tot chat has a translucent header with a larger centered orb and a glass call button. Jump to latest stays clear of the call pill.
-- Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
+- Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
 
 ### Desktop
 
+- Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.
 
 ### Host

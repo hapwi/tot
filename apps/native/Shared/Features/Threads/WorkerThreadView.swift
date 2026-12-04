@@ -10,6 +10,7 @@ struct WorkerThreadView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PhoneAppearance.motion) private var motion = true
     @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
     private static let transcriptTopInset: CGFloat = 8
     let worker: WorkerReference
@@ -65,6 +66,15 @@ struct WorkerThreadView: View {
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
     private var requests: [DockedRequest] {
         store.dockedRequests(for: worker, projectId: channel?.projectId)
+    }
+    private var workerIsWorking: Bool {
+        guard requests.isEmpty else { return false }
+        if fresh, let thread = page?.thread {
+            guard let runID = thread.activeRunId else { return false }
+            let status = page?.recentRuns?.first { $0.runId == runID }?.status ?? thread.status
+            return ["preparing", "starting", "running", "in_progress", "inProgress", "started", "streaming"].contains(status ?? "")
+        }
+        return agent?.isExecuting == true
     }
     private var activelyUpdating: Bool {
         if agent?.isExecuting == true || activeRunId != nil { return true }
@@ -260,7 +270,20 @@ struct WorkerThreadView: View {
         // Web header: the thread title, then its project, model and reasoning effort.
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
-                Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
+                HStack(spacing: 5) {
+                    if workerIsWorking {
+                        Group {
+                            if motion && !reduceMotion {
+                                ProgressView().controlSize(.mini).tint(theme.settled)
+                            } else {
+                                TotIcon.inFlight.image(13).foregroundStyle(theme.settled)
+                            }
+                        }
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                    }
+                    Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
+                }
                 let provider = agent?.driverKind ?? worker.driverKind
                 let detail = [agent?.projectTitle ?? worker.projectTitle, agent?.model ?? worker.model,
                               agent?.reasoning?.label ?? worker.reasoningLabel].compactMap { $0 }
@@ -274,6 +297,8 @@ struct WorkerThreadView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(workerIsWorking ? "Working" : "")
+            .accessibilityIdentifier("tot.worker-thread.header")
         }
     }
 

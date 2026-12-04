@@ -2188,6 +2188,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         _ => None,
     };
+    let worker_status = || in_worker.then(|| {
+        let status = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+            .unwrap_or_else(|| w.run.status_label()));
+        activity::status_slot(&s.activity, status, 16., 24., &c)
+            .key("worker-header-status").role("status").label(status)
+    });
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
         Page::Main => "Tot",
@@ -2262,12 +2268,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(30.)
         .gap(if narrow { 6. } else { 10. });
     heading = if in_worker && !s.embedded { heading.items_start() } else { heading.items_center() };
-    if in_worker {
-        let st = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
-            .unwrap_or_else(|| w.run.status_label()));
-        heading = heading.child(
-            activity::status_slot(&s.activity, st, 16., 24., &c).label(st.to_owned()),
-        );
+    if let Some(status) = worker_status() {
+        heading = heading.child(status);
     } else if let Some(p) = persona {
         heading = heading.child(persona_mark(s, p, 24., &c).key("conversation-persona-mark"));
     } else {
@@ -2706,7 +2708,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.)
         .items_center();
     if mini {
-        body = body.child(mini_chat_header(s, project, &c, work_area_size));
+        body = body.child(mini_chat_header(s, project, &c, work_area_size, worker_status()));
     } else if s.page != Page::Main {
         body = body.child(header);
     } else if s.embedded {
@@ -2775,7 +2777,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if !compact {
+    if !compact && !in_worker {
         body = body.child(composer_activity_card(s, &c, column));
     }
 
@@ -2944,7 +2946,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
 /// then compact/expand and hide.
-fn mini_chat_header(s: &State, project: Option<&Channel>, c: &Colors, area: [f32; 2]) -> El {
+fn mini_chat_header(
+    s: &State, project: Option<&Channel>, c: &Colors, area: [f32; 2], worker_status: Option<El>,
+) -> El {
     let minimized = s.work_area_state.mini_chat.minimized;
     let small = |key: &str, name: &str, body: El, press: fn(&mut State)| {
         el().key(key)
@@ -2983,6 +2987,7 @@ fn mini_chat_header(s: &State, project: Option<&Channel>, c: &Colors, area: [f32
         .w_full()
         .h(40.)
         .items_center()
+        .children(worker_status)
         .child(
             row()
                 .key("mini-chat-move")

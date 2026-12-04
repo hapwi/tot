@@ -111,12 +111,6 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     settle(&mut rt);
     assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker in progress. Open project team"));
 
-    rt.update(|s, _| s.page = Page::Worker { project: "project".into(), thread: "w1".into() });
-    settle(&mut rt);
-    assert_eq!(indicator(&rt).unwrap().role, "status", "a worker transcript has no destination");
-    assert!(find(&rt, "project-workers-indicator").is_none(), "worker threads have their own Working cue");
-    assert!(find(&rt, "working-indicator").is_some());
-
     rt.update(|s, _| {
         s.page = Page::Project("project".into());
         s.catalog.project_bots[0].workers[0].run.status = "completed".into();
@@ -124,6 +118,71 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     settle(&mut rt);
     assert!(indicator(&rt).is_none());
     assert!(!rt.state.has_visible_working_indicator());
+}
+
+#[test]
+fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
+    use crate::{HistoryNotice, host::DecisionsSnapshot};
+    use serde_json::json;
+
+    for (size, embedded) in [((1040., 740.), false), ((390., 844.), true)] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.rail_hidden = true;
+        s.catalog.environment_id = Some("env".into());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+
+        assert!(find(&rt, "composer-activity-slot").is_none(), "worker transcript has no composer inset");
+        let status = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
+        let running = status(&rt);
+        assert_eq!((running.role, running.label.as_deref()), ("status", Some("Working")));
+        assert!(running.rect[1] + running.rect[3] <= find(&rt, "transcript").unwrap()[1] + 0.5);
+        assert!(rt.state.has_visible_working_indicator(), "the header spinner still animates");
+        let transcript = find(&rt, "transcript").unwrap();
+
+        rt.update(|s, _| s.catalog.project_bots[0].workers[0].run.status = "completed".into());
+        settle(&mut rt);
+        assert_eq!(status(&rt).label.as_deref(), Some("Finished"));
+        let finished = find(&rt, "transcript").unwrap();
+        assert_eq!(finished[1] + finished[3], transcript[1] + transcript[3], "finishing does not reclaim footer space");
+
+        rt.update(|s, _| {
+            s.catalog.project_bots[0].workers[0].run.status = "running".into();
+            s.history_error = Some(HistoryNotice::Failed("Worker history is unavailable".into()));
+            s.decisions.apply_snapshot(DecisionsSnapshot {
+                pending_inputs: Ok(vec![serde_json::from_value(json!({
+                    "key": "worker-question", "environmentId": "env", "threadId": "child",
+                    "requestId": "request", "status": "pending", "schemaHash": "verified",
+                    "questions": [{"id": "choice", "question": "Which layout?"}]
+                })).unwrap()]),
+                coordinator: Ok(Default::default()),
+            }, &s.catalog);
+        });
+        settle(&mut rt);
+        assert_eq!(status(&rt).label.as_deref(), Some("Needs your response"));
+        assert!(find(&rt, "decision-drawer").is_some(), "the pending question keeps its dock");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Worker history is unavailable")));
+        assert!(find(&rt, "composer-activity-slot").is_none());
+    }
+}
+
+#[test]
+fn worker_mini_chat_keeps_status_in_its_header() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.work_area = true;
+    s.work_area_state.bench.expanded = true;
+    s.work_area_state.mini_chat.open = true;
+    let mut rt = Runtime::new(s, view, (1040., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let header = find(&rt, "mini-chat-header").unwrap();
+    let status = rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
+    assert_eq!(status.label.as_deref(), Some("Working"));
+    assert!(status.rect[1] >= header[1] && status.rect[1] + status.rect[3] <= header[1] + header[3]);
+    assert!(find(&rt, "composer-activity-slot").is_none());
 }
 
 #[test]
