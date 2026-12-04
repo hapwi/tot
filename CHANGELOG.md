@@ -88,7 +88,7 @@ GitHub published release `469747035` as Latest stable from `79159183dec048dde076
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
 - In flight no longer reports that Tot is offline when only the worker-question check is slow.
-- A single card above the composer separates current replies from workers in progress. Its spinner repaints without rebuilding the conversation.
+- A compact inset above the composer shows current replies and worker counts together. Click anywhere on it to open worker details. While worker status reconnects, Tot doesn’t show a stale count.
 
 ## 1.11.3 - 2026-12-04
 

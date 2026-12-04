@@ -2319,7 +2319,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             has_meta = true;
         }
-    } else if let Some(st) = live_status {
+    } else if let Some(st) = live_status.filter(|status| *status != "Working") {
         // Needing a response is an icon here; the drawer below holds the actual prompt.
         meta = meta.child(if Colors::needs_attention(st) {
             status_glyph(st, 15., &c).label(st.to_owned())
@@ -3092,48 +3092,68 @@ fn mini_chat_header(s: &State, project: Option<&Channel>, c: &Colors, area: [f32
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 
-/// One optimistic user message from the moment it is sent: plain while traveling or waiting
-/// for history confirmation, then with the host's error and Retry / Edit if it failed.
 fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     let activity = activity::composer_activity(s);
-    let slot = el().key("composer-activity-slot").w(column).h(36.);
-    if !activity.visible() { return slot; }
-    let title = activity.title();
-    let subtitle = activity.has_secondary_count().then(|| activity.worker_count());
-    let accessible = subtitle.as_ref().map_or_else(|| title.clone(), |count| format!("{title}, {count} in progress"));
-    let mut status = row()
-        .key(if activity.workers > 0 && !activity.has_secondary_count() { "project-workers-indicator" } else { "working-indicator" })
-        .role("status").label(accessible)
-        .gap(8.).items_center().grow(1.).min_w(0.);
-    status = status.child(if activity.working || activity.workers > 0 {
-        activity::working_glyph(&s.activity, 17., 18., "Work in progress")
-    } else {
-        activity::status_slot(&s.activity, "Starting", 15., 18., c)
-    }.a11y_hidden()).child(label(&title, LABEL, c.text).grow(1.).a11y_hidden());
-    if let Some(count) = subtitle {
-        status = status.child(label(&count, META, c.secondary).a11y_hidden());
+    let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
+    let worker_label = activity.worker_label();
+    let reply = activity.working.then_some("Working");
+    let status = match (&worker_label, reply) {
+        (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
+        (Some(workers), None) => workers.clone(),
+        (None, Some(reply)) => reply.into(),
+        (None, None) => return slot,
+    };
+
+    let mut card = well(row().key("composer-activity").max_w(column).h(28.).px(9.).gap(6.).items_center(), c, 8.);
+    if activity.spinning() {
+        card = card.child(activity::working_glyph(&s.activity, 14., 15., "Work in progress").a11y_hidden());
     }
-    let mut card = well(row().key("composer-activity").w_full().h(36.).px(11.).gap(8.).items_center(), c, 10.)
-        .child(status);
-    if activity.workers > 0 && matches!(s.page, Page::Main | Page::Project(_)) {
-        let project = matches!(s.page, Page::Project(_));
-        card = card.child(el().size(28., 30.).center().radius(6.).hover_fill(c.hover)
-            .role("button").label(if project { "Open project team" } else { "Open work in flight" })
-            .key("composer-activity-details").cursor(Cursor::Pointer).focusable(true)
-            .on_press(move |s: &mut State| {
-                if project {
-                    s.show_team = true;
-                } else {
-                    s.surfaces.close();
-                    s.leave_for_surface();
-                    s.in_flight = true;
-                }
-            })
-            .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary)));
+    if let Some(workers) = &worker_label {
+        let count = label(workers, META, c.secondary).max_lines(1);
+        let mut text = el().key("project-workers-indicator").shrink().min_w(0.).clip_rounded(0.).child(count);
+        if activity.has_workers() && s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+            let sweep = |from, to| rune::LoopSpec::slide(2.7, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
+            text = text.child(
+                el().key("worker-count-sweep").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
+                    .child(el().w_full().h_full().looping(sweep(1., -1.))
+                        .child(label(workers, META, c.text.alpha(0.65)).max_lines(1))),
+            );
+        }
+        card = card.child(text.a11y_hidden());
+    }
+    if let Some(reply) = reply {
+        if worker_label.is_some() {
+            card = card.child(label("·", META, c.muted).a11y_hidden());
+        }
+        card = card.child(label(reply, META, c.text).key("working-indicator").max_lines(1).a11y_hidden());
+    }
+
+    match (activity.has_workers(), &s.page) {
+        (true, Page::Main | Page::Project(_)) => {
+            let project = matches!(s.page, Page::Project(_));
+            let action = if project { "Open project team" } else { "Open work in flight" };
+            card = card.role("button").label(format!("{status}. {action}"))
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
+                .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                    if project {
+                        s.show_team = true;
+                        tx.focus_when_shown("close-team", false);
+                    } else {
+                        s.surfaces.close();
+                        s.leave_for_surface();
+                        s.in_flight = true;
+                    }
+                })
+                .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden());
+        }
+        _ => card = card.role("status").label(status),
     }
     slot.child(card)
 }
 
+/// One optimistic user message from the moment it is sent: plain while traveling or waiting
+/// for history confirmation, then with the host's error and Retry / Edit if it failed.
 fn outgoing_bubble(
     s: &State,
     entry: &outbox::OutboxEntry,

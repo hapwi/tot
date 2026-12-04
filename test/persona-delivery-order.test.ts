@@ -953,6 +953,7 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
     ...nativeThread(id), id, title: id, projectId, status, activeRunId,
     lineage: { relationshipToParent: "subagent", parentThreadId },
   });
+  assert.equal(f.threads.composerWorkers(coordinator), null);
   const running = child("running", root);
   const direct = child("research", coordinator);
   streams[0]!.emit({ kind: "snapshot", snapshot: { threads: [
@@ -960,16 +961,18 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
     child("waiting", root, "waiting"), child("unconfirmed", root, "running", "calendar", null),
     child("wrong-project", root, "running", "shop"), child("other", "unregistered"),
   ] } });
-  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId, rootThreadId }) => [threadId, rootThreadId]),
+  assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId, rootThreadId }) => [threadId, rootThreadId]),
     [["running", root], ["research", coordinator], ["nested", root]]);
 
   streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...running, status: "completed", activeRunId: null } });
-  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId }) => threadId), ["research", "nested"]);
+  assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId }) => threadId), ["research", "nested"]);
   streams[0]!.end();
   await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(f.threads.composerWorkers(coordinator), null);
+  streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [] } });
   assert.deepEqual(f.threads.composerWorkers(coordinator), []);
-  streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [direct] } });
-  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId }) => threadId), ["research"]);
+  streams[1]!.emit({ kind: "thread.updated", location: "active", thread: direct });
+  assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId }) => threadId), ["research"]);
 });
 
 test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {
