@@ -192,6 +192,7 @@ pub struct Browser {
     shown: Option<Presentation>,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
+    pending_page_input: bool,
     pending_cycle: Option<bool>,
     pending_workspace_shortcut: Option<KeyEvent>,
     library: Library,
@@ -304,6 +305,7 @@ impl Browser {
             shown: None,
             opened: vec![],
             pending_shortcuts: Default::default(),
+            pending_page_input: false,
             pending_cycle: None,
             pending_workspace_shortcut: None,
             library: Library::load(),
@@ -749,7 +751,9 @@ impl Browser {
             Event::Shortcut(s) => self.pending_shortcuts.push_back(s),
             Event::HumanInput { id } => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                    self.user_input(index);
+                    if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
+                        self.pending_page_input = true;
+                    }
                 }
             }
             Event::DeviceAction { request, result } => self.finish_device_action(request, result),
@@ -763,6 +767,16 @@ impl Browser {
             Event::Notice(message) => self.notice = Some(message),
             Event::Stopped(error) => self.error = Some(error),
         }
+    }
+
+    /// Native page input doesn't reach Rune's pointer handler. Release chat focus
+    /// without pulling the native window's keyboard focus away from the page.
+    pub(crate) fn release_composer_focus(&mut self, tx: &mut Tx) -> bool {
+        if !std::mem::take(&mut self.pending_page_input) || tx.focused() != Some("message") {
+            return false;
+        }
+        tx.blur();
+        true
     }
 
     /// Applies a shortcut; `tx` focuses the address field.
@@ -1306,6 +1320,35 @@ mod tests {
         assert!(!same_capture_origin("http://example.com/", "https://example.com/"));
         assert!(!same_capture_origin("data:text/html,a", "data:text/html,b"));
         assert!(same_capture_origin("about:blank", "about:blank"));
+    }
+
+    #[test]
+    fn native_browser_interaction_releases_composer_focus_without_changing_the_draft() {
+        use super::Event;
+        use crate::tests::state;
+        use rune::{Env, Runtime};
+        let mut state = state("http://127.0.0.1:1", false);
+        state.browser.new_tab("https://example.com");
+        let tab = state.browser.tab().unwrap().id;
+        state.editor.text = "keep my draft".to_owned();
+        let mut rt = Runtime::new(state, crate::view, (1100., 720.), Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus("message", true));
+        rt.frame(0.016);
+        assert!(rt.state.editor.focused);
+        rt.update(|s, tx| {
+            s.browser.apply(Event::Title { id: tab, title: "Background update".into() });
+            assert!(!s.browser.release_composer_focus(tx));
+        });
+        rt.frame(0.016);
+        assert!(rt.state.editor.focused);
+        rt.update(|s, tx| {
+            s.browser.apply(Event::HumanInput { id: tab });
+            assert!(s.browser.release_composer_focus(tx));
+        });
+        rt.frame(0.016);
+        assert!(!rt.state.editor.focused);
+        assert_eq!(rt.state.editor.text, "keep my draft");
     }
 
     #[test]

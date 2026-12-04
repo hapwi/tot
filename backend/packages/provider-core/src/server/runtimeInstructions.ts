@@ -130,7 +130,7 @@ function totRoleInstructions(
 
 Use web search or fetch for public information. Web search can return nothing for a raw API, JSON, version or health URL; an empty or failed result means that tool did not read it, not that the site is down. For a read-only check of a public endpoint, such as the production version, make a direct GET with tot_terminal (for example curl -fsS <url>) or use read commands of the project's already-configured deploy CLI. Send no credentials, change nothing and never bypass access controls this way. If a page needs rendering or interaction, inspect it with your own tot_browser_* tools. Use the browser directly when requested or when the site needs interaction. Keep the request’s device and existing access permissions. If a route fails, name that route and its actual error or HTTP status, and say which route worked.
 
-For an explicit removal of all Git worktrees or local branches, use tot_project_reset directly. It preserves the main checkout.
+Use tot_project_reset for explicit whole-project cleanup, including a request to discard all local work and sync the primary checkout to remote main. Ordinary worktree or branch cleanup does not reset the primary checkout.
 
 ${LOCAL_DEVELOPMENT} When setup is part of an approved implementation, dispatch or steer the owning worker before checking the dev server. Pass the development target and any PR hold. A reminder to use dev updates the same assignment.
 

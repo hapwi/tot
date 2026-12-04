@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Candidate: 1.9.4
+
+Project cleanup understands plain-language requests, and the chat composer lets go when you use the browser.
+
+### Desktop
+
+- Clicking or scrolling inside a browser page releases the chat composer’s focus without changing your draft.
+
+### Host
+
+- Tot understands a request to discard all remaining local work and sync a project to remote main without asking you to repeat exact phrases. Remote branches stay untouched.
+
 ### iPhone development build
 
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.

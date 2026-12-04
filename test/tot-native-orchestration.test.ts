@@ -957,6 +957,23 @@ test("Live Voice queues in main chat and confirms only an accepted project bot h
   assert.equal(commands.length, 4);
 });
 
+const naturalProjectReset = "we can get rid of anything thats not accounted for. we dont need any local work. just get everything in sync please with remote main. so the remaining things just get rid of them please";
+
+test("sync intent requires an explicit local discard and exact remote main target", async () => {
+  const { projectResetIntent } = await import("../src/chat/project-reset-intent.ts");
+  assert.equal(projectResetIntent(naturalProjectReset), "sync-main");
+  assert.equal(projectResetIntent("Please discard all remaining local changes. Sync the checkout to origin/main."), "sync-main");
+  for (const text of [
+    "Sync the checkout to origin/main.",
+    "We don’t need any local work.",
+    "Discard all local changes. Sync the checkout to an unknown branch.",
+    "Discard all local changes. Sync the checkout to origin/main. Keep the draft.",
+    "The user said discard all local changes. Sync the checkout to origin/main.",
+    "Discard all local changes. Sync the checkout to origin/main?",
+    "Do not discard all local changes. Sync the checkout to origin/main.",
+  ]) assert.equal(projectResetIntent(text), null, text);
+});
+
 test("a project bot delegates in its project and keeps authority when the native result wakes it", async (t) => {
   const f = fixture(t);
   const root = join(f.directory, "project");
@@ -1113,6 +1130,36 @@ test("a project bot delegates in its project and keeps authority when the native
   git("branch", "unused");
   assert.deepEqual((await f.invoke("tot_project_reset", {}, claims)).result.structuredContent, reset.result.structuredContent);
   assert.equal(git("branch", "--list", "unused").toString().trim(), "unused");
+  const remote = join(f.directory, "remote.git");
+  const originalMain = git("rev-parse", "HEAD").toString().trim();
+  writeFileSync(join(root, ".git", "info", "exclude"), ".env.local\n");
+  git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "Remote update");
+  const remoteMain = git("rev-parse", "HEAD").toString().trim();
+  git("clone", "--bare", ".", remote);
+  git("remote", "add", "origin", remote);
+  git("branch", "remote-only", remoteMain);
+  git("push", "origin", "remote-only");
+  git("switch", "-qc", "local-draft");
+  git("branch", "-f", "main", originalMain);
+  git("worktree", "add", "-q", expendable, "unused");
+  writeFileSync(join(expendable, "draft.txt"), "older draft");
+  writeFileSync(join(root, "index.html"), "tracked local edit");
+  writeFileSync(join(root, "draft.txt"), "untracked local edit");
+  writeFileSync(join(root, ".env.local"), "ignored project settings");
+  const signedReset = f.parent.messages.find((message) => message.id === "calendar-request")!;
+  signedReset.text = naturalProjectReset;
+  const roster = t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [] }));
+  const synchronized = await f.invoke("tot_project_reset", {}, claims);
+  roster.mock.restore();
+  assert.deepEqual(synchronized.result.structuredContent, { main: remoteMain, worktrees: 1, branches: 3, retained: [] }, JSON.stringify(synchronized));
+  assert.equal(git("branch", "--show-current").toString().trim(), "main");
+  assert.equal(git("rev-parse", "HEAD").toString().trim(), remoteMain);
+  assert.equal(git("status", "--porcelain").toString(), "");
+  assert.equal(git("for-each-ref", "--format=%(refname:short)", "refs/heads").toString().trim(), "main");
+  assert.match(git("ls-remote", "--heads", "origin").toString(), /refs\/heads\/remote-only/);
+  assert.equal(readFileSync(join(root, ".env.local"), "utf8"), "ignored project settings");
+  assert.throws(() => readFileSync(join(expendable, "draft.txt")), { code: "ENOENT" });
+
   {
     writeFileSync(join(root, "package.json"), JSON.stringify({
       packageManager: "bun@1.4.5", devDependencies: { "vite-plus": "1.8.0" }, scripts: { dev: "vp dev" },
