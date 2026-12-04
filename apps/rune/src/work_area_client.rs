@@ -711,12 +711,47 @@ pub struct SimulatorHostState {
     pub hosts: Vec<SimulatorHost>,
     #[serde(default)]
     pub ios_runtime_setup: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub host_status_detail: Option<String>,
+    /// Per-Mac hub status. A Linux host never starts its own hub, so readiness also counts these.
+    #[serde(default)]
+    pub host_statuses: std::collections::HashMap<String, SimulatorHostStatus>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SimulatorHostStatus {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SimulatorHost {
     pub id: String,
     pub label: String,
+    /// `local` for the Tot host's own machine, `ssh` for a connected Mac.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub platforms: Vec<SimulatorPlatform>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SimulatorPlatform {
+    pub platform: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl SimulatorHost {
+    /// Whether this machine reported a usable Xcode iOS Simulator. Older hosts omit platforms.
+    pub fn ios(&self) -> Option<&SimulatorPlatform> {
+        self.platforms.iter().find(|platform| platform.platform == "ios")
+    }
 }
 
 impl SimulatorInventory {

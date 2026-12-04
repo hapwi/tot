@@ -23,9 +23,14 @@ describe("Tot conversation context", () => {
       const store = { getThreadRecords: () => Effect.succeed({ messages: [] }) } as
         Parameters<typeof totConversationInput>[0];
       const input = await Effect.runPromise(totConversationInput(store, main, message));
-      expect(input).toMatch(/acknowledgment.*then send the request now through tot_act_as/);
+      expect(input).toMatch(/send it now through tot_act_as.*without a separate acknowledgment/);
+      expect(input).toMatch(/first-person/);
       expect(input).toMatch(/voiceConfirmation only if present/);
       expect(input.endsWith(message.text)).toBe(true);
+      const greeting = { ...message, text: "Hey Tot", context: { ...message.context, totVoiceCue: "I’m here." } };
+      const answered = await Effect.runPromise(totConversationInput(store, main, greeting));
+      expect(answered).toMatch(/already answered .* with "I’m here\.".*Reply with exactly that text/s);
+      expect(answered).not.toMatch(/tot_act_as/);
       for (const [threadId, submitted] of [
         [project, message],
         [main, { ...message, creationSource: "web" as const }],
