@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { localMain, projectGit } from "../../backend/packages/shared/src/projectGitSource.ts";
+import { localMain, projectGit, remoteBase } from "../../backend/packages/shared/src/projectGitSource.ts";
 import type { Store } from "../store.ts";
 import type { ResetScope } from "./project-reset-intent.ts";
 
@@ -21,7 +21,7 @@ function containsMount(path: string) {
   return mounted(path);
 }
 
-type Tree = { path: string; head?: string; branch?: string };
+type Tree = { path: string; head?: string; branch?: string; locked?: boolean };
 async function trees(root: string): Promise<Tree[]> {
   const out = await projectGit(root, ["worktree", "list", "--porcelain", "-z"], "");
   return out
@@ -36,6 +36,7 @@ async function trees(root: string): Promise<Tree[]> {
         path,
         head: rest.find((f) => f.startsWith("HEAD "))?.slice(5),
         branch: rest.find((f) => f.startsWith("branch "))?.slice(7),
+        ...(rest.some((f) => f === "locked" || f.startsWith("locked ")) ? { locked: true } : {}),
       };
     });
 }
@@ -48,6 +49,7 @@ const overlaps = (a: string, b: string) =>
   a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 type Batch = {
   done?: string[];
+  sync?: { commit: string; primary: Tree };
   trees: (Tree & { identity: string | null })[];
   branches: { name: string; tip: string }[];
 };
@@ -73,6 +75,8 @@ export async function resetGit(
   const primary = listed[0]?.path;
   if (!primary || !listed.some((tree) => tree.path === root))
     throw new Error("Select a registered Git checkout.");
+  if (scope === "sync-main" && primary !== root)
+    throw new Error("Sync to remote main must start from the registered primary checkout.");
   const foreign = registered.map((p) => {
     try {
       return realpathSync(p);
@@ -80,7 +84,10 @@ export async function resetGit(
       return p;
     }
   });
+  if (scope === "sync-main" && foreign.some((path) => overlaps(path, primary)))
+    throw new Error("Another project uses the primary checkout or a folder inside it.");
   const allowed = (tree: Tree) =>
+    (scope !== "sync-main" || !tree.locked) &&
     tree.branch !== "refs/heads/main" &&
     tree.path !== primary &&
     tree.path !== root &&
@@ -88,6 +95,19 @@ export async function resetGit(
     !foreign.some((p) => overlaps(p, tree.path));
   let batch = store.get<Batch>(key);
   if (!batch) {
+    let sync: Batch["sync"];
+    if (scope === "sync-main") {
+      const remote = await remoteBase(root);
+      if (remote.remote !== "origin" || remote.branch !== "main")
+        throw new Error("Cannot verify origin/main as this repository's remote default branch.");
+      guard();
+      await projectGit(root, ["fetch", "--no-tags", "--no-recurse-submodules", "--", "origin",
+        "+refs/heads/main:refs/remotes/origin/main"]);
+      const local = (await projectGit(root, ["rev-parse", "refs/remotes/origin/main^{commit}"], "")).trim();
+      if (local !== remote.commit)
+        throw new Error("Remote main moved while preparing cleanup. Retry against the new tip.");
+      sync = { commit: remote.commit, primary: listed[0]! };
+    }
     const refs =
       scope === "worktrees"
         ? ""
@@ -102,6 +122,7 @@ export async function resetGit(
           );
     guard();
     batch = store.get<Batch>(key) ?? {
+      ...(sync ? { sync } : {}),
       trees:
         scope === "branches"
           ? []
@@ -133,7 +154,28 @@ export async function resetGit(
       listed.some((cur) => cur.path === t.path && cur.head === t.head && cur.branch === t.branch),
   );
   guard();
-  await stop(candidates.map((tree) => tree.path));
+  const sync = batch.sync;
+  const syncing = sync && !done.has("primary:main");
+  await stop([...(syncing ? [primary] : []), ...candidates.map((tree) => tree.path)]);
+  if (syncing) {
+    const current = await trees(root);
+    const live = current[0];
+    if (!live || live.path !== primary || live.head !== sync.primary.head || live.branch !== sync.primary.branch)
+      throw new Error("The primary checkout changed while preparing cleanup.");
+    if (current.slice(1).some((tree) => tree.branch === "refs/heads/main"))
+      throw new Error("Main is in use in another Git worktree.");
+    if (containsMount(primary))
+      throw new Error("The primary checkout contains a mount. Cleanup did not touch its files.");
+    guard();
+    // Discard the index and tracked edits first. Keep ignored files and nested repositories
+    // out of clean, and don't overwrite an ignored file to make the new checkout fit.
+    await projectGit(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ":/"], "");
+    guard();
+    await projectGit(root, ["clean", "-fd", "--", ":/"], "");
+    guard();
+    await projectGit(root, ["switch", "--no-overwrite-ignore", "--no-recurse-submodules", "-C", "main", sync.commit], "");
+    markDone("primary:main");
+  }
   for (const tree of batch.trees) {
     const id = "tree:" + tree.path;
     if (done.has(id)) continue;
@@ -150,7 +192,8 @@ export async function resetGit(
     ) {
       retained.push({
         target: tree.path,
-        reason: "This checkout is registered, or its identity or HEAD changed.",
+        reason: current.locked ? "This worktree is locked."
+          : "This checkout is registered, or its identity or HEAD changed.",
       });
       continue;
     }
@@ -179,7 +222,7 @@ export async function resetGit(
     }
     guard();
     try {
-      await projectGit(root, ["worktree", "remove", "--force", "--force", "--", tree.path], "");
+      await projectGit(root, ["worktree", "remove", "--force", ...(sync ? [] : ["--force"]), "--", tree.path], "");
       markDone(id);
     } catch {
       retained.push({ target: tree.path, reason: "Git could not remove this worktree." });
@@ -221,9 +264,13 @@ export async function resetGit(
       });
     }
   }
+  const retainedBranches = retained.length - retainedTrees;
+  if (sync && (await projectGit(root, ["status", "--porcelain", "--untracked-files=normal"], "")).trim())
+    retained.push({ target: primary, reason: "Local files remain in the primary checkout, such as a nested Git repository." });
   return {
+    ...(sync ? { main: sync.commit } : {}),
     worktrees: batch.trees.length - retainedTrees,
-    branches: batch.branches.length - (retained.length - retainedTrees),
+    branches: batch.branches.length - retainedBranches,
     retained,
   };
 }

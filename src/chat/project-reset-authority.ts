@@ -46,8 +46,9 @@ async function verifiedProjectBotInput(
 
 export async function resolveResetAuthority(...args: Parameters<typeof verifiedProjectBotInput>) {
   const verified = await verifiedProjectBotInput(...args);
-  const scope = verified && projectResetIntent(verified.text);
-  if (!verified || !scope) throw new Error("Specify whether to remove all Git worktrees or delete all local branches except main.");
+  if (!verified) throw new Error("The cleanup request could not be verified as an instruction from the user for this project.");
+  const scope = projectResetIntent(verified.text);
+  if (!scope) throw new Error("A whole-project cleanup needs clear scope: remove all worktrees, delete all local branches except main, or discard all local work and sync to remote main.");
   const [, , projection, run] = args;
   if (hasPendingProjectDecision(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
       hasPendingProjectDecision(verified.main, verified.message.runId)) throw new Error("Resolve the open project decision first.");
