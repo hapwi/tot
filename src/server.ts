@@ -280,7 +280,7 @@ const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
 const clients = new Set<ServerResponse>();
 const chatUpdateClients = new Set<ServerResponse>();
-const sendChatUpdate = (update: "main" | "projects" | "threads" | "both") => {
+const sendChatUpdate = (update: "main" | "projects" | "threads" | "both" | "activity") => {
   for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
 };
 const chatIntakeOrder = new ChatIntakeOrder();
@@ -697,6 +697,8 @@ const projector = new StateProjector({
 });
 stateFeed = new StateFeed(projector, (frame) => {
   if (chatUpdateClients.size) {
+    if (frame.topics.some((topic) => topic === "connection" || topic === "work" || topic === "pendingInputs"))
+      sendChatUpdate("activity");
     const main = frame.topics.includes("messages");
     const projects = frame.topics.includes("personas");
     if (main || projects) {
@@ -3276,6 +3278,7 @@ const server = createServer(async (req, res) => {
         orderedPersonaDelivery: true,
         inlineChatWindow: true,
         projectModelPicker: true,
+        activityWorkers: personaThreads.composerWorkers(chatProvider.session()?.threadId),
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);

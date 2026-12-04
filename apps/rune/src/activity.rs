@@ -2,8 +2,7 @@
 //! motion/visibility-aware animation for Rune.
 //!
 //! Renders a restrained tapered-sweep glyph on a fine inset circular track (distinct from
-//! Tot's canonical astral marble in `orb.rs`) and a restrained working shimmer for the active
-//! thread. Pending, queued, paused, waiting, finished, and stopped states never show working.
+//! Tot's canonical astral marble in `orb.rs`) for the active conversation. Pending, queued, paused, waiting, finished, and stopped states never show working.
 
 use crate::{
     Page,
@@ -12,7 +11,7 @@ use crate::{
     host::{Catalog, Channel, CoordinatorSession, CoordinatorStatus, Host, Run},
     icons,
 };
-use rune::{Color, El, Gradient, Latest, Pixels, SurfaceFit, TextStyle, Tx, Waker, el, icon, row, text};
+use rune::{Color, El, Latest, Pixels, SurfaceFit, Tx, Waker, el, icon};
 use std::{
     cell::{Cell, RefCell},
     f32::consts::{PI, TAU},
@@ -21,11 +20,9 @@ use std::{
 
 const GLYPH_PX: u32 = 48;
 const SPINNER_PERIOD_SECS: f32 = 1.35;
-const SHIMMER_PERIOD_SECS: f32 = 2.6;
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const STATIC_PHASE: f32 = 0.875; // Resting tip near upper-right (~1:30 o'clock).
 
-const WORKING_TEXT: TextStyle = TextStyle::new(13., 500.).lh(18.);
 /// After the host accepts a message, how long its page's run state is read quickly, and how
 /// often. Enough for a run to start; then the ordinary read cadence takes over.
 const STARTUP_WATCH_SECS: f64 = 12.0;
@@ -40,7 +37,10 @@ pub fn run_is_working(thread_id: &str, run: &Run, decisions: &DecisionState) -> 
 /// Returns `true` only when a project bot itself is actively executing (never for queued or
 /// attention-blocked channels).
 pub fn channel_bot_is_working(channel: &Channel, decisions: &DecisionState) -> bool {
-    decisions.reconcile_channel_activity(channel) == Some("Working")
+    channel.threads.iter().find(|t| Some(t.thread_id.as_str()) == channel.thread_id.as_deref())
+        .and_then(|t| t.executing)
+        .unwrap_or(channel.working)
+        && channel.thread_id.as_deref().is_none_or(|thread| decisions.live_attention_for_thread(thread).is_none())
 }
 
 /// Returns `true` only when Tot's primary coordinator session is actively executing and not
@@ -52,7 +52,7 @@ pub fn coordinator_is_working(
     let Some(session) = session else {
         return false;
     };
-    if !matches!(session.state.as_str(), "running" | "in_progress") {
+    if !session.executing.unwrap_or(matches!(session.state.as_str(), "running" | "in_progress")) {
         return false;
     }
     !coordinator_needs_attention(decisions)
@@ -116,7 +116,10 @@ pub fn active_thread_working(
             .find(|c| c.id == *id)
             .is_some_and(|c| channel_bot_is_working(c, decisions)),
         Page::Persona { id, thread } => catalog.personas.iter().find(|p| p.id == *id)
-            .is_some_and(|p| p.thread_status(thread.as_deref()) == Some("Working")),
+            .and_then(|p| {
+                let id = thread.as_deref().or(p.thread_id.as_deref())?;
+                p.threads.iter().find(|t| t.thread_id == id)
+            }).is_some_and(|t| t.executing == Some(true) && decisions.live_attention_for_thread(&t.thread_id).is_none()),
         Page::Worker { project, thread } => catalog
             .project_bots
             .iter()
@@ -124,6 +127,70 @@ pub fn active_thread_working(
             .and_then(|c| c.workers.iter().find(|w| w.thread_id == *thread))
             .is_some_and(|w| run_is_working(&w.thread_id, &w.run, decisions)),
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ComposerActivity {
+    pub working: bool,
+    pub sending: bool,
+    pub workers: usize,
+}
+
+impl ComposerActivity {
+    pub fn visible(self) -> bool {
+        self.working || self.sending || self.workers > 0
+    }
+
+    pub fn title(self) -> String {
+        if self.working { "Working".into() }
+        else if self.sending { "Sending…".into() }
+        else { format!("{} in progress", self.worker_count()) }
+    }
+
+    pub fn worker_count(self) -> String {
+        format!("{} worker{}", self.workers, if self.workers == 1 { "" } else { "s" })
+    }
+
+    pub fn has_secondary_count(self) -> bool {
+        self.workers > 0 && (self.working || self.sending)
+    }
+}
+
+pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
+    let catalog = &s.catalog;
+    let decisions = &s.decisions;
+    let catalog_current = s.catalog_error.is_none();
+    let page = &s.page;
+    let project = match page {
+        Page::Project(id) => catalog.project_bots.iter().find(|p| p.id == *id),
+        _ => None,
+    };
+    let thread = match page {
+        Page::Project(_) => project.and_then(|p| p.thread_id.as_deref()),
+        Page::Persona { id, thread } => thread.as_deref().or_else(|| {
+            catalog.personas.iter().find(|p| p.id == *id)?.thread_id.as_deref()
+        }),
+        _ => None,
+    };
+    let working = (catalog_current || matches!(page, Page::Main))
+        && active_thread_working(page, catalog, decisions, s.activity.coordinator_session());
+    let workers = if !catalog_current {
+        0
+    } else if let Some(workers) = &catalog.activity_workers {
+        workers.iter().filter(|worker| match page {
+            Page::Main => true,
+            Page::Worker { .. } => false,
+            _ => Some(worker.root_thread_id.as_str()) == thread,
+        }).filter(|worker| decisions.live_attention_for_thread(&worker.thread_id).is_none()).count()
+    } else {
+        catalog.project_bots.iter()
+            .filter(|p| matches!(page, Page::Main) || project.is_some_and(|selected| selected.id == p.id))
+            .flat_map(|p| &p.workers)
+            .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
+            .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len()
+    };
+    let sending = !working && s.outbox.is_sending(page);
+    ComposerActivity { working, sending, workers }
 }
 
 /// Visual parameters that determine whether the cached spinner raster needs repainting.
@@ -174,7 +241,6 @@ pub struct ActivityState {
     last_paint: Option<PaintKey>,
     update_ring: RefCell<Option<(UpdateRingKey, Pixels)>>,
     spinner_phase: f32,
-    shimmer_phase: f32,
     last_tick: Option<f64>,
     window_visible: bool,
     system_reduced_motion: Cell<bool>,
@@ -211,7 +277,6 @@ impl ActivityState {
             last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
             update_ring: RefCell::new(None),
             spinner_phase: STATIC_PHASE,
-            shimmer_phase: 0.0,
             last_tick: None,
             window_visible: true,
             system_reduced_motion: Cell::new(false),
@@ -227,6 +292,10 @@ impl ActivityState {
     }
 
     /// Requests a coordinator status refresh when idle, so `Page::Main` tracks live running state.
+    pub fn coordinator_read_pending(&self) -> bool {
+        self.coordinator_job.is_pending()
+    }
+
     pub fn refresh_coordinator_if_idle(&self, host: &Host) {
         if !self.coordinator_job.is_pending() {
             let host = host.clone();
@@ -295,7 +364,7 @@ impl ActivityState {
         motion_preference && !self.system_reduced_motion.get() && self.window_visible
     }
 
-    /// Whether the spinner and shimmer are currently animating frame-by-frame.
+    /// Whether the spinner is currently animating frame-by-frame.
     pub fn is_animating(&self) -> bool {
         self.animating
     }
@@ -304,15 +373,11 @@ impl ActivityState {
         &self.pixels
     }
 
-    pub fn shimmer_phase(&self) -> f32 {
-        self.shimmer_phase
-    }
-
-    /// Polls coordinator status and advances the tapered-sweep spinner + working shimmer when
+    /// Polls coordinator status and advances the tapered-sweep spinner when
     /// at least one working indicator is visible and motion is permitted.
     ///
-    /// Returns `(changed, next_wake)`. `next_wake` is `None` whenever idle, reduced-motion,
-    /// motion-disabled, or hidden so the app never wakes unnecessarily.
+    /// Returns whether the coordinator state changed and when the spinner needs another tick.
+    /// Fixed-size Pixels publish paint updates without invalidating the view tree.
     pub fn poll(
         &mut self,
         now: f64,
@@ -322,11 +387,10 @@ impl ActivityState {
     ) -> (bool, Option<Duration>) {
         let mut changed = false;
         if let Some(result) = self.coordinator_job.take() {
-            if let Ok(status) = result {
-                if self.coordinator_session != status.session {
-                    self.coordinator_session = status.session;
-                    changed = true;
-                }
+            let session = result.ok().and_then(|status| status.session);
+            if self.coordinator_session != session {
+                self.coordinator_session = session;
+                changed = true;
             }
         }
 
@@ -337,36 +401,25 @@ impl ActivityState {
                 if dt > 0.0 {
                     self.spinner_phase =
                         (self.spinner_phase + dt / SPINNER_PERIOD_SECS).rem_euclid(1.0);
-                    self.shimmer_phase =
-                        (self.shimmer_phase + dt / SHIMMER_PERIOD_SECS).rem_euclid(1.0);
-                    changed = true;
                 }
-            } else {
-                changed = true;
             }
             self.last_tick = Some(now);
             self.animating = true;
-            if self.repaint_if_needed(colors, self.spinner_phase, true) {
-                changed = true;
-            }
+            self.repaint_if_needed(colors, self.spinner_phase, true);
             (changed, Some(FRAME_INTERVAL))
         } else {
-            let was_animating = self.animating;
             self.last_tick = None;
             self.animating = false;
             self.spinner_phase = STATIC_PHASE;
-            self.shimmer_phase = 0.0;
-            if self.repaint_if_needed(colors, STATIC_PHASE, false) || was_animating {
-                changed = true;
-            }
+            self.repaint_if_needed(colors, STATIC_PHASE, false);
             (changed, None)
         }
     }
 
-    fn repaint_if_needed(&mut self, colors: &ThemeColors, phase: f32, moving: bool) -> bool {
+    fn repaint_if_needed(&mut self, colors: &ThemeColors, phase: f32, moving: bool) {
         let key = PaintKey::new(colors, phase, moving);
         if self.last_paint == Some(key) {
-            return false;
+            return;
         }
         let len = (GLYPH_PX * GLYPH_PX * 4) as usize;
         let mut buf = if self.scratch.len() == len {
@@ -377,7 +430,6 @@ impl ActivityState {
         paint_tapered_sweep(colors, phase, moving, &mut buf);
         self.scratch = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
         self.last_paint = Some(key);
-        true
     }
 
     #[cfg(test)]
@@ -539,37 +591,6 @@ fn blend_over(dr: &mut f32, dg: &mut f32, db: &mut f32, da: &mut f32, sr: f32, s
     *dg = sg * sa + *dg * inv;
     *db = sb * sa + *db * inv;
     *da = sa + *da * inv;
-}
-
-/// Restrained horizontal shimmer gradient for the active thread `"Working"` cue.
-pub fn shimmer_gradient(c: &ThemeColors, phase: f32) -> Gradient {
-    let base = c.muted;
-    let peak = if c.dark {
-        c.text.mix(c.working, 0.35)
-    } else {
-        c.text.mix(c.working, 0.45)
-    };
-    let mid = base.mix(peak, 0.45);
-    // Sweep the highlight center smoothly from -0.25 to +1.25 across the label width.
-    let center = -0.25 + phase.rem_euclid(1.0) * 1.5;
-    let band = 0.24;
-    let s0 = (center - band).clamp(0.0, 1.0);
-    let s1 = (center - band * 0.45).clamp(0.0, 1.0);
-    let s2 = center.clamp(0.0, 1.0);
-    let s3 = (center + band * 0.45).clamp(0.0, 1.0);
-    let s4 = (center + band).clamp(0.0, 1.0);
-    Gradient::linear_deg(
-        90.0,
-        [
-            (0.0, base),
-            (s0, base),
-            (s1, mid),
-            (s2, peak),
-            (s3, mid),
-            (s4, base),
-            (1.0, base),
-        ],
-    )
 }
 
 /// Renders an anti-aliased determinate progress ring (`Some(0..=100)`) or an animated
@@ -794,59 +815,6 @@ pub fn empty_status_slot(slot: f32) -> El {
     el().size(slot, slot)
 }
 
-/// Active-thread working row: the same tapered-sweep motif beside a restrained `"Working"`
-/// shimmer (or static text under reduced motion / disabled motion / hidden window).
-pub fn thread_working_row(
-    activity: &ActivityState,
-    c: &ThemeColors,
-    column: f32,
-    elapsed: Option<&str>,
-    working: bool,
-) -> El {
-    // A sent message is already Tot's turn: one "Working" row from send to reply, with no
-    // separate start-up stage while the host confirms it.
-    let copy = match elapsed {
-        Some(time) if working => format!("Working · {time}"),
-        _ => "Working".to_owned(),
-    };
-    working_row(activity, c, column, "working-indicator", copy)
-}
-
-/// Shows the project's executing workers without implying the bot is still replying.
-pub fn project_workers_row(
-    activity: &ActivityState,
-    c: &ThemeColors,
-    column: f32,
-    count: usize,
-) -> El {
-    let copy = if count == 1 { "1 worker in progress".to_owned() }
-        else { format!("{count} workers in progress") };
-    working_row(activity, c, column, "project-workers-indicator", copy)
-}
-
-fn working_row(
-    activity: &ActivityState,
-    c: &ThemeColors,
-    column: f32,
-    key: &'static str,
-    copy: String,
-) -> El {
-    let mut word = text(copy.clone()).font(WORKING_TEXT).color(c.secondary);
-    if activity.is_animating() {
-        word = word.text_gradient(shimmer_gradient(c, activity.shimmer_phase()));
-    }
-    row()
-        .key(key)
-        .w(column)
-        .h(24.)
-        .gap(8.)
-        .items_center()
-        .role("status")
-        .label(copy)
-        .child(working_glyph(activity, 14., 16., "Working"))
-        .child(word)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,6 +887,17 @@ mod tests {
                 "coordinator state={state}"
             );
         }
+    }
+
+    #[test]
+    fn activity_does_not_confuse_a_queued_native_run_with_a_running_session() {
+        let session = CoordinatorSession {
+            state: "running".into(),
+            executing: Some(false),
+            active_run_id: Some("queued-run".into()),
+            ..Default::default()
+        };
+        assert!(!coordinator_is_working(Some(&session), &dummy_decisions()));
     }
 
     #[test]
@@ -1038,7 +1017,7 @@ mod tests {
         assert!(activity.is_animating());
         let p1 = activity.spinner_phase_for_test();
         let (changed, wake2) = activity.poll(1.05, true, true, &colors);
-        assert!(changed && wake2.is_some());
+        assert!(!changed && wake2.is_some(), "a spinner tick must not rebuild the view");
         assert_ne!(activity.spinner_phase_for_test(), p1);
 
         // Motion preference disabled -> snaps static, no wake.

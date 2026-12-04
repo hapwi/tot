@@ -44,6 +44,8 @@ pub struct Channel {
     pub id: String,
     pub name: String,
     pub thread_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub threads: Vec<PersonaThread>,
     pub project_id: Option<String>,
     pub model: Option<ProjectModel>,
     #[serde(default)]
@@ -339,10 +341,21 @@ pub struct Catalog {
     #[serde(skip_serializing)]
     pub server_time_ms: u64,
     pub project_bots: Vec<Channel>,
+    #[serde(default, skip_serializing)]
+    pub activity_workers: Option<Vec<ActivityWorker>>,
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
-#[derive(PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityWorker {
+    pub thread_id: String,
+    pub root_thread_id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Persona {
     pub id: String,
@@ -357,7 +370,7 @@ pub struct Persona {
     #[serde(default, skip_serializing)]
     pub threads: Vec<PersonaThread>,
 }
-#[derive(PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonaThread {
     pub thread_id: String,
@@ -365,6 +378,8 @@ pub struct PersonaThread {
     pub attention: Option<String>,
     #[serde(default)]
     pub working: bool,
+    #[serde(default, skip_serializing)]
+    pub executing: Option<bool>,
 }
 impl PersonaThread {
     pub fn status(&self) -> Option<&'static str> {
@@ -481,6 +496,8 @@ pub struct CoordinatorSession {
     pub epoch: Option<String>,
     #[serde(default)]
     pub state: String,
+    #[serde(default)]
+    pub executing: Option<bool>,
     #[serde(default)]
     pub environment_id: Option<String>,
     #[serde(default)]

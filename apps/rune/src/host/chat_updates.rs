@@ -10,6 +10,7 @@ use std::{
 pub(crate) const MAIN: u8 = 1;
 pub(crate) const PROJECTS: u8 = 2;
 pub(crate) const THREADS: u8 = 4;
+pub(crate) const ACTIVITY: u8 = 8;
 
 pub(crate) struct ChatUpdates(Arc<AtomicU8>);
 
@@ -34,7 +35,9 @@ impl ChatUpdates {
                             "data: main" => MAIN,
                             "data: threads" => THREADS,
                             "data: projects" => PROJECTS | THREADS,
-                            "data: ready" | "data: both" => MAIN | PROJECTS | THREADS,
+                            "data: activity" => ACTIVITY,
+                            "data: ready" => MAIN | PROJECTS | THREADS | ACTIVITY,
+                            "data: both" => MAIN | PROJECTS | THREADS,
                             _ => continue,
                         };
                         retry = 1;

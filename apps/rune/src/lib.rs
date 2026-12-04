@@ -623,6 +623,7 @@ impl State {
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.project_model_picker != self.catalog.project_model_picker
                     || previous.latest_reply_id != self.catalog.latest_reply_id
+                    || previous.activity_workers != self.catalog.activity_workers
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas
             }
@@ -1109,31 +1110,16 @@ impl State {
             return persona_working;
         }
         if self.in_flight {
-            return persona_working || self.catalog.project_bots.iter().any(|c| {
+            return persona_working || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
+                .is_some_and(|workers| !workers.is_empty())) || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
                     || c.workers
                         .iter()
                         .any(|w| activity::run_is_working(&w.thread_id, &w.run, &self.decisions))
             });
         }
-        if self.thread_starting() || activity::active_thread_working(
-            &self.page,
-            &self.catalog,
-            &self.decisions,
-            self.activity.coordinator_session(),
-        ) {
-            return true;
-        }
-        if let Page::Project(id) | Page::Worker { project: id, .. } = &self.page
-            && let Some(channel) = self.catalog.project_bots.iter().find(|c| c.id == *id)
-        {
-            return activity::channel_bot_is_working(channel, &self.decisions)
-                || channel
-                    .workers
-                    .iter()
-                    .any(|w| activity::run_is_working(&w.thread_id, &w.run, &self.decisions));
-        }
-        false
+        let activity = activity::composer_activity(self);
+        activity.working || activity.workers > 0
     }
     /// Shows or hides navigation: the rail on desktop, the channel list on a phone.
     fn toggle_sidebar(&mut self) {
@@ -1682,7 +1668,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.chat_updates = None;
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        use host::chat_updates::{MAIN, PROJECTS, THREADS};
+        use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
+        if !s.activity.coordinator_read_pending() && updates.take(ACTIVITY) {
+            s.activity.refresh_coordinator_if_idle(&s.host);
+            s.decisions.refresh_if_idle();
+        }
         let (main, threads) = if s.history_pending() {
             (false, false)
         } else {
@@ -1691,6 +1681,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if main || threads || projects {
+            if main { s.activity.refresh_coordinator_if_idle(&s.host); }
             let visible_thread_changed = if s.page == Page::Main { main } else { threads };
             if visible_thread_changed && workspace_view::conversation_shown(s)
                 && matches!(s.target(), History::Main | History::Thread(..)) {
@@ -1759,13 +1750,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let colors = s.surfaces.colors(s.last_system_dark.get());
+    let was_animating = s.activity.is_animating();
     let (activity_changed, activity_wake) = s.activity.poll(
         now,
         s.has_visible_working_indicator(),
         s.surfaces.motion_enabled(),
         &colors,
     );
-    changed |= activity_changed;
+    // The host update ring is still rasterized in the sidebar view. Chat spinners use live Pixels.
+    changed |= activity_changed || (s.surfaces.sidebar_update_animating()
+        && (if s.narrow.get() { s.sidebar } else { !s.rail_hidden })
+        && (was_animating || activity_wake.is_some()));
     let evidence = orb::OrbEvidence::from_workspace(
         &s.catalog,
         &s.decisions,

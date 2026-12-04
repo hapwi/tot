@@ -431,6 +431,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   onItem({ kind: "snapshot", snapshot: { threads: [shellUpdate()] } });
   assert.equal(activity().queued, true);
   assert.equal(activity().working, false);
+  assert.equal(activity().executing, false);
 
   run.status = "starting";
   emit();
@@ -452,6 +453,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   providerStart.resolve();
   await Promise.resolve();
   assert.equal(activity().working, true);
+  assert.equal(activity().executing, true);
   assert.equal(activity().queued, undefined);
   assert.equal(activity().startedAt, run.startedAt);
   assert.equal(f.threads.activity(bot.id).working, true);
@@ -929,6 +931,45 @@ test("a finished worker update reaches main chat while the project bot's follow-
   ]);
   assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), "completed");
   assert.equal(f.threads.working(bot.id), false);
+});
+
+test("composer worker evidence is scoped to live owned runs and cleared on reconnect", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const streams: { emit: (item: unknown) => void; end: () => void }[] = [];
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, options: { onItem: (item: unknown) => void },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    const done = Promise.withResolvers<void>();
+    streams.push({ emit: options.onItem, end: done.resolve });
+    return done.promise;
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const delivery = await f.threads.send(bot.id, "Write the tests.", "activity-request", "activity-request");
+  const root = delivery.threadId!;
+  const coordinator = "coordinator";
+  const child = (id: string, parentThreadId: string, status = "running", projectId = "calendar", activeRunId: string | null = id) => ({
+    ...nativeThread(id), id, title: id, projectId, status, activeRunId,
+    lineage: { relationshipToParent: "subagent", parentThreadId },
+  });
+  const running = child("running", root);
+  const direct = child("research", coordinator);
+  streams[0]!.emit({ kind: "snapshot", snapshot: { threads: [
+    running, direct, child("nested", "running"), child("queued", root, "queued"),
+    child("waiting", root, "waiting"), child("unconfirmed", root, "running", "calendar", null),
+    child("wrong-project", root, "running", "shop"), child("other", "unregistered"),
+  ] } });
+  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId, rootThreadId }) => [threadId, rootThreadId]),
+    [["running", root], ["research", coordinator], ["nested", root]]);
+
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...running, status: "completed", activeRunId: null } });
+  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId }) => threadId), ["research", "nested"]);
+  streams[0]!.end();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.threads.composerWorkers(coordinator), []);
+  streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [direct] } });
+  assert.deepEqual(f.threads.composerWorkers(coordinator).map(({ threadId }) => threadId), ["research"]);
 });
 
 test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {

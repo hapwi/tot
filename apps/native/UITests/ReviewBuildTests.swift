@@ -203,7 +203,7 @@ final class ReviewBuildTests: XCTestCase {
         }
         app.openTotChat()
         XCTAssertTrue(app.descendants(matching: .any)["tot.composer"].firstMatch.waitForExistence(timeout: 40))
-        XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertFalse(app.staticTexts["Working…"].exists)
         XCTAssertFalse(app.staticTexts["Thinking"].exists)
@@ -401,7 +401,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         capture("initial-chat-layout")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Working…"].exists, "Internal worker status must not become a standalone chat row")
         capture("live-conversation-cards")
 
@@ -460,7 +460,7 @@ final class ReviewBuildTests: XCTestCase {
             }
         }
 
-        let activity = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch
+        let activity = app.buttons["tot.composer-activity"]
         if activity.exists {
             activity.tap(); capture("project-activity-threads")
             let pause = app.buttons["Pause work"].firstMatch
