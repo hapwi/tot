@@ -23,7 +23,7 @@ pub struct Message {
     pub photos: Vec<Attachment>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QueueStatus {
     Queued,

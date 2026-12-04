@@ -332,10 +332,14 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         }
         let mut seen_ids = HashSet::new();
         let mut user_counts: HashMap<&str, usize> = HashMap::new();
+        let mut identified_text = HashSet::new();
         for msg in messages {
             if msg.role == "user" {
                 seen_ids.extend(msg.id.as_deref());
                 seen_ids.extend(msg.delivery_id.as_deref());
+                if msg.id.is_some() || msg.delivery_id.is_some() {
+                    identified_text.insert(msg.text.trim());
+                }
                 *user_counts.entry(msg.text.trim()).or_insert(0) += 1;
             }
         }
@@ -349,7 +353,9 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             );
             if sent_or_confirmed
                 && entry.attachments.is_empty()
-                && !matches!(entry.target, DeliveryTarget::Addressed(_) | DeliveryTarget::Project(_))
+                && !matches!(entry.target, DeliveryTarget::Addressed(_))
+                && !(matches!(entry.target, DeliveryTarget::Project(_))
+                    && identified_text.contains(entry.text.as_str()))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
             {
                 return false;

@@ -2220,6 +2220,42 @@ fn project_agent_prompts_show_the_sender_and_fold_without_changing_main_chat() {
 }
 
 #[test]
+fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let read = |status: Option<&str>| {
+        let item: crate::transcript::ThreadItem = serde_json::from_value(json!({
+            "type": "user_message", "itemId": "project-input", "messageId": "message",
+            "text": "Also check Linux.", "createdBy": "user", "queueStatus": status,
+        })).unwrap();
+        item.present(true).unwrap()
+    };
+    s.messages = vec![read(Some("queued"))];
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    let reply = || serde_json::from_value(json!({
+        "role": "assistant", "id": "late-reply", "text": "The earlier check is complete.",
+    })).unwrap();
+    rt.update(|s, _| {
+        s.recent_loaded(HistoryPage {
+            messages: vec![read(Some("held")), reply()], tracked_send: None, older: None,
+        });
+    });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
+    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    assert!(find(&rt, "entry/project-input").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
+
+    rt.update(|s, _| {
+        s.recent_loaded(HistoryPage { messages: vec![read(None), reply()], tracked_send: None, older: None });
+    });
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
+    assert_eq!(rt.state.messages.len(), 2);
+}
+
+#[test]
 fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Worker { project: "project".into(), thread: "child".into() };

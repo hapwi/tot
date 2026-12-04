@@ -6,6 +6,8 @@ Candidate: 1.11.4
 
 ### Host
 
+- A worker report gets a delivery receipt even if the project bot starts processing it before the sender gets a response.
+- Project bots can steer and stop their own workers from a later worker report even after the original request scrolls out of recent history. Stops and approval holds still apply.
 - Project errors and the Codex sign-in page identify Tot when you are using Tot’s host, not a separate T3 Code instance.
 - You can ask Tot to switch a scheduled persona routine from a retired browser to the host’s current Tot browser without changing the schedule or copying sign-ins.
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
