@@ -398,6 +398,19 @@ final class ViewportTests: XCTestCase {
         }
     }
 
+    func testInFlightShowsUnavailableDuringReconnect() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_RECONNECT_FIXTURE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["tot.composer-activity"].exists)
+        app.totChannels.tap()
+        app.buttons["tot.channels.in-flight"].tap()
+        XCTAssertTrue(app.staticTexts["Activity unavailable"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No work in flight"].exists)
+    }
+
     func testWorkerResultCard() {
         let app = launch(result: true)
         let result = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch

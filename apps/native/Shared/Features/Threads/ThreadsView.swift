@@ -17,9 +17,16 @@ struct ThreadsView: View {
     }
 
     var body: some View {
-        Group {
-            if inFlightOnly { flightList }
-            else {
+        let unavailable = inFlightOnly && (store.phase != "Connected" || store.restoredSnapshot)
+        return Group {
+            if unavailable {
+                ContentUnavailableView("Activity unavailable", systemImage: "circle.dotted",
+                                       description: Text("Waiting for the Tot host."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.activityPanel)
+            } else if inFlightOnly {
+                flightList
+            } else {
                 List {
                     if let error = store.localWorkerError {
                         Text(error).foregroundStyle(theme.destructive).listRowBackground(theme.card)
@@ -31,10 +38,8 @@ struct ThreadsView: View {
             }
         }
         .overlay {
-            if inFlightOnly && (store.phase != "Connected" || store.restoredSnapshot) {
-                ContentUnavailableView("Activity unavailable", systemImage: "circle.dotted",
-                                       description: Text("Waiting for the Tot host."))
-            } else if (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) && flightReadError == nil && store.localWorkerError == nil {
+            if !unavailable && (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) &&
+                flightReadError == nil && store.localWorkerError == nil {
                 ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers",
                                        systemImage: inFlightOnly ? "circle.dotted" : "person.2")
             }
