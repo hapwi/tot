@@ -2293,6 +2293,7 @@ struct AttachmentHost {
     fail_sends: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    interrupted_history: usize,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
 
@@ -2406,6 +2407,13 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
+                    "/api/agent" if h.interrupted_history > 0 => {
+                        h.interrupted_history -= 1;
+                        ("503 Unavailable", json!({
+                            "code":"conversation-backend-unavailable",
+                            "error":"Tot’s conversation backend is temporarily unavailable."
+                        }))
+                    }
                     "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => ("200 OK", json!({"items":h.worker_history})),
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
@@ -2475,6 +2483,48 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         assert!(rt.state.refresh.is_pending(), "the blocked catalog is independent of history");
         drop(release);
     }
+}
+
+#[test]
+fn project_history_recovers_without_claiming_the_workers_disconnected() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message","itemId":"saved","messageId":"saved","text":"Saved reply"
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.next_read = 0.;
+    pump(&mut rt, "saved reply", |s| s.messages.iter().any(|m| m.text == "Saved reply"));
+
+    fixture.lock().unwrap().interrupted_history = 2;
+    rt.state.next_read = 0.;
+    pump(&mut rt, "first interrupted refresh", |s| matches!(s.history_error, Some(HistoryNotice::Retrying)));
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(find(&rt, "project-workers-indicator").is_some());
+    assert_eq!(rt.state.messages[0].text, "Saved reply");
+
+    rt.state.next_read = 0.;
+    pump(&mut rt, "persistent interruption", |s| matches!(s.history_error, Some(HistoryNotice::Reconnecting)));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Reconnecting to Tot’s conversation backend…")));
+    assert!(find(&rt, "project-workers-indicator").is_some());
+    assert_eq!(rt.state.messages[0].text, "Saved reply");
+
+    fixture.lock().unwrap().worker_history.push(json!({
+        "type":"assistant_message","itemId":"recovered","messageId":"recovered","text":"Recovered reply"
+    }));
+    rt.state.next_read = 0.;
+    pump(&mut rt, "recovered reply", |s| s.messages.iter().any(|m| m.text == "Recovered reply"));
+    assert!(rt.state.history_error.is_none());
+    settle(&mut rt);
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(find(&rt, "project-workers-indicator").is_some());
 }
 
 #[test]

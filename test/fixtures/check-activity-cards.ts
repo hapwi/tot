@@ -38,6 +38,40 @@ const server = await createServer({
 });
 await server.listen();
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
+async function checkConnectionNotice(page: import("../../backend/apps/server/node_modules/playwright-core").Page, errors: string[]) {
+  const workerNotice = "Could not refresh project activity. Showing the last reported activity.";
+  const chatNotice = "Reconnecting to Tot. Showing the last reported conversation activity.";
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
+  const assistant = page.getByRole("button", { name: "View Tot activity", exact: true });
+  const project = page.getByRole("button", { name: "View Project 0 activity" });
+  await page.route("**/api/agents", (route) => route.fulfill({ status: 503 }));
+  await page.evaluate(() => (window as any).refreshFixtureAgents());
+  await assistant.click();
+  assert.equal(await page.getByRole("dialog").getByRole("status").count(), 0);
+  await page.keyboard.press("Escape");
+  await project.click();
+  await page.getByText(workerNotice, { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.route("**/api/agents", (route) => route.fulfill({ json: {
+    agents: [{
+      ownedByTot: true, environmentId: "worker-env", projectId: "project-0",
+      projectTitle: "Project 0", threadId: "worker-0", runId: "run-0",
+      title: "Project task 0", status: "running",
+    }],
+    paused: [], errors: [], projectActivity: [],
+  } }));
+  await page.evaluate(() => (window as any).refreshFixtureAgents());
+  await page.evaluate(() => (window as any).connectionFixture.offline());
+  await project.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Project task 0", exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog").getByRole("status").count(), 0);
+  await page.keyboard.press("Escape");
+  await assistant.click();
+  await page.getByText(chatNotice, { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log("PASS project activity errors and Tot conversation reconnect appear on their own cards");
+}
 try {
   const page = await browser.newPage();
   const projectBotOnly = process.argv.includes("--project-bot");
@@ -52,6 +86,21 @@ try {
     }
     return route.fulfill({ json: { personas: [], entries: [] } });
   });
+  if (process.argv.includes("--connection-notice")) {
+    await checkConnectionNotice(page, errors);
+  } else await checkActivity(page, errors, pauses, projectBotOnly, timersOnly);
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+async function checkActivity(
+  page: import("../../backend/apps/server/node_modules/playwright-core").Page,
+  errors: string[],
+  pauses: unknown[],
+  projectBotOnly: boolean,
+  timersOnly: boolean,
+) {
   if (timersOnly) {
     const startedAt = new Date(Date.now() - 70_000).toISOString();
     await page.route("**/api/act-as", (route) => route.fulfill({ json: {
@@ -232,8 +281,8 @@ try {
     );
     assert.equal(await project.evaluate((el) => getComputedStyle(el).animationName), "none");
     await page.evaluate(() => (window as any).connectionFixture.offline());
-    await project.click();
-    await page.getByText("Connection lost. Showing the last reported activity.", { exact: true }).waitFor();
+    await own.click();
+    await page.getByText("Reconnecting to Tot. Showing the last reported conversation activity.", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     assert.equal(
       await page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
@@ -246,7 +295,4 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(`Screenshots ${artifacts}`);
-} finally {
-  await browser.close();
-  await server.close();
 }

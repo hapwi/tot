@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
 import { Connections } from "../src/connections.ts";
+import { T3 } from "../src/t3.ts";
 import { TotProjects, assertExternalProjectIdle } from "../src/projects.ts";
 import { isNativeRequest } from "../src/chat/web-client.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
@@ -351,6 +352,39 @@ test("imports twenty existing repositories into Tot without moving code or exter
   assert.throws(() => f.roles.forNewWork("regular-t3"), /belongs to Tot/);
   await f.service.initialize();
   assert.equal(f.mutations.length, 20, "Restarts do not import twice");
+});
+
+test("an unreachable project backend names its owner without changing external T3 errors", async (t) => {
+  const { store } = await fixture(t);
+  const endpoint = "http://127.0.0.1:4319";
+  let unauthorized = false;
+  const client = new T3(store, {
+    fetchImpl: async () => {
+      if (unauthorized) return new Response(null, { status: 401 });
+      throw new Error("offline");
+    },
+  });
+  const connection = {
+    endpoint, environmentId: "env", token: "test", expiresAt: Date.now() + 60_000,
+    credentialId: "test",
+  };
+  store.set("connection", { ...connection, owner: "tot" });
+  await assert.rejects(client.descriptor(endpoint), {
+    message: "Tot’s project backend did not answer. Check Tot on the host and try again.",
+  });
+  await assert.rejects(client.descriptor("http://127.0.0.1:3773"), /Check that T3 Code is running/);
+  await assert.rejects(client.request("tools/list", {}, 1000), {
+    message: "The connection to Tot’s project backend was interrupted. Saved work will be reconciled before retrying.",
+  });
+  unauthorized = true;
+  await assert.rejects(client.request("tools/list", {}, 1000), {
+    message: "Tot’s project backend did not authorize this request. Check Tot on the host.",
+  });
+  store.set("connection", connection);
+  unauthorized = false;
+  await assert.rejects(client.request("tools/list", {}, 1000), {
+    message: "T3 connection was interrupted. Saved work will be reconciled before retrying.",
+  });
 });
 
 test("previous T3 work is history, not a configurable worker, and disconnecting T3 Code keeps projects and run references", async (t) => {

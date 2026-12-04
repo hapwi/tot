@@ -4130,6 +4130,23 @@ test("disconnected regular T3 blocks project work while Tot native research rema
   assert.equal(research.result.structuredContent.taskId, "task");
 });
 
+test("an unready Tot project backend does not blame external T3 Code", async (t) => {
+  const f = fixture(t);
+  const { Connections } = await import("../src/connections.ts");
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  f.chat.worker.roles = new Connections(f.chat.store, { ownedProjects: true });
+  f.chat.workerMcp = new WorkerMcp(f.chat);
+  const launch = await f.invoke("worker_t3_thread_launch", {
+    projectId: "project",
+    message: "Do work",
+  });
+  assert.equal(launch.result.isError, true);
+  assert.equal(
+    launch.result.content[0].text,
+    "Tot’s project backend is not ready. Check Tot on the host and try again.",
+  );
+});
+
 const full = (revision: string) => ({ providers: ["codex", "claude"], revision });
 
 test("a repeated native catalog read returns one small marker, and fresh, a new run, a change or an error return the full catalog", async (t) => {

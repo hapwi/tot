@@ -34,6 +34,20 @@ extension ProtocolChecks {
         check(ConnectionIssue.describe(URLError(.notConnectedToInternet), endpoint: nil).title == "Network unavailable")
         check(ConnectionIssue.describe(TotError.http(503, "unavailable"), endpoint: nil).title == "Host needs attention")
         check(ConnectionIssue.describe(TotError.http(401, "expired"), endpoint: nil).title == "Pairing required")
+        let outage = ConnectionIssue.describe(URLError(.cannotConnectToHost), endpoint: nil)
+        check(ConnectionIssue.conversationTitle(threadCurrent: true, hasThreadWindow: true,
+                                                hostConnected: false, restoredSnapshot: false,
+                                                writeReady: true, issue: outage) == nil,
+              "A live conversation must not show an outage from another request.")
+        check(ConnectionIssue.conversationTitle(threadCurrent: false, hasThreadWindow: true,
+                                                hostConnected: true, restoredSnapshot: false,
+                                                writeReady: true, issue: nil) == "Syncing conversation…")
+        check(ConnectionIssue.conversationTitle(threadCurrent: false, hasThreadWindow: true,
+                                                hostConnected: false, restoredSnapshot: false,
+                                                writeReady: false, issue: outage) == "Host unavailable")
+        check(ConnectionIssue.conversationTitle(threadCurrent: false, hasThreadWindow: false,
+                                                hostConnected: true, restoredSnapshot: false,
+                                                writeReady: true, issue: nil) == nil)
         print("Saved conversation: result restoration without a task list, secret and approval exclusion, and actionable connection errors passed")
     }
 

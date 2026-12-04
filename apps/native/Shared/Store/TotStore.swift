@@ -497,14 +497,16 @@ final class TotStore {
         guard let id else { return nil }
         return workByID[id]
     }
-    /// Truthful connection state for the transcript: nil while live and current.
-    var reconnectingConversation: Bool {
-        guard state != nil, connection != nil else { return false }
-        switch phase {
-        case "Paused", "Disconnected", "Pairing required": return false
-        default: return !(restoredSnapshot && chatWriteReady) && (phase != "Connected" || restoredSnapshot || connectionIssue != nil)
-        }
+    var conversationConnectionTitle: String? {
+        guard state != nil, connection != nil,
+              !["Paused", "Disconnected", "Pairing required"].contains(phase) else { return nil }
+        return ConnectionIssue.conversationTitle(
+            threadCurrent: threadCurrent, hasThreadWindow: threadWindow != nil,
+            hostConnected: phase == "Connected", restoredSnapshot: restoredSnapshot,
+            writeReady: chatWriteReady, issue: connectionIssue
+        )
     }
+    var reconnectingConversation: Bool { conversationConnectionTitle != nil }
     var restoringHostUpdate: Bool { hostUpdate?.phase == .completed }
     var hostUpdateTitle: String? {
         guard let update = hostUpdate, phase != "Pairing required" else { return nil }
@@ -1011,7 +1013,9 @@ final class TotStore {
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
+                    if !self.streamReceiving {
+                        self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
+                    }
                     self.refreshNeeded = true
                     do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
                     retryDelay = min(retryDelay * 2, 30)

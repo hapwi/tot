@@ -142,7 +142,7 @@ function composerLock(hasActiveWork: boolean) {
 
 function composerNotice(overBudget: boolean) {
   return overBudget
-    ? "T3 accepts up to 80 MiB of images per message. Remove some images or send them separately."
+    ? "Tot accepts up to 80 MiB of images per message. Remove some images or send them separately."
     : null;
 }
 
@@ -657,14 +657,14 @@ export function useAttachmentDraft(
     try {
       const valid = batch.map(normalizeImage).filter((file) => {
         if (file.size && file.size <= 50 * 1024 * 1024) return true;
-        onError("T3 accepts files up to 50 MiB. Choose a nonempty file within that limit.");
+        onError("Tot accepts files up to 50 MiB. Choose a nonempty file within that limit.");
         return false;
       });
       for (const file of await distinctImages(valid)) {
         if (
           photoRef.current.filter((item) => !staged.current.has(item.id)).length >= MAX_PHOTO_COUNT
         ) {
-          onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
+          onError(`Tot accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
           break;
         }
         const id = crypto.randomUUID();
@@ -736,7 +736,7 @@ export function useAttachmentDraft(
       if (!wouldExceedInputLimit) return false;
       onError(
         photoRef.current.length >= MAX_PHOTO_COUNT
-          ? `T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message. Remove one, then paste again.`
+          ? `Tot accepts up to ${MAX_PHOTO_COUNT} attachments per message. Remove one, then paste again.`
           : "Pasted text is too large to attach. Your clipboard is unchanged; save a smaller excerpt as a file.",
       );
       return true;

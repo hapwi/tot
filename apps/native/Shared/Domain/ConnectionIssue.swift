@@ -4,6 +4,15 @@ struct ConnectionIssue: Equatable {
     let title: String
     let guidance: String
 
+    static func conversationTitle(threadCurrent: Bool, hasThreadWindow: Bool, hostConnected: Bool,
+                                  restoredSnapshot: Bool, writeReady: Bool, issue: Self?) -> String? {
+        if threadCurrent { return nil }
+        if !hostConnected, let issue { return issue.title }
+        if restoredSnapshot && writeReady { return nil }
+        if !hostConnected || restoredSnapshot { return issue?.title ?? "Reconnecting to Tot" }
+        return hasThreadWindow ? "Syncing conversation…" : nil
+    }
+
     static func describe(_ error: Error, endpoint: String?) -> Self {
         if let problem = error as? TotError, case .http(let status, _) = problem {
             if status == 401 { return Self(title: "Pairing required", guidance: "This device’s access expired or was revoked. Create a new pairing link on your Tot host.") }
