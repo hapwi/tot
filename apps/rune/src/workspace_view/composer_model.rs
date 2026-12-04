@@ -1380,7 +1380,7 @@ mod tests {
         value["selection"]["options"] = serde_json::json!({"effort": "low"});
         value["discovery"]["providers"][1]["models"] = serde_json::json!([
             {"id": "claude-opus-5-5", "options": [
-                {"type":"select","id":"effort","label":"Effort","options":[{"id":"low","label":"Low"},{"id":"max","label":"Max"}]},
+                {"type":"select","id":"thought_level","label":"Thinking level","options":[{"id":"low","label":"Low"},{"id":"max","label":"Max"}]},
                 {"type":"boolean","id":"thinking","label":"Thinking","currentValue":true}
             ]},
             {"id": "claude-haiku-5-5", "options": [
@@ -1395,7 +1395,7 @@ mod tests {
         rt.state.surfaces.choose_lead_model("claude".into(), "claude-opus-5-5".into(), "Opus".into());
         pump(&mut rt, |s| !s.surfaces.composer_model_switching);
         assert_eq!(selection_posts(&posts)[0], serde_json::json!({"providerId":"claude","modelId":"claude-opus-5-5",
-            "options":{"effort":"low","thinking":true}}));
+            "options":{"thought_level":"low","thinking":true}}));
         rt.state.surfaces.request_lead_model_load();
         pump(&mut rt, |s| s.surfaces.lead_model_data.as_ref().and_then(|lm| lm.selection.as_ref())
             .is_some_and(|sel| sel.model_id == "claude-opus-5-5") && !s.surfaces.lead_model_load.is_pending());

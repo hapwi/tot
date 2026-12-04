@@ -903,10 +903,12 @@ pub struct ModelSettingChoice {
 }
 
 impl ModelSetting {
-    /// The provider's reasoning (effort) choice, matched the same way as the host's defaults.
+    /// The provider's reasoning choice, including the ACP thought-level option.
     pub fn is_reasoning(&self) -> bool {
         let name = format!("{} {}", self.id, self.label).to_lowercase();
-        self.kind == "select" && !self.options.is_empty() && (name.contains("effort") || name.contains("reason"))
+        self.kind == "select" && !self.options.is_empty()
+            && (name.contains("effort") || name.contains("reason")
+                || matches!(self.id.as_str(), "thought_level" | "thinkingLevel" | "thinking_level"))
     }
 
     pub fn choice_label(&self, value: &Value) -> Option<&str> {
