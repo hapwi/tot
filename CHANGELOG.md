@@ -2,18 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.9.4
-
-Project cleanup understands plain-language requests, and the chat composer lets go when you use the browser.
-
-### Desktop
-
-- Clicking or scrolling inside a browser page releases the chat composer’s focus without changing your draft.
-
-### Host
-
-- Tot understands a request to discard all remaining local work and sync a project to remote main without asking you to repeat exact phrases. Remote branches stay untouched.
-
 ### iPhone development build
 
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.
@@ -25,6 +13,20 @@ Project cleanup understands plain-language requests, and the chat composer lets 
 - Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.9.4 - 2026-12-04
+
+GitHub published release `469067534` as Latest stable from `edf870072850164fc5a642824ee0a1917306ba3c` with 12 verified assets. [Tot 1.9.4](https://github.com/hapwi/tot/releases/tag/v1.9.4)
+
+Project cleanup understands plain-language requests, and the chat composer lets go when you use the browser.
+
+### Desktop
+
+- Clicking or scrolling inside a browser page releases the chat composer’s focus without changing your draft.
+
+### Host
+
+- Tot understands a request to discard all remaining local work and sync a project to remote main without asking you to repeat exact phrases. Remote branches stay untouched.
 
 ## 1.9.3 - 2026-12-04
 
