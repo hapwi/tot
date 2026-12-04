@@ -3,7 +3,7 @@
 
 use crate::{
     work_area::WorkAreaState,
-    work_area_client::{SimulatorHostState, SimulatorInventory, WorkAreaClient},
+    work_area_client::{SimulatorDevice, SimulatorHostState, SimulatorInventory, WorkAreaClient},
 };
 use rune::{Image, Latest, Phase, TextEdit, Waker};
 use serde::Deserialize;
@@ -30,6 +30,12 @@ pub struct RemoteSimulator {
     pub mac_user: TextEdit,
     pub mac_alias: bool,
     pub setup: bool,
+    /// Shows the Mac connection form when Macs are already registered.
+    pub connect_open: bool,
+    /// The host action in flight, so the panel can say what it is waiting for.
+    pub pending: Option<&'static str>,
+    /// The user closed the last session. The simulator keeps running on its Mac.
+    pub released: bool,
     operation: Latest<Result<Reply, String>>,
     stream: Option<FrameStream>,
     input: Option<InputQueue>,
@@ -47,6 +53,9 @@ impl Default for RemoteSimulator {
             mac_user: TextEdit::new(""),
             mac_alias: false,
             setup: false,
+            connect_open: false,
+            pending: None,
+            released: false,
             operation: Latest::default(),
             stream: None,
             input: None,
@@ -332,6 +341,15 @@ impl RemoteSimulator {
             _ => 18,
         });
         self.setting_up = true;
+        self.pending = match body["action"].as_str() {
+            Some("open") => Some("open"),
+            Some("close") => Some("close"),
+            Some("discover") => Some("discover"),
+            Some("connect") => Some("connect"),
+            Some("install") => Some("install"),
+            Some("configure") => Some("configure"),
+            _ => None,
+        };
         self.operation
             .request((), move |()| match body["action"].as_str() {
                 Some("open") => client
@@ -372,21 +390,29 @@ impl RemoteSimulator {
         let mut error = None;
         if let Some(result) = self.operation.take() {
             self.setting_up = false;
+            let connected = self.pending.take() == Some("connect");
             match result {
                 Ok(Reply::Opened(mut receipt)) => {
+                    self.released = false;
                     self.screen = None;
                     self.stream_error = None;
                     self.session = receipt.session.take();
                     self.setup = false;
                 }
                 Ok(Reply::Closed) => {
+                    self.released = true;
                     self.session = None;
                     self.screen = None;
                     self.stream_error = None;
                     self.stream = None;
                     self.input = None;
                 }
-                Ok(Reply::Inventory(state)) => inventory = Some(state),
+                Ok(Reply::Inventory(state)) => {
+                    if connected {
+                        self.connect_open = false;
+                    }
+                    inventory = Some(state)
+                }
                 Err(err) => error = Some(err),
             }
             changed = true;
@@ -456,9 +482,21 @@ impl WorkAreaState {
         }
     }
 
-    pub fn simulator_use_alias(&mut self, tab: u64) {
+    pub fn simulator_use_alias(&mut self, tab: u64, alias: bool) {
         if let Some(sim) = self.find_simulator_mut(tab) {
-            sim.remote.mac_alias = !sim.remote.mac_alias;
+            sim.remote.mac_alias = alias;
+        }
+    }
+
+    pub fn simulator_toggle_connect(&mut self, tab: u64) {
+        if let Some(sim) = self.find_simulator_mut(tab) {
+            sim.remote.connect_open = !sim.remote.connect_open;
+        }
+    }
+
+    pub fn dismiss_simulator_error(&mut self, tab: u64) {
+        if let Some(sim) = self.find_simulator_mut(tab) {
+            sim.action_error = None;
         }
     }
 
@@ -548,6 +586,82 @@ impl WorkAreaState {
     }
 }
 
+/// Where first-time simulator setup stands, derived only from the host's reported state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupStage {
+    /// Simulators are off on this host. Turning them on is an explicit grant.
+    Off,
+    /// The device hub is installing or starting on this host or a connected Mac.
+    Busy(Option<String>),
+    /// The hub failed and no Mac is ready.
+    Failed(Option<String>),
+    /// No registered machine can run Xcode, with the reported reason when there is one.
+    NeedsMac(Option<String>),
+    /// A Mac is ready but listed no iOS simulators.
+    NoSimulators,
+    Ready,
+}
+
+/// Same readiness rule as T3's device panel: `hostStatus` only describes this machine. A Linux
+/// host never starts its own hub, so a ready connected Mac also makes simulators ready.
+pub fn setup_stage(host: &SimulatorHostState, devices: &[SimulatorDevice]) -> SetupStage {
+    if host.host_status == "disabled" {
+        return SetupStage::Off;
+    }
+    let statuses = host.host_statuses.values();
+    let ready = host.host_status == "ready" || statuses.clone().any(|s| s.status == "ready");
+    let detail = || {
+        host.host_status_detail.clone().filter(|d| !d.trim().is_empty()).or_else(|| {
+            host.host_statuses.values().find_map(|s| s.detail.clone().filter(|d| !d.trim().is_empty()))
+        })
+    };
+    if !ready
+        && std::iter::once(host.host_status.as_str())
+            .chain(statuses.map(|s| s.status.as_str()))
+            .any(|status| status == "installing" || status == "starting")
+    {
+        return SetupStage::Busy(detail());
+    }
+    if !devices.is_empty() {
+        return SetupStage::Ready;
+    }
+    // Older hosts omit platform details. Treat their registered Macs as capable.
+    let capable = host.hosts.iter().any(|mac| mac.ios().is_none_or(|ios| ios.available));
+    if !capable {
+        let reason = host.hosts.iter().filter_map(|mac| mac.ios()?.reason.clone()).next();
+        return SetupStage::NeedsMac(reason);
+    }
+    if !ready && host.host_status == "failed" {
+        return SetupStage::Failed(detail());
+    }
+    SetupStage::NoSimulators
+}
+
+/// A next step for common Mac connection and session errors. The host's message stays visible.
+pub fn error_hint(error: &str) -> Option<&'static str> {
+    let lower = error.to_ascii_lowercase();
+    let has = |needle: &str| lower.contains(needle);
+    Some(if has("host key verification") || has("known_hosts") {
+        "This host does not trust the Mac's SSH host key yet. Connect once from a terminal on the Tot host to confirm it, then try again."
+    } else if has("permission denied") || has("publickey") {
+        "The Mac did not accept this host's SSH key. Add the Tot host's public key to the Mac, or choose an SSH alias that already signs in."
+    } else if has("could not resolve") || has("name or service not known") || has("nodename nor servname") {
+        "Check the Mac's Tailscale name, and that the Mac and the Tot host are on the same tailnet."
+    } else if has("connection refused") || has("timed out") || has("no route to host") {
+        "Turn on Remote Login on the Mac in System Settings > General > Sharing, and keep the Mac awake."
+    } else if has("xcode") || has("runtime") {
+        "Install Xcode on the Mac and open it once to finish setup. Then check again."
+    } else if has("full control") || has("not have access") || has("reconnect to tot") {
+        "Use a Tot device paired with full control of this host."
+    } else if has("no longer open") {
+        "Open the simulator again from the device list."
+    } else if has("already open") {
+        "Close the simulator in its other Tot viewer, or choose another device."
+    } else {
+        return None;
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,5 +675,42 @@ mod tests {
         assert!(
             next_mjpeg_frame(&mut &b"--frame\r\nContent-Length: 999999999\r\n\r\n"[..]).is_err()
         );
+    }
+
+    fn host(value: Value) -> SimulatorHostState {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn device(booted: bool) -> SimulatorDevice {
+        SimulatorDevice { id: "d".into(), host_id: "mac".into(), name: "iPhone".into(),
+            runtime: "iOS 18".into(), state: if booted { "Booted" } else { "Shutdown" }.into() }
+    }
+
+    #[test]
+    fn simulator_setup_counts_connected_macs_and_reports_the_real_blocker() {
+        let off = host(json!({"hostStatus":"disabled","hosts":[]}));
+        assert_eq!(setup_stage(&off, &[]), SetupStage::Off);
+        // A Linux host reports its own platform as unavailable and never starts a hub.
+        let linux = host(json!({"hostStatus":"idle","hosts":[{"id":"local","label":"This host","kind":"local",
+            "platforms":[{"platform":"ios","available":false,"reason":"Xcode requires macOS."}]}]}));
+        assert_eq!(setup_stage(&linux, &[]), SetupStage::NeedsMac(Some("Xcode requires macOS.".into())));
+        let starting = host(json!({"hostStatus":"idle","hostStatuses":{"mac":{"status":"starting","detail":"Starting hub"}},
+            "hosts":[{"id":"mac","label":"Studio","kind":"ssh","platforms":[{"platform":"ios","available":true}]}]}));
+        assert_eq!(setup_stage(&starting, &[]), SetupStage::Busy(Some("Starting hub".into())));
+        let mac_ready = host(json!({"hostStatus":"idle","hostStatuses":{"mac":{"status":"ready"}},
+            "hosts":[{"id":"mac","label":"Studio","kind":"ssh","platforms":[{"platform":"ios","available":true}]}]}));
+        assert_eq!(setup_stage(&mac_ready, &[]), SetupStage::NoSimulators);
+        assert_eq!(setup_stage(&mac_ready, &[device(false)]), SetupStage::Ready);
+        let failed = host(json!({"hostStatus":"failed","hostStatusDetail":"Hub crashed",
+            "hosts":[{"id":"mac","label":"Studio"}]}));
+        assert_eq!(setup_stage(&failed, &[]), SetupStage::Failed(Some("Hub crashed".into())));
+    }
+
+    #[test]
+    fn simulator_errors_get_an_actionable_next_step() {
+        assert!(error_hint("ssh: Could not resolve hostname studio: Name or service not known").unwrap().contains("Tailscale"));
+        assert!(error_hint("Permission denied (publickey).").unwrap().contains("SSH key"));
+        assert!(error_hint("Host key verification failed.").unwrap().contains("host key"));
+        assert!(error_hint("Something else").is_none());
     }
 }

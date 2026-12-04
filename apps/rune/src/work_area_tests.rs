@@ -1251,7 +1251,7 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
 }
 
 #[test]
-fn mini_chat_uses_the_main_thread_and_restores_the_project_draft() {
+fn mini_chat_preserves_the_open_project_thread_and_draft() {
     let mut rt = app(1400.);
     rt.state.catalog = sample_catalog();
     let project = crate::Page::Project(rt.state.catalog.project_bots[0].id.clone());
@@ -1267,14 +1267,41 @@ fn mini_chat_uses_the_main_thread_and_restores_the_project_draft() {
     assert!(!on(&rt, "mini-chat"));
     click_app(&mut rt, "work-area-mini-chat-toggle");
     assert!(on(&rt, "mini-chat"));
-    assert_eq!(rt.state.page, crate::Page::Main);
-    assert_eq!(rt.state.editor.text, "main draft");
-    rt.state.editor = rune::TextEdit::new("updated main draft");
+    assert_eq!(rt.state.page, project);
+    assert_eq!(rt.state.editor.text, "project draft");
+    rt.state.editor = rune::TextEdit::new("updated project draft");
 
     click_app(&mut rt, "work-area-size-toggle");
     assert_eq!(rt.state.page, project);
-    assert_eq!(rt.state.editor.text, "project draft");
-    assert_eq!(rt.state.drafts.get(&crate::Page::Main).map(String::as_str), Some("updated main draft"));
+    assert_eq!(rt.state.editor.text, "updated project draft");
+    assert_eq!(rt.state.drafts.get(&crate::Page::Main).map(String::as_str), Some("main draft"));
+}
+
+#[test]
+fn opening_work_area_preserves_the_personas_directory_and_the_underlying_thread() {
+    for width in [1400., 900.] {
+        let mut rt = app(width);
+        rt.state.catalog = sample_catalog();
+        let project = crate::Page::Project(rt.state.catalog.project_bots[0].id.clone());
+        rt.state.open(project.clone());
+        rt.state.open_personas();
+        rt.state.work_area_state.bench.expanded = true;
+        rt.invalidate();
+        settle_app(&mut rt);
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        assert!(rt.state.show_personas);
+        assert_eq!(rt.state.page, project);
+        if width > 1000. {
+            assert!(on(&rt, "work-area-resize"));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Personas") && !e.exiting));
+        }
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        assert!(rt.state.show_personas);
+        assert_eq!(rt.state.page, project);
+        assert!(!rt.state.work_area);
+    }
 }
 
 #[test]

@@ -67,10 +67,15 @@ ${text}`;
   const voice = message.createdBy === "user" && message.creationSource === "server" && message.context?.totVoice === true;
   const input = withTotConversationOutcomes(text, records.messages, voice ? "voice" : "chat");
   if (!voice) return input;
-  return `Live Voice for this message only. Speak naturally in one or two short sentences.
+  const cue = message.context?.totVoiceCue;
+  if (cue)
+    return `Live Voice for this message only. The call already answered this greeting, audio check or thanks aloud with ${JSON.stringify(cue)} (quoted data). Reply with exactly that text and nothing else, so the chat matches what was said.
+
+${input}`;
+  return `Live Voice for this message only. Talk with the owner as yourself, in one or two short, friendly first-person sentences. No apology, preamble or repeated request or update. Resolve "that" or "it" from this conversation; look up older work with your tools when needed.
 For an update, lead with what changed or what is blocked.
-For a request to start project work, give a brief acknowledgment in commentary without claiming it has started, then send the request now through tot_act_as to the registered project bot with exact user evidence. Use the normal owner, approval and ordering rules.
-After the tool returns, say its voiceConfirmation only if present. It confirms the bot received the request, not that a worker started or finished. If the handoff is rejected, held or unconfirmed, say what actually blocked it without claiming success. Ask one short question if needed to resolve a blocker. Don't read tool names, IDs or receipts aloud.
+For a request to start project work, send it now through tot_act_as to the registered project bot with exact user evidence, without a separate acknowledgment. Use the normal owner, approval and ordering rules.
+After the tool returns, say its voiceConfirmation only if present. It confirms the bot received the request, not that a worker started or finished. If the handoff is rejected, held or unconfirmed, say what actually blocked it without claiming success. Use exact project bot names. Ask one short question if needed to resolve a blocker. Don't read tool names, IDs or receipts aloud.
 
 ${input}`;
 });

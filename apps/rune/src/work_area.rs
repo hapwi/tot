@@ -282,6 +282,10 @@ impl SimulatorTab {
         self.notice = inventory.notice;
         self.remote.host = inventory.native;
         self.devices = inventory.devices;
+        // Running simulators first, as T3 lists them, so the default is the one that opens fastest.
+        self.devices.sort_by(|a, b| {
+            (b.state == "Booted").cmp(&(a.state == "Booted")).then_with(|| a.name.cmp(&b.name))
+        });
         if self.selected_device_id.as_deref()
             .is_none_or(|id| !self.devices.iter().any(|device| simulator_key(device) == id))
         {

@@ -16,6 +16,7 @@ mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
 mod composer_model;
+pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod persona_icons;
 pub(crate) mod composer_stash;
@@ -696,8 +697,12 @@ fn rail_mark(icon: El) -> El {
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
+fn conversation_shown_under_work_area(s: &State) -> bool {
+    !s.in_flight && !s.show_personas && !s.surfaces.is_open()
+}
+
 pub(crate) fn conversation_shown(s: &State) -> bool {
-    !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
+    conversation_shown_under_work_area(s) && (!s.work_area || s.work_area_state.bench.split())
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -1003,14 +1008,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
         }
-        item = item.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
+        let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
         let slot_key = format!("sidebar-status/{}", p.id);
         if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
             // Active status (working spinner, attention, paused, etc.) takes over the rightmost slot.
-            item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
+            item = item.children(unread)
+                .child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
         } else if p.pinned {
             // Quiet pin sits in the rightmost trailing slot when idle.
-            item = item.child(
+            item = item.children(unread).child(
                 el().key(slot_key)
                     .size(16., 16.)
                     .center()
@@ -1023,7 +1029,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                     ),
             );
         } else {
-            item = item.child(el().key(slot_key).size(16., 16.));
+            item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
         }
         projects = projects.child(item);
         visible += 1;
@@ -1847,9 +1853,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_width = bench.shown_width(bench_row);
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
-    let mini = mini_eligible && s.page == Page::Main && s.work_area_state.mini_chat.open
+    let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
         && !s.work_area_state.reveal.lingering();
-    let sync_work_area_chat = if mini_eligible { s.page != Page::Main } else { s.work_area_chat_return.is_some() };
     if !mini {
         s.browser.occlude(None);
     }
@@ -1895,10 +1900,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.browser.voice_overlay(None);
         }
         window = window.children(voice_overlay);
-        if sync_work_area_chat {
-            window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
-                .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
-        }
         if s.changes_menu.open {
             window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, actions_x + CHROME_ACTION_W));
         }
@@ -2484,9 +2485,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w(column)
             .gap(6.)
             .items_start();
-        let handoff = in_worker && message.is_handoff();
+        let handoff = (in_worker || project.is_some()) && message.is_handoff();
         if mine || handoff {
-            let foldable = body.chars().count() > 460 || body.lines().count() > 7;
+            let foldable = if handoff {
+                body.chars().count() > 96 || body.lines().count() > 1
+            } else {
+                body.chars().count() > 460 || body.lines().count() > 7
+            };
             // Expansion follows the message's identity, so it survives refreshes and prepends.
             let ident = message.id.clone().unwrap_or_else(|| body.to_owned());
             let folded = foldable && !s.expanded_messages.contains(&ident);
@@ -2495,7 +2500,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .max_w(bubble_width - 28.)
                 .selectable(true);
             if folded {
-                copy = copy.max_lines(4);
+                copy = copy.max_lines(if handoff { 1 } else { 4 });
             }
             let mut bubble = col()
                 .max_w(bubble_width)
@@ -2506,8 +2511,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 // the tail at the bottom-right; replies from this thread stay at the leading side.
                 .corners([16., 16., 6., 16.])
                 .continuous_corners()
-                .fill(c.raised)
-                .border_gradient(1., c.shine, c.raised)
+                .fill(if handoff { c.well } else { c.raised })
+                .border_gradient(1., if handoff { c.well_top } else { c.shine },
+                    if handoff { c.well_rim } else { c.raised })
                 .items_start()
                 .child(copy);
             if foldable {
@@ -2549,7 +2555,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             item = item.items_end();
             if handoff {
                 // The sender's own name, from the host's attribution, above its message.
-                item = item.child(label(speaker, SECTION, c.secondary).key(format!("{entry}/sender")));
+                item = item.child(
+                    row().gap(5.).items_center().role("group").label(format!("Agent message from {speaker}"))
+                        .child(glyph(&icons::PERSONAS, 13., c.muted))
+                        .child(label(speaker, SECTION, c.secondary).max_lines(1).key(format!("{entry}/sender"))),
+                );
             }
             if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
                 let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
