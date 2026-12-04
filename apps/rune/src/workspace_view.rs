@@ -1523,6 +1523,25 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         groups += 1;
     }
 
+    if s.catalog_error.is_none() && let Some(workers) = &s.catalog.activity_workers {
+        let listed: std::collections::HashSet<_> = s.catalog.project_bots.iter()
+            .flat_map(|p| p.workers.iter().map(|w| w.thread_id.as_str())).collect();
+        let mut extra = well(col(), c, 12.).w_full().max_w(720.).padding(4.);
+        let mut count = 0;
+        for worker in workers.iter().filter(|w| !listed.contains(w.thread_id.as_str())
+            && s.decisions.live_attention_for_thread(&w.thread_id).is_none()) {
+            count += 1;
+            extra = extra.child(row().key(format!("flight-worker/{}", worker.thread_id)).px(8.).gap(8.)
+                .min_h(36.).items_center()
+                .child(activity::working_glyph(&s.activity, 16., 18., "Working"))
+                .child(label(&worker.title, LABEL, c.text).min_w(0.).max_lines(2)));
+        }
+        if count > 0 {
+            list = list.child(extra);
+            groups += 1;
+        }
+    }
+
     if let Some(err) = &s.catalog_error {
         list = list.child(
             row()
@@ -2683,24 +2702,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(stack);
     }
 
-    let thread_working = activity::active_thread_working(
-        &s.page,
-        &s.catalog,
-        &s.decisions,
-        s.activity.coordinator_session(),
-    );
-    if thread_working || s.thread_starting() {
-        let active_elapsed = worker.and_then(|w| elapsed_text(s, w));
-        transcript = transcript.child(activity::thread_working_row(
-            &s.activity,
-            &c,
-            column,
-            active_elapsed.as_deref(),
-            thread_working,
-        ));
-        rendered_entries += 1;
-    }
-
     if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history.is_pending()) {
         transcript = transcript.child(
             col()
@@ -2802,17 +2803,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
-    // Background work is not part of the bot's reply. Keep its status above the composer,
-    // outside the scrolling transcript, so it remains visible while reading earlier messages.
-    if matches!(&s.page, Page::Project(_)) && let Some(project) = project {
-        let working = project.workers.iter()
-            .filter(|worker| activity::run_is_working(&worker.thread_id, &worker.run, &s.decisions))
-            .count();
-        if working > 0 {
-            body = body.child(activity::project_workers_row(&s.activity, &c, column, working));
-        }
-    }
-
     // Open questions and approvals for this conversation, pinned above the composer.
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
@@ -2841,6 +2831,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     }) {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
+    }
+
+    if !compact {
+        body = body.child(composer_activity_card(s, &c, column));
     }
 
     if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
@@ -3083,6 +3077,46 @@ fn mini_chat_header(s: &State, project: Option<&Channel>, c: &Colors, area: [f32
 
 /// One optimistic user message from the moment it is sent: plain while traveling or waiting
 /// for history confirmation, then with the host's error and Retry / Edit if it failed.
+fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
+    let activity = activity::composer_activity(s);
+    let slot = el().key("composer-activity-slot").w(column).h(36.);
+    if !activity.visible() { return slot; }
+    let title = activity.title();
+    let subtitle = activity.has_secondary_count().then(|| activity.worker_count());
+    let accessible = subtitle.as_ref().map_or_else(|| title.clone(), |count| format!("{title}, {count} in progress"));
+    let mut status = row()
+        .key(if activity.workers > 0 && !activity.has_secondary_count() { "project-workers-indicator" } else { "working-indicator" })
+        .role("status").label(accessible)
+        .gap(8.).items_center().grow(1.).min_w(0.);
+    status = status.child(if activity.working || activity.workers > 0 {
+        activity::working_glyph(&s.activity, 17., 18., "Work in progress")
+    } else {
+        activity::status_slot(&s.activity, "Starting", 15., 18., c)
+    }.a11y_hidden()).child(label(&title, LABEL, c.text).grow(1.).a11y_hidden());
+    if let Some(count) = subtitle {
+        status = status.child(label(&count, META, c.secondary).a11y_hidden());
+    }
+    let mut card = well(row().key("composer-activity").w_full().h(36.).px(11.).gap(8.).items_center(), c, 10.)
+        .child(status);
+    if activity.workers > 0 && matches!(s.page, Page::Main | Page::Project(_)) {
+        let project = matches!(s.page, Page::Project(_));
+        card = card.child(el().size(28., 30.).center().radius(6.).hover_fill(c.hover)
+            .role("button").label(if project { "Open project team" } else { "Open work in flight" })
+            .key("composer-activity-details").cursor(Cursor::Pointer).focusable(true)
+            .on_press(move |s: &mut State| {
+                if project {
+                    s.show_team = true;
+                } else {
+                    s.surfaces.close();
+                    s.leave_for_surface();
+                    s.in_flight = true;
+                }
+            })
+            .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary)));
+    }
+    slot.child(card)
+}
+
 fn outgoing_bubble(
     s: &State,
     entry: &outbox::OutboxEntry,

@@ -15,7 +15,7 @@ struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     @ScaledMetric(relativeTo: .caption2) private var rowSpacing = TranscriptEnd.rowSpacing
-    /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
+    /// One 44pt card and the gap to the composer.
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
     @State private var userScrolling = false
@@ -356,9 +356,6 @@ struct ConversationView: View {
         return VStack(spacing: 8) {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
-                // Pills keep the same small inset from the composer glass whether it is compact or expanded.
-                AgentsBar(openProject: openProjectActivity)
-                    .padding(.horizontal, glassInset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
@@ -370,6 +367,8 @@ struct ConversationView: View {
                          insertion: reduceMotion ? .identity : .activityPillEntrance(),
                          removal: reduceMotion ? .identity : .activityPillExit()) { connectionNotice }
             }
+            AgentsBar(openProject: openProjectActivity)
+                .padding(.horizontal, glassInset)
         }
         .fixedSize(horizontal: false, vertical: true)
         // Card changes animate locally; nothing outside the cards moves with them.
@@ -739,12 +738,10 @@ struct TranscriptScrollerLocator: UIViewRepresentable {
 private struct DockLayout: Equatable {
     let activity: Bool
     let reconnecting: Bool
-    let personas: [String]
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
-        activity = !store.projectActivity.isEmpty || !store.delegatedChildren.isEmpty || store.coordinatorActivityLabel != nil
+        activity = store.composerActivity().visible
         reconnecting = store.hostUpdateTitle != nil || store.reconnectingConversation
-        personas = store.personaActivity.map(\.id)
         self.requests = requests.map(\.id)
     }
 }

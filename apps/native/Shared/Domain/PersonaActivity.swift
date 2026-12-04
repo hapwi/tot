@@ -7,6 +7,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let working: Bool?
         let attention: String?
         var waitingForWorkers: Bool? = nil
+        var executing: Bool? = nil
         var id: String { threadId }
         var needsInput: Bool { attention == "approval" || attention == "question" }
         var isWorking: Bool { working == true && !needsInput }

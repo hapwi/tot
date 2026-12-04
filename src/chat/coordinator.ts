@@ -4950,6 +4950,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             state: session.state,
             activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null,
             activeRunId: session.activeRunId,
+            executing: session.state === "running" && !!session.activeRunId &&
+              this.store.get(`chat-run:${session.id}:${session.activeRunId}`)?.status === "running",
             instructionHash: session.instructionHash,
             instructionVersion: session.instructionVersion,
             workflow: session.workflow,

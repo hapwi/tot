@@ -595,6 +595,7 @@ struct PhoneChannelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .footnote) private var activitySlot: CGFloat = 50
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     let channel: TotStore.PhoneChannel
     let hostID: String
@@ -700,18 +701,15 @@ struct PhoneChannelView: View {
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let projectID = channel.projectId {
-                    let running = store.phoneProjectIsRunning(projectID)
+                if channel.projectId != nil {
                     Button { openTeam(channel) } label: {
                         Label {
                             Text("Project team")
                         } icon: {
-                            TotIcon.inFlight.image(20).foregroundStyle(running ? Color.green : theme.foreground)
+                            TotIcon.inFlight.image(20).foregroundStyle(theme.foreground)
                         }
                         .labelStyle(.iconOnly)
                     }
-                    .tint(running ? .green : nil)
-                    .accessibilityValue(running ? "Work running" : "")
                     .accessibilityIdentifier("tot.channel.team")
                 }
             }
@@ -724,7 +722,7 @@ struct PhoneChannelView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             callDock
         }
-        .safeAreaBar(edge: .bottom, spacing: 0) { composer }
+        .safeAreaBar(edge: .bottom, spacing: 0) { channelComposerDock }
         .measureComposerViewport(dockViewport)
         .background { theme.background.ignoresSafeArea() }
         .modifier(ComposerDictationLifecycle(dictation: dictation))
@@ -750,6 +748,19 @@ struct PhoneChannelView: View {
             Button("OK") { dictation.notice = nil }
         } message: {
             Text(dictation.notice ?? "")
+        }
+    }
+
+    private var channelComposerDock: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: activitySlot)
+                .accessibilityHidden(true).allowsHitTesting(false)
+                .overlay(alignment: .bottom) {
+                    AgentsBar(channel: channel, threadId: reference?.threadId, submitting: sending)
+                        .padding(.horizontal, 24).padding(.bottom, 3)
+                        .frame(maxWidth: 760)
+                }
+            composer
         }
     }
 

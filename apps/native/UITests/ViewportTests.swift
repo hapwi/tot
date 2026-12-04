@@ -162,7 +162,7 @@ final class ViewportTests: XCTestCase {
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
         app.buttons["Activity"].tap()
-        assertLatest(latest, above: app.scrollViews["tot.task-cards"])
+        assertLatest(latest, above: app.descendants(matching: .any)["tot.composer-activity"].firstMatch)
         XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "Activity must not move a pinned reader")
         XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1, "Activity must not move the composer")
         app.buttons["Activity"].tap()
@@ -318,9 +318,11 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Native thread cards")).count, 1)
         XCTAssertFalse(card.staticTexts["Viewport check"].exists)
         app.buttons["Working"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["tot.coordinator-working"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Activity"].tap()
-        XCTAssertTrue(app.scrollViews["tot.task-cards"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["tot.composer-activity"].label.contains("Working"))
+        XCTAssertTrue(app.buttons["tot.composer-activity"].label.contains("1 worker"))
         XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
         card.buttons["Task details for Native thread cards"].tap()
         XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
@@ -328,8 +330,8 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-card-details")
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch.exists)
-        XCTAssertFalse(app.buttons["tot.coordinator-working"].exists)
+        XCTAssertTrue(app.buttons["tot.composer-activity"].exists)
+        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress")
         capture("native-thread-and-project-cards")
     }
 
@@ -510,7 +512,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Short"].tap()
         let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
         let composer = app.textViews["tot.composer"]
-        let cards = app.scrollViews["tot.task-cards"]
+        let cards = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
@@ -540,7 +542,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Short"].tap()
         let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
         let composer = app.textViews["tot.composer"]
-        let pill = app.descendants(matching: .any)["tot.coordinator-working"].firstMatch
+        let pill = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY

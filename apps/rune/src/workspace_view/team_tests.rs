@@ -126,6 +126,55 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
 }
 
 #[test]
+fn composer_activity_combines_live_work_and_preserves_layout() {
+    use crate::host::{Catalog, CoordinatorSession};
+
+    for size in [(1040., 740.), (430., 840.)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.rail_hidden = true;
+        s.catalog = serde_json::from_value::<Catalog>(serde_json::json!({
+            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"project-thread"}],
+            "personas": [{"id":"scout", "name":"Scout", "threadId":"scout-thread",
+                "threads":[{"threadId":"scout-thread","working":true,"executing":false}]}],
+            "activityWorkers": []
+        })).unwrap();
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let compose = find(&rt, "composer").unwrap();
+        let transcript = find(&rt, "transcript-stage").unwrap();
+        assert!(find(&rt, "composer-activity").is_none());
+        let workers = || serde_json::from_value(serde_json::json!([
+            {"threadId":"w1","rootThreadId":"project-thread"},
+            {"threadId":"w2","rootThreadId":"scout-thread"}
+        ])).unwrap();
+        rt.update(|s, _| {
+            s.catalog.activity_workers = workers();
+            s.activity.set_coordinator_session_for_test(Some(CoordinatorSession { state: "running".into(), ..Default::default() }));
+        });
+        settle(&mut rt);
+        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("working-indicator")).unwrap();
+        assert_eq!(status.label.as_deref(), Some("Working, 2 workers in progress"));
+        let card = find(&rt, "composer-activity").unwrap();
+        assert!(card[1] + card[3] <= compose[1]);
+        assert_eq!(find(&rt, "composer").unwrap(), compose);
+        assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
+        rt.update(|s, _| s.page = Page::Persona { id: "scout".into(), thread: None });
+        settle(&mut rt);
+        let worker_status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("project-workers-indicator")).unwrap();
+        assert_eq!(worker_status.label.as_deref(), Some("1 worker in progress"));
+        rt.update(|s, _| s.catalog_error = Some("Disconnected".into()));
+        settle(&mut rt);
+        assert!(find(&rt, "composer-activity").is_none());
+        rt.update(|s, _| {
+            s.catalog_error = None;
+            s.catalog.activity_workers = Some(Vec::new());
+        });
+        settle(&mut rt);
+        assert!(find(&rt, "composer-activity").is_none());
+    }
+}
+
+#[test]
 fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
     use crate::host::{Channel, Worker};
     use serde_json::json;

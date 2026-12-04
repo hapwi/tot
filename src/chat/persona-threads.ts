@@ -327,6 +327,26 @@ export class PersonaThreads {
     return original;
   }
 
+  composerWorkers(coordinatorThreadId?: string | null) {
+    if (coordinatorThreadId && !this.live) this.listen();
+    const workers = this.workspaceWorkers;
+    if (!workers) return [];
+    return [...workers].flatMap(([threadId, worker]) => {
+      const { status, paused, attention, activeRunId } = worker.run;
+      if (status !== "running" || !activeRunId || paused || attention) return [];
+      let root = worker.parent;
+      const ancestors = new Set([threadId]);
+      while (workers.has(root) && !ancestors.has(root)) {
+        ancestors.add(root);
+        root = workers.get(root)!.parent;
+      }
+      if (ancestors.has(root)) return [];
+      const owner = this.actAs.threadOwner(root);
+      if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) return [];
+      return [{ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" }];
+    });
+  }
+
   activity(id: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
@@ -385,6 +405,7 @@ export class PersonaThreads {
         ...thread,
         activeRunId: phase?.activeRunId ?? null,
         working,
+        executing: this.workspaceWorkers != null && this.liveProjectBotPhases.get(thread.threadId)?.state === "working",
         startedAt: projectBot ? phase?.startedAt ?? null : thread.startedAt,
         ...(queued ? { queued: true as const } : {}),
         ...(waiting ? { waitingForWorkers: true } : {}),
@@ -1225,7 +1246,6 @@ export class PersonaThreads {
       const reply = thread.latestVisibleMessage;
       const replyChanged = !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
-      if (!owner.projectBot) return replyChanged;
       const status = thread.activityRunStatus ?? thread.status;
       const state = status === "running" ? "working" : status === "waiting" ? "waiting" : "idle";
       const queued = awaitingProjectRunStart(status) || thread.status === "queued";
@@ -1288,7 +1308,7 @@ export class PersonaThreads {
         if (state) this.workspaceWorkers?.set(item.thread.id, state);
         else this.workspaceWorkers?.delete(item.thread.id);
       }
-      const changedBot = item.location === "active" && observeBot(item.thread);
+      const changedBot = item.location === "active" ? observeBot(item.thread) : this.liveProjectBotPhases.delete(item.thread.id);
       const worker = this.liveProjectWorker(item.thread, state);
       if (!worker) {
         if (workers.delete(item.thread.id) || changedWorker || changedBot) this.actAs.changed();
@@ -1350,8 +1370,9 @@ export class PersonaThreads {
           for (const [threadId, phase] of this.liveProjectBotPhases)
             this.projectBotPhases.set(threadId, phase);
           this.liveProjectBotPhases.clear();
-          if (this.workspaceWorkers?.size) this.actAs.changed();
+          const hadWorkspace = this.workspaceWorkers != null;
           this.workspaceWorkers = null;
+          if (hadWorkspace) this.actAs.changed();
         }
         if (!live.closed && (this.pendingIds().length || this.hasBoundThreads()))
           setTimeout(() => this.listen(), RELISTEN_MS).unref?.();

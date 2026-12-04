@@ -27,6 +27,7 @@ Candidate: 1.11.4
 - Opening a webpage or searching from the Work area no longer closes Tot on affected Linux Wayland desktops with NVIDIA graphics.
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
 - Work area uses a grid of panes to distinguish it from the sidebar toggle.
+- A single card above the composer separates current replies from workers in progress. Its spinner repaints without rebuilding the conversation.
 
 ### iPhone development build
 
@@ -36,6 +37,7 @@ Candidate: 1.11.4
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
 - The new-message marker stays in the gap between messages as it appears or clears, so it doesn’t move the transcript.
+- Tot, project and persona chats show current work in a compact glass card above the composer. Tap the worker count to see who is still working.
 
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.

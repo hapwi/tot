@@ -1828,7 +1828,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.reconcile();
     assert!(rt.state.outbox.is_empty());
     settle(&mut rt);
-    assert!(find(&rt, "working-indicator").is_some(), "commentary must not hide Working during handoff");
+    assert!(find(&rt, "working-indicator").is_none(), "commentary does not prove native execution");
     let receipt = |id: &str, working: bool| HistoryPage {
         tracked_send: Some(serde_json::from_value(json!({ "id": id, "working": working })).unwrap()),
         messages: vec![], older: None,
@@ -2257,7 +2257,7 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
 }
 
 #[test]
-fn accepted_message_has_no_delivery_caption_and_shows_working_at_once() {
+fn only_a_confirmed_run_shows_working_after_message_acceptance() {
     let mut s = state("http://127.0.0.1:1", false);
     s.can_operate = true;
     s.editor = TextEdit::new("Start the review");
@@ -2266,14 +2266,14 @@ fn accepted_message_has_no_delivery_caption_and_shows_working_at_once() {
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-button") && e.label.as_deref() == Some("Stop this turn")));
-    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(&Page::Main, &id, Ok(()), &rt.state.host.clone(), None);
     rt.invalidate();
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
-    // The accepted message shows Working at once; there is no separate start-up stage.
-    assert!(find(&rt, "working-indicator").is_some());
+    // An accepted message may still be queued. Only a confirmed run shows Working.
+    assert!(find(&rt, "working-indicator").is_none());
     rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
         state: "running".into(),
         ..Default::default()

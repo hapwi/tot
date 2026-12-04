@@ -87,6 +87,12 @@ final class TotStore {
     @ObservationIgnored private var projectionTask: Task<Void, Never>?
     private static var draftRevision: UInt64 = 0
     private var older: [ChatMessage] = []
+    private struct ActivityWorker: Decodable, Sendable {
+        let threadId, rootThreadId, title: String
+    }
+    private var activityCatalogCurrent = false
+    private var activityMainCurrent = false
+    private var activityWorkers: [ActivityWorker]?
     private var personaWorking = false
     private var personaWaiting = false
     private var personaRevision: String?
@@ -187,6 +193,7 @@ final class TotStore {
             ]]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
+        activityCatalogCurrent = true
         if ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1" {
             loadedPersonas = true
             personaNames = ["scout": "Scout"]
@@ -198,6 +205,7 @@ final class TotStore {
     func setViewportFixtureWorking(_ working: Bool) {
         let payload = working ? #"{"type":"snapshot","runs":[{"id":"fixture-run","status":"running","workId":"fixture-work"}],"replies":[],"activity":[]}"# : #"{"type":"snapshot","runs":[],"replies":[],"activity":[]}"#
         _ = live.apply(try! JSONDecoder().decode(LiveThread.Frame.self, from: Data(payload.utf8)))
+        activityMainCurrent = true
     }
 
     func finishViewportReconnectFixture() {
@@ -462,15 +470,64 @@ final class TotStore {
         let projectAgents = agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) }
         return ProjectActivity.groups(projectAgents, bots: projectBotActivities, botEnvironment: environment)
     }
-    var coordinatorActivityLabel: String? {
-        let label = "\(nickname) Chat"
+    private var composerCoordinatorWorking: Bool {
+        guard phase == "Connected", !restoredSnapshot,
+              !coordinatorRequests.contains(where: { $0.live == true && $0.blocking != false }) else { return false }
         if conversationTarget != nil {
-            guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
-        } else {
-            // A non-blocking question leaves the current run working.
-            guard phase == "Connected", coordinatorRequests.allSatisfy({ $0.blocking == false }), live.coordinatorWorking else { return nil }
+            return foreground && threadCurrent && threadWindow?.runs.contains { $0.status == "running" } == true
         }
-        return label
+        if activityMainCurrent { return live.coordinatorWorking }
+        let session = state?.coordinator?.session
+        return activityCatalogCurrent && (session?.executing ??
+            (session?.activeRunId != nil && ["running", "in_progress"].contains(session?.state ?? "")))
+    }
+
+    func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil,
+                          submitting: Bool = false) -> ComposerActivity {
+        guard phase == "Connected", !restoredSnapshot else { return .init() }
+        let persona = channel.flatMap { channel -> PersonaActivity? in
+            if let projectId = channel.projectId { return projectBotActivities[projectId] }
+            return allPhonePersonaActivities[channel.id]
+        }
+        let root = threadId ?? persona?.mainProjectThreadId ?? channel.flatMap { channel in
+            personaSummaries.first { $0.id == channel.id }?.threadId
+        }
+        let working = channel == nil ? composerCoordinatorWorking : activityCatalogCurrent &&
+            persona?.threads.contains { $0.id == root &&
+                ($0.executing ?? (channel?.projectId != nil && $0.isWorking)) } == true
+
+        var workers: [WorkerReference] = []
+        if activityCatalogCurrent {
+            if let activityWorkers {
+                workers = activityWorkers.filter { channel == nil || $0.rootThreadId == root }.map {
+                    WorkerReference(threadId: $0.threadId, environmentId: personaEnvironment, title: $0.title, status: "running")
+                }
+            } else if channel == nil {
+                workers = projectActivity.flatMap(\.agents)
+                    .filter { $0.runId != nil && $0.status == "running" && $0.attention == nil }.map(\.reference)
+            } else if let root, let environment = personaEnvironment {
+                let observedChildren = agents.filter {
+                    $0.ownedByTot == true && $0.environmentId == environment && $0.parentThreadId == root
+                        && $0.runId != nil && $0.status == "running" && $0.attention == nil
+                }
+                workers = observedChildren.map(\.reference)
+                if channel?.projectId != nil {
+                    workers += (persona?.workers ?? []).filter {
+                        $0.status == "running" && $0.paused != true && $0.attention == nil
+                    }.map { WorkerReference(threadId: $0.id, environmentId: environment, title: $0.title, status: $0.status) }
+                }
+            }
+        }
+        let workerIDs = Set(workers.map(\.threadId))
+        let children = channel == nil && threadCurrent ? (threadWindow?.children ?? []).filter { child in
+            child.status == "running" && child.childThreadId.map { !workerIDs.contains($0) } != false
+        } : []
+        var seen: Set<String> = []
+        let runningWorkers = workers.filter { seen.insert($0.id).inserted }
+        let sendingNow = connection?.canChat == true && (channel == nil
+            ? (sending || !directInFlight.isEmpty)
+            : submitting)
+        return ComposerActivity(working: working, sending: sendingNow, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
@@ -753,6 +810,7 @@ final class TotStore {
             connectionTask?.cancel(); connectionTask = nil
             stopWatchingNetwork()
             refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+            activityCatalogCurrent = false; activityMainCurrent = false
             if connection != nil, phase != "Pairing required" { phase = "Paused" }
         }
     }
@@ -764,6 +822,7 @@ final class TotStore {
         guard foreground, api != nil else { return }
         prepareConversationSocket()
         watchNetwork()
+        activityCatalogCurrent = false; activityMainCurrent = false
         phase = "Reconnecting"
         connectionTask = Task { [weak self] in await self?.run() }
         if let channel = conversationSocket { Task { await channel.retryIfNeeded() } }
@@ -931,6 +990,7 @@ final class TotStore {
                     case .thread:
                         let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                         guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
+                        if frame.type == "snapshot" { self.activityMainCurrent = true }
                         for run in (frame.runs ?? []) + [frame.run].compactMap({ $0 }) {
                             if let id = run.workId ?? run.userMessageId { self.startingTurns.remove(id) }
                         }
@@ -945,7 +1005,7 @@ final class TotStore {
                     case .initialRevision, .change:
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
-                        if self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
+                        if !self.activityCatalogCurrent || self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
                             self.scheduleRefresh(through: revision.rev)
                         }
                     }
@@ -967,6 +1027,7 @@ final class TotStore {
                 }
                 streamReceiving = false
                 streamBackingOff = true
+                activityCatalogCurrent = false; activityMainCurrent = false
                 phase = "Reconnecting"
                 connectionIssue = ConnectionIssue.describe(error, endpoint: api.record.endpoint)
                 do { try await Task.sleep(for: .seconds(min(30, Double(delay) * Double.random(in: 0.8...1.2)))) } catch { return }
@@ -1033,7 +1094,7 @@ final class TotStore {
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-        let readPersonas = personaWorking || personaWaiting || !loadedPersonas || personaRevision != next.personasRevision
+        let readPersonas = !activityCatalogCurrent || personaWorking || personaWaiting || !loadedPersonas || personaRevision != next.personasRevision
         // The first host state, or one replacing a restored copy, is projected in the same update so the
         // transcript never shows an empty frame between the handshake and its history.
         let firstProjection = state == nil || restoredSnapshot || messages.isEmpty
@@ -1119,8 +1180,17 @@ final class TotStore {
                                        pinned: pinned ?? false, lastActivityAtMs: lastActivityAtMs ?? 0)
             }
         }
-        struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }
-        guard let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api, !Task.isCancelled else { return false }
+        struct Catalog: Decodable, Sendable {
+            let personas: [Persona]
+            let projectBots: [Persona]?
+            let activityWorkers: [ActivityWorker]?
+        }
+        let stream = streamID
+        let catalog: Catalog? = try? await api.get("/api/act-as")
+        guard self.api === api, stream == streamID, phase == "Connected", !Task.isCancelled else { return false }
+        activityCatalogCurrent = catalog != nil
+        guard let catalog else { return false }
+        activityWorkers = catalog.activityWorkers
         let recipients = catalog.personas + (catalog.projectBots ?? [])
         allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
             uniquingKeysWith: { _, new in new })
@@ -1163,6 +1233,8 @@ final class TotStore {
     }
 
     private func resetPersonas() {
+        activityCatalogCurrent = false; activityMainCurrent = false
+        activityWorkers = nil
         loadedPersonas = false
         personaRevision = nil
         activePersonas = []

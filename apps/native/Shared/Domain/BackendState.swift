@@ -144,6 +144,7 @@ struct BackendState: Decodable, Sendable {
         struct Session: Decodable, Sendable {
             let id: String
             let state: String
+            let executing: Bool?
             let environmentId: String?
             let threadId: String?
             let activeWorkId: String?
