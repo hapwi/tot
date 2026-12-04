@@ -169,7 +169,11 @@ struct RootView: View {
         .id(sessionID)
         .sheet(item: $section, onDismiss: openPendingChannel) { selected in
             NavigationStack {
-                destination(selected)
+                Group {
+                    if selected == .inFlight {
+                        destination(selected).presentationBackground(theme.activityPanel)
+                    } else { destination(selected) }
+                }
                     .inlineNavigationTitle()
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
@@ -206,8 +210,15 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
             }.sheetSizing()
         }
-        .sheet(item: $activityProject) { project in
-            NavigationStack { ProjectActivityView(group: project) }.sheetSizing()
+        .sheet(item: $activityProject, onDismiss: openPendingChannel) { project in
+            NavigationStack {
+                ProjectActivityView(group: project, openChannel: { channel in
+                    pendingPhoneChannel = channel
+                    activityProject = nil
+                })
+            }
+            .sheetSizing(expandable: true, openingHeight: .fraction(0.68))
+            .presentationBackground(theme.activityPanel)
         }
         .onOpenURL { url in
             guard url.scheme == "tot", url.host == "project" else { return }
@@ -286,7 +297,8 @@ struct RootView: View {
     }
 
     private var conversation: some View {
-        ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock))
+        ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock),
+                         openProjectActivity: { activityProject = $0 })
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
