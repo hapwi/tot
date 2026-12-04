@@ -29,6 +29,7 @@
 - The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
 - Project bot chats show how many workers are still in progress, even after the bot has finished replying.
 - Personas can manage their own routines from their private chat, and project bots can check and manage the routines for their project.
+- Tot rechecks for the latest desktop release when you choose Download update. If a fleet update confirms a specific version and a newer one appears, Tot asks you to review the updated plan.
 
 ## 1.7.0 - 2026-12-04
 

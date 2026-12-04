@@ -255,6 +255,7 @@ pub struct DesktopSurfacesState {
     pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
     pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
     pub(crate) client_update_check: Latest<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    client_download_after_check: Option<(self_update::ClientUpdateOffer, bool)>,
     pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
 
@@ -456,6 +457,7 @@ impl DesktopSurfacesState {
             host_devices_load: Latest::default(),
             updates_load: Latest::default(),
             client_update_check: Latest::default(),
+            client_download_after_check: None,
             client_update_download: Latest::default(),
             client_update_install: Latest::default(),
             mutation: Latest::default(),
@@ -905,7 +907,40 @@ impl DesktopSurfacesState {
             if result.is_ok() {
                 self.clear_check_feedback();
             }
+            let download = self.client_download_after_check.take();
             match result {
+                Ok(Some(offer)) if download.is_some() => {
+                    let (previous, exact) = download.unwrap();
+                    if exact && offer.version != previous.version {
+                        self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                            context: self_update::ErrorContext::Download,
+                            message: format!(
+                                "Tot v{} is now available. Review the new update plan to continue.",
+                                offer.version,
+                            ),
+                            retained_offer: Some(offer),
+                            retained_staged: None,
+                        };
+                    } else {
+                        self.begin_client_update_download(offer);
+                    }
+                }
+                Ok(None) if download.as_ref().is_some_and(|(_, exact)| *exact) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message: "The version in this update plan is no longer offered. Check for updates and review the plan again.".into(),
+                        retained_offer: None,
+                        retained_staged: None,
+                    };
+                }
+                Err(message) if download.is_some() => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message: format!("Couldn't confirm the latest update. {message}"),
+                        retained_offer: download.map(|(offer, _)| offer),
+                        retained_staged: None,
+                    };
+                }
                 Ok(Some(offer)) => {
                     let already_ready = match &self.client_update_phase {
                         self_update::ClientUpdatePhase::Ready { staged, .. }
@@ -2891,7 +2926,11 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn request_client_update_download(&mut self) {
-        // A cached offer stays visible during a re-check, but nothing acts on it until it lands.
+        self.check_before_client_update_download(false);
+    }
+
+    fn check_before_client_update_download(&mut self, exact_fleet_version: bool) {
+        // Keep the last offer visible while refreshing, but don't authorize any asset yet.
         if self.client_update_env.manual_reason.is_some() || self.update_check_pending() {
             return;
         }
@@ -2904,6 +2943,12 @@ impl DesktopSurfacesState {
             } => offer.clone(),
             _ => return,
         };
+        self.cancel_background_update_discovery();
+        self.client_download_after_check = Some((offer, exact_fleet_version));
+        self.request_client_update_check();
+    }
+
+    fn begin_client_update_download(&mut self, offer: self_update::ClientUpdateOffer) {
         self.client_update_confirm_install = false;
         self.client_update_last_notice = None;
         self.client_update_progress
