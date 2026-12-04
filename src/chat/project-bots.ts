@@ -3,6 +3,7 @@ import { projectIdentity } from "./specialist-routing.ts";
 import { createHash } from "node:crypto";
 import type { ActAs, Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
+import type { DiscoveryRecord } from "../shared/settings.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
@@ -121,52 +122,71 @@ export function workerTiming(status: string, start?: string | null, end?: string
   return Number.isFinite(endMs) && endMs >= startMs ? { timing: { startMs, endMs } } : {};
 }
 
-export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThread) {
-  const parent = thread.lineage.parentThreadId;
-  if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
+function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread) {
   const closed = thread.deletedAt || thread.archivedAt || thread.settledAt || thread.settledOverride === "settled";
-  const status = closed ? "closed" : thread.activityRunStatus ?? thread.status;
-  const terminal = ["closed", "completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(status);
+  const nativeStatus = closed ? "closed" : thread.activityRunStatus ?? thread.status;
+  const terminal = ["closed", "completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(nativeStatus);
   const request = !terminal && thread.pendingRuntimeRequest?.kind;
   const attention = request === "user_input" ? "question" as const :
     request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" as const : undefined;
-  const stop = thread.latestRunId && (status === "cancelled" || status === "interrupted")
+  const stop = thread.latestRunId && (nativeStatus === "cancelled" || nativeStatus === "interrupted")
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
+  return {
+    closed, nativeStatus, attention, paused, heldQueueCount,
+    activeRunId: closed ? null : thread.activeRunId,
+    status: heldQueueCount > 0 && !paused && (nativeStatus === "idle" || terminal) ? "queued" : nativeStatus,
+  };
+}
+
+function workspaceWorkerRun(
+  thread: ShellThread,
+  activity: ReturnType<typeof workspaceWorkerActivity>,
+  providers: DiscoveryRecord["providers"] | undefined,
+) {
+  const { closed, nativeStatus, status, activeRunId, heldQueueCount, attention, paused } = activity;
   const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
-  const provider = store.get("discovery")?.providers?.find((candidate) => candidate.providerInstanceId === instance);
+  const provider = providers?.find((candidate) => candidate.providerInstanceId === instance);
   const driver = provider?.driverKind;
   const model = typeof thread.modelSelection?.model === "string" ? thread.modelSelection.model : undefined;
   const reasoning = workerReasoning(thread.modelSelection?.options, provider?.models?.find((candidate) => candidate.id === model));
   const reasoningLabel = reasoning?.effort && reasoning.label;
   return {
+    status, title: thread.title?.slice(0, 200), activeRunId,
+    startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+    ...workerTiming(nativeStatus,
+      thread.activityRunStartedAt ?? thread.latestRunStartedAt, thread.latestRunCompletedAt),
+    ...(driver ? { driverKind: driver } : {}),
+    ...(model ? { model } : {}),
+    ...(reasoningLabel ? { reasoningLabel } : {}),
+    ...(attention ? { attention } : {}),
+    ...(heldQueueCount ? { heldQueueCount } : {}),
+    ...(paused ? { paused: true, runId: thread.latestRunId } : {}),
+  };
+}
+
+export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThread) {
+  const parent = thread.lineage.parentThreadId;
+  if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
+  return {
     projectId: thread.projectId, parent,
-    run: {
-      status: heldQueueCount > 0 && !paused && (status === "idle" || terminal) ? "queued" : status,
-      title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
-      startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
-      ...workerTiming(status,
-        thread.activityRunStartedAt ?? thread.latestRunStartedAt, thread.latestRunCompletedAt),
-      ...(driver ? { driverKind: driver } : {}),
-      ...(model ? { model } : {}),
-      ...(reasoningLabel ? { reasoningLabel } : {}),
-      ...(attention ? { attention } : {}),
-      ...(heldQueueCount ? { heldQueueCount } : {}),
-      ...(paused ? { paused: true, runId: thread.latestRunId } : {}),
-    },
+    run: workspaceWorkerRun(thread, workspaceWorkerActivity(store, thread), store.get("discovery")?.providers),
   };
 }
 
 export type WorkspaceWorker = NonNullable<ReturnType<typeof workspaceWorkerState>>;
 
+const activeWorkerStatuses = ["preparing", "queued", "starting", "running", "waiting"];
+
+function countsAsActiveSubagent({ status, paused, heldQueueCount }: Pick<WorkspaceWorker["run"], "status" | "paused" | "heldQueueCount">) {
+  return activeWorkerStatuses.includes(status) && !paused && !(status === "queued" && heldQueueCount);
+}
+
 export function activeSubagentCounts(workers: ReadonlyMap<string, WorkspaceWorker> | null) {
   const counts = new Map<string, number>();
   for (const child of workers?.values() ?? []) {
-    const { status, paused, heldQueueCount } = child.run;
-    if (workers?.get(child.parent)?.projectId === child.projectId &&
-        ["preparing", "queued", "starting", "running", "waiting"].includes(status) &&
-        !paused && !(status === "queued" && heldQueueCount))
+    if (workers?.get(child.parent)?.projectId === child.projectId && countsAsActiveSubagent(child.run))
       counts.set(child.parent, (counts.get(child.parent) ?? 0) + 1);
   }
   return counts;
@@ -197,19 +217,29 @@ export function projectActivity(
   const roots = new Set(registeredProjectBotThreads(store, actAs, bot.id, thread.projectId));
   if (!roots.has(thread.id)) throw new Error("The project conversation registration changed.");
 
-  const byId = new Map<string, WorkspaceWorker>();
-  for (const row of threads) {
-    const worker = workspaceWorkerState(store, row);
-    if (worker) byId.set(row.id, worker);
-  }
-  const active = (run: WorkspaceWorker["run"] | null) =>
-    Boolean(run && (run.activeRunId || run.attention || run.paused ||
-      ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)));
-  const workers = [...byId.entries()].filter(([, row]) =>
-    row.projectId === thread.projectId && roots.has(row.parent) && active(row.run),
-  );
-  const counts = activeSubagentCounts(byId);
   const limit = 12;
+  const visible: { row: ShellThread; activity: ReturnType<typeof workspaceWorkerActivity> }[] = [];
+  let eligible = 0;
+  for (const row of threads) {
+    const parent = row.lineage.parentThreadId;
+    if (row.projectId !== thread.projectId || row.lineage.relationshipToParent !== "subagent" ||
+        !parent || !roots.has(parent)) continue;
+    const activity = workspaceWorkerActivity(store, row);
+    if (!activity.activeRunId && !activity.attention && !activity.paused &&
+        !activeWorkerStatuses.includes(activity.status)) continue;
+    eligible++;
+    if (visible.length < limit) visible.push({ row, activity });
+  }
+  const counts = new Map(visible.map(({ row }) => [row.id, 0]));
+  if (counts.size) {
+    for (const row of threads) {
+      const parent = row.lineage.parentThreadId;
+      if (row.projectId === thread.projectId && row.lineage.relationshipToParent === "subagent" &&
+          parent && counts.has(parent) && countsAsActiveSubagent(workspaceWorkerActivity(store, row)))
+        counts.set(parent, counts.get(parent)! + 1);
+    }
+  }
+  const providers = visible.length ? store.get("discovery")?.providers : undefined;
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const dismissedRows = store.db
     .prepare(
@@ -244,8 +274,11 @@ export function projectActivity(
         "User deleted this worker thread because it is no longer needed. Forget it and do not follow up on it.",
     }));
   return {
-    workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run, ...(counts.has(threadId) ? { activeSubagentCount: counts.get(threadId) } : {}) })),
-    omittedWorkers: Math.max(0, workers.length - limit),
+    workers: visible.map(({ row, activity }) => {
+      const count = counts.get(row.id);
+      return { threadId: row.id, ...workspaceWorkerRun(row, activity, providers), ...(count ? { activeSubagentCount: count } : {}) };
+    }),
+    omittedWorkers: eligible - visible.length,
     ...(dismissedByUser.length ? { dismissedByUser } : {}),
   };
 }
