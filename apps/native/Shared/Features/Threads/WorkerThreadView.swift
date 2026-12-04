@@ -767,7 +767,7 @@ struct PhoneChannelView: View {
             Color.clear.frame(height: activitySlot)
                 .accessibilityHidden(true).allowsHitTesting(false)
                 .overlay(alignment: .bottom) {
-                    AgentsBar(channel: channel, threadId: reference?.threadId, submitting: sending,
+                    AgentsBar(channel: channel, threadId: reference?.threadId,
                               openActivity: channel.projectId.map { _ in { openTeam(channel) } })
                         .padding(.horizontal, 24).padding(.bottom, 3)
                         .frame(maxWidth: 760)

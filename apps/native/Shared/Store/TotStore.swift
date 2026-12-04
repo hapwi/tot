@@ -525,8 +525,7 @@ final class TotStore {
             (session?.activeRunId != nil && ["running", "in_progress"].contains(session?.state ?? "")))
     }
 
-    func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil,
-                          submitting: Bool = false) -> ComposerActivity {
+    func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
         guard phase == "Connected", !restoredSnapshot else { return .init() }
         let persona = channel.flatMap { channel -> PersonaActivity? in
             if let projectId = channel.projectId { return projectBotActivities[projectId] }
@@ -567,10 +566,7 @@ final class TotStore {
         } : []
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
-        let sendingNow = connection?.canChat == true && (channel == nil
-            ? (sending || !directInFlight.isEmpty)
-            : submitting)
-        return ComposerActivity(working: working, sending: sendingNow, workers: runningWorkers, children: children)
+        return ComposerActivity(working: working, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }

@@ -2,17 +2,15 @@ import SwiftUI
 
 struct ComposerActivity {
     var working = false
-    var sending = false
     var workers: [WorkerReference] = []
     var children: [ConversationWindow.Child] = []
 
     var count: Int { workers.count + children.count }
-    var visible: Bool { working || sending || count > 0 }
+    var visible: Bool { working || count > 0 }
     var workerCount: String { "\(count) \(count == 1 ? "worker" : "workers")" }
-    var title: String { count > 0 ? "\(workerCount) in progress" : turnStatus ?? "" }
-    var detail: String? { count > 0 ? turnStatus : nil }
+    var title: String { count > 0 ? "\(workerCount) in progress" : "Working" }
+    var detail: String? { count > 0 && working ? "Working" : nil }
     var accessibilityTitle: String { detail.map { "\(title), \($0)" } ?? title }
-    private var turnStatus: String? { working ? "Working" : sending ? "Sending…" : nil }
 }
 
 struct AgentsBar: View {
@@ -22,13 +20,12 @@ struct AgentsBar: View {
     @AppStorage(PhoneAppearance.motion) private var motion = true
     var channel: TotStore.PhoneChannel? = nil
     var threadId: String? = nil
-    var submitting = false
     var openActivity: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .footnote) private var touchHeight: CGFloat = 44
     @State private var showDetails = false
 
     var body: some View {
-        let activity = store.composerActivity(channel: channel, threadId: threadId, submitting: submitting)
+        let activity = store.composerActivity(channel: channel, threadId: threadId)
         DockSlot(present: activity.visible,
                  insertion: reduceMotion ? .identity : .opacity,
                  removal: reduceMotion ? .identity : .opacity) {
@@ -74,17 +71,13 @@ struct AgentsBar: View {
     }
 
     private func content(_ activity: ComposerActivity) -> some View {
-        let active = activity.working || activity.count > 0
-        let animate = active && motion && !reduceMotion
+        let animate = motion && !reduceMotion
         return HStack(spacing: 7) {
             Group {
                 if animate {
                     ProgressView().controlSize(.mini).tint(theme.settled)
-                } else if active {
-                    TotIcon.inFlight.image(13).foregroundStyle(theme.settled)
                 } else {
-                    Image(systemName: "arrow.up").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.mutedForeground)
+                    TotIcon.inFlight.image(13).foregroundStyle(theme.settled)
                 }
             }
             .frame(width: 16, height: 16)
