@@ -30,8 +30,14 @@ final class ReviewBuildTests: XCTestCase {
         minimize.tap()
         let compact = app.buttons["tot.voice.expand"]
         XCTAssertTrue(compact.waitForExistence(timeout: 8))
+        let pill = app.descendants(matching: .any)["tot.voice.compact"].firstMatch
+        let end = app.buttons["tot.voice.end"]
+        XCTAssertTrue(pill.isHittable || !pill.frame.isEmpty)
+        XCTAssertTrue(status.isHittable || !status.frame.isEmpty)
+        XCTAssertEqual(status.frame.midX, pill.frame.midX, accuracy: 2, "The meter belongs on the pill's centerline")
+        XCTAssertEqual(status.frame.midY, end.frame.midY, accuracy: 2)
         capture("minimized-call")
-        app.buttons["tot.voice.end"].tap()
+        end.tap()
         XCTAssertTrue(compact.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 4))
         capture("dismissed-minimized-call")

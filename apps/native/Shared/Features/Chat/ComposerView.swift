@@ -711,20 +711,8 @@ struct ComposerView: View {
             case .preparing, .transcribing: break
             }
         } label: {
-            ZStack {
-                // Transcription keeps Finish in place and spins inside the same circle.
-                if voicePhase == .transcribing {
-                    ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
-                        .transition(.identity)
-                } else {
-                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(uiColor: .systemBackground))
-                        .contentTransition(symbolTransition)
-                        .opacity(dimIcon ? 0.5 : 1)
-                        .transition(.identity)
-                }
-            }
-            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
+            ComposerActionGlyph(symbol: symbol, dimmed: dimIcon, busy: voicePhase == .transcribing,
+                                transition: symbolTransition)
         }
         .buttonStyle(ComposerPrimaryButtonStyle())
         .disabled(!enabled)
@@ -739,6 +727,31 @@ struct ComposerView: View {
         store.send(id: id, animateText: animateText)
         guard store.lastOutgoingMessageId == id else { sendMotion.cancel(); return }
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+}
+
+struct ComposerActionGlyph: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let symbol: String
+    var dimmed = false
+    var busy = false
+    var transition: ContentTransition = .opacity
+
+    var body: some View {
+        let ink = Color(uiColor: .systemBackground)
+        ZStack {
+            if busy {
+                ProgressView().controlSize(.small).tint(ink)
+                    .transition(.identity)
+            } else {
+                Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .contentTransition(reduceMotion ? .identity : transition)
+                    .opacity(dimmed ? 0.5 : 1)
+                    .transition(.identity)
+            }
+        }
+        .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
     }
 }
 
@@ -759,7 +772,7 @@ struct ComposerPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-private struct ComposerControlSlots: PreferenceKey {
+struct ComposerControlSlots: PreferenceKey {
     var attachment: Anchor<CGRect>?
     var submission: Anchor<CGRect>?
 

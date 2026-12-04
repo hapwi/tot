@@ -427,6 +427,7 @@ private struct PersonaIconPicker: View {
 /// An uploaded picture, or the persona's icon on its colored tile.
 struct PersonaTile: View {
     @Environment(TotStore.self) private var store
+    @Environment(\.conversationTheme) private var theme
     let id: String
     let icon: String?
     let color: PersonaColor
@@ -443,14 +444,18 @@ struct PersonaTile: View {
         Group {
             if let projectId {
                 ProjectIconView(projectId: projectId, size: size)
-            } else if icon?.hasPrefix("file:") == true, let image {
-                Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
-                Image(systemName: personaSymbol(icon))
-                    .font(.system(size: size * 0.45, weight: .medium))
-                    .foregroundStyle(color.tint)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(color.tint.opacity(0.15))
+                ZStack {
+                    theme.card
+                    color.tint.opacity(0.18)
+                    if icon?.hasPrefix("file:") == true, let image {
+                        Image(decorative: image, scale: 1).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: personaSymbol(icon))
+                            .font(.system(size: size * 0.45, weight: .medium))
+                            .foregroundStyle(theme.foreground)
+                    }
+                }
             }
         }
         .frame(width: size, height: size)
