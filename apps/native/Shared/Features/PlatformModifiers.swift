@@ -29,6 +29,14 @@ extension View {
 
     func phoneListSurface() -> some View { modifier(PhoneListSurface()) }
 
+    func phoneDrawerSurface() -> some View {
+        #if os(iOS)
+        return modifier(PhoneDrawerSurface())
+        #else
+        return self
+        #endif
+    }
+
     func addressEntry() -> some View {
         #if os(iOS)
         return keyboardType(.URL).textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -60,11 +68,24 @@ private struct DrawerPresentation: ViewModifier {
     func body(content: Content) -> some View {
         let resizes = expandable && !textSize.isAccessibilitySize
         content
+            .phoneDrawerSurface()
             .presentationDetents(resizes ? [openingHeight, .large] : [.large], selection: $detent)
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.resizes)
             .onChange(of: resizes, initial: true) { _, enabled in if !enabled { detent = .large } }
             .onPreferenceChange(FullHeightDetail.self) { expanded in if expanded { detent = .large } }
+    }
+}
+
+private struct PhoneDrawerSurface: ViewModifier {
+    @Environment(\.conversationTheme) private var theme
+
+    func body(content: Content) -> some View {
+        let panel = theme.activityPanel
+        content
+            .background { panel.ignoresSafeArea() }
+            .presentationBackground(panel)
+            .environment(\.conversationTheme, theme.forDrawer())
     }
 }
 

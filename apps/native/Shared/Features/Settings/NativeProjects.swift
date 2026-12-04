@@ -56,7 +56,7 @@ struct NativeProjects: View {
                 guard canWrite, view?.ready == true, let api = store.api else { throw TotError.message("Reconnect to add a project.") }
                 try await api.post("/api/projects/add", ["workspaceRoot": workspaceRoot, "title": title])
                 await load()
-            }
+            }.phoneDrawerSurface()
         }
         .sheet(isPresented: $connecting) {
             ConnectT3Sheet(initial: importState.endpoint ?? ProjectImportState.defaultEndpoint) { endpoint in
@@ -66,13 +66,13 @@ struct NativeProjects: View {
                     throw TotError.message("The host returned an invalid approval address.")
                 }
                 openURL(url)
-            } refresh: { await load() }
+            } refresh: { await load() }.phoneDrawerSurface()
         }
         .sheet(item: $deleting) { inspection in
             DeleteProjectSheet(inspection: inspection) { typed in
                 try await store.api?.post("/api/projects/delete", ["projectId": inspection.projectId, "confirmTitle": typed])
                 await load()
-            }
+            }.phoneDrawerSurface()
         }
         .confirmationDialog("Clean project storage?", isPresented: Binding(
             get: { cleaning != nil }, set: { if !$0 { cleaning = nil } }

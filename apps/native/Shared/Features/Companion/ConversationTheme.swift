@@ -14,6 +14,7 @@ struct ConversationTheme {
     }()
     private let roles: [String: UInt32]
     private let activity: [UInt32]
+    private var drawsOnDrawer = false
     init(palette: String = "tot-bot", dark: Bool = false) {
         roles = Self.themes[palette]?[dark ? "dark" : "light"] ?? [:]
         #if os(iOS)
@@ -33,12 +34,13 @@ struct ConversationTheme {
     var visualColors: [String: String] {
         roles.filter { $0.key.hasPrefix("--") }.mapValues { String(format: "#%06X", $0) }
     }
-    var background: Color { color("canvas", TotPalette.background) }
+    private var canvas: Color { color("canvas", TotPalette.background) }
+    var background: Color { drawsOnDrawer ? activityPanel : canvas }
     var foreground: Color { color("text", TotPalette.foreground) }
     var mutedForeground: Color { color("mutedForeground", TotPalette.mutedForeground) }
     var muted: Color { color("messageSurface", TotPalette.muted) }
     var card: Color { color("surface", TotPalette.card) }
-    var activityPanel: Color { activity.isEmpty ? background : Color(hex: activity[0]) }
+    var activityPanel: Color { activity.isEmpty ? canvas : Color(hex: activity[0]) }
     var activityWell: Color { activity.isEmpty ? card : Color(hex: activity[1]) }
     var activityHeader: Color { activity.isEmpty ? muted : Color(hex: activity[2]) }
     var activityBorder: Color { activity.isEmpty ? border : Color(hex: activity[3]) }
@@ -46,6 +48,12 @@ struct ConversationTheme {
     var waiting: Color { TotPalette.waiting }
     var destructive: Color { color("error", TotPalette.destructive) }
     var settled: Color { TotPalette.settled }
+
+    func forDrawer() -> Self {
+        var palette = self
+        palette.drawsOnDrawer = true
+        return palette
+    }
 }
 
 private struct PhoneThemeSelection {

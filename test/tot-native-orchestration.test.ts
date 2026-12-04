@@ -886,6 +886,7 @@ test("chat and voice share the running project activity feed without opening a s
   feed.update(source, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [worker, bot] } });
   feed.update(source, "native", { kind: "snapshot", resolvedRepositoryIdentityRoots: ["/somewhere"],
     snapshot: { projects: [project], threads: [] } });
+  feed.update(source, "native", { kind: "snapshot", snapshot: { threads: [] } } as never);
   const fetch = t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
     throw new Error("Another status lookup should be unnecessary");
   });
