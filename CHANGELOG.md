@@ -27,6 +27,7 @@
 - Work area stays visibly selected while open, with a lighter raised treatment beside chat. The resize grip keeps its shape and brightens on hover or keyboard focus.
 - Double-click the Work area divider to keep the panes centered as the sidebar opens and closes. Manually resized panes keep their chosen width.
 - The sidebar toggle uses the same inset height and rim as the worker’s project-back button and aligns with it when the sidebar is closed.
+- Project bot chats show how many workers are still in progress, even after the bot has finished replying.
 
 ## 1.7.0 - 2026-12-04
 

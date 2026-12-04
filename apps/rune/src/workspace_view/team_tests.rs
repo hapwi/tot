@@ -80,6 +80,52 @@ fn team_with_an_empty_roster_shows_an_empty_state_and_closes() {
 }
 
 #[test]
+fn project_chat_shows_only_its_executing_workers_above_the_composer() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.rail_hidden = true;
+    s.catalog.project_bots[0].working = false;
+    s.catalog.project_bots[0].workers = serde_json::from_value(serde_json::json!([
+        {"threadId":"w1","title":"Run checks","status":"running"},
+        {"threadId":"w2","title":"Review output","status":"in_progress"},
+        {"threadId":"queued","title":"Queued","status":"pending"},
+        {"threadId":"paused","title":"Paused","status":"running","paused":true},
+        {"threadId":"waiting","title":"Waiting","status":"waiting"},
+        {"threadId":"finished","title":"Done","status":"completed"}
+    ])).unwrap();
+    let mut rt = Runtime::new(s, view, (940., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("project-workers-indicator") && !e.exiting);
+    let running = indicator(&rt).expect("worker progress is visible without opening Team");
+    let transcript = find(&rt, "transcript").unwrap();
+    let composer = find(&rt, "composer").unwrap();
+    assert_eq!(running.role, "status");
+    assert_eq!(running.label.as_deref(), Some("2 workers in progress"));
+    assert!(running.rect[1] >= transcript[1] + transcript[3] - 0.5);
+    assert!(running.rect[1] + running.rect[3] <= composer[1] + 0.5);
+    assert!(find(&rt, "working-indicator").is_none(), "the project bot is not replying");
+    assert!(rt.state.has_visible_working_indicator(), "existing motion clock drives the cue");
+
+    rt.update(|s, _| s.catalog.project_bots[0].workers[1].run.status = "completed".into());
+    settle(&mut rt);
+    assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker in progress"));
+
+    rt.update(|s, _| s.page = Page::Worker { project: "project".into(), thread: "w1".into() });
+    settle(&mut rt);
+    assert!(indicator(&rt).is_none(), "worker threads have their own Working cue");
+    assert!(find(&rt, "working-indicator").is_some());
+
+    rt.update(|s, _| {
+        s.page = Page::Project("project".into());
+        s.catalog.project_bots[0].workers[0].run.status = "completed".into();
+    });
+    settle(&mut rt);
+    assert!(indicator(&rt).is_none());
+    assert!(!rt.state.has_visible_working_indicator());
+}
+
+#[test]
 fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
     use crate::host::{Channel, Worker};
     use serde_json::json;
