@@ -153,7 +153,7 @@ final class NativeSettingsTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 30))
         app.openTotSettings()
         for title in ["Appearance", "Projects", "Personas", "Routines", "Hapstack",
                       "Providers", "Apps & connections", "Host & devices", "Host updates"] {
@@ -180,56 +180,36 @@ final class NativeSettingsTests: XCTestCase {
 }
 
 extension XCUIApplication {
-    /// The connected conversation's header menu; its existence is the screen-readiness signal.
-    var totMenu: XCUIElement { buttons["tot.menu"] }
+    var totChannels: XCUIElement { buttons["tot.channels"] }
 
-    /// Paired iPhones open directly in embedded Rune Tot chat; this opens the secondary native
-    /// Swift chat view (attachments, dictation, native composer) from the More menu.
     func openTotChat(timeout: TimeInterval = 40) {
         let composer = descendants(matching: .any)["tot.composer"].firstMatch
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if composer.exists { return }
-            if totMenu.exists, totMenu.isHittable {
-                totMenu.tap()
-                let byIdentifier = buttons["tot.native-chat"]
-                if byIdentifier.waitForExistence(timeout: 1) {
-                    byIdentifier.tap()
-                    return
-                }
-                let titled = buttons.matching(NSPredicate(format: "label == %@", "Attachments & dictation"))
-                if titled.firstMatch.waitForExistence(timeout: 2) {
-                    (titled.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? titled.firstMatch).tap()
-                    return
-                }
-            }
-            _ = composer.waitForExistence(timeout: 0.5)
-        }
+        if composer.exists { return }
+        let main = buttons["tot.channels.main"]
+        if !main.exists, totChannels.waitForExistence(timeout: timeout), !composer.exists { totChannels.tap() }
+        if main.exists { main.tap() }
+        XCTAssertTrue(composer.waitForExistence(timeout: timeout))
     }
 
-    /// Opens the header menu and returns its native item. UIKit `UIMenu` entries may not expose their
-    /// `UIAction` identifier, so this falls back to the item's visible title.
-    func totMenuItem(_ identifier: String, title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        XCTAssertTrue(totMenu.waitForExistence(timeout: 10), "The header menu must exist", file: file, line: line)
-        totMenu.tap()
-        let byIdentifier = buttons[identifier]
-        if byIdentifier.waitForExistence(timeout: 1) { return byIdentifier }
-        let titled = buttons.matching(NSPredicate(format: "label == %@", title))
-        XCTAssertTrue(titled.firstMatch.waitForExistence(timeout: 5), "Menu item \(title) must appear", file: file, line: line)
-        return titled.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? titled.firstMatch
+    private func openChannelDestination(_ destination: String, file: StaticString, line: UInt) {
+        let item = buttons["tot.channels." + destination]
+        if !item.exists {
+            XCTAssertTrue(totChannels.waitForExistence(timeout: 10), file: file, line: line)
+            totChannels.tap()
+        }
+        XCTAssertTrue(item.waitForExistence(timeout: 8), file: file, line: line)
+        item.tap()
     }
 
     func openTotSettings(file: StaticString = #filePath, line: UInt = #line) {
-        totMenuItem("tot.settings", title: "Settings", file: file, line: line).tap()
+        openChannelDestination("settings", file: file, line: line)
     }
 
-    func openTotThreads(file: StaticString = #filePath, line: UInt = #line) {
-        totMenuItem("tot.threads", title: "Threads", file: file, line: line).tap()
+    func openTotInFlight(file: StaticString = #filePath, line: UInt = #line) {
+        openChannelDestination("in-flight", file: file, line: line)
     }
 
     func openTotLimits(file: StaticString = #filePath, line: UInt = #line) {
-        let item = totMenuItem("tot.limits", title: "Provider limits", file: file, line: line)
-        XCTAssertEqual(item.label, "Provider limits", file: file, line: line)
-        item.tap()
+        openChannelDestination("usage", file: file, line: line)
     }
 }

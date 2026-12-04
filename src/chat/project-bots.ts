@@ -8,6 +8,7 @@ import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import { workerReasoning } from "../shared/reasoning-effort.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
@@ -17,6 +18,32 @@ export const projectWorkersTool: McpTool = {
 };
 
 type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
+
+/** One fresh native inventory backs Main Tot and Live Voice's current project status. */
+export function activeProjectWork(
+  store: Pick<Store, "get">,
+  snapshot: Pick<Awaited<ReturnType<import("./t3-client.ts").T3ChatClient["shellSnapshot"]>>, "projects" | "threads">,
+  projectId?: string,
+) {
+  const projects = new Map(snapshot.projects.filter((project) => !project.deletedAt)
+    .map((project) => [project.id, project.title] as const));
+  if (projectId && !projects.has(projectId)) throw new Error("Choose a registered project on this Tot host.");
+  return snapshot.threads.flatMap((thread) => {
+    const project = projects.get(thread.projectId);
+    if (!project || (projectId && thread.projectId !== projectId) || !thread.activeRunId ||
+        thread.archivedAt || thread.deletedAt || thread.settledAt || thread.settledOverride === "settled" ||
+        thread.id.startsWith("tot-chat:")) return [];
+    const status = thread.activityRunStatus ?? thread.status;
+    if (!["preparing", "starting", "running", "in_progress", "waiting"].includes(status)) return [];
+    const worker = workspaceWorkerState(store, thread);
+    return [{
+      threadId: thread.id, runId: thread.activeRunId, projectId: thread.projectId,
+      project, title: thread.title?.slice(0, 180) || "Untitled work", status,
+      kind: thread.id.startsWith("tot-project-bot:") ? "project-bot" as const : "worker" as const,
+      ...(worker?.run.reasoningLabel ? { reasoning: worker.run.reasoningLabel } : {}),
+    }];
+  });
+}
 
 export function projectWorkerThreads(
   projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
@@ -89,8 +116,11 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
   const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
-  const driver = store.get("discovery")?.providers?.find((provider) => provider.providerInstanceId === instance)?.driverKind;
+  const provider = store.get("discovery")?.providers?.find((candidate) => candidate.providerInstanceId === instance);
+  const driver = provider?.driverKind;
   const model = typeof thread.modelSelection?.model === "string" ? thread.modelSelection.model : undefined;
+  const reasoning = workerReasoning(thread.modelSelection?.options, provider?.models?.find((candidate) => candidate.id === model));
+  const reasoningLabel = reasoning?.effort && reasoning.label;
   return {
     projectId: thread.projectId, parent,
     run: {
@@ -101,6 +131,7 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
         thread.activityRunStartedAt ?? thread.latestRunStartedAt, thread.latestRunCompletedAt),
       ...(driver ? { driverKind: driver } : {}),
       ...(model ? { model } : {}),
+      ...(reasoningLabel ? { reasoningLabel } : {}),
       ...(attention ? { attention } : {}),
       ...(heldQueueCount ? { heldQueueCount } : {}),
       ...(paused ? { paused: true, runId: thread.latestRunId } : {}),

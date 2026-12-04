@@ -27,7 +27,11 @@ struct ConversationView: View {
     @State private var visibleHistoryAnchor: String?
     @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
-    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+    private let callDock: AnyView?
+    init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil) {
+        _questionTarget = questionTarget
+        self.callDock = callDock
+    }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var dockFocus: String?
@@ -35,7 +39,12 @@ struct ConversationView: View {
 
     var body: some View {
         transcript
-            .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                VStack(spacing: 4) {
+                    callDock
+                    composerDock
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let returnedSince, readingKey == restoredReadingKey {
                     ReturnSummary(since: returnedSince, until: returnedAt) { self.returnedSince = nil }
@@ -131,6 +140,7 @@ struct ConversationView: View {
             // offset is placed at the end of real rows instead of carried over from no content.
             .id(rows.isEmpty && (store.state == nil || store.restoredSnapshot))
             .scrollEdgeEffectHidden(true, for: .bottom)
+            .scrollEdgeEffectHidden(true, for: .top)
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG
             // Fixture-only probe: separates a missing store row from one the lazy stack never rendered.

@@ -1,5 +1,6 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
+import { activeProjectWork } from "../chat/project-bots.ts";
 import type { VoiceChat, VoiceHandoff, VoicePending } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 
@@ -53,6 +54,21 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
   const finished = (messageId: string) =>
     chat.store.get<{ streaming?: boolean }>(`message-source:${messageId}`)?.streaming !== true;
   return {
+    async runningWork() {
+      if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+      const snapshot = await chat.rpc.shellSnapshot();
+      if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+      const inventory = activeProjectWork(chat.store, snapshot);
+      const running = inventory.filter((thread) => thread.status !== "waiting");
+      if (!running.length) return inventory.length
+        ? "No project work is running right now, but some work is waiting."
+        : "There’s no project work running right now.";
+      const names = [...new Set(running.map((thread) => thread.project))];
+      const count = running.length === 1 ? "One project thread is" : `${running.length} project threads are`;
+      const projectsSpoken = names.slice(0, 3).join(", ") + (names.length > 3 ? ", and other projects" : "");
+      const task = running.length === 1 ? running[0]?.title?.trim().slice(0, 110) : undefined;
+      return `${count} running in ${projectsSpoken}.${task ? ` The task is ${task}.` : ""}`;
+    },
     async submit(text, messageId, cue) {
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
       return chat.submit(text, messageId, [], null, {

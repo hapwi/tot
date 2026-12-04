@@ -10,7 +10,7 @@ type AdvertisedModel = { options?: AdvertisedOption[] | null } | null | undefine
 type OptionList = unknown;
 
 const effortId = (id: string, label?: string | null) =>
-  /reason|effort/i.test(`${id} ${label ?? ""}`);
+  /thought[_ -]?level|thinking[_ -]?level|reason|effort/i.test(`${id} ${label ?? ""}`);
 
 /** The model's advertised reasoning-effort select, when it has one. */
 export const effortOption = (model: AdvertisedModel) =>

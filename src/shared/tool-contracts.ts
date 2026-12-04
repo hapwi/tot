@@ -294,6 +294,7 @@ type ChatRecord21 = {
     | "memory"
     | "projects"
     | "workers"
+    | "active-workers"
     | "work"
     | "preferences"
     | "workflow"

@@ -100,7 +100,7 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
-        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 40))
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 40))
         app.openTotSettings()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
@@ -293,7 +293,7 @@ final class ReviewBuildTests: XCTestCase {
         // Start the settings check after restoring the saved draft, independently of a
         // just-dismissed worker confirmation sheet's UIKit transition.
         app.terminate(); app.launch()
-        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 30))
         app.openTotSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
         capture("settings-sections")
@@ -350,10 +350,10 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 
-        app.openTotThreads()
-        XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
+        app.openTotInFlight()
+        XCTAssertTrue(app.navigationBars["In flight"].waitForExistence(timeout: 5))
         capture("workers-area")
-        app.navigationBars["Workers"].buttons["Done"].tap()
+        app.navigationBars["In flight"].buttons["Done"].tap()
         try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
             // The diagnostic response contains an intentional machine-readable sentinel.
             issue.element?.label.hasPrefix("TOT_IOS_FOCUS_") == true

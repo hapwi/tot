@@ -133,6 +133,8 @@ export type VoiceChat = {
   submit(text: string, id: string, cue?: string): Promise<{ id: string }>;
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
+  /** Reads live project activity, never a cached chat summary. */
+  runningWork?(): Promise<string>;
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
   /**

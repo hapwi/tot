@@ -1,3 +1,4 @@
+import { isHostPreviewAddress } from "./chat/agent-terminals.ts";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1283,6 +1284,34 @@ export class DesktopBrowsers {
     );
   }
 
+  /** Applies the same host preview address to device-local and host-owned agent tabs. */
+  private async agentNavigation(
+    threadId: string, name: string, args: Record<string, unknown>, projectId?: string,
+  ) {
+    if (name !== "preview_open" && name !== "preview_navigate") return args;
+    const target = isRecord(args.target) ? args.target : undefined;
+    let url = typeof args.url === "string" && args.target === undefined ? args.url : undefined;
+    if (name === "preview_navigate" && target && args.url === undefined && args.reload === undefined) {
+      if (target.kind === "url" && typeof target.url === "string" &&
+          Object.keys(target).every((key) => key === "kind" || key === "url")) {
+        url = target.url;
+      } else if (target.kind === "environment-port" && typeof target.port === "number" &&
+          Number.isInteger(target.port) && target.port > 0 && target.port < 65536 &&
+          (target.protocol === undefined || target.protocol === "http" || target.protocol === "https") &&
+          (target.path === undefined || typeof target.path === "string") &&
+          Object.keys(target).every((key) => ["kind", "port", "protocol", "path"].includes(key))) {
+        const path = typeof target.path === "string" ? target.path : "";
+        url = `${target.protocol ?? "http"}://localhost:${target.port}/${path.replace(/^\//, "")}`;
+      }
+    }
+    const address = url && URL.parse(url);
+    if (!address || !isHostPreviewAddress(address) || args.reload !== undefined) return args;
+    const resolved = await this.chat.terminals.browserPreviewUrl(address.href, threadId, projectId);
+    if (resolved === address.href) return args;
+    const { target: _target, ...input } = args;
+    return { ...input, url: resolved };
+  }
+
   private async callDevice(
     clientId: string,
     threadId: string,
@@ -1297,6 +1326,10 @@ export class DesktopBrowsers {
     const initialClient = this.connected(clientId);
     const channel = initialClient.response;
     const runtime = this.runtime;
+    args = await this.agentNavigation(threadId, name, args, discovery?.workerProject);
+    if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+      throw this.connectionChanged();
+    discovery?.assertCurrent();
     let owned = this.ownedDeviceTabs(clientId, threadId, ownerId);
     let tab: Tab | undefined;
     let reused = false;
@@ -1820,6 +1853,7 @@ export class DesktopBrowsers {
     ownerId?: string,
     requestOwnerId?: string,
   ): Promise<NativeResult> {
+    args = await this.agentNavigation(threadId, name, args);
     const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
     const owned = sessions.filter(
       (tab) =>

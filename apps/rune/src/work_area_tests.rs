@@ -1474,8 +1474,10 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!((track(&rt, "conversation-pane").unwrap()[1] - full).abs() < 1.);
 
     // Expanded: the panel covers the conversation, which stays under it only while it slides.
-    rt.state.work_area_state.bench.expanded = true;
-    rt.key(chord('e', false));
+    rt.update(|s, _| {
+        s.open_work_area();
+        s.work_area_state.bench.expanded = true;
+    });
     let over = frames(&mut rt, 20, "expanded open");
     assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[0] < 300.)),
         "the conversation stays in place under the sliding panel");
@@ -1506,6 +1508,28 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!(narrow[1].0[0] > narrow[19].0[0] + 100. && narrow.iter().all(|(p, c)| p[2] > 0.99 && c.is_some()));
     settle_app(&mut rt);
     assert!(track(&rt, "conversation-pane").is_none());
+}
+
+#[test]
+fn work_area_divider_follows_the_panel_in_both_directions() {
+    let mut rt = app(1400.);
+    rt.poll = Some(reveal_poll);
+    settle_app(&mut rt);
+    let x = |rt: &Runtime<crate::State>| track(rt, "work-area-resize").unwrap()[0];
+    let parked = x(&rt);
+    assert!(parked >= 1400.);
+    rt.key(chord('e', false));
+    rt.frame(1. / 60.);
+    let opening = x(&rt);
+    settle_app(&mut rt);
+    let open = x(&rt);
+    assert!(open < opening && opening < parked);
+    rt.key(chord('e', false));
+    rt.frame(1. / 60.);
+    let closing = x(&rt);
+    assert!(open < closing && closing < parked);
+    settle_app(&mut rt);
+    assert_eq!(x(&rt), parked);
 }
 
 #[test]

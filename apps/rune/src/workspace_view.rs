@@ -1897,11 +1897,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
     let work_lingering = s.work_area_state.reveal.lingering();
-    let work_motion: rune::Anim = if reduced_motion || s.work_area_state.is_browser_visible() {
-        rune::Anim::INSTANT
-    } else {
-        RAIL_MOTION.into()
-    };
+    let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
+    let work_motion = if s.work_area_state.is_browser_visible() { rune::Anim::INSTANT } else { rail_motion };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     let chrome_end = width - chrome_right - inset;
@@ -1955,7 +1952,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             };
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
-                .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(work_motion));
+                .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
             // Both horizontal endpoints keep the global actions left of the Work area controls.
             // The shared spring preserves that ordering throughout opening and reversal.
             let shown_x = if show_work_tabs { tabs_x } else { chrome_end + inset + 24. };
@@ -2006,7 +2003,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // Panels beside the rail move and resize on the rail's spring, whichever input (the
     // toggle, ⌘B, ⌘K) showed or hid it.
-    let slot = |pane: El| pane.frame_motion(work_motion);
+    let slot = |pane: El| pane.frame_motion(rail_motion);
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
     if !narrow {
@@ -2016,14 +2013,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let nav = navigation(s, &c, rail_width, false)
             .fill(c.chrome)
             .absolute(if rail { 0. } else { -rail_width }, 0.)
-            .frame_motion(work_motion);
+            .frame_motion(rail_motion);
         root = root.child(el().key("rail-clip")
             .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
             .child(if rail { nav } else { nav.inert() }));
         if rail {
             root = root.child(el().key("rail-space").w(rail_width));
         }
-    } else if narrow && s.sidebar {
+    } else if nav_only {
         root = root.child(navigation(s, &c, content_width, true));
     }
     // The mini chat floats this conversation over the Work area: the same transcript, drafts
@@ -2067,23 +2064,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
     };
-    let finish = |root: El, float: Option<El>, panel_dock: [f32; 2]| {
-        frame(root.children(work_layer(float)), if full_work_area { dock } else { panel_dock })
-    };
-    // Reserves the split Work area's width so the conversation resizes on the same spring.
-    let work_space = || el().key("work-area-space").w(bench_width).h_full();
-    if nav_only {
-        return finish(root, None, dock);
-    }
-    // An expanded or narrow Work area covers the conversation, which stays under it only
-    // while the panel slides.
-    if s.work_area && !bench_split && !mini && !work_lingering {
-        return finish(root, None, dock);
-    }
-    let work_beside = s.work_area && (bench_split || mini);
-    let split_handle = || el().key("work-area-resize")
-            .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(right + inset + bench_width), None)
-            .h(36.).w(inset).center().frame_motion(work_motion)
+    let split_handle = || {
+        let visible = s.work_area && bench.split();
+        let edge = if visible { right + inset + bench_width } else { -(inset + 24.) };
+        let handle = el().key("work-area-resize")
+            .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(edge), None)
+            .h(36.).w(inset).center().instant_entrances().frame_motion(rail_motion)
             .role("separator").label("Resize work area. Double-click to center")
             .hover_group()
             .on_double_press(|s: &mut State| s.work_area_state.bench.center())
@@ -2103,6 +2089,24 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(el().size(4., 28.).radius(2.).fill(c.muted)
                         .border_gradient(1., c.secondary, c.edge_top).group_opacity(0., 1.)),
             );
+        if visible { handle } else { handle.inert() }
+    };
+    let finish = |root: El, float: Option<El>, panel_dock: [f32; 2]| {
+        let root = root.children(work_layer(float));
+        let root = if !narrow { root.child(split_handle()) } else { root };
+        frame(root, if full_work_area { dock } else { panel_dock })
+    };
+    // Reserves the split Work area's width so the conversation resizes on the same spring.
+    let work_space = || el().key("work-area-space").w(bench_width).h_full();
+    if nav_only {
+        return finish(root, None, dock);
+    }
+    // An expanded or narrow Work area covers the conversation, which stays under it only
+    // while the panel slides.
+    if s.work_area && !bench_split && !mini && !work_lingering {
+        return finish(root, None, dock);
+    }
+    let work_beside = s.work_area && (bench_split || mini);
     if s.surfaces.is_open() || s.in_flight || s.show_personas {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
@@ -2122,7 +2126,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         else { flight_view(s, &c, narrow, pane_docked) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
-            panels = panels.child(work_space()).child(split_handle());
+            panels = panels.child(work_space());
         }
         return finish(panels, None, panel_dock);
     }
@@ -2149,7 +2153,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if work_beside {
                 let team = project_team(s, p, &c, bench_row - bench_width, true, docked);
                 let root = root.child(slot(team));
-                let root = if bench_split { root.child(work_space()).child(split_handle()) } else { root };
+                let root = if bench_split { root.child(work_space()) } else { root };
                 return finish(root, None, dock);
             }
             return finish(root.child(slot(project_team(s, p, &c, content_width, true, docked))), None, dock);
@@ -2206,9 +2210,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
-    if s.embedded {
-        header_col = header_col.child(open_channels(&c));
-    }
+    if s.embedded { header_col = header_col.child(open_channels(&c)); }
     if !split
         && in_worker
         && let Some(p) = project
@@ -2243,7 +2245,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .min_h(30.)
         .gap(if narrow { 6. } else { 10. });
-    heading = if in_worker { heading.items_start() } else { heading.items_center() };
+    heading = if in_worker && !s.embedded { heading.items_start() } else { heading.items_center() };
     if in_worker {
         let st = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
@@ -2295,6 +2297,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if in_worker {
         if let Some(w) = worker {
             meta = meta.child(agent_line(s, w, &c));
+            if let Some(reasoning) = &w.run.reasoning_label {
+                meta = meta.child(label(reasoning, META, c.secondary)
+                    .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
+            }
             if let Some(time) = elapsed_text(s, w) {
                 meta = meta.child(label(&time, CODE_META, c.muted));
             }
@@ -2339,7 +2345,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         heading = heading.child(el().grow(1.));
     }
-    if in_worker && s.steer_target().is_none() {
+    if in_worker {
         heading = heading.children(turn_control::button(s, &c));
     }
     if in_worker
@@ -2402,21 +2408,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     if !split && project.is_some() {
-        heading = heading.child(capsule(
-            row()
-                .key("open-team")
-                .h(if s.embedded { 44. } else { 28. })
-                .role("button")
-                .label("Show project team")
-                .focusable(true)
-                .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-                    s.show_team = true;
-                    tx.focus_when_shown("close-team", false);
-                })
+        let team_face = capsule(
+            row().h(28.)
                 .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
-                .child(label("Team", NAV, c.text)),
+                .child(label("Team", if s.embedded { META } else { NAV }, c.text)),
             &c,
-        ));
+        );
+        heading = heading.child(row().key("open-team")
+            .h(if s.embedded { 44. } else { 28. }).items_center()
+            .role("button").label("Show project team").focusable(true)
+            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                s.show_team = true;
+                tx.focus_when_shown("close-team", false);
+            })
+            .child(team_face));
+
     }
     let header = col()
         .key("conversation-header")
@@ -2774,7 +2780,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(queue) = turn_control::queue(s, &c, column) {
             body = body.child(col().w_full().px(margin).pt(6.).items_center().child(queue));
         }
-        if in_worker && s.steer_target().is_none() && let Some(error) = turn_control::error(s) {
+        if in_worker && let Some(error) = turn_control::error(s) {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
         }
@@ -2821,8 +2827,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) || s.steer_target().is_some() {
-        if s.can_chat || s.steer_target().is_some() {
+    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
+        if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);
             let composer_title = composer_commands::recipient(s).map_or(title, |to| to.name.as_str());
@@ -2961,7 +2967,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, Some(float), dock);
     }
     if bench_split {
-        return finish(root.child(chat_slot(panel_frame(body, &c))).child(work_space()).child(split_handle()), None, chat_dock);
+        return finish(root.child(chat_slot(panel_frame(body, &c))).child(work_space()), None, chat_dock);
     }
 
     finish(root.child(chat_slot(panel_frame(body, &c))), None, chat_dock)

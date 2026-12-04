@@ -805,17 +805,13 @@ export class NativeMcp {
         const url = typeof args.url === "string" ? URL.parse(args.url) : null;
         if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
           throw new Error("Choose a verified project dev URL.");
+        const preview = new URL(await this.chat.terminals.browserPreviewUrl(url.href, projection.thread.id, project.id));
         const pages = await this.chat.terminals.pages(undefined, new Set(), undefined, project.id);
-        if (!pages.some((page) => URL.parse(page.url)?.origin === url.origin))
+        if (!pages.some((page) => URL.parse(page.url)?.origin === preview.origin))
           throw new Error("That server is not a running preview of this project. Check its terminal output and available pages.");
-        if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
-          const clientId = this.browserClient(this.childBrowserRoute(projection, claims));
-          if (clientId && this.browsers?.client(clientId).device !== "local")
-            throw new Error("This preview is listening only on the Tot host. Start a private host preview and use its verified tailnet link on this device.");
-        }
         assertCurrent();
         name = "tot_browser_open";
-        args = { url: url.href, open: true };
+        args = { url: preview.href, open: true };
       } else {
         if (args.action !== "commands") throw new Error("Use commands or open.");
         assertCurrent();

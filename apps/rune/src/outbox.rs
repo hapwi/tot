@@ -19,7 +19,6 @@ pub enum DeliveryTarget {
     Addressed(crate::workspace_view::composer_commands::Recipient),
     Project(String),
     Persona { id: String, thread: Option<String> },
-    Worker { thread: String, run: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -378,15 +377,11 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             return;
         }
         let Some(index) = queue.entries.iter().position(|entry| {
-            entry.is_queued() || (entry.is_failed() &&
-                (supports_ordering(&entry.target)
-                 || (!entry.attachments.is_empty() && matches!(entry.target, DeliveryTarget::Worker { .. }))))
+            entry.is_queued() || (entry.is_failed() && supports_ordering(&entry.target))
         }) else {
             return;
         };
         let entry = &mut queue.entries[index];
-        // An unconfirmed worker attachment must be retried or edited before a later
-        // follow-up overtakes it. The worker may act on those instructions immediately.
         if entry.is_failed() { return; }
         let ordered = entry.attachments.is_empty() && supports_ordering(&entry.target);
         let after = if let Some(last) = queue.in_flight.last() {
@@ -419,9 +414,6 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                     }
                     DeliveryTarget::Project(channel) => {
                         host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
-                    }
-                    DeliveryTarget::Worker { thread, run } => {
-                        host.steer(&thread, &run, &text, &req_id, &photos)
                     }
                 };
                 let _ = answer.send(outcome);

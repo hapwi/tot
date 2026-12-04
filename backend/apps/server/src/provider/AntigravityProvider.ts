@@ -20,6 +20,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessionConfig";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
@@ -46,6 +47,7 @@ type SessionSetupResult = Pick<
 
 export function buildAntigravityModelsFromSession(
   setup: SessionSetupResult,
+  previous: ReadonlyArray<ServerProviderModel> = [],
 ): ReadonlyArray<ServerProviderModel> {
   const config = setup.configOptions?.find(
     (option) => option.id === "model" || option.category === "model",
@@ -61,6 +63,21 @@ export function buildAntigravityModelsFromSession(
             name: model.name,
           })) ?? [])
         : [];
+  // ACP reports thinking levels for the selected model, not for the entire catalog.
+  // Keep previously observed capabilities for the other models. This follows T3's
+  // Antigravity provider (MIT); never copy one model's choices onto another model.
+  const thinking = setup.configOptions?.find(
+    (option) => option.type === "select" && option.category === "thought_level",
+  );
+  const capabilities = thinking
+    ? createModelCapabilities({
+        optionDescriptors: acpProviderOptionDescriptors({
+          configOptions: [thinking],
+          modeState: undefined,
+        }),
+      })
+    : EMPTY_MODEL_CAPABILITIES;
+  const previousBySlug = new Map(previous.map((model) => [model.slug, model.capabilities]));
   const seen = new Set<string>();
   return entries.flatMap((entry): ServerProviderModel[] => {
     if (!entry.value.trim() || seen.has(entry.value)) return [];
@@ -73,7 +90,9 @@ export function buildAntigravityModelsFromSession(
         ...(entry.value === currentValue
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        capabilities: EMPTY_MODEL_CAPABILITIES,
+        capabilities: entry.value === currentValue
+          ? capabilities
+          : previousBySlug.get(entry.value) ?? EMPTY_MODEL_CAPABILITIES,
       },
     ];
   });
@@ -306,7 +325,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             published: draft.usageLimits,
             probed: usageLimits ?? draft.usageLimits,
           }),
-          models: buildAntigravityModelsFromSession(started.sessionSetupResult),
+          models: buildAntigravityModelsFromSession(started.sessionSetupResult, draft.models),
           supportsTextGeneration,
           ...(cwd
             ? {
@@ -329,9 +348,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
   ) {
-    const models = buildAntigravityModelsFromSession({ configOptions });
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return state;
+      const models = buildAntigravityModelsFromSession({ configOptions }, state.draft.models);
       return { ...state, draft: { ...state.draft, models } };
     });
   });

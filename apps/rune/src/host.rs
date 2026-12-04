@@ -110,6 +110,7 @@ pub struct Run {
     pub driver_kind: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    pub reasoning_label: Option<String>,
     #[serde(default)]
     pub active_subagent_count: Option<usize>,
 }
@@ -798,21 +799,6 @@ pub fn decode_mark(data: Vec<u8>, mime: &str) -> Option<rune::Image> {
 impl Host {
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         self.history_page(thread, project, None).map(|page| page.messages)
-    }
-    pub fn steer(&self, thread: &str, run: &str, message: &str, id: &str, photos: &[String]) -> Result<(), String> {
-        let mut body = json!({"action":"follow-up","mode":"steer","threadId":thread,"runId":run,"message":message,"clientRequestId":id});
-        let mut request = self.client.post(self.origin.join("/api/agent/native-control").unwrap())
-            .header("x-tot-request", "1");
-        if !photos.is_empty() {
-            body["photos"] = json!(photos);
-            request = request.timeout(Duration::from_secs(300));
-        }
-        let receipt: Value = self.execute(request.json(&body))?;
-        if receipt["threadId"].as_str() != Some(thread) || receipt["messageId"].as_str().is_none() ||
-            (!photos.is_empty() && (receipt["runId"].as_str() != Some(run) || receipt["delivery"] != "steered")) {
-            return Err("The host did not confirm delivery to this worker.".into());
-        }
-        Ok(())
     }
     pub fn send(&self, channel: Option<&str>, text: &str, message_id: &str) -> Result<(), String> {
         self.send_with(channel, text, message_id, &[], None)

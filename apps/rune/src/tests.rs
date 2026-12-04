@@ -539,83 +539,29 @@ fn packaged_sidebar_exposes_the_full_workbench_destinations() {
 }
 
 #[test]
-fn team_navigation_and_worker_followup_use_the_selected_run() {
-    use std::io::Read;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let mut s = state(&endpoint, false);
-    s.page = Page::Project("project".into());
-    let w = &mut s.catalog.project_bots[0].workers[0];
-    w.run.active_run_id = Some("current-run".into());
-    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let elements = rt.elements();
-    let rect = elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some("team/child"))
-        .unwrap()
-        .rect;
-    let [x, y, w, h] = rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    rt.frame(0.);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.key.as_deref() == Some("project-team"))
-    );
-    assert!(rt.state.steer_target().is_none());
-    rt.state.can_operate = true;
-    assert_eq!(rt.state.steer_target(), Some(("child", "current-run")));
-    // open() starts a history request. Handle it alongside the control request.
-    let server = thread::spawn(move || {
-        loop {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut input = BufReader::new(conn.try_clone().unwrap());
-            let mut first = String::new();
-            input.read_line(&mut first).unwrap();
-            let mut size = 0;
-            loop {
-                let mut line = String::new();
-                input.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    size = n.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; size];
-            input.read_exact(&mut body).unwrap();
-            let control = first.starts_with("POST /api/agent/native-control ");
-            let response = if control {
-                let v: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(
-                    (&v["action"], &v["mode"]),
-                    (&json!("follow-up"), &json!("steer"))
-                );
-                assert_eq!(v["threadId"], "child");
-                assert_eq!(v["runId"], "current-run");
-                assert_eq!(v["message"], "Check the composer");
-                assert!(
-                    v["clientRequestId"]
-                        .as_str()
-                        .is_some_and(|id| !id.is_empty())
-                );
-                r#"{"threadId":"child","messageId":"accepted"}"#
-            } else {
-                r#"{"items":[]}"#
-            };
-            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
-            if control {
-                break;
-            }
+fn worker_threads_show_recorded_reasoning_without_a_composer() {
+    for embedded in [false, true] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.can_operate = true;
+        s.can_chat = true;
+        let run = &mut s.catalog.project_bots[0].workers[0].run;
+        run.active_run_id = Some("current-run".into());
+        run.reasoning_label = Some("Medium".into());
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        let width = if embedded { 390. } else { 1280. };
+        let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("worker-reasoning")
+            && e.text.as_deref() == Some("Medium")));
+        for key in ["composer", "message", "send-button", "attach-files"] {
+            assert!(find(&rt, key).is_none(), "{key} visible on a read-only worker");
         }
-    });
-    rt.state.editor = TextEdit::new("Check the composer");
-    rt.state.send();
-    assert!(rt.state.outbox.wait_in_flight(&rt.state.page).unwrap().is_ok());
-    server.join().unwrap();
+        rt.state.editor = TextEdit::new("Do not send");
+        assert!(!rt.state.send());
+        assert!(!rt.state.accepts_attachments());
+        assert!(!rt.state.outbox.has_entries(&rt.state.page));
+    }
 }
 
 #[test]
@@ -2645,41 +2591,6 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
         assert_eq!(body["photos"], json!(["photo-4"]));
     }
 
-    // A worker can receive a file-only follow-up. Failed sends block later instructions
-    // until Retry replays that same message and its attachments to the exact original run.
-    rt.state.can_operate = true;
-    rt.state.catalog.project_bots[0].workers[0].run.active_run_id = Some("run-1".into());
-    rt.update(|s, _| s.open(Page::Worker { project: "project".into(), thread: "child".into() }));
-    settle(&mut rt);
-    assert!(find(&rt, "attach-files").is_some());
-    rt.state.attach(rt.state.page.clone(), &[extra, notes]);
-    pump(&mut rt, "worker uploads", |s| s.attachments.all_ready(&s.page));
-    fixture.lock().unwrap().fail_sends = 1;
-    assert!(rt.state.send());
-    rt.state.editor = TextEdit::new("Later instruction");
-    assert!(rt.state.send());
-    pump(&mut rt, "failed worker send", |s| s.outbox.first_error(&s.page).is_some());
-    let outbox = rt.state.outbox.entries(&rt.state.page);
-    assert!(outbox[1].is_queued());
-    let first_id = outbox[0].id.clone();
-    assert!(rt.state.retry_entry(Some(&first_id)));
-    pump(&mut rt, "worker retry and queued instruction", |s| !s.outbox.is_sending(&s.page));
-    {
-        let h = fixture.lock().unwrap();
-        let worker: Vec<_> = h.sends.iter().filter(|(route, _)| route == "/api/agent/native-control").map(|(_, body)| body).collect();
-        assert_eq!(worker.len(), 3);
-        assert_eq!(worker[0], worker[1]);
-        assert_eq!(worker[1]["clientRequestId"], first_id);
-        assert_eq!(worker[1]["threadId"], "child");
-        assert_eq!(worker[1]["runId"], "run-1");
-        assert_eq!(worker[1]["message"], "");
-        assert_eq!(worker[1]["photos"], json!(["photo-5", "photo-6"]));
-        assert_eq!(worker[2]["message"], "Later instruction");
-        assert_eq!(h.uploads.len(), 6, "retry reuses the original draft uploads");
-    }
-    rt.state.load();
-    pump(&mut rt, "worker attachment history", |s| !s.outbox.has_entries(&s.page));
-    assert!(find(&rt, &format!("entry/worker-item/{first_id}/file/1")).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

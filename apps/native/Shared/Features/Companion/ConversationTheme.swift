@@ -25,16 +25,28 @@ struct ConversationTheme {
     var settled: Color { TotPalette.settled }
 }
 
+private struct PhoneThemeSelection {
+    let mode, light, dark: String
+}
+
 extension EnvironmentValues {
     @Entry var conversationTheme = ConversationTheme()
 }
 
 struct ConversationThemeModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    @AppStorage(PhoneAppearance.light) private var light = "tot-bot"
-    @AppStorage(PhoneAppearance.dark) private var dark = "tot-bot"
+    @AppStorage(PhoneAppearance.mode) private var mode = "host"
+    @AppStorage(PhoneAppearance.light) private var light = "host"
+    @AppStorage(PhoneAppearance.dark) private var dark = "host"
+    var preferences: BackendState.Preferences? = nil
     func body(content: Content) -> some View {
-        let theme = ConversationTheme(palette: scheme == .dark ? dark : light, dark: scheme == .dark)
-        content.foregroundStyle(theme.foreground).environment(\.conversationTheme, theme)
+        let selection = PhoneThemeSelection(
+            mode: mode == "host" ? preferences?.theme ?? "system" : mode,
+            light: light == "host" ? preferences?.lightPalette ?? preferences?.palette ?? "tot-bot" : light,
+            dark: dark == "host" ? preferences?.darkPalette ?? preferences?.palette ?? "tot-bot" : dark
+        )
+        let theme = ConversationTheme(palette: scheme == .dark ? selection.dark : selection.light, dark: scheme == .dark)
+        content.foregroundStyle(theme.foreground)
+            .environment(\.conversationTheme, theme)
     }
 }

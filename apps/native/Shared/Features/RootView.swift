@@ -10,13 +10,9 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    /// Keep Rune mounted after first opening Channels so project drafts survive a trip home.
-    @State private var workspaceOpened = false
-    @State private var workspaceVisible = false
-    @State private var channelsRequest = 0
     @State private var channelsOpen = false
-    @State private var runeUnavailable: ObjectIdentifier?
-    @State private var channelThread: WorkerReference?
+    @State private var phoneChannel: TotStore.PhoneChannel?
+    @State private var showPhonePersonas = false
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
@@ -24,10 +20,14 @@ struct RootView: View {
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var voice = LiveVoice()
+    @State private var callExpanded = false
+    @State private var callMinimized = false
+    @State private var minimizeAfterDismiss = false
+    @State private var callStarted = Date.now
 
     var body: some View {
         ZStack(alignment: direction == .leftToRight ? .leading : .trailing) {
-            content.accessibilityHidden(channelsOpen)
+            content.accessibilityHidden(channelsOpen).allowsHitTesting(!channelsOpen)
             if channelsOpen {
                 Color.black.opacity(0.22).ignoresSafeArea()
                     .onTapGesture { setChannelsOpen(false) }
@@ -35,14 +35,15 @@ struct RootView: View {
                     .transition(.opacity)
                 GeometryReader { proxy in
                     ChannelsDrawer(
-                        workspaceUnavailable: runeUnavailable != nil,
                         close: { setChannelsOpen(false) },
-                        retry: { runeUnavailable = nil; store.reconnect() },
-                        main: { setChannelsOpen(false); showChat() },
+                        retry: { store.reconnect() },
+                        main: { setChannelsOpen(false); phoneChannel = nil },
                         inFlight: { setChannelsOpen(false); section = .inFlight },
                         usage: { setChannelsOpen(false); section = .limits },
+                        terminals: { setChannelsOpen(false); section = .terminals },
+                        personas: { setChannelsOpen(false); showPhonePersonas = true },
                         settings: { setChannelsOpen(false); section = .settings },
-                        openChannel: { channel in setChannelsOpen(false); channelThread = channel }
+                        openChannel: openPhoneChannel, activeChannel: phoneChannel?.id
                     )
                     .frame(width: min(320, proxy.size.width * 0.84))
                     .padding(.horizontal, 8)
@@ -53,8 +54,26 @@ struct RootView: View {
                 .transition(reduceMotion ? .opacity : .move(edge: direction == .leftToRight ? .leading : .trailing))
             }
         }
+        .background { theme.background.ignoresSafeArea() }
         .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
         .modifier(CompanionActivity())
+        .fullScreenCover(isPresented: $callExpanded, onDismiss: {
+            callMinimized = minimizeAfterDismiss && voice.active
+            minimizeAfterDismiss = false
+        }) {
+            LiveVoiceCallScreen(voice: voice, startedAt: callStarted) {
+                minimizeAfterDismiss = true
+                callExpanded = false
+            }
+            .interactiveDismissDisabled()
+        }
+        .onChange(of: voice.active) { _, active in
+            if !active {
+                minimizeAfterDismiss = false
+                callMinimized = false
+                callExpanded = false
+            }
+        }
     }
 
     private func setChannelsOpen(_ open: Bool) {
@@ -66,7 +85,7 @@ struct RootView: View {
         guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
         if channelsOpen && horizontal < -32 {
             setChannelsOpen(false)
-        } else if !channelsOpen && !workspaceVisible && store.connection != nil && !showPairing
+        } else if !channelsOpen && store.connection != nil && !showPairing
                     && store.phase != "Pairing required" && value.startLocation.x <= 25 && horizontal > 36 {
             openChannels()
         }
@@ -95,33 +114,42 @@ struct RootView: View {
                 ConnectionStatusView(showPairing: $showPairing)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) { channelButton }
-                        ToolbarItem(placement: .topBarTrailing) { moreMenu(includeNativeChat: false) }
                     }
             } else {
-                ZStack {
-                    if let api = store.api, runeAvailable, workspaceOpened {
-                        runeWorkspace(api)
-                            .opacity(workspaceVisible ? 1 : 0)
-                            .allowsHitTesting(workspaceVisible)
-                            .accessibilityHidden(!workspaceVisible)
-                    }
-                    if !workspaceVisible {
-                        conversation.toolbar {
-                            ToolbarItem(placement: .topBarLeading) { channelButton }
-                        }
+                if let channel = phoneChannel {
+                    PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
+                                     openChannels: openChannels, voice: voice,
+                                     openVoice: { if let api = store.api { startVoice(api) } },
+                                     expandVoice: expandCall,
+                                     showCallDock: callMinimized || voice.endedReason != nil)
+                        .id(channel.id)
+                } else {
+                    conversation.toolbar {
+                        ToolbarItem(placement: .topBarLeading) { channelButton }
                     }
                 }
-                .toolbar(workspaceVisible ? .hidden : .visible, for: .navigationBar)
             }
         }
-        .sheet(item: $channelThread) { thread in
+        .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {
-                WorkerThreadView(worker: thread)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { channelThread = nil }
-                        }
+                List(store.phonePersonas) { persona in
+                    Button {
+                        showPhonePersonas = false
+                        openPhoneChannel(persona)
+                    } label: {
+                        Label(persona.title, totIcon: .threads)
+                    }.buttonStyle(.plain)
+                }
+                .phoneListSurface()
+                .overlay {
+                    if store.phonePersonas.isEmpty {
+                        ContentUnavailableView("No personas", systemImage: "person.2")
                     }
+                }
+                .navigationTitle("Personas").inlineNavigationTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { showPhonePersonas = false }
+                } }
             }
             .sheetSizing(expandable: true)
         }
@@ -173,8 +201,8 @@ struct RootView: View {
             activityLink = url
             openLiveActivity()
         }
-        .onChange(of: store.jumpTarget) { _, target in if target != nil { showChat(); section = nil } }
-        .onChange(of: store.composerFocusRequest) { _, _ in showChat(); section = nil }
+        .onChange(of: store.jumpTarget) { _, target in if target != nil { phoneChannel = nil; section = nil } }
+        .onChange(of: store.composerFocusRequest) { _, _ in phoneChannel = nil; section = nil }
         .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification(); openLiveActivity() } }
         .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
@@ -193,37 +221,53 @@ struct RootView: View {
         #endif
     }
 
-    private var runeAvailable: Bool {
-        store.api.map { ObjectIdentifier($0) != runeUnavailable && RuneWorkspaceView.canOpen($0.record) } ?? false
+    private func expandCall() {
+        minimizeAfterDismiss = false
+        callMinimized = false
+        callExpanded = true
     }
 
-    private func openChannels() {
-        if runeAvailable && store.state != nil {
-            channelsRequest &+= 1
-            workspaceOpened = true
-            workspaceVisible = true
-        } else {
-            setChannelsOpen(true)
+    private func startVoice(_ api: BackendClient) {
+        guard !voice.active else { expandCall(); return }
+        callStarted = .now
+        expandCall()
+        voice.start(api: api)
+    }
+
+    @ViewBuilder private var callDock: some View {
+        if (callMinimized && voice.active) || voice.endedReason != nil, let api = store.api {
+            LiveVoiceBar(voice: voice, retry: { startVoice(api) }, expand: expandCall)
+                .padding(.horizontal, 12)
         }
     }
 
-    /// Brings the native conversation and Liquid Glass composer forward.
-    private func showChat() {
+    private func openPhoneChannel(_ channel: TotStore.PhoneChannel) {
         setChannelsOpen(false)
-        workspaceVisible = false
+        if let projectID = channel.projectId { store.visitPhoneProject(projectID) }
+        phoneChannel = channel
+    }
+
+    private func openChannels() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+        setChannelsOpen(!channelsOpen)
     }
 
     private var conversation: some View {
-        ConversationView(questionTarget: $questionTarget)
+        ConversationView(questionTarget: $questionTarget, callDock: AnyView(callDock))
+            .toolbarBackground(theme.background, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {
                     // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
-                    CompanionView()
-                        .frame(width: 56, height: 56)
-                        .offset(y: 6)
+                    Group {
+                        if voice.active { LiveVoiceOrb(phase: voice.phase, size: 44) }
+                        else { CompanionView().frame(width: 52, height: 52) }
+                    }
                         .frame(width: 52, height: 52)
                         .contentShape(.rect)
                         // Absorb taps over the decoration before they reach the transcript behind the bar.
@@ -233,69 +277,19 @@ struct RootView: View {
                 // Hide the bar's automatic capsule so the button's own circle is the only glass.
                 if let api = store.api, api.record.canChat, !voice.active {
                     ToolbarItem(placement: .topBarTrailing) {
-                        LiveVoiceButton { voice.start(api: api) }
+                        LiveVoiceButton { startVoice(api) }
                     }.sharedBackgroundVisibility(.hidden)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    moreMenu(includeNativeChat: false)
-                }.sharedBackgroundVisibility(.hidden)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if let api = store.api {
-                    LiveVoiceBar(voice: voice) { voice.start(api: api) }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 6)
-                }
-            }
-    }
 
-    private func runeWorkspace(_ api: BackendClient) -> some View {
-        // Rune owns the opaque conversation and navigation. Glass controls stay in the
-        // system safe area over the reserved header band, and call status has its own row.
-        VStack(spacing: 0) {
-            LiveVoiceBar(voice: voice) { voice.start(api: api) }
-                .padding(.horizontal, 12)
-                .padding(.bottom, voice.active || voice.endedReason != nil ? 4 : 0)
-            ZStack(alignment: .topTrailing) {
-                RuneWorkspaceView(connection: api.record, visible: scenePhase == .active
-                    && !channelsOpen && !showBrowser && !showPairing && section == nil
-                    && workspaceVisible && channelThread == nil && activityProject == nil
-                    && notificationRoutine == nil && notificationWorker == nil,
-                    channelsRequest: channelsRequest,
-                    openSection: { destination in
-                        guard store.api === api else { return }
-                        section = destination
-                    }, openMain: { if store.api === api { showChat() } }) {
-                    guard store.api === api else { return }
-                    runeUnavailable = ObjectIdentifier(api)
-                    workspaceOpened = false
-                    workspaceVisible = false
-                    setChannelsOpen(true)
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        if api.record.canChat && !voice.active {
-                            LiveVoiceButton { voice.start(api: api) }
-                        }
-                        moreMenu(includeNativeChat: true)
-                    }
-                }
-                .padding(.top, 8)
-                .padding(.horizontal, 14)
-            }
-        }
     }
 
     private func clearHostNavigation() {
         voice.cancel()
         voice.endedReason = nil
-        workspaceVisible = false
-        workspaceOpened = false
-        channelsRequest = 0
         channelsOpen = false
-        channelThread = nil
-        runeUnavailable = nil
+        phoneChannel = nil
+        showPhonePersonas = false
         showPairing = false
         section = nil
         questionTarget = nil
@@ -307,34 +301,6 @@ struct RootView: View {
         showBrowser = false
         if browser.started { browser.stop() }
         browser = BrowserModel()
-    }
-
-    @ViewBuilder private func moreMenu(includeNativeChat: Bool) -> some View {
-        let openNativeChat: (() -> Void)? = includeNativeChat ? { showChat() } : nil
-        #if canImport(UIKit)
-        MoreMenuButton(api: store.api, onOpenNativeChat: openNativeChat) { section = $0 }
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
-        #else
-        Menu {
-            if let openNativeChat {
-                Button(action: openNativeChat) { Label("Tot chat", totIcon: .chat) }
-                    .accessibilityIdentifier("tot.native-chat")
-            }
-            Button { section = .threads } label: { Label("Threads", totIcon: .threads) }
-                .accessibilityIdentifier("tot.threads")
-            Button { section = .terminals } label: { Label("Terminals", totIcon: .terminal) }
-            Button { section = .limits } label: { Label("Provider limits", image: "LimitsChart") }
-                .accessibilityIdentifier("tot.limits")
-            Button { section = .settings } label: { Label("Settings", totIcon: .settings) }
-                .accessibilityIdentifier("tot.settings")
-        } label: {
-            Label("More", totIcon: .more).labelStyle(.iconOnly)
-        }
-        .tint(.primary).accessibilityIdentifier("tot.menu")
-        .frame(width: 44, height: 44)
-        .glassEffect(.regular.interactive(), in: .circle)
-        #endif
     }
 
     private func openLiveActivity() {
@@ -365,7 +331,7 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        showChat()
+        phoneChannel = nil
         activityProject = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil
@@ -409,95 +375,3 @@ struct RootView: View {
         }
     }
 }
-
-#if canImport(UIKit)
-/// UIKit reports `.menuActionTriggered` after the open gesture (tap or VoiceOver activate) and
-/// before the menu presents, so the keyboard drops with the menu instead of on a later frame.
-private struct MoreMenuButton: UIViewRepresentable {
-    let api: BackendClient?
-    let onOpenNativeChat: (() -> Void)?
-    let select: (TotSection) -> Void
-
-    @MainActor final class Coordinator {
-        var api: BackendClient?
-        var onOpenNativeChat: (() -> Void)?
-        var select: ((TotSection) -> Void)?
-        var countRequest: Task<Void, Never>?
-        var count: Int?
-
-        func menu() -> UIMenu {
-            func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
-                UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in self.select?(section) }
-            }
-            let terminals = item("Terminals", TotIcon.terminal.uiImage, "tot.terminals", .terminals)
-            terminals.subtitle = count.map { "\($0) running" } ?? "— running"
-            var children: [UIMenuElement] = []
-            if onOpenNativeChat != nil {
-                let nativeChat = UIAction(
-                    title: "Tot chat",
-                    image: TotIcon.chat.uiImage,
-                    identifier: UIAction.Identifier("tot.native-chat")
-                ) { _ in self.onOpenNativeChat?() }
-                children.append(nativeChat)
-            }
-            children.append(contentsOf: [
-                item("Threads", TotIcon.threads.uiImage, "tot.threads", .threads),
-                terminals,
-                item("Provider limits", TotIcon.limits.uiImage, "tot.limits", .limits),
-                item("Settings", TotIcon.settings.uiImage, "tot.settings", .settings)
-            ])
-            return UIMenu(children: children)
-        }
-
-        func refreshCount(for button: UIButton) {
-            guard countRequest == nil, let api else { return }
-            countRequest = Task { [weak self, weak button] in
-                let count = try? await api.runningTerminalCount()
-                guard !Task.isCancelled, let self, self.api === api else { return }
-                countRequest = nil
-                guard let count, self.count != count else { return }
-                self.count = count
-                // Use the refreshed value for the next presentation without rebuilding the open popup.
-                button?.menu = menu()
-            }
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIButton {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = TotIcon.more.uiImage(20)
-        configuration.baseForegroundColor = .label
-        configuration.contentInsets = .zero
-        let button = UIButton(configuration: configuration)
-        button.showsMenuAsPrimaryAction = true
-        button.preferredMenuElementOrder = .fixed
-        button.accessibilityLabel = "More"
-        button.accessibilityIdentifier = "tot.menu"
-        let coordinator = context.coordinator
-        coordinator.onOpenNativeChat = onOpenNativeChat
-        coordinator.select = select
-        button.menu = coordinator.menu()
-        button.addAction(UIAction { [weak button] _ in
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            if let button { coordinator.refreshCount(for: button) }
-        }, for: .menuActionTriggered)
-        return button
-    }
-
-    func updateUIView(_ button: UIButton, context: Context) {
-        let coordinator = context.coordinator
-        let nativeChatChanged = (coordinator.onOpenNativeChat != nil) != (onOpenNativeChat != nil)
-        coordinator.onOpenNativeChat = onOpenNativeChat
-        coordinator.select = select
-        if nativeChatChanged { button.menu = coordinator.menu() }
-        guard coordinator.api !== api else { return }
-        coordinator.countRequest?.cancel()
-        coordinator.countRequest = nil
-        coordinator.api = api
-        coordinator.count = nil
-        button.menu = coordinator.menu()
-        coordinator.refreshCount(for: button)
-    }
-}
-#endif

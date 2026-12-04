@@ -792,6 +792,23 @@ test("a user's workspace activity question reaches the registered bot's read-onl
   assert.deepEqual(f.nativeCalls, []);
 });
 
+test("Live Voice reads running project work from the current native inventory", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const worker = nativeThread("w", { title: "Make preview snow smoother" });
+  const mock = t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [{ id: worker.projectId, title: "NFL Pick'em" }],
+    threads: [
+      { ...worker, activeRunId: "r", activityRunStatus: "running" },
+      { ...worker, id: "old", deletedAt: "2026-12-04T00:00:00Z", activeRunId: "old-run", activityRunStatus: "running" },
+    ],
+  }));
+  const voice = mainVoiceChat(f.chat)!;
+  const result = await voice.runningWork!();
+  assert.match(result, /One project thread is running in NFL Pick'em/);
+  assert.match(result, /Make preview snow smoother/);
+  assert.equal(mock.mock.callCount(), 1);
+});
+
 test("Live Voice queues in main chat and confirms only an accepted project bot handoff", async (t) => {
   const mainThreadId = "tot-chat:session";
   const f = fixture(t, mainThreadId);

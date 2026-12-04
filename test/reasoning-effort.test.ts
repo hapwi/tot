@@ -112,3 +112,13 @@ test("choosing effort updates only that model option", () => {
     ],
   );
 });
+
+
+test("ACP thought-level selections are recognized and keep the provider label", () => {
+  const neon = { options: [
+    { id: "thought_level", type: "select", label: "Thinking level", options: [{ id: "medium", label: "Medium" }] },
+  ] };
+  const options = [{ id: "thought_level", value: "medium" }];
+  assert.equal(selectedEffortLabel(options, neon), "Medium");
+  assert.deepEqual(workerReasoning(options), { effort: "medium", label: "medium" });
+});

@@ -114,7 +114,7 @@ impl Browser {
         if mode != AnnotationMode::Clear { self.annotation_mode = mode; }
         self.on_active(|id| Cmd::Annotate { id, mode });
     }
-    fn attach_annotation(&mut self) {
+    pub(super) fn attach_annotation(&mut self) {
         if self.annotation_pending.is_some() { return; }
         let (Some(target), Some(tab)) = (self.annotation_target.clone(), self.tab()) else { return; };
         let (id, url) = (tab.id, tab.url.clone());

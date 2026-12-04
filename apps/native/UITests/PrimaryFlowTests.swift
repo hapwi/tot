@@ -31,7 +31,7 @@ final class PrimaryFlowTests: XCTestCase {
             app.buttons["tot.connect"].tap()
         }
         UIPasteboard.general.string = ""
-        let menu = app.totMenu
+        let menu = app.totChannels
         XCTAssertTrue(menu.waitForExistence(timeout: 30), "The paired conversation must open")
         app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
@@ -83,8 +83,8 @@ final class PrimaryFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Recorded usage"].exists)
         capture("provider-limits")
         app.navigationBars["Provider limits"].buttons["Done"].tap()
-        app.openTotThreads()
-        XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
+        app.openTotInFlight()
+        XCTAssertTrue(app.navigationBars["In flight"].waitForExistence(timeout: 5))
         capture("workers")
         app.terminate()
         app.launch()
