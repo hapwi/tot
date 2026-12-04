@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The Live Voice phone icon stays visible when you move the pointer onto it in the Tot chat row.
+- Opening an unread conversation shows a New messages divider in the thread and takes you to the new replies.
 
 ## 1.5.1 - 2026-12-04
 
