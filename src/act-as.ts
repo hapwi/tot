@@ -205,7 +205,13 @@ export interface PersonaDelivery {
     sourceMessageId?: string,
     sourceWorkId?: string,
     attachments?: ChatMessage["attachments"],
-    options?: { threadId?: string; newThread?: boolean; continuation?: boolean; fromTot?: boolean },
+    options?: {
+      threadId?: string;
+      newThread?: boolean;
+      continuation?: boolean;
+      fromTot?: boolean;
+      mayDispatch?: () => boolean;
+    },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
   working(id: string): boolean;

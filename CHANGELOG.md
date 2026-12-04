@@ -8,6 +8,11 @@ Candidate: 1.11.4
 
 - Open a worker marked Needs your answer in Project team to see and answer its question in the worker thread.
 
+### Live Voice
+
+- Tot opens with a brief greeting after a break and uses recent conversation when you come back soon.
+- Ask which projects are registered or send a request to a project by name. Tot confirms when the project bot accepts it and tells you when delivery is blocked or unconfirmed.
+
 ### Desktop
 
 - Question cards put the prompt first, let you type multiline answers, and keep Send answer in view while longer questions scroll.
