@@ -1,7 +1,10 @@
 import { drawMarble, type MarbleMotion } from "../../../web/src/lib/astral-marble";
 import type { CompanionMood } from "../../../web/src/lib/companion-mood";
 
-const phase: { current: MarbleMotion | null } = { current: null };
+// Match the full-size native posters from astral-marble's 80px first frame.
+const phase: { current: MarbleMotion | null } = {
+  current: { spin: 0, swirl: 0, rise: 0, shell: 0, clock: 0, mood: "idle", fronts: [] },
+};
 const canvas = document.querySelector("canvas")!;
 let stop: (() => void) | undefined;
 

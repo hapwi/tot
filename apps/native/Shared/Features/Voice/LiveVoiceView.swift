@@ -28,6 +28,7 @@ struct LiveVoiceBar: View {
     let voice: LiveVoice
     let motion: Namespace.ID
     let retry: () -> Void
+    let end: () -> Void
     var expand: (() -> Void)? = nil
 
     var body: some View {
@@ -54,8 +55,10 @@ struct LiveVoiceBar: View {
                     } else if voice.phase != .connecting && voice.phase != .closing {
                         icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
                              id: "tot.voice.mute") { voice.toggleMute() }
+                    } else {
+                        Color.clear.frame(width: 40, height: 40).accessibilityHidden(true)
                     }
-                    Button { voice.end() } label: {
+                    Button(action: end) {
                         Label("End voice", totIcon: .callEnd).labelStyle(.iconOnly)
                             .foregroundStyle(.white)
                             .frame(width: 40, height: 40)

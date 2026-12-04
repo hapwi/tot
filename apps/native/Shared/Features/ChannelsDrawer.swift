@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The phone navigation uses native scrolling while its parent keeps
 /// the current chat, draft and keyboard scroll position mounted beneath this inset panel.
@@ -6,6 +7,7 @@ struct ChannelsDrawer: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
+    @Environment(\.layoutDirection) private var direction
     let close: () -> Void
     let main: () -> Void
     let inFlight: () -> Void
@@ -93,6 +95,7 @@ struct ChannelsDrawer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.channels.drawer")
         .accessibilityAction(.escape) { close() }
+        .gesture(ChannelsDismissPan(direction: direction, close: close))
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
@@ -213,5 +216,46 @@ struct ChannelsDrawer: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
+    }
+}
+
+/// Give horizontal dismissal precedence over row taps without taking over vertical scrolling.
+private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
+    let direction: LayoutDirection
+    let close: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.sign = direction == .rightToLeft ? 1 : -1
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let sign = context.coordinator.sign
+        if pan.state == .ended && pan.translation(in: pan.view?.window).x * sign > 32 { close() }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var sign: CGFloat = -1
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view?.window)
+            return velocity.x * sign > abs(velocity.y) * 1.5
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView else { return other is UITapGestureRecognizer }
+            return other === scroll.panGestureRecognizer
+        }
     }
 }

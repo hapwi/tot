@@ -85,6 +85,8 @@ final class LiveVoiceAudio: @unchecked Sendable {
         do {
             if capturesMicrophone {
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                // The connection cue uses System Sound Services rather than the call's audio mixer.
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             } else {
                 // A ready-result announcement has no input node, tap or recording session.
                 try session.setCategory(.playback, mode: .default)

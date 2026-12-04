@@ -22,6 +22,7 @@ struct ComposerTextView: UIViewRepresentable {
     /// A one-time caret placement, applied after the text it belongs to.
     var caretRequest: CaretRequest? = nil
     var removeRecipient: (() -> Bool)? = nil
+    var editorIdentifier = "tot.composer"
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     struct CaretRequest: Equatable {
@@ -53,7 +54,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.isScrollEnabled = true
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = editorLabel
-        view.accessibilityIdentifier = "tot.composer"
+        view.accessibilityIdentifier = editorIdentifier
         sendMotion.editor = view
         return container
     }

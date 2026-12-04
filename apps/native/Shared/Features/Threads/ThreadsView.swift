@@ -128,7 +128,9 @@ struct ThreadsView: View {
             }
             ForEach(activeWorkers) { worker in
                 let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
-                                                title: worker.title, status: worker.status)
+                                                title: worker.title, status: worker.status,
+                                                driverKind: worker.driverKind, model: worker.model,
+                                                reasoningLabel: worker.reasoningLabel, projectTitle: project.name)
                 NavigationLink(value: reference) {
                     ActivityDrawerRow {
                         if let agent = agentsById[worker.threadId]?.first(where: { $0.environmentId == environment }) {

@@ -54,13 +54,13 @@ struct RootView: View {
                     let width = min(320, proxy.size.width * 0.84)
                     ChannelsDrawer(
                         close: { closeChannels() },
-                        main: { closeChannels(); phoneChannel = nil },
-                        inFlight: { closeChannels(); activityDrawer = .inFlight },
-                        usage: { closeChannels(); section = .limits },
-                        terminals: { closeChannels(); section = .terminals },
-                        personas: { closeChannels(); showPhonePersonas = true },
-                        settings: { closeChannels(); section = .settings },
-                        openChannel: selectPhoneChannel,
+                        main: { navigateFromChannels { phoneChannel = nil } },
+                        inFlight: { navigateFromChannels { activityDrawer = .inFlight } },
+                        usage: { navigateFromChannels { section = .limits } },
+                        terminals: { navigateFromChannels { section = .terminals } },
+                        personas: { navigateFromChannels { showPhonePersonas = true } },
+                        settings: { navigateFromChannels { section = .settings } },
+                        openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
                         activeChannel: phoneChannel?.id
                     )
                     .frame(width: width)
@@ -97,6 +97,12 @@ struct RootView: View {
         reduceMotion ? nil : .smooth(duration: 0.26, extraBounce: 0)
     }
 
+    private func navigateFromChannels(_ action: () -> Void) {
+        guard channelsOpen else { return }
+        closeChannels()
+        action()
+    }
+
     private func closeChannels() {
         guard channelsOpen else { return }
         let dismissal = UUID()
@@ -115,13 +121,9 @@ struct RootView: View {
         let rtl = direction == .rightToLeft
         let horizontal = value.translation.width * (rtl ? -1 : 1)
         let leadingDistance = rtl ? surfaceWidth - value.startLocation.x : value.startLocation.x
-        guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
-        if channelsOpen && horizontal < -32 {
-            closeChannels()
-        } else if !channelsPresented && store.connection != nil && !showPairing
-                    && store.phase != "Pairing required" && leadingDistance <= 25 && horizontal > 36 {
-            openChannels()
-        }
+        guard !channelsPresented, store.connection != nil, !showPairing, store.phase != "Pairing required",
+              leadingDistance <= 25, horizontal > 36, horizontal > abs(value.translation.height) * 1.5 else { return }
+        openChannels()
     }
 
     private var channelButton: some View {
@@ -155,7 +157,7 @@ struct RootView: View {
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
                                          openChannels: openChannels, openTeam: openProjectTeam, voice: voice,
                                          openVoice: { if let api = store.api { startVoice(api) } },
-                                         expandVoice: expandCall, callMotion: callMotion,
+                                         expandVoice: expandCall, endVoice: endCall, callMotion: callMotion,
                                          showCallDock: callMinimized || voice.endedReason != nil)
                             .id(channel.id)
                             .navigationBarBackButtonHidden()
@@ -310,11 +312,12 @@ struct RootView: View {
     }
 
     @ViewBuilder private var callDock: some View {
-        if phoneChannel == nil, (callMinimized && voice.active) || voice.endedReason != nil, let api = store.api {
-            LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, expand: expandCall)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-                .transition(reduceMotion ? .identity : .opacity)
+        if phoneChannel == nil, let api = store.api {
+            DockSlot(present: (callMinimized && voice.active) || voice.endedReason != nil, insertion: .opacity) {
+                LiveVoiceBar(voice: voice, motion: callMotion, retry: { startVoice(api) }, end: endCall, expand: expandCall)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+            }
         }
     }
 

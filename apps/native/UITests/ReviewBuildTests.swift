@@ -3,6 +3,32 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testMinimizedCallEndsBackInChat() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].exists {
+            throw XCTSkip("This check needs the iPhone already paired with its Tot host.")
+        }
+        let start = app.buttons["tot.voice.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 25))
+        start.tap()
+        let minimize = app.buttons["tot.voice.minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 10))
+        let mute = app.buttons["tot.voice.mute"]
+        XCTAssertTrue(mute.waitForExistence(timeout: 22))
+        mute.tap()
+        capture("connected-call")
+        minimize.tap()
+        let compact = app.buttons["tot.voice.expand"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 8))
+        capture("minimized-call")
+        app.buttons["tot.voice.end"].tap()
+        XCTAssertTrue(compact.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 4))
+        capture("dismissed-minimized-call")
+    }
+
     func testSettingsAndUtilityDrawersOpenAndDismiss() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -118,6 +144,9 @@ final class ReviewBuildTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visibleContent], timeout: 12), .completed,
                        "The opened project chat must paint transcript content without a scroll gesture")
+        XCTAssertTrue(app.textViews["tot.channel.composer"].isEnabled)
+        XCTAssertTrue(app.otherElements["tot.channel.title"].exists ||
+                      app.staticTexts["tot.channel.title"].exists)
         capture("project-transcript-open")
         let teamDrawer = app.navigationBars["Project team"]
         for cycle in 1...2 {

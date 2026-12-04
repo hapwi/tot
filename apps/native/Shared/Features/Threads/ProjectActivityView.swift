@@ -154,7 +154,9 @@ struct ProjectActivityView: View {
                 if let environment = shown.environmentId {
                     ForEach(retained) { worker in
                         let reference = WorkerReference(threadId: worker.threadId, environmentId: environment,
-                                                        title: worker.title, status: worker.status)
+                                                        title: worker.title, status: worker.status,
+                                                        driverKind: worker.driverKind, model: worker.model,
+                                                        reasoningLabel: worker.reasoningLabel, projectTitle: shown.project)
                         NavigationLink(value: reference) {
                             ActivityDrawerRow { ProjectWorkerRow(worker) }
                         }.buttonStyle(.plain)
