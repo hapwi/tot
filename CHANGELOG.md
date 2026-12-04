@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The composer's model picker groups Reasoning, Access and other options in compact wells beside the model list, with Reasoning first. In a narrow window, Models and Options each get the full height. The model button shows the current reasoning.
+- Settings › Providers lists models in the same searchable rows and adds a Reasoning control for the selected lead model. Tot's next main conversation turn uses it, and it stays in step with the composer. Switching models keeps your reasoning when the new model offers the same level.
+
 ## 1.6.0 - 2026-12-04
 
 GitHub published release `468695269` as Latest stable from `1d222d7c71b7f54d8f6bca9b371782efaa7779d4` with twelve verified assets. [Tot 1.6.0](https://github.com/hapwi/tot/releases/tag/v1.6.0)
