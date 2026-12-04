@@ -28,10 +28,19 @@ export function receivePersonas(raw: string, environment: string) {
   return window(environment);
 }
 
-export function receive(raw: string, thread: string, environment: string): string | null {
-  const frame = JSON.parse(raw) as ChatThreadEvent;
+/** Apply every replay item in wire order, then serialize the visible window once. */
+export function receiveBatch(raw: string, thread: string, environment: string): string | null {
+  let changed = false;
+  for (const frame of JSON.parse(raw) as ChatThreadEvent[]) {
+    changed = applyFrame(frame, thread) || changed;
+  }
+  if (!changed) return null;
+  return window(environment) ?? JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
+}
+
+function applyFrame(frame: ChatThreadEvent, thread: string): boolean {
   if (frame.kind === "snapshot") {
-    if (frame.projection.thread.id !== thread) return null;
+    if (frame.projection.thread.id !== thread) return false;
     const next = frame.projection as Projection;
     projection = frame.turnItemsOmitLocalVisible
       ? {
@@ -49,13 +58,13 @@ export function receive(raw: string, thread: string, environment: string): strin
     partialTimeline = Boolean(frame.hasMoreHistory || frame.historyCursor);
     latestLocalTurnOrdinal = frame.latestLocalTurnOrdinal ?? null;
   } else if (frame.kind === "event" && projection && frame.sequence > sequence) {
-    if (typeof frame.event.threadId === "string" && frame.event.threadId !== thread) return null;
+    if (typeof frame.event.threadId === "string" && frame.event.threadId !== thread) return false;
     sequence = frame.sequence;
     if (frame.event.type === "thread.deleted") {
       projection = null;
       visualDetails.clear();
       historyCursor = null;
-      return JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
+      return true;
     }
     const previous = projection;
     projection = applyOrchestrationV2ProjectionEvent(
@@ -63,7 +72,7 @@ export function receive(raw: string, thread: string, environment: string): strin
       frame.event as Parameters<typeof applyOrchestrationV2ProjectionEvent>[1],
       { partialTimeline, latestLocalTurnOrdinal },
     );
-    if (!projection) return null;
+    if (!projection) return true;
     if (
       frame.event.type === "turn-item.updated" &&
       isRecord(frame.event.payload) &&
@@ -81,10 +90,10 @@ export function receive(raw: string, thread: string, environment: string): strin
       previous.visibleTurnItems === projection.visibleTurnItems &&
       previous.subagents === projection.subagents
     )
-      return null;
-  } else return null;
+      return false;
+  } else return false;
 
-  return window(environment);
+  return true;
 }
 
 /** Page the same visible turn items as desktop while live events continue on this reducer. */
