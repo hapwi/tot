@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.5.1
+## 1.5.1 - 2026-12-04
+
+GitHub published release `468583810` as Latest stable from `b33f3c16e5e49f4dc506ac29b1ec442b39af0c06` with twelve verified assets. [Tot 1.5.1](https://github.com/hapwi/tot/releases/tag/v1.5.1)
 
 - Closing the sidebar moves its toggle beside the conversation's title, or inside the active panel, and gives the workspace back its full width. Beside a project's team, the closed toggle leads the team's header.
 
