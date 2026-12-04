@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Desktop
+
+- Background browser activity no longer forces chat to refresh. On Mac, a page coasting after a scroll no longer takes focus from the composer.
+
 ### iPhone development build
 
 - The call screen opens and closes without waiting on microphone setup or teardown. Playback buffers briefly to smooth uneven audio delivery.

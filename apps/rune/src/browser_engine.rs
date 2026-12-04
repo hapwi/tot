@@ -157,7 +157,7 @@ pub(crate) enum Event {
     AnnotationImage { request: u64, bytes: Result<Vec<u8>, String> },
     FloatVideoReady { id: TabId },
     Shortcut(Shortcut),
-    HumanInput { id: TabId },
+    HumanInput { id: TabId, at: std::time::Instant },
     DeviceAction { request: u64, result: Option<serde_json::Value> },
     Failed { id: TabId, error: String },
     Notice(String),
@@ -247,7 +247,14 @@ impl Outbox {
             (self.wake)();
         }
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn human_input(&self, id: TabId) {
+        self.post(Event::HumanInput { id, at: std::time::Instant::now() });
+    }
 }
+
+pub(crate) const EVENT_BATCH: usize = 64;
 
 pub(crate) struct Engine {
     events: Receiver<Event>,
@@ -262,13 +269,29 @@ impl Engine {
     pub(crate) fn send(&self, cmd: Cmd) {
         self.imp.send(cmd);
     }
-    pub(crate) fn drain(&self) -> Vec<Event> {
-        let events: Vec<_> = self.events.try_iter().collect();
+    #[cfg(target_os = "macos")]
+    pub(crate) fn return_keyboard_to_composer(&self) {
+        self.imp.return_keyboard_to_composer();
+    }
+    /// Leave time for other work in the app event loop, even if a page is busy.
+    /// A full batch may have left input events queued ahead of agent commands.
+    pub(crate) fn drain(&self) -> (Vec<Event>, bool) {
+        let events: Vec<_> = self.events.try_iter().take(EVENT_BATCH).collect();
+        let full = events.len() == EVENT_BATCH;
         #[cfg(target_os = "macos")]
-        if !events.is_empty() {
-            return events.into_iter().chain(self.imp.history()).collect();
+        {
+            let mut events = events;
+            let navigated: std::collections::HashSet<_> = events.iter().filter_map(|event| match event {
+                Event::Url { id, .. } | Event::Loading { id, .. } | Event::OpenTab { id, .. } => Some(*id),
+                _ => None,
+            }).collect();
+            if !navigated.is_empty() {
+                events.extend(self.imp.history(navigated));
+            }
+            (events, full)
         }
-        events
+        #[cfg(not(target_os = "macos"))]
+        (events, full)
     }
 }
 
@@ -787,7 +810,7 @@ mod imp {
         view.connect_key_press_event(move |view, key| {
             let Some(shortcut) = shortcut(key) else {
                 if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
-                observer.post(Event::HumanInput { id });
+                observer.human_input(id);
                 return gtk::glib::Propagation::Proceed;
             };
             if view.toplevel().is_some_and(|window| window.widget_name() == "tot-floating-browser") {
@@ -808,12 +831,12 @@ mod imp {
         let observer = out.clone();
         view.connect_button_press_event(move |_, _| {
             if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
-            observer.post(Event::HumanInput { id });
+            observer.human_input(id);
             gtk::glib::Propagation::Proceed
         });
         let observer = out.clone();
         view.connect_scroll_event(move |_, _| {
-            if !super::bot_input(id) { observer.post(Event::HumanInput { id }); }
+            if !super::bot_input(id) { observer.human_input(id); }
             gtk::glib::Propagation::Proceed
         });
         let observer = out.clone();
@@ -1184,26 +1207,25 @@ mod imp {
     }
     impl InputMonitor {
         fn new(views: Weak<SharedViews>, out: Outbox) -> Self {
-            use objc2_app_kit::{NSEvent, NSEventMask as Mask, NSEventModifierFlags as Mods, NSEventType, NSView};
+            use objc2_app_kit::{NSEvent, NSEventMask as Mask, NSEventModifierFlags as Mods, NSEventPhase, NSEventType, NSView};
             let callback = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
                 let input = unsafe { event.as_ref() };
+                if input.r#type() == NSEventType::ScrollWheel && input.momentumPhase() != NSEventPhase::None {
+                    return event.as_ptr();
+                }
                 let Some(mtm) = objc2::MainThreadMarker::new() else { return event.as_ptr(); };
                 let (Some(window), Some(views)) = (input.window(mtm), views.upgrade()) else { return event.as_ptr(); };
                 let Ok(views) = views.try_borrow() else { return event.as_ptr(); };
                 let key = input.r#type() == NSEventType::KeyDown;
+                let target = if key {
+                    window.firstResponder().and_then(|r| r.downcast::<NSView>().ok())
+                } else {
+                    window.contentView().and_then(|content| content.hitTest(input.locationInWindow()))
+                };
+                let Some(target) = target else { return event.as_ptr(); };
                 for (&id, view) in views.iter() {
                     let web = view.webview();
-                    if web.isHiddenOrHasHiddenAncestor() || web.window().is_none_or(|owner| {
-                        objc2::rc::Retained::as_ptr(&owner) != objc2::rc::Retained::as_ptr(&window)
-                    }) { continue; }
-                    let inside = if key {
-                        window.firstResponder().and_then(|r| r.downcast::<NSView>().ok())
-                            .is_some_and(|view| view.isDescendantOf(&web))
-                    } else {
-                        window.contentView().and_then(|content| content.hitTest(input.locationInWindow()))
-                            .is_some_and(|view| view.isDescendantOf(&web))
-                    };
-                    if !inside { continue; }
+                    if !target.isDescendantOf(&web) || web.isHiddenOrHasHiddenAncestor() { continue; }
                     let mods = input.modifierFlags();
                     if key && mods.contains(Mods::Command) && !mods.intersects(Mods::Option | Mods::Control) {
                         let shift = mods.contains(Mods::Shift);
@@ -1224,7 +1246,7 @@ mod imp {
                         if app_shortcut || input.r#type() == NSEventType::ScrollWheel { return event.as_ptr(); }
                         return std::ptr::null_mut();
                     }
-                    out.post(Event::HumanInput { id });
+                    out.human_input(id);
                     break;
                 }
                 event.as_ptr()
@@ -1317,12 +1339,30 @@ mod imp {
                 }
             });
         }
-        pub(super) fn history(&self) -> Vec<Event> {
-            self.views.borrow().iter().map(|(&id, view)| {
+        pub(super) fn history(&self, ids: impl IntoIterator<Item = TabId>) -> Vec<Event> {
+            let views = self.views.borrow();
+            let popups = self.popups.borrow();
+            ids.into_iter().filter_map(|id| {
+                let view = views.get(&id).or_else(|| popups.get(&id))?;
                 let web = view.webview();
                 // These main-thread queries do not mutate the WKWebView or its navigation.
-                unsafe { Event::History { id, back: web.canGoBack(), forward: web.canGoForward() } }
+                Some(unsafe { Event::History { id, back: web.canGoBack(), forward: web.canGoForward() } })
             }).collect()
+        }
+        pub(super) fn return_keyboard_to_composer(&self) {
+            use objc2_app_kit::NSView;
+            let floating = self.floating.borrow().as_ref().map(|window| window.id);
+            let views = self.views.borrow();
+            let Some(window) = views.iter().find_map(|(&id, view)| {
+                (Some(id) != floating).then(|| view.webview().window()).flatten()
+            }) else { return; };
+            let Some(responder) = window.firstResponder().and_then(|r| r.downcast::<NSView>().ok())
+                else { return; };
+            if let Some((_, view)) = views.iter().find(|&(&id, view)| {
+                Some(id) != floating && responder.isDescendantOf(&view.webview())
+            }) {
+                let _ = view.focus_parent();
+            }
         }
         pub(super) fn send(&self, cmd: Cmd) {
             let mut views = self.views.borrow_mut();

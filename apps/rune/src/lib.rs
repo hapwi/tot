@@ -1423,7 +1423,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         });
         changed = true;
     }
-    changed |= s.browser.poll_device_browser(s.window_actions.visible);
+    let browser_chrome = s.work_area && s.window_actions.visible;
+    let (mut browser_changed, native_backlog) = s.browser.poll_native_events(s.wake.as_ref());
+    // Process native takeover and navigation before acting on device requests.
+    if !native_backlog {
+        browser_changed |= s.browser.poll_device_browser(s.window_actions.visible);
+    }
     if s.work_area && s.window_actions.visible && let Some(artifact) = s.work_area_state.take_project_artifact() {
         s.browser.open_project_artifact(artifact.title, artifact.html);
         s.work_area_state.show_browser();
@@ -1449,7 +1454,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && s.work_area
         && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
-    changed |= s.browser.pump(browser_visible, s.wake.as_ref());
+    browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);
     if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
         let note = s.attachments.add_png(page.clone(), "Annotation.png", bytes, &s.host, s.wake.as_ref());
@@ -1493,6 +1498,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed { workspace_view::chat_media::load_visible(s); }
+    changed |= browser_chrome && browser_changed;
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {
         if let Some(send) = s.send_started.get_mut(&outcome.page)

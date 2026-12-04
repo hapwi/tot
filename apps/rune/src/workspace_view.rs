@@ -2892,7 +2892,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
-                        .on_focus_change(|_: &mut State, _, tx| tx.request_poll())
+                        .on_focus_change(|s: &mut State, focused, tx| {
+                            if focused { s.browser.composer_focused(); }
+                            tx.request_poll();
+                        })
+                        .on_any_press(|s: &mut State, button, p, tx| {
+                            // An already-focused Rune field can still be taking keyboard
+                            // ownership back from native WebKit.
+                            if button == rune::PointerButton::Primary && tx.focused() == Some("message")
+                                && p.x >= 0. && p.y >= 0. && p.x < p.w && p.y < p.h
+                            {
+                                s.browser.composer_focused();
+                            }
+                        })
                         .label(format!("Message {composer_title}"))
                         .color(c.text)
                         .placeholder(format!("Message {composer_title}"), c.muted)
