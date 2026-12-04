@@ -502,6 +502,7 @@ impl State {
                 // only because the host supplied a later clock sample.
                 first_load || cleared_error
                     || previous.ordered_chat_delivery != self.catalog.ordered_chat_delivery
+                    || previous.ordered_persona_delivery != self.catalog.ordered_persona_delivery
                     || previous.inline_chat_window != self.catalog.inline_chat_window
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.project_bots != self.catalog.project_bots
@@ -923,8 +924,10 @@ impl State {
             text
         };
         let baseline = self.matching(&text);
-        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))
+            || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
+        self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -970,7 +973,9 @@ impl State {
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
                 .and_then(|channel| channel.thread_id.as_deref())
                 .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
-            Page::Persona { id, .. } => self.persona(id).is_some_and(|persona| persona.attention.is_some()),
+            Page::Persona { id, thread } => self.persona(id)
+                .and_then(|persona| persona.thread_status(thread.as_deref()))
+                .is_some_and(|status| status != "Working"),
             Page::Worker { .. } => false,
         };
         if blocked { return false; }

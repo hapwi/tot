@@ -317,6 +317,8 @@ pub struct Catalog {
     #[serde(default, skip_serializing)]
     pub ordered_chat_delivery: bool,
     #[serde(default, skip_serializing)]
+    pub ordered_persona_delivery: bool,
+    #[serde(default, skip_serializing)]
     pub inline_chat_window: bool,
     pub latest_reply_id: Option<String>,
     #[serde(default)]
@@ -864,10 +866,14 @@ impl Host {
     }
     pub fn send_persona(
         &self, id: &str, thread: Option<&str>, text: &str, message_id: &str,
-        photos: &[String], reply: Option<&str>,
+        photos: &[String], reply: Option<&str>, ordered: bool, after: Option<&str>,
     ) -> Result<(), String> {
         let mut body = json!({"id":id,"messageId":message_id,"text":text});
         if let Some(thread) = thread { body["threadId"] = json!(thread); }
+        if ordered {
+            body["orderedDelivery"] = json!(true);
+            if let Some(after) = after { body["afterMessageId"] = json!(after); }
+        }
         let path = if photos.is_empty() { "/api/persona-chat/message" } else {
             body["photos"] = json!(photos);
             "/api/persona-chat/photo-message"

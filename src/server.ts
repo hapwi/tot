@@ -1409,20 +1409,22 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
-      if (input.orderedDelivery === true &&
-          (url.pathname === "/api/message" || url.pathname === "/api/project-chat/message")) {
-        const project = url.pathname === "/api/project-chat/message";
-        const id = project ? input.messageId : input.id;
+      const orderedPersona = url.pathname === "/api/persona-chat/message";
+      const orderedPrivate = orderedPersona || url.pathname === "/api/project-chat/message";
+      if (input.orderedDelivery === true && (url.pathname === "/api/message" || orderedPrivate)) {
+        const id = orderedPrivate ? input.messageId : input.id;
         const validId = (value: unknown): value is string =>
           typeof value === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(value);
         const after = input.afterMessageId;
         if (!validId(id) || (after !== undefined && (!validId(after) || after === id)) ||
-            (project && (typeof input.id !== "string" || input.id.length > 256)))
+            (orderedPrivate && (typeof input.id !== "string" || input.id.length > 256)) ||
+            (orderedPersona && input.threadId !== undefined &&
+             (typeof input.threadId !== "string" || !input.threadId || input.threadId.length > 512)))
           return json(res, 400, { error: "Invalid ordered chat delivery." });
         const session = chatProvider.session();
         const scope = JSON.stringify([session?.id, session?.epoch]);
         const key = (message: string) => JSON.stringify([access.device?.deviceId ?? null,
-          url.pathname, project ? input.id : null, message]);
+          url.pathname, orderedPrivate ? input.id : null, orderedPersona ? input.threadId ?? null : null, message]);
         const predecessor = typeof after === "string" ? key(after) : undefined;
         finishOrder = chatIntakeOrder.start(key(id), scope, predecessor);
         if (predecessor) {
@@ -3213,6 +3215,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         serverTimeMs: Date.now(),
         orderedChatDelivery: true,
+        orderedPersonaDelivery: true,
         inlineChatWindow: true,
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {

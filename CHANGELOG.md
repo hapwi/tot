@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Persona chats show activity as soon as a message starts sending. Follow-ups can reach the host before an earlier send answers, without changing the order of messages in that thread.
+
 - Messages sent from another device show up in the open Tot, project, or persona chat without waiting for the regular refresh.
 
 ## 1.6.0 - 2026-12-04
