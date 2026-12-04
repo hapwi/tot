@@ -16,6 +16,7 @@ import { ProjectWorkFeed } from "./project-work-feed.ts";
 import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
+import { replyPreferences } from "../provider/reply-preferences.ts";
 
 /**
  * A persona's reply is noticed from the backend's live thread stream the moment its thread
@@ -931,7 +932,7 @@ export class PersonaThreads {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
-          workerContext = `Project activity at dispatch. For worker status questions, refresh with tot_project_workers view "activity". run describes native worker state.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
+          workerContext = `Project activity at dispatch. Use this roster when it answers the question. Refresh with tot_project_workers view "activity" only when the evidence is missing or stale, or the user asks for a fresh check.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({
@@ -989,7 +990,8 @@ export class PersonaThreads {
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
         : "";
-      const projectContext = [assignment, projectRoutine, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+      const replyStyle = persona.projectBot ? replyPreferences(this.main.store) : "";
+      const projectContext = [assignment, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
