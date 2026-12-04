@@ -8,12 +8,12 @@ Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s 
 
 - GPT-Live talks with you directly. A greeting, audio check, thanks, "what's my name?" and follow-ups about what was already said get an answer from the call without waking Main Tot. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” goes straight to that registered project bot, with your words preserved in Main Tot. If the project name matches more than one checkout, Tot asks which one. Requests that need more conversation context, a lookup, or other tools still go through Main Tot. All routes keep the existing permissions and stop rules.
-- Tot answers ordinary conversation directly. A brief Main Tot acknowledgment means only that Main Tot took the request. A verified project-bot receipt takes priority over a generic acknowledgment that hasn’t played. A result that arrives first replaces the acknowledgment.
+- While Main Tot looks something up, the call can keep listening without filling the wait. For a direct project send, a verified receipt or result takes priority over an acknowledgment that hasn’t played.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Supporting detail stays in the chat. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
 - Tot asks you to use the chat only for a permission request or question that holds that request. Approvals stay in the chat; Tot never reads their controls.
 - A project handoff is confirmed once the project bot accepts it. That does not mean a worker started or finished. If delivery can’t be confirmed, Tot says so and does not resend automatically. When the bot’s answer arrives in chat, Tot speaks it once at the next pause.
-- When you start a call after a break of 30 minutes or more, Tot opens with a short greeting using your saved name if available. If you speak first, Tot answers you instead. A quick return uses recent context from your exact Main Tot conversation when it helps, without another automatic greeting. Old chat is not sent as opening context. Waking a snoozed call continues that call without a new greeting.
+- When you start a call after a break of 30 minutes or more, Tot opens with a short greeting using your saved name if available. If you speak first, Tot answers you instead. A quick return or Wake can use the latest exchanges in that same Main Tot conversation, including a posted project reply. Old chat is not sent as opening context, and Tot doesn’t greet again or resubmit earlier requests.
 
 ### What the chat shows
 
@@ -29,6 +29,7 @@ On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without you
 
 - Snoozed, the host closes its GPT-Live session and the app stops capturing your microphone. The card shows **Snoozed · Mic off**. A snoozed call isn't connected to OpenAI and isn't billed.
 - Results that arrive while snoozed stay in the chat, and the card shows **Result ready**.
+- If voice can’t read a reply during the call, the reply stays in chat and is available on **Wake**. A failed readback doesn’t start another paid session on its own.
 - **Speak when ready:** when a request from this call finishes, Tot reconnects briefly with your microphone still off, speaks the result once, and snoozes again after the audio has played out. The card shows **Speaking a result · Mic off**. That short connection is billed. Progress updates, other chats and retries never reconnect. If the result can't be spoken, it stays ready for Wake. The end of playback is estimated from the audio sent; GPT-Live reports no playback timing.
 - **Wake** starts a fresh GPT-Live session with the call's last few exchanges and any requests still in progress. It doesn't send earlier requests again, and it speaks any ready result once. Selecting Wake while a result is being announced turns that connection into the call.
 - **End** while snoozed removes the card without connecting.

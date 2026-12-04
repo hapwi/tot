@@ -9,6 +9,7 @@ const voidTags = new Set(["br", "hr", "img", "input", "meta", "link", "source", 
 function skipped(line: string) {
   return (
     /^\s*\|/.test(line) ||
+    /^ {0,3}#{1,6}\s+(?:details|evidence|references|sources|verification)\s*#*\s*$/i.test(line) ||
     /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line) ||
     /^\s*\{/.test(line) ||
     /^\s*\[\s*[{"]/.test(line) ||
