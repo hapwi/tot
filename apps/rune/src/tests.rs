@@ -3757,14 +3757,15 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
     }.to_png().unwrap()).collect();
     let windows: Vec<_> = threads.iter().enumerate().map(|(index, thread)| {
         let files: Vec<_> = (0..2).map(|n| json!({
-            "id": format!("image-{n}"), "name": format!("Photo {n}"),
+            "id": format!("image-{n}"), "name": format!("Generated image {n}.png"),
+            "url": if index == 0 && n == 0 { Some("/api/media?messageId=images&attachmentId=image-0") } else { None },
             "type": "image", "mimeType": "image/png", "sizeBytes": pngs[2 * index + n].len(),
             "threadId": thread, "itemId": thread.map(|_| "images"),
         })).collect();
         if thread.is_some() {
-            json!({"items": [{"type":"user_message","itemId":"images","text":"Worker fixture","photos":files}]})
+            json!({"items": [{"type":"assistant_message","itemId":"images","text":"Thread fixture","photos":files}]})
         } else {
-            json!({"messages": [{"role":"user","id":"images","text":"Main fixture","photos":files}]})
+            json!({"messages": [{"role":"assistant","id":"images","text":"Main fixture","photos":files}]})
         }
     }).collect();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3798,13 +3799,18 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
                 };
                 let image = args.get("attachmentId").or_else(|| args.get("id"))
                     .and_then(|id| id.strip_prefix("image-")).and_then(|id| id.parse::<usize>().ok());
-                let (mime, body) = if let Some(image) = image {
-                    requested.lock().unwrap().push((index, image));
-                    ("image/png", pngs[2 * index + image].clone())
+                let (status, mime, body) = if let Some(image) = image {
+                    requested.lock().unwrap().push((index, image, url.path().to_owned()));
+                    let published = index == 0 && image == 0;
+                    if published && (url.path() != "/api/media" || args.get("messageId").map(String::as_str) != Some("images")) {
+                        ("404 Not Found", "application/json", br#"{"error":"This image is not an uploaded photo."}"#.to_vec())
+                    } else {
+                        ("200 OK", "image/png", pngs[2 * index + image].clone())
+                    }
                 } else {
-                    ("application/json", windows[index].to_string().into_bytes())
+                    ("200 OK", "application/json", windows[index].to_string().into_bytes())
                 };
-                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = write!(socket, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(&body);
             }
         })
@@ -3853,7 +3859,9 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
     assert!(another_connection.media.preview(&rt.state.messages[0].photos[0]).is_none());
     let mut fetched = requested.lock().unwrap().clone();
     fetched.sort_unstable();
-    assert_eq!(fetched, [(0,0), (0,1), (1,0), (1,1), (2,0), (2,1)]);
+    assert_eq!(fetched.iter().map(|(page, photo, path)| (*page, *photo, path.as_str())).collect::<Vec<_>>(),
+        [(0,0,"/api/media"), (0,1,"/api/photo"), (1,0,"/api/agent"), (1,1,"/api/agent"),
+         (2,0,"/api/agent"), (2,1,"/api/agent")]);
     stopped.store(true, Ordering::Relaxed);
     server.join().unwrap();
 }
