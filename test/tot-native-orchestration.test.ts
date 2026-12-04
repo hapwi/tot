@@ -2670,6 +2670,29 @@ test("the native Tot gateway routes an authorized specialist request and honors 
   assert.equal(send.mock.callCount(), 2, "an inconclusive route does not dispatch");
 });
 
+test("routine tools survive a failed external catalog in Main Tot and registered personas", async (t) => {
+  const f = fixture(t);
+  f.chat.routines = {} as never;
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "analyst", name: "Analyst", instructions: "Inspect my routines." });
+  const threadId = "tot-persona:analyst";
+  actAs.bindThread("analyst", threadId);
+  f.chat.appConnections = { tools: () => { throw new Error("Apps discovery disconnected"); } } as never;
+  t.mock.method(f.chat.nativeMcp, "catalog", async () => {
+    throw new Error("Native discovery disconnected");
+  });
+  t.mock.method(f.chat.workerMcp, "tools", async () => {
+    throw new Error("Project discovery disconnected");
+  });
+  for (const claims of [{}, { threadId }]) {
+    const { result } = await f.invoke(undefined, {}, claims);
+    const names = result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(names.includes("tot_routine"));
+    assert.ok(!names.includes("delegate_task"), "missing equipment is not advertised as available");
+    assert.equal(names.includes("tot_requests"), !claims.threadId, "persona gains no Main Tot scope");
+  }
+});
+
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
   f.chat.routines = {} as never;
