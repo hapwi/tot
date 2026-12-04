@@ -46,9 +46,9 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
 fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>) -> Markdown {
     // The fenced-code hook keeps surrounding Markdown, ordinary code, links and streaming intact.
     Markdown::new(body).wrap_anywhere(true).autolink(true).selectable(true)
-        .on_link_tx(|_: &mut State, target, tx| {
-            if reqwest::Url::parse(target).is_ok_and(|u| matches!(u.scheme(), "https" | "http")) {
-                let _ = tx.open_url(target);
+        .on_link_tx(|s: &mut State, target, tx| {
+            if let crate::ChatLink::System(url) = s.route_chat_link(target) {
+                let _ = tx.open_url(&url);
             }
         })
         .code_frame(move |code, frame| {

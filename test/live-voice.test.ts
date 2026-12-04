@@ -7,19 +7,30 @@ import type { Store } from "../src/store.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
-import { speechUnits } from "../src/voice/speakable.ts";
+import { cardSpeech, speechUnits } from "../src/voice/speakable.ts";
 import { VoiceKey, VOICE_KEY_ENV } from "../src/voice/voice-key.ts";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  conversationalReply,
   InputTurns,
+  progressPreamble,
   VoiceCall,
   VoiceSockets,
   VOICE_PROTOCOL,
   VOICE_SOCKET_PATH,
+  type VoiceLatency,
   type VoiceReply,
 } from "../src/voice/live-voice.ts";
+
+// A symptom fixture shaped like the reported call, not current weather.
+const weatherCard = JSON.stringify({
+  type: "weather", location: "Phoenix", temperature: "55°F", condition: "cloudy",
+  summary: "Mostly cloudy", alert: "Wind Advisory until 5 PM", high: "62°F",
+  source: { label: "National Weather Service", url: "https://weather.gov" },
+});
+const weatherReply = "```tot-result\n" + weatherCard + "\n```";
 
 test("speech units skip code, cards, tables, links and tag blocks", () => {
   const reply = [
@@ -44,6 +55,38 @@ test("speech units skip code, cards, tables, links and tag blocks", () => {
     "Ran npm test at",
     "Next step is review",
   ]);
+});
+
+test("a complete weather card is spoken from its fields; other and partial cards stay silent", () => {
+  assert.deepEqual(speechUnits(weatherReply, true), [
+    "It’s 55°F and mostly cloudy in Phoenix.",
+    "There’s an alert: Wind Advisory until 5 PM.",
+  ]);
+  assert.deepEqual(cardSpeech(JSON.stringify({ ...JSON.parse(weatherCard), summary: undefined, alert: undefined })),
+    ["It’s 55°F and cloudy in Phoenix."]);
+  assert.deepEqual(speechUnits("```tot-result\n" + weatherCard, false), [], "a streaming card says nothing");
+  assert.deepEqual(speechUnits('```tot-result\n{"type":"weather","location":"<b>x</b>"}\n```', true), [],
+    "an invalid card is never read");
+  assert.deepEqual(speechUnits('```tot-result\n{"type":"facts","title":"t","rows":[{"label":"a","value":"b"}],"source":{"label":"s"}}\n```', true), []);
+});
+
+test("the caller's name question is answered locally from the saved profile", () => {
+  const pete = { assistant: "Tot", caller: "Pete" };
+  for (const asked of ["What's my name?", "What’s my name", "Tot, what is my name?", "Hey, who am I?", "Do you know my name?"])
+    assert.equal(conversationalReply(asked, pete), "You’re Pete.", asked);
+  assert.equal(conversationalReply("What's my name?", { assistant: "Tot", caller: null }),
+    "I don’t have your name saved yet. What should I call you?");
+  assert.equal(conversationalReply("What's my name on GitHub?", pete), null, "a real lookup goes to Main Tot");
+  assert.equal(conversationalReply("What's my name?", { assistant: "Tot", caller: "P".repeat(41) }), null,
+    "a cue the chat can't echo exactly goes to Main Tot");
+});
+
+test("only a bare progress preamble is held back", () => {
+  for (const unit of ["I’m checking.", "Let me check.", "Okay, let me look that up.", "One moment.", "Checking now."])
+    assert.equal(progressPreamble(unit), true, unit);
+  for (const unit of ["Let me check with you first: staging or production?", "I’m checking the Phoenix forecast against the alert feed.",
+    "I sent that to Field Notes.", "On it.", "Which branch should I deploy?"])
+    assert.equal(progressPreamble(unit), false, unit);
 });
 
 test("speech units only release text that streaming can no longer change", () => {
@@ -151,7 +194,7 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
 }
 
 async function harness(options: {
-  reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number;
+  reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number; now?: () => number;
   identity?: { assistant: string; caller: string | null }; anchor?: { caller: string; tot?: string }[];
 } = {}) {
   const chat = new FakeChat();
@@ -166,6 +209,7 @@ async function harness(options: {
   const openaiPort = await listen(openaiHttp);
   const sockets = new VoiceSockets();
   const calls: VoiceCall[] = [];
+  const latencies: VoiceLatency[] = [];
   const host = createServer();
   host.on("upgrade", (req, socket, head) => sockets.upgrade(req, socket, head));
   const hostPort = await listen(host);
@@ -177,6 +221,8 @@ async function harness(options: {
         acknowledgeMs: options.acknowledgeMs ?? 60_000,
         ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
         ...(options.identity ? { identity: options.identity } : {}),
+        ...(options.now ? { now: options.now } : {}),
+        onLatency: (latency) => latencies.push(latency),
         onClose: closed,
       });
       calls.push(call);
@@ -210,7 +256,7 @@ async function harness(options: {
     openaiHttp.close();
     host.close();
   };
-  return { chat, calls, ticket, connect, open, close };
+  return { chat, calls, latencies, ticket, connect, open, close };
 }
 
 test("voice sockets require a fresh single-use ticket and the voice protocol", async (t) => {
@@ -497,7 +543,13 @@ test("Desktop asks for a local speech interrupt before dropping queued audio", a
   await inbox.event("flush");
 });
 
-test("a needs-input pause is spoken once and replies with only cards are not read aloud", async (t) => {
+const speeches = (upstream: { inbox: Inbox }) =>
+  upstream.inbox.json().filter((event) => event.type === "response.create");
+const spokenText = (event: { response: { input: { content: { text: string }[] }[] } }) =>
+  event.response.input[0]!.content[0]!.text;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+test("a generic wait stays quiet and only a request holding this turn asks for the chat", async (t) => {
   const h = await harness();
   t.after(h.close);
   const { inbox, upstream, send } = await h.open();
@@ -506,23 +558,194 @@ test("a needs-input pause is spoken once and replies with only cards are not rea
   await inbox.until(() => h.chat.submits[0], "submission");
   const id = h.chat.submits[0]![1]!;
   h.chat.set(id, { status: "waiting", messages: [] });
+  await settle();
+  assert.equal(speeches(upstream).length, 0, "waiting on tools is not a question for the caller");
+  assert.equal(inbox.json().some((event) => event.phase === "needs-input"), false);
+
+  const approval = { kind: "permission" as const, prompt: "Run the deploy script?", voice: false };
+  h.chat.set(id, { status: "waiting", messages: [], pending: [approval] });
   const ask = await upstream.inbox.event("response.create");
-  assert.match(JSON.stringify(ask), /need your input/);
-  await inbox.event("state", (event) => event.phase === "speaking");
+  assert.equal(spokenText(ask), "I need your approval in the chat before I can continue.");
   send({ type: "response.created", response: { id: "r1" } });
   send({ type: "response.done", response: { id: "r1", status: "completed" } });
   await inbox.event("state", (event) => event.phase === "needs-input");
-  h.chat.set(id, { status: "waiting", messages: [] });
+  h.chat.set(id, { status: "waiting", messages: [], pending: [approval] });
+  await settle();
+  assert.equal(speeches(upstream).length, 1, "the same request is asked once");
   h.chat.set(id, {
     status: "completed",
     messages: [{ text: '```tot-result\n{"type":"work"}\n```', done: true }],
   });
-  const done = await upstream.inbox.until(
-    () => upstream.inbox.json().filter((event) => event.type === "response.create")[1],
-    "fallback speech",
-  );
+  const done = await upstream.inbox.until(() => speeches(upstream)[1], "fallback speech");
   assert.match(JSON.stringify(done), /I put the details in the chat/);
   assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /"type\\":\\"work/);
+});
+
+test("a clarifying question that a spoken reply can answer is asked aloud", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "a" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Deploy it" });
+  await inbox.until(() => h.chat.submits[0], "submission");
+  h.chat.set(h.chat.submits[0]![1]!, { status: "waiting", messages: [],
+    pending: [{ kind: "question", prompt: "Which branch should I deploy?", voice: true }] });
+  const ask = await upstream.inbox.event("response.create");
+  assert.equal(spokenText(ask), "Which branch should I deploy?");
+});
+
+test("a weather card finished while the run waits is spoken at once without filler", async (t) => {
+  let clock = 0;
+  const h = await harness({ now: () => clock });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  clock = 1_000;
+  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "input_audio_buffer.speech_stopped" });
+  send({ type: "input_audio_buffer.committed", item_id: "weather" });
+  await settle();
+  clock = 1_350;
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "weather", transcript: "What's the weather in Phoenix?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
+  assert.equal(h.chat.cues[0], undefined, "a lookup goes to Main Tot");
+  h.chat.set(id!, { status: "running", messages: [{ text: "Let me check.", done: true }] });
+  await settle();
+  assert.equal(speeches(upstream).length, 0, "a bare preamble is not read aloud");
+  clock = 3_350;
+  h.chat.set(id!, { status: "waiting", messages: [
+    { text: "Let me check.", done: true },
+    { text: weatherReply, done: true },
+  ] });
+  const answer = await upstream.inbox.event("response.create");
+  const update = JSON.parse(spokenText(answer)).update;
+  assert.equal(update, "It’s 55°F and mostly cloudy in Phoenix. There’s an alert: Wind Advisory until 5 PM.");
+  assert.doesNotMatch(spokenText(answer), /in the chat|Let me check|tot-result|Mostly cloudy\\"|weather\.gov/);
+  clock = 3_600;
+  send({ type: "response.created", response: { id: "r1" } });
+  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(960, 1).toString("base64") });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "answer audio");
+  send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  h.chat.set(id!, { status: "waiting", messages: [
+    { text: "Let me check.", done: true },
+    { text: weatherReply, done: true },
+  ] });
+  await settle();
+  assert.equal(speeches(upstream).length, 1, "nothing else is said while the run still waits");
+  assert.deepEqual(h.latencies, [{ kind: "chat", transcriptMs: 350, answerMs: 2_000, audioMs: 250 }]);
+
+  // An answered waiting turn gives way to the caller's next request.
+  send({ type: "input_audio_buffer.committed", item_id: "next" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "next", transcript: "Is the build green?" });
+  const [, next] = await inbox.until(() => h.chat.submits[1], "next submission");
+  h.chat.set(next!, { status: "completed", messages: [{ text: "Yes, the build is green.", done: true }] });
+  const second = await upstream.inbox.until(() => speeches(upstream)[1], "next answer");
+  assert.equal(JSON.parse(spokenText(second)).update, "Yes, the build is green.");
+});
+
+test("the caller's name is answered at once from the saved preferred name, once", async (t) => {
+  let clock = 0;
+  const h = await harness({ identity: { assistant: "Tot", caller: "Pete" }, now: () => clock });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  clock = 500;
+  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "input_audio_buffer.speech_stopped" });
+  send({ type: "input_audio_buffer.committed", item_id: "name" });
+  await settle();
+  clock = 800;
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "name", transcript: "What's my name?" });
+  const cue = await upstream.inbox.event("response.create");
+  assert.equal(spokenText(cue), "You’re Pete.");
+  const [text, id] = await inbox.until(() => h.chat.submits[0], "durable name turn");
+  assert.equal(text, "What's my name?");
+  assert.deepEqual(h.chat.cues, ["You’re Pete."], "the chat records the same answer");
+  clock = 1_000;
+  send({ type: "response.created", response: { id: "r1" } });
+  send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(960, 1).toString("base64") });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "cue audio");
+  send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  h.chat.set(id!, { status: "completed", messages: [{ text: "You’re Pete.", done: true }] });
+  await settle();
+  assert.equal(speeches(upstream).length, 1, "the chat's matching reply is not read back");
+  assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /I’m checking|in the chat/);
+  assert.deepEqual(h.latencies, [{ kind: "cue", transcriptMs: 300, answerMs: 0, audioMs: 200 }]);
+});
+
+test("without a saved name, the name question asks what to call the caller", async (t) => {
+  const h = await harness({ identity: { assistant: "Tot", caller: null } });
+  t.after(h.close);
+  const { upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "name" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "name", transcript: "Who am I?" });
+  const cue = await upstream.inbox.event("response.create");
+  assert.equal(spokenText(cue), "I don’t have your name saved yet. What should I call you?");
+});
+
+test("an accepted project handoff's result is spoken once after the parent turn, around a later turn", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const say = (item_id: string, transcript: string) => {
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+  };
+  const play = async (id: string) => {
+    send({ type: "response.created", response: { id } });
+    send({ type: "response.output_audio.delta", response_id: id, delta: Buffer.alloc(960, 1).toString("base64") });
+    send({ type: "response.done", response: { id, status: "completed" } });
+    await settle();
+  };
+  say("ask", "What's the latest in NFL Pick'em?");
+  const [, parent] = await inbox.until(() => h.chat.submits[0], "handoff request");
+  const accepted = { id: "persona:handoff", bot: "nfl-pickem", result: null };
+  h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
+    handoffs: [accepted] });
+  const ack = await upstream.inbox.event("response.create");
+  assert.equal(JSON.parse(spokenText(ack)).update, "I sent that to nfl-pickem.");
+  await play("ack");
+
+  // The caller moves on while the project bot works; the call stays free.
+  say("next", "Is the build green?");
+  const [, later] = await inbox.until(() => h.chat.submits[1], "later request");
+  h.chat.set(later!, { status: "completed", messages: [{ text: "Yes, the build is green.", done: true }] });
+  const build = await upstream.inbox.until(() => speeches(upstream)[1], "later answer");
+  assert.equal(JSON.parse(spokenText(build)).update, "Yes, the build is green.");
+  send({ type: "response.created", response: { id: "build" } });
+  // The verified result lands while Tot is still speaking; it waits for the next gap.
+  h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
+    handoffs: [{ ...accepted, result: "Let me look.\n\nThe Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
+  await settle();
+  assert.equal(speeches(upstream).length, 2, "the result does not talk over the current reply");
+  send({ type: "response.done", response: { id: "build", status: "completed" } });
+  const result = await upstream.inbox.until(() => speeches(upstream)[2], "project result");
+  const context = JSON.parse(spokenText(result));
+  assert.equal(context.from, "nfl-pickem");
+  assert.equal(context.request, "What's the latest in NFL Pick'em?");
+  assert.equal(context.update, "The Christmas theme is built locally and not shipped. Production is on 0.36.0.");
+  assert.equal(context.alreadySaid, "I sent that to nfl-pickem.", "the handoff is context, not repeated");
+  await play("result");
+  h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
+    handoffs: [{ ...accepted, result: "The Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
+  await settle();
+  assert.equal(speeches(upstream).length, 3, "the result is spoken once");
+  assert.equal(h.chat.submits.length, 2, "the caller never re-asks and Main Tot is not woken");
+});
+
+test("a finished turn without an accepted handoff starts no result watch", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "ask" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "ask", transcript: "Ask nfl-pickem for the latest." });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "request");
+  h.chat.set(id!, { status: "completed", messages: [{ text: "nfl-pickem's queue is held, so I couldn't send that.", done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "r1" } });
+  send({ type: "response.done", response: { id: "r1", status: "completed" } });
+  await settle();
+  h.chat.set(id!, { status: "completed", messages: [{ text: "nfl-pickem's queue is held, so I couldn't send that.", done: true }] });
+  await settle();
+  assert.equal(speeches(upstream).length, 1);
 });
 
 test("readback keeps sentences intact and sends excess prose to the chat", async (t) => {

@@ -156,3 +156,63 @@ test("Tot manages a Claude timer itself and dispatches explicit development to i
   assert.equal(await send(),"delivered");
   assert.equal(sent.length,1);
 });
+
+test("a named project resolves by exact identity, never to a similarly named project bot", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-named-project-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const actAs = new ActAs(directory, store);
+  store.set("connection", { owner: "tot", environmentId: "local" } as never);
+  store.set("chat-t3-runtime", { environmentId: "local" } as never);
+  const yogi = { id: "yogi", title: "yogi-tot-checker", workspaceRoot: "/home/user/github/yogi-tot-checker",
+    repositoryIdentity: { canonicalKey: "github.com/firecrawl/yoji" } };
+  store.set("discovery", { projects: [yogi] } as never);
+  const request = "Can you check the open PR in T3 Tot Checker and hand it to an agent?";
+  const at = new Date().toISOString();
+  store.put("work", { id: "req", project_id: "__workspace__", coordinator_id: "c", request, prompt: request,
+    status: "running", thread_id: null, run_id: null, message_id: null, credential_id: null, result: null,
+    error: null, activity: "", created_at: at, updated_at: at });
+  const sent: string[] = [];
+  actAs.delivery = { send: async (_id, text) => { sent.push(text); return "delivered"; },
+    read: async () => ({}), working: () => false };
+  const [bot] = actAs.projectBots();
+
+  // Catalog miss: the sibling name is not a match, and Tot is told to look up the checkout.
+  const missed = actAs.route(store, request);
+  assert.equal(missed.status, "fallback");
+  assert.equal(missed.recipient, undefined);
+  assert.match(String((missed as { lookup?: string }).lookup), /read-only host tools.*git remote origin/s);
+  assert.match(String((missed as { lookup?: string }).lookup), /never register it/);
+  const refused = await actAs.command({ action: "send", id: bot!.id, message: request }, "req") as
+    { status: string; delivered: boolean; message: string };
+  assert.equal(refused.status, "verify_project");
+  assert.equal(refused.delivered, false);
+  assert.match(refused.message, /"t3 tot checker".*not yogi-tot-checker, github\.com\/firecrawl\/yoji/);
+  assert.match(refused.message, /not the limit of your host access/);
+  assert.deepEqual(sent, []);
+
+  // Once the verified checkout is registered, its folder identity wins over its repository title.
+  store.set("discovery", { projects: [yogi, { id: "t3", title: "t3code",
+    workspaceRoot: "/home/user/github/t3-tot-checker",
+    repositoryIdentity: { canonicalKey: "github.com/pingdotgg/t3code" } }] } as never);
+  const [, checker] = actAs.projectBots();
+  const matched = actAs.route(store, request);
+  assert.equal(matched.status, "matched");
+  assert.equal(matched.recipient?.projectId, "t3");
+  assert.equal(matched.recipient?.repository, "github.com/pingdotgg/t3code");
+  assert.doesNotMatch(JSON.stringify(matched), /\/home\/user/);
+  const listed = actAs.command({ action: "list" }) as { projectBots: { id: string; repository?: string }[] };
+  assert.equal(listed.projectBots.find(entry => entry.id === checker!.id)?.repository, "github.com/pingdotgg/t3code");
+  assert.equal((await actAs.command({ action: "send", id: bot!.id, message: request }, "req") as
+    { status: string }).status, "verify_project");
+  assert.equal(await actAs.command({ action: "send", id: checker!.id, message: request }, "req"), "delivered");
+  assert.equal(sent.length, 1);
+
+  // A PR URL for another repository is not this project's work unless the user names the project.
+  store.db.prepare("UPDATE work SET request=? WHERE id='req'")
+    .run("Review https://github.com/pingdotgg/t3code/pull/12");
+  assert.match((await actAs.command({ action: "send", id: bot!.id, message: "Review it" }, "req") as
+    { message: string }).message, /references github\.com\/pingdotgg\/t3code, not yogi-tot-checker/);
+  assert.equal(sent.length, 1);
+  assert.equal(actAs.route(store, "Review the yogi tot checker build").recipient?.projectId, "yogi");
+});

@@ -760,6 +760,16 @@ test("progress-off skips intermediate completion wakes but preserves real attent
   assert.match(sent[2].message, /"progressUpdates":false/);
 });
 
+test("a saved preferred name wins over a newer formal name, and the formal name is the fallback", (t) => {
+  const f = fixture(t);
+  assert.equal(rememberedOwnerName(f.store), null);
+  rememberFact(f.store, fact("owner.name", "Peter Example", { category: "profile" }));
+  assert.equal(rememberedOwnerName(f.store), "Peter Example");
+  rememberFact(f.store, fact("owner.preferred-name", "Pete", { category: "profile" }));
+  rememberFact(f.store, fact("user.name", "Peter Q. Example", { category: "profile" }));
+  assert.equal(rememberedOwnerName(f.store), "Pete");
+});
+
 test("a short owner name survives reopen and stays distinct from other saved details", (t) => {
   const f = fixture(t);
   const work = { id: "introduction", project_id: "__workspace__", request: "Jo", run_id: null };

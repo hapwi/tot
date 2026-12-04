@@ -1,5 +1,6 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
-import type { VoiceChat } from "./live-voice.ts";
+import { personaMessageId } from "../chat/persona-threads.ts";
+import type { VoiceChat, VoiceHandoff, VoicePending } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 
 export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
@@ -16,6 +17,34 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
     return source?.sessionId === id && source.epoch === epoch &&
       source.environmentId === environmentId && source.threadId === threadId;
   };
+  /**
+   * Project bot handoffs the bot accepted for this exact voice request, with each final reply once
+   * it is posted to the chat. Only the request's own delivery receipts are read; a refused or held
+   * handoff has no receipt.
+   */
+  const handoffs = (workId: string): VoiceHandoff[] => {
+    const prefix = `act-as-delivered:project-bot:${workId}:`;
+    return chat.store.db
+      .prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY rowid")
+      .all(prefix.length, prefix)
+      .flatMap((row) => {
+        const botId = String(row.key).slice(prefix.length);
+        let receipt: unknown;
+        try {
+          receipt = JSON.parse(String(row.value));
+        } catch {
+          return [];
+        }
+        const { messageId, persona } = (receipt ?? {}) as { messageId?: unknown; persona?: unknown };
+        if (!botId || messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
+        const result = chat.store.get<{ text?: unknown; delivered?: unknown }>(`act-as-result:${messageId}`);
+        return [{
+          id: messageId,
+          bot: typeof persona === "string" ? persona : "",
+          result: result?.delivered === true && typeof result.text === "string" ? result.text : null,
+        }];
+      });
+  };
   const finished = (messageId: string) =>
     chat.store.get<{ streaming?: boolean }>(`message-source:${messageId}`)?.streaming !== true;
   return {
@@ -24,6 +53,17 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       return chat.submit(text, messageId, [], null, {
         version: 1, records: [], totVoice: true, ...(cue ? { totVoiceCue: cue } : {}),
       });
+    },
+    async record({ id: recordId, caller, tot }) {
+      // A native GPT-Live exchange is saved as facts: no Main Tot run starts for it.
+      const assertCurrent = () => {
+        if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+      };
+      assertCurrent();
+      const saved = await chat.recordFact({ messageId: `${recordId}:caller`, text: caller, attempt: 1, role: "user" }, assertCurrent);
+      if (!saved) throw new Error("Tot chat isn’t available.");
+      if (tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
+        throw new Error("Tot chat isn’t available.");
     },
     recent() {
       // Only the last exchange of this exact session; older history stays with Main Tot's tools.
@@ -55,11 +95,31 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
           text: message.text,
           done: finished(message.id),
         }));
-      return { status: work.status, messages };
+      // A request holds this turn only while its run is the session's active run.
+      const live = chat.session();
+      const pending: VoicePending[] = work.status === "waiting" && work.run_id &&
+        live?.activeRunId === work.run_id
+        ? chat.pending()
+          .filter((request) => request.status === "pending" && request.sessionId === id)
+          .map((request) => ({
+            kind: request.kind === "question" ? "question" : "permission",
+            prompt: request.questions?.[0]?.question ?? request.summary,
+            // A question answered by message can be answered aloud; approvals stay in the chat.
+            voice: request.kind === "question" && !request.blocking,
+          }))
+        : [];
+      const accepted = handoffs(workId);
+      return {
+        status: work.status,
+        messages,
+        ...(pending.length ? { pending } : {}),
+        ...(accepted.length ? { handoffs: accepted } : {}),
+      };
     },
     subscribe: (listener) =>
       chat.store.subscribe((table, key) => {
-        if (table === "messages" || table === "work" || key?.startsWith("message-source:"))
+        if (table === "messages" || table === "work" || key?.startsWith("message-source:") ||
+            key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:"))
           listener();
       }),
   };

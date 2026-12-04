@@ -63,81 +63,23 @@ fn strip_tab_max_w(count: usize, narrow: bool) -> f32 {
     ((free - 2. * count as f32) / count as f32).clamp(min, max)
 }
 
-const ICON_FOLDER: Icon = Icon {
-    name: "wa-folder",
-    view: 16.0,
-    body: r#"<path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2H6.3L7.6 4.7H12.6A1.2 1.2 0 0 1 13.8 5.9V11.6A1.2 1.2 0 0 1 12.6 12.8H3.4A1.2 1.2 0 0 1 2.2 11.6Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
-};
-const ICON_FILE: Icon = Icon {
-    name: "wa-file",
-    view: 16.0,
-    body: r#"<path d="M4 2.3H9.3L12.3 5.3V13.7H4Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.1 2.4V5.5H12.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
-};
-const ICON_PHONE: Icon = Icon {
-    name: "wa-phone",
-    view: 16.0,
-    body: r#"<rect x="4.5" y="2" width="7" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M7.1 11.8H8.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-const ICON_BRANCH: Icon = Icon {
-    name: "wa-branch",
-    view: 16.0,
-    body: r#"<circle cx="5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="11.2" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5 5.5V10.5M11.2 7.5C11.2 9.4 9.5 10 5 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-pub(crate) const ICON_PLUS: Icon = Icon {
-    name: "wa-plus",
-    view: 16.0,
-    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-const ICON_CHAT: Icon = Icon {
-    name: "wa-chat",
-    view: 16.0,
-    body: r#"<path d="M3 4.4A1.6 1.6 0 0 1 4.6 2.8H11.4A1.6 1.6 0 0 1 13 4.4V9.4A1.6 1.6 0 0 1 11.4 11H7L4.2 13.2V11H4.6A1.6 1.6 0 0 1 3 9.4Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M5.6 5.9H10.4M5.6 8H8.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-const ICON_TOOLS: Icon = Icon {
-    name: "wa-tools", view: 16.,
-    body: r#"<rect x="2.4" y="3" width="11.2" height="10" rx="1.7" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.7 6.5h10.6M6.1 6.7v6.1" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
-};
-const ICON_EXPAND: Icon = Icon {
-    name: "wa-expand",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.8H13.2V6.5M13.2 2.8L9 7M6.5 13.2H2.8V9.5M2.8 13.2L7 9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_RESTORE: Icon = Icon {
-    name: "wa-restore",
-    view: 16.0,
-    body: r#"<path d="M13.2 6.5H9.5V2.8M9.5 6.5L13.7 2.3M2.8 9.5H6.5V13.2M6.5 9.5L2.3 13.7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_CLOSE: Icon = Icon {
-    name: "wa-close",
-    view: 16.0,
-    body: r#"<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-const ICON_REFRESH: Icon = Icon {
-    name: "wa-refresh",
-    view: 16.0,
-    body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+const ICON_FOLDER: Icon = crate::hugeicons::FOLDER;
+const ICON_FILE: Icon = crate::hugeicons::FILE;
+const ICON_PHONE: Icon = crate::hugeicons::SMARTPHONE;
+const ICON_BRANCH: Icon = crate::hugeicons::GIT_BRANCH;
+pub(crate) const ICON_PLUS: Icon = crate::hugeicons::PLUS;
+const ICON_CHAT: Icon = crate::hugeicons::MESSAGE_SQUARE_TEXT;
+const ICON_TOOLS: Icon = crate::hugeicons::DASHBOARD_SQUARE;
+const ICON_EXPAND: Icon = crate::hugeicons::MAXIMIZE;
+const ICON_RESTORE: Icon = crate::hugeicons::MINIMIZE;
+const ICON_CLOSE: Icon = crate::hugeicons::CANCEL;
+const ICON_REFRESH: Icon = crate::hugeicons::REFRESH;
 
-const ICON_WRAP: Icon = Icon {
-    name: "wa-wrap", view: 16.,
-    body: r#"<path d="M2 3.5h12M2 7.5h9a2.5 2.5 0 0 1 0 5H7m2-2-2 2 2 2M2 11.5h2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_COPY: Icon = Icon {
-    name: "wa-copy", view: 16.,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5" y="5" width="8.5" height="8.5" rx="1.4"/><path d="M10 3H4.4A1.4 1.4 0 0 0 3 4.4V10"/></g>"#,
-};
-const ICON_NEW_TAB: Icon = Icon {
-    name: "wa-new-tab", view: 16.,
-    body: r#"<path d="M7 3H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9M9 3h4v4m0-4L7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_SOURCE: Icon = Icon {
-    name: "wa-source", view: 16.,
-    body: r#"<path d="M5.5 5 2.5 8l3 3m5-6 3 3-3 3m-1-7-3 8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_PREVIEW: Icon = Icon {
-    name: "wa-preview", view: 16.,
-    body: r#"<path d="M1.5 8S3.8 4 8 4s6.5 4 6.5 4S12.2 12 8 12 1.5 8 1.5 8Z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
-};
+const ICON_WRAP: Icon = crate::hugeicons::TEXT_WRAP;
+const ICON_COPY: Icon = crate::hugeicons::COPY;
+const ICON_NEW_TAB: Icon = crate::hugeicons::EXTERNAL_LINK;
+const ICON_SOURCE: Icon = crate::hugeicons::SOURCE_CODE;
+const ICON_PREVIEW: Icon = crate::hugeicons::VIEW;
 
 fn viewer_action<S: 'static>(
     key: &str, label: &str, glyph: &'static Icon, active: bool, c: &ThemeColors,
@@ -1702,6 +1644,7 @@ fn changelog_view<S: 'static>(
             rune_kit::Markdown::new(content)
                 .wrap_anywhere(true).autolink(true)
                 .selectable(true)
+                .on_link(move |s: &mut S, href| get_mut(s).open_web_link(href))
                 .render(&prose)
                 .w_full(),
         );
@@ -1805,6 +1748,7 @@ fn record_view<S: 'static>(
         body = body.child(
             rune_kit::Markdown::new(line)
                 .selectable(true)
+                .on_link(move |s: &mut S, href| get(s).open_web_link(href))
                 .render(&style)
                 .w_full(),
         );
@@ -1934,6 +1878,7 @@ fn agent_view<S: 'static>(
                     rune_kit::Markdown::new(&msg.text)
                         .wrap_anywhere(true).autolink(true)
                         .selectable(true)
+                        .on_link(move |s: &mut S, href| get_mut(s).open_web_link(href))
                         .render(&prose)
                         .w_full(),
                 );

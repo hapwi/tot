@@ -41,21 +41,9 @@ const ICON_PENDING: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2.2"/>"#,
 };
-const ICON_PULL: Icon = Icon {
-    name: "wap-pull",
-    view: 16.0,
-    body: r#"<circle cx="4.5" cy="3.8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="4.5" cy="12.2" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="11.5" cy="12.2" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M4.5 5.4V10.6M11.5 10.6V6.4C11.5 5.3 10.8 4.6 9.7 4.6H7.6M8.9 3.2L7.5 4.6L8.9 6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-const ICON_MERGE: Icon = Icon {
-    name: "wap-merge",
-    view: 16.0,
-    body: r#"<circle cx="4.5" cy="3.8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="4.5" cy="12.2" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="11.5" cy="8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M4.5 5.4V10.6M4.5 5.6C5.2 7.4 7.4 8 9.9 8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-const ICON_REFRESH: Icon = Icon {
-    name: "wap-refresh",
-    view: 16.0,
-    body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+const ICON_PULL: Icon = crate::hugeicons::GIT_PULL_REQUEST;
+const ICON_MERGE: Icon = crate::hugeicons::GIT_MERGE;
+const ICON_REFRESH: Icon = crate::hugeicons::REFRESH;
 
 fn txt(value: impl Into<String>, font: TextStyle, color: Color) -> El {
     text(value.into()).font(font).color(color)
@@ -305,11 +293,12 @@ fn branch_chip(name: &str, c: &ThemeColors) -> El {
         .child(txt(models::middle_truncate(name, 36), MONO, c.secondary).truncate_middle())
 }
 
-fn markdown(body: &str, c: &ThemeColors) -> El {
+fn markdown<S: 'static>(body: &str, c: &ThemeColors, get_mut: fn(&mut S) -> &mut WorkAreaState) -> El {
     let prose = rune_kit::MarkdownStyle::neutral(c.dark);
     rune_kit::Markdown::new(body)
         .autolink(true)
         .selectable(true)
+        .on_link(move |s: &mut S, href| get_mut(s).open_web_link(href))
         .render(&prose)
         .w_full()
         .min_w(0.)
@@ -1144,7 +1133,7 @@ fn pull_request_overview<S: 'static>(
     )
 }
 
-fn comment_card(
+fn comment_card<S: 'static>(
     key: String,
     person: Option<&Person>,
     avatars: &PullAvatars,
@@ -1154,13 +1143,14 @@ fn comment_card(
     tone: Option<Color>,
     c: &ThemeColors,
     narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let login = person.map(|person| person.login.as_str());
     let now = models::now_secs();
     let text_body = if body.trim().is_empty() {
         txt("No description provided.", BODY, c.muted)
     } else {
-        markdown(body, c)
+        markdown(body, c, get_mut)
     };
     let inner = card(c)
         .grow(1.)
@@ -1225,6 +1215,7 @@ fn conversation<S: 'static>(
             None,
             c,
             narrow,
+            get_mut,
         ));
     for entry in &pr.timeline {
         list = list.child(match entry {
@@ -1265,6 +1256,7 @@ fn conversation<S: 'static>(
                 None,
                 c,
                 narrow,
+                get_mut,
             ),
             TimelineEntry::Review {
                 id,
@@ -1316,6 +1308,7 @@ fn conversation<S: 'static>(
                         tone,
                         c,
                         narrow,
+                        get_mut,
                     )
                 }
             }

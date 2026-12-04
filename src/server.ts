@@ -37,6 +37,14 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
+import {
+  gptLiveModel,
+  gptLiveUpstream,
+  LiveVoiceCall,
+  safetyIdentifier,
+  voiceEngine,
+  type VoiceEngine,
+} from "./voice/gpt-live.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -1301,12 +1309,34 @@ const server = createServer(async (req, res) => {
         const voiceChat = mainVoiceChat(chatProvider);
         if (!voiceChat)
           return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
+        let engine: VoiceEngine;
+        let liveModel = "";
+        try {
+          engine = voiceEngine();
+          if (engine === "gpt-live") liveModel = gptLiveModel();
+        } catch (error) {
+          return json(res, 409, { error: (error as Error).message });
+        }
         const device = access.device;
         const ticket = voiceSockets.ticket((client, closed) => {
-          const call = new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
-            onClose: closed,
-            identity: { assistant: botName(store), caller: rememberedOwnerName(store) },
-          });
+          const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
+          // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
+          const call = engine === "gpt-live"
+            ? new LiveVoiceCall(client, () => {
+                // Read for each session, so Wake uses the current key and a removed key stops it.
+                const current = voiceKey.read()?.key;
+                if (!current) throw new Error("Voice needs an OpenAI API key on the Tot host.");
+                return gptLiveUpstream(current);
+              }, voiceChat, {
+                onClose: closed,
+                identity,
+                model: liveModel,
+                safetyIdentifier: safetyIdentifier(pairing.instanceId),
+              })
+            : new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
+                onClose: closed,
+                identity,
+              });
           if (device)
             pairing.stream(device, {
               end: () => call.end("This device’s access to Tot changed. Pair again to use voice."),

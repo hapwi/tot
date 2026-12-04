@@ -74,6 +74,9 @@ fn orb_color(hex: &str) -> Color {
 /// What the call is doing, for assistive technology and the orb's tooltip. The panel itself
 /// shows only "Tot bot": the orb, waveform and controls carry the state visually.
 fn call_state(shown: &Snapshot) -> &'static str {
+    if shown.phase == Phase::Snoozed && shown.ready {
+        return "Snoozed · Result ready";
+    }
     shown.phase.label(shown.muted)
 }
 
@@ -268,6 +271,19 @@ fn toggle_mute(s: &mut State) {
     }
 }
 
+fn snooze(s: &mut State) {
+    if let Some((call, _)) = &s.voice {
+        call.snooze();
+    }
+}
+
+fn wake(s: &mut State) {
+    if let Some((call, shown)) = &mut s.voice {
+        shown.phase = Phase::Connecting;
+        call.wake();
+    }
+}
+
 fn end(s: &mut State) {
     if let Some((call, shown)) = &mut s.voice {
         shown.phase = Phase::Closing;
@@ -310,7 +326,8 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
         .label(match shown.phase {
             Phase::Connecting => "Connecting audio",
             Phase::Closing => "Ending call",
-            Phase::Speaking => "Tot’s voice",
+            Phase::Speaking | Phase::Announcing => "Tot’s voice",
+            Phase::Snoozed => "Microphone off",
             _ => "Your voice",
         })
         .w_full()
@@ -348,7 +365,7 @@ pub(super) fn overlay(
         Some((_, shown)) => {
             let base = 142.;
             base
-                + if shown.phase == Phase::NeedsInput { 30. } else { 0. }
+                + if shown.phase == Phase::NeedsInput || shown.phase.snoozed() { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
         }
         None => 130.,
@@ -444,6 +461,15 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
             label(call_state(shown), META, c.waiting).key("voice-needs-input").w_full().wrap_anywhere().max_lines(2),
         );
     }
+    // Snoozed calls hold no OpenAI session; an announcement is a short billed one.
+    if shown.phase.snoozed() {
+        let detail = if shown.phase == Phase::Announcing {
+            "Brief paid connection to speak a result. Your mic stays off."
+        } else {
+            "Not connected to OpenAI, so no voice charges. Wake reconnects."
+        };
+        body = body.child(label(detail, META, c.muted).key("voice-snoozed").w_full().wrap_anywhere().max_lines(2));
+    }
     if let Some(notice) = &shown.notice {
         body = body.child(
             label(notice, META, c.waiting)
@@ -454,15 +480,25 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         );
     }
     {
-        // Keep both controls in place throughout the call.
+        // Keep the controls in place throughout the call. Snoozed, Wake takes Mute's place.
         let (mute_label, accessible, mute_icon, mute_tone) = if shown.muted {
             ("Unmute", "Unmute microphone", &icons::MIC_OFF, ControlTone::Held)
         } else {
             ("Mute", "Mute microphone", &icons::MIC, ControlTone::Plain)
         };
+        let first = if shown.phase.snoozed() {
+            control(c, "voice-wake", Some("Wake"), "Wake voice call", Some(&icons::MIC), ControlTone::Plain, wake)
+        } else {
+            control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
+        };
+        let snoozable = shown.live && !shown.phase.snoozed()
+            && !matches!(shown.phase, Phase::Connecting | Phase::Closing);
         let actions = row().w_full().gap(8.).items_center()
-            .child(control(c, "voice-mute", Some(mute_label), accessible, Some(mute_icon), mute_tone, toggle_mute)
-                .disabled(closing).grow(1.).min_w(0.).w(0.))
+            .child(first.disabled(closing).grow(1.).min_w(0.).w(0.))
+            .children(snoozable.then(|| {
+                control(c, "voice-snooze", Some("Snooze"), "Snooze call and turn the microphone off", None, ControlTone::Plain, snooze)
+                    .grow(1.).min_w(0.).w(0.)
+            }))
             .child(control(c, "voice-end", Some(if closing { "Ending…" } else { "End" }),
                 if closing { "Ending call" } else { "End call" }, Some(&icons::PHONE_OFF), ControlTone::Danger, end)
                 .disabled(closing).grow(1.).min_w(0.).w(0.));

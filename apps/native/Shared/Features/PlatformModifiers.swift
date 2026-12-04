@@ -121,7 +121,7 @@ struct JumpToLatestButton: View {
                 Button {
                     withAnimation(reduceMotion ? nil : .smooth(duration: 0.38), scroll)
                 } label: {
-                    Image(systemName: "arrow.down").font(.body.weight(.medium))
+                    TotIcon.arrowDown.image(20)
                         .frame(width: 44, height: 44).contentShape(.circle)
                 }
                 .buttonStyle(.plain)

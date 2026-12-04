@@ -193,7 +193,7 @@ function handoffReplies(projection: ChatProjection, run: Run, replies: ReturnTyp
  * skill and re-briefed whenever the skill changes. Messages go straight in; replies come back to
  * the user's conversation under the persona's name without Tot relaying them.
  */
-const personaMessageId = (id: string, source: string) =>
+export const personaMessageId = (id: string, source: string) =>
   `persona:${createHash("sha256").update(JSON.stringify([id, source])).digest("hex")}`;
 
 export class PersonaThreads {

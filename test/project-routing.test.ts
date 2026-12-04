@@ -699,3 +699,49 @@ test("pre-upgrade accepted and uncertain route receipts replay, but a changed ex
     assert.equal(mutations(f).length, 0);
   }
 });
+
+test("an explicit route to a similarly named project is refused before dispatch", async (t) => {
+  const named = (request: string, project_id = "__workspace__") => {
+    const f = fixture(t, "/home/user/github/yogi-tot-checker");
+    f.store.set("discovery", {
+      projects: [
+        {
+          id: "project",
+          title: "yogi-tot-checker",
+          workspaceRoot: "/home/user/github/yogi-tot-checker",
+          repositoryIdentity: { canonicalKey: "github.com/firecrawl/yoji" },
+        },
+        { id: "client", title: "Client Portal", workspaceRoot: "/home/user/github/client-portal" },
+      ],
+    });
+    f.store.put("work", { ...f.work, project_id, request });
+    return f;
+  };
+  const sibling = "Check the open PR in T3 Tot Checker and hand it to an agent.";
+  for (const [request, refusal] of [
+    [sibling, /"t3 tot checker".*not yogi-tot-checker.*No project work was routed/s],
+    [
+      "Review https://github.com/pingdotgg/t3code/pull/12",
+      /references github\.com\/pingdotgg\/t3code/,
+    ],
+    ["Fix the client portal booking bug.", /names Client Portal, not yogi-tot-checker/],
+  ] as const) {
+    const f = named(request);
+    await assert.rejects(f.router.dispatch(f.input), refusal);
+    assert.deepEqual(f.calls, []);
+  }
+  // An exactly named destination, a cross-repository comparison and the user's selected project route.
+  for (const f of [
+    named("Port the T3 Tot Checker sidebar into yogi-tot-checker."),
+    named("Compare https://github.com/pingdotgg/t3code/pull/12 with the yogi tot checker sidebar."),
+    named(sibling, "project"),
+  ]) {
+    await f.router.dispatch(f.input);
+    assert.equal(mutations(f).at(-1)?.name, "t3_thread_launch");
+  }
+  // A follow-up to the accepted owner keeps that owner's project.
+  const f = named(sibling);
+  unfinished(f);
+  await f.router.dispatch(continuation(f));
+  assert.equal(mutations(f).at(-1)?.name, "t3_thread_send");
+});

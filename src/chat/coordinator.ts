@@ -16,6 +16,7 @@ import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool, projectBotRoutineTool } from "./persona-routines.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
+import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
@@ -4289,7 +4290,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           Promise.resolve().then(read).catch(() => [] as T[]);
         const [appTools, nativeTools, projectTools] = await Promise.all([
           discover(async () => {
-            if (projectBot || (child && !persona)) return [];
+            // Grants are per exact session; a project bot sees only what the user granted it.
+            if (child && !persona) return [];
             const tools = this.appConnections?.tools({
               environmentId: session.environmentId,
               threadId: claims.threadId,
@@ -4360,7 +4362,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
-            }] : []),
+            }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
             ...(child
               ? []
               : [
@@ -4380,7 +4382,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       } else if (body.method === "tools/call") {
         const params = body.params;
         if (projectBot && typeof params?.name === "string" &&
-            (projectBotExecutionTool(params.name) || params.name.startsWith("app_")))
+            projectBotExecutionTool(params.name))
           throw new Error("Delegate project execution to the owning worker thread.");
         if (
           !params?.name ||
@@ -4461,6 +4463,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             throw new Error("This bot can only read pull requests for its own project.");
           const value = await readRegisteredProjectPullRequests(this.rpc, { ...args, projectIds: [projectId] }, assertInvocation);
           assertInvocation();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
+        }
+        if (child && projectBot && isIssueTool(params.name)) {
+          const projectId = childProjection?.thread.projectId;
+          if (!registeredPersona() || !projectId)
+            throw new Error("Only a registered project bot can read its project's local issues.");
+          if (!isIssueRead(params.name)) throw new Error("Ask Tot to update its local task tracker.");
+          assertInvocation();
+          const value = taskIssueCommand(this.store, {
+            sourceId: claims.threadId, environmentId: session.environmentId, threadId: claims.threadId,
+            projectId, coordinator: false,
+          }, params.name, (params.arguments ?? {}) as Record<string, unknown>);
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
           } });

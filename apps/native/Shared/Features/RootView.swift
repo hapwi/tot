@@ -71,7 +71,7 @@ struct RootView: View {
     }
 
     private var channelButton: some View {
-        Button("Channels", systemImage: "sidebar.left") { setChannelsOpen(true) }
+        Button { setChannelsOpen(true) } label: { Label("Channels", totIcon: .sidebar) }
             .accessibilityIdentifier("tot.channels")
     }
 
@@ -298,19 +298,18 @@ struct RootView: View {
         #else
         Menu {
             if let openNativeChat {
-                Button("Attachments & dictation", systemImage: "paperclip", action: openNativeChat)
+                Button(action: openNativeChat) { Label("Attachments & dictation", totIcon: .attach) }
                     .accessibilityIdentifier("tot.native-chat")
             }
-            Button("Threads", systemImage: "person.2") { section = .threads }
+            Button { section = .threads } label: { Label("Threads", totIcon: .threads) }
                 .accessibilityIdentifier("tot.threads")
-            Button("Terminals", systemImage: "terminal") { section = .terminals }
+            Button { section = .terminals } label: { Label("Terminals", totIcon: .terminal) }
             Button { section = .limits } label: { Label("Provider limits", image: "LimitsChart") }
                 .accessibilityIdentifier("tot.limits")
-            Button("Settings", systemImage: "gearshape") { section = .settings }
+            Button { section = .settings } label: { Label("Settings", totIcon: .settings) }
                 .accessibilityIdentifier("tot.settings")
         } label: {
-            Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
-                .font(.system(size: 15, weight: .medium))
+            Label("More", totIcon: .more).labelStyle(.iconOnly)
         }
         .tint(.primary).accessibilityIdentifier("tot.menu")
         .frame(width: 44, height: 44)
@@ -410,23 +409,23 @@ private struct MoreMenuButton: UIViewRepresentable {
             func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
                 UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in self.select?(section) }
             }
-            let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
+            let terminals = item("Terminals", TotIcon.terminal.uiImage, "tot.terminals", .terminals)
             terminals.subtitle = count.map { "\($0) running" } ?? "— running"
             var children: [UIMenuElement] = []
             if onOpenNativeChat != nil {
                 let nativeChat = UIAction(
                     title: "Attachments & dictation",
-                    image: UIImage(systemName: "paperclip"),
+                    image: TotIcon.attach.uiImage,
                     identifier: UIAction.Identifier("tot.native-chat")
                 ) { _ in self.onOpenNativeChat?() }
                 nativeChat.subtitle = "Classic chat"
                 children.append(nativeChat)
             }
             children.append(contentsOf: [
-                item("Threads", UIImage(systemName: "person.2"), "tot.threads", .threads),
+                item("Threads", TotIcon.threads.uiImage, "tot.threads", .threads),
                 terminals,
-                item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
-                item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
+                item("Provider limits", TotIcon.limits.uiImage, "tot.limits", .limits),
+                item("Settings", TotIcon.settings.uiImage, "tot.settings", .settings)
             ])
             return UIMenu(children: children)
         }
@@ -448,8 +447,7 @@ private struct MoreMenuButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: "ellipsis")
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        configuration.image = TotIcon.more.uiImage(20)
         configuration.baseForegroundColor = .label
         configuration.contentInsets = .zero
         let button = UIButton(configuration: configuration)

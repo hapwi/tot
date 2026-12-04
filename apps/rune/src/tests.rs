@@ -3335,3 +3335,60 @@ fn chrome_icons_keep_their_size_while_the_sidebar_and_work_area_move() {
         assert!(checked.iter().any(|path| path.contains("work-area")), "{scale}x: the Work area controls were measured: {checked:?}");
     }
 }
+
+fn press_link(rt: &mut Runtime<State>, url: &str) {
+    let link = rt.elements().into_iter()
+        .find(|e| e.role == "link" && e.key.as_deref() == Some(url))
+        .unwrap_or_else(|| panic!("no link for {url}"));
+    let [x, y, w, h] = link.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    settle(rt);
+}
+
+#[test]
+fn chat_web_links_open_in_the_work_area_browser_and_keep_the_conversation() {
+    let pages = [
+        Page::Main,
+        Page::Project("project".into()),
+        Page::Persona { id: "editor".into(), thread: None },
+    ];
+    for page in pages {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page.clone();
+        s.next_read = f64::MAX;
+        s.messages = vec![serde_json::from_value(json!({
+            "id": "reply", "role": "assistant",
+            "text": "Read [the guide](https://example.com/guide?a=1) or https://example.org/notes"
+        })).unwrap()];
+        s.drafts.insert(page.clone(), "keep this draft".into());
+        let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(!rt.state.work_area);
+        for url in ["https://example.com/guide?a=1", "https://example.org/notes"] {
+            press_link(&mut rt, url);
+            assert!(rt.state.work_area, "{page:?}: link must open the Work area");
+            assert!(rt.state.work_area_state.is_browser_visible(), "{page:?}: browser tab must be active");
+            // The app poll turns this queued URL into a new browser page.
+            assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(url), "{page:?}");
+            assert_eq!(rt.state.page, page, "the conversation stays open beside the browser");
+            assert_eq!(rt.state.drafts.get(&page).map(String::as_str), Some("keep this draft"));
+        }
+    }
+}
+
+#[test]
+fn chat_links_block_unsafe_schemes_and_keep_the_phone_handoff() {
+    let mut s = state("http://127.0.0.1:1", false);
+    for url in ["javascript:alert(1)", "file:///etc/passwd", "about:blank", "tot://project/x", "https://", "mailto:a@b.c"] {
+        assert_eq!(s.route_chat_link(url), ChatLink::Blocked, "{url}");
+    }
+    assert!(!s.work_area && s.work_area_state.take_open_url().is_none());
+    assert_eq!(s.route_chat_link(" https://example.com/x "), ChatLink::InApp);
+    assert_eq!(s.work_area_state.take_open_url().as_deref(), Some("https://example.com/x"));
+
+    let mut phone = state("http://127.0.0.1:1", true);
+    assert_eq!(phone.route_chat_link("https://example.com/x"), ChatLink::System("https://example.com/x".into()));
+    assert_eq!(phone.route_chat_link("javascript:alert(1)"), ChatLink::Blocked);
+    assert!(!phone.work_area && phone.work_area_state.take_open_url().is_none());
+}

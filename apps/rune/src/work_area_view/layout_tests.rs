@@ -178,3 +178,52 @@ fn add_button_is_one_square_frame_without_tabs_and_evenly_inset_beside_them() {
     assert!((add[2] - add[3]).abs() < 0.5, "square: {add:?}");
     assert!((add[1] - strip[1]).abs() < 0.5 && (add[3] - strip[3]).abs() < 0.5, "same inset as the tabs");
 }
+
+fn press_link(rt: &mut Runtime<Fixture>, url: &str) {
+    let link = rt.elements().into_iter()
+        .find(|e| e.role == "link" && e.key.as_deref() == Some(url))
+        .unwrap_or_else(|| panic!("no link for {url}"));
+    let [x, y, w, h] = link.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+}
+
+#[test]
+fn changelog_and_agent_transcript_web_links_open_in_the_work_area_browser() {
+    const BODY: &str = "See [the release](https://example.com/releases/1.8.0), [bad](javascript:alert(1)) and https://example.org/notes";
+    fn changelog() -> WorkAreaState {
+        let mut wa = state(1);
+        let Some(WorkTabKind::Project(p)) = wa.tabs.last_mut().map(|t| &mut t.kind) else { panic!("project tab") };
+        p.view = ProjectSubView::Changelog;
+        (p.changelogs_loading, p.changelog_loading) = (false, false);
+        p.changelogs = vec!["CHANGELOG.md".into()];
+        p.changelog_content = Some(crate::work_area_client::FileResponse { kind: "text".into(), text: Some(BODY.into()), ..Default::default() });
+        wa
+    }
+    fn agent() -> WorkAreaState {
+        let mut wa = state(0);
+        wa.open_agent(&crate::work_area::AgentCandidate {
+            project_bot_id: "bot".into(), project_name: "Field Notes".into(), thread_id: "t".into(),
+            title: "t".into(), role: None, status: "Finished".into(), attention: None,
+        });
+        let Some(WorkTabKind::Agent(a)) = wa.tabs.last_mut().map(|t| &mut t.kind) else { panic!("agent tab") };
+        (a.loading, a.error) = (false, None);
+        a.messages = vec![serde_json::from_value(serde_json::json!({"id": "m", "role": "assistant", "text": BODY})).unwrap()];
+        wa
+    }
+    for (surface, make) in [("changelog", changelog as fn() -> WorkAreaState), ("agent", agent)] {
+        for url in ["https://example.com/releases/1.8.0", "https://example.org/notes"] {
+            let mut rt = runtime(make(), false, (900., 720.));
+            assert!(!rt.state.wa.is_browser_visible(), "{surface}");
+            press_link(&mut rt, url);
+            assert!(rt.state.wa.is_browser_visible(), "{surface}: {url} must show the browser");
+            assert_eq!(rt.state.wa.take_open_url().as_deref(), Some(url), "{surface}");
+        }
+        let mut rt = runtime(make(), false, (900., 720.));
+        press_link(&mut rt, "javascript:alert(1)");
+        assert!(rt.state.wa.take_open_url().is_none(), "{surface}: unsafe schemes stay inert");
+    }
+}

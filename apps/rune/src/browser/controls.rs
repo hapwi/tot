@@ -4,34 +4,12 @@ use crate::browser_engine::{AnnotationMode, Cmd, SiteData, TabId, next_tab_id};
 use crate::browser_engine::PageAppearance;
 use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
 
-pub(super) const MORE: Icon = Icon {
-    name: "browser-more",
-    view: 16.,
-    body: r#"<circle cx="4" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12" cy="8" r="1.2" fill="currentColor"/>"#,
-};
-const STAR: Icon = Icon {
-    name: "browser-favorite",
-    view: 16.,
-    body: r#"<path d="m8 2 1.85 3.74 4.13.6-2.99 2.91.71 4.11L8 11.42l-3.7 1.94.71-4.11-2.99-2.91 4.13-.6L8 2z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
-};
-const STAR_FILLED: Icon = Icon {
-    name: "browser-favorited",
-    view: 16.,
-    body: r#"<path d="m8 2 1.85 3.74 4.13.6-2.99 2.91.71 4.11L8 11.42l-3.7 1.94.71-4.11-2.99-2.91 4.13-.6L8 2z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
-};
-const CLOSE: Icon = Icon {
-    name: "browser-dismiss",
-    view: 16.,
-    body: r#"<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-const CAMERA: Icon = Icon {
-    name: "browser-camera", view: 16.,
-    body: r#"<path d="M2.5 5h2.25l.9-1.45h4.7l.9 1.45h2.25v7.3h-11z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8.6" r="1.85" fill="none" stroke="currentColor" stroke-width="1.2"/>"#,
-};
-const EXTERNAL: Icon = Icon {
-    name: "browser-external", view: 16.,
-    body: r#"<path d="M7 3H3v10h10V9M9 3h4v4m0-4-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+pub(super) const MORE: Icon = crate::hugeicons::MORE_HORIZONTAL;
+const STAR: Icon = crate::hugeicons::STAR;
+const STAR_FILLED: Icon = crate::hugeicons::STAR_FILLED;
+const CLOSE: Icon = crate::hugeicons::CANCEL;
+const CAMERA: Icon = crate::hugeicons::CAMERA;
+const EXTERNAL: Icon = crate::hugeicons::EXTERNAL_LINK;
 
 pub(super) const ZOOM: [f64; 11] = [0.5, 0.67, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 3.];
 pub(super) const DEFAULT_ZOOM: usize = 4;

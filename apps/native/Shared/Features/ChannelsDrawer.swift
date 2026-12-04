@@ -26,7 +26,7 @@ struct ChannelsDrawer: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("Close channels", systemImage: "xmark", action: close)
+                Button(action: close) { Label("Close channels", totIcon: .close) }
                     .labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("tot.channels.close")
@@ -41,7 +41,7 @@ struct ChannelsDrawer: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Retry connection", systemImage: "arrow.clockwise", action: retry)
+                    Button(action: retry) { Label("Retry connection", totIcon: .refresh, size: 18) }
                         .font(.subheadline)
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("tot.channels.retry")
@@ -51,8 +51,8 @@ struct ChannelsDrawer: View {
                 .background(theme.card, in: .rect(cornerRadius: 12))
             }
             VStack(alignment: .leading, spacing: 1) {
-                drawerRow("Tot chat", symbol: "bubble.left", id: "tot.channels.main", action: main)
-                drawerRow("In flight", symbol: "bolt.circle", id: "tot.channels.in-flight", action: inFlight)
+                drawerRow("Tot chat", icon: .chat, id: "tot.channels.main", action: main)
+                drawerRow("In flight", icon: .inFlight, id: "tot.channels.in-flight", action: inFlight)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -87,8 +87,8 @@ struct ChannelsDrawer: View {
             .scrollIndicators(.hidden)
             Divider()
             VStack(alignment: .leading, spacing: 1) {
-                drawerRow("Usage", symbol: "chart.bar", id: "tot.channels.usage", action: usage)
-                drawerRow("Settings", symbol: "gearshape", id: "tot.channels.settings", action: settings)
+                drawerRow("Usage", icon: .limits, id: "tot.channels.usage", action: usage)
+                drawerRow("Settings", icon: .settings, id: "tot.channels.settings", action: settings)
             }
         }
         .padding(12)
@@ -110,9 +110,9 @@ struct ChannelsDrawer: View {
         }
     }
 
-    private func drawerRow(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+    private func drawerRow(_ title: String, icon: TotIcon, id: String, action: @escaping () -> Void) -> some View {
         drawerRow(id: id, action: action) {
-            Label(title, systemImage: symbol)
+            Label(title, totIcon: icon)
         }
     }
 
