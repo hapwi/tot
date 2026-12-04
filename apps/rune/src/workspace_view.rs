@@ -1900,12 +1900,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.browser.voice_overlay(None);
         }
         window = window.children(voice_overlay);
-        if s.changes_menu.open {
-            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, actions_x + CHROME_ACTION_W));
-        }
-        if s.terminals_menu.open {
-            window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
-        }
         if s.add_project.open {
             window = window.child(add_project::overlay(s, &c, narrow));
         }
@@ -1945,6 +1939,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             window = window.child(if show_work_tabs { lane } else { lane.inert() })
                 .child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion));
+        }
+        // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
+        if s.changes_menu.open {
+            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, actions_x + CHROME_ACTION_W));
+        }
+        if s.terminals_menu.open {
+            window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s

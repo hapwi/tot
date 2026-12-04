@@ -1148,6 +1148,34 @@ fn floating_work_area_surfaces_use_the_main_conversation_colour() {
 }
 
 #[test]
+fn chrome_popovers_cover_the_sidebar_toggle() {
+    let mut rt = app(1400.);
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    rt.key(chord('b', true));
+    settle_app(&mut rt);
+    for changes in [false, true] {
+        let key = if changes { "changes-menu" } else { "terminals-menu" };
+        rt.state.terminals_menu.open = !changes;
+        rt.state.changes_menu.open = changes;
+        rt.invalidate();
+        settle_app(&mut rt);
+        let [mx, my, mw, mh] = crate::tests::find(&rt, key).unwrap();
+        let [x, y, w, h] = crate::tests::find(&rt, "sidebar-toggle").unwrap();
+        let (x, y) = (x + w / 2., y + h / 2.);
+        assert!(x > mx && x < mx + mw && y > my && y < my + mh, "{key} should cover the toggle");
+        let keys: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).collect();
+        let at = |k: &str| keys.iter().position(|e| e == k).unwrap();
+        assert!(at(key) > at("sidebar-toggle"), "{key} paints under the sidebar toggle");
+        let sidebar = rt.state.sidebar;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_app(&mut rt);
+        assert_eq!(rt.state.sidebar, sidebar, "a press on {key} reached the sidebar toggle");
+    }
+}
+
+#[test]
 fn work_area_double_click_stays_centered_and_dragged_width_stays_fixed() {
     let mut rt = app(1440.);
     rt.key(chord('e', false));
