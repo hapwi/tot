@@ -17,6 +17,9 @@
 - Opening Work area keeps the current conversation or page. It opens alongside it when there’s room, and Mini Chat keeps the current conversation instead of switching to Tot chat.
 - The browser waits for the page and its viewport before showing it, so pages don’t flash over other parts of the app while opening or closing.
 - On Linux desktops without a usable X11 connection, pages open in Tot’s native WebKit window instead of blocking search and navigation.
+- The Work area Simulator panel matches the rest of Tot. It shows whether simulators are off, starting, missing a Mac or ready, and puts a running simulator first as the default to open. Opening a simulator and connecting its screen show their progress, and closing a session says the simulator keeps running on its Mac.
+- Connecting a Mac from the Simulator panel explains Remote Login and Xcode, and says it uses the host's existing SSH key and trusted host keys. Connection errors keep the host's message and add a next step. A Linux host says why it needs a Mac, and a Mac running Tot lists its own simulators without the SSH form.
+- Agent access to simulators is a separate switch that stays off until you turn it on.
 
 ## 1.7.0 - 2026-12-04
 
