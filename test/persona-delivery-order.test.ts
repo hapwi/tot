@@ -228,6 +228,7 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.match(assignment, /report the actual blocker and keep the assignment pending/);
   assert.match(assignment, /Dispatch unblocked work before asking the user/);
   assert.match(assignment, /t3_thread_send on that same worker/);
+  assert.match(assignment, /Use this roster when it answers the question/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
   assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
@@ -258,6 +259,42 @@ test("project bot delivery stays in one project across retries, restart, and mod
     model: "sol",
     options: [],
   });
+});
+
+test("project chat passes only applicable reply preferences on new turns and after restart", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const send = async (id: string, request = "What does the status mean?") => {
+    await f.threads.send(bot.id, request, id, id, [], { projectConversation: true });
+    const input = f.messages.at(-1)!;
+    assert.equal(input.text, request);
+    assert.equal(input.deliveryIntent, "auto");
+    return JSON.stringify(input.context);
+  };
+  rememberFact(f.store, { projectId: "shop", key: "reply.length", category: "preference",
+    value: "brief", source: { kind: "user", reference: "foreign", quote: "I prefer brief replies." } });
+  rememberFact(f.store, { key: "reply.length", category: "preference", value: "Prefers detailed replies",
+    source: { kind: "correction", reference: "one-turn", quote: "Keep replies detailed this time." } });
+  rememberFact(f.store, { key: "owner.address", category: "profile", value: "Private Example Street",
+    source: { kind: "user", reference: "unrelated" } });
+  assert.doesNotMatch(await send("style-1"), /Saved length default|Private Example Street/);
+
+  rememberFact(f.store, { key: "reply.length", category: "preference", value: "detailed",
+    source: { kind: "correction", reference: "settings:memory" } });
+  f.store.set("preferences", { progressUpdates: false, customInstructions: "PRIVATE MAIN GUIDANCE" });
+  f.restart();
+  const saved = await send("style-2", "One sentence, please.");
+  assert.match(saved, /Saved length default: detailed[.]/);
+  assert.match(saved, /Keep routine progress quiet; always surface real gates and failures[.]/);
+  assert.doesNotMatch(saved, /PRIVATE MAIN GUIDANCE|Private Example Street/);
+
+  rememberFact(f.store, { key: "reply.length", category: "preference", value: "brief",
+    source: { kind: "correction", reference: "settings:memory" } });
+  assert.match(await send("style-3"), /Saved length default: brief[.]/);
+  f.store.set("preferences", { detailedReplies: true });
+  const explicit = await send("style-4");
+  assert.match(explicit, /Add useful details for substantial work[.]/);
+  assert.doesNotMatch(explicit, /Saved length default: brief/);
 });
 
 test("project handoff history distinguishes Tot's prompts from identical private user input", async (t) => {
