@@ -270,6 +270,11 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
             .key("terminals-menu")
             .role("dialog")
             .label("Agent terminals")
+            // Leave the native page mounted; only mask the part behind this card.
+            .on_drawn_layout_tx(|s: &mut State, rect, tx| {
+                s.browser.chrome_popup(Some(rect));
+                tx.live_only();
+            })
             .absolute(left, top)
             .w(card_w)
             .max_h((size.1 - top - 8.).max(1.))

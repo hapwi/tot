@@ -2,7 +2,7 @@
 //! views placed inside the Rune window (see `browser_engine`).
 
 use crate::appearance::ThemeColors;
-use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, allowed, next_tab_id};
+use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, ViewportCuts, allowed, next_tab_id};
 #[cfg(target_os = "macos")]
 use crate::browser_engine::PageAppearance;
 use crate::icons;
@@ -174,7 +174,7 @@ struct PendingAnnotation {
     context: String,
 }
 
-type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 4]);
+type Presentation = (TabId, [i32; 4], ViewportCuts);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
@@ -191,6 +191,7 @@ pub struct Browser {
     panel_rect: Option<[f32; 4]>,
     scale: f32,
     shown: Option<Presentation>,
+    route_visible: bool,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
     pending_page_input: Option<Instant>,
@@ -218,6 +219,7 @@ pub struct Browser {
     /// Window-point rect of a floating composer popover (model picker or saved prompts).
     popover_rect: Cell<Option<[f32; 4]>>,
     voice_rect: Cell<Option<[f32; 4]>>,
+    chrome_popup: Option<[f32; 4]>,
     device: device::Device,
 }
 
@@ -305,6 +307,7 @@ impl Browser {
             panel_rect: None,
             scale: 1.,
             shown: None,
+            route_visible: false,
             opened: vec![],
             pending_shortcuts: Default::default(),
             pending_page_input: None,
@@ -329,6 +332,7 @@ impl Browser {
             occluder: Cell::new(None),
             popover_rect: Cell::new(None),
             voice_rect: Cell::new(None),
+            chrome_popup: None,
             device: device::Device::default(),
         }
     }
@@ -491,6 +495,12 @@ impl Browser {
     pub fn popover(&self, rect: Option<[f32; 4]>) {
         self.popover_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
     }
+    pub(crate) fn chrome_popup(&mut self, rect: Option<[f32; 4]>) {
+        if self.chrome_popup != rect {
+            self.chrome_popup = rect;
+            self.present();
+        }
+    }
     pub fn voice_overlay(&self, rect: Option<[f32; 4]>) {
         self.voice_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
     }
@@ -520,7 +530,9 @@ impl Browser {
     /// Element `[x, y, w, h]` in window points where the active page shows.
     pub fn layout(&mut self, rect: [f32; 4], scale: f32) {
         self.rect = Some(rect);
+        self.drawn.set(rect);
         self.scale = scale;
+        self.present();
     }
 
     pub(crate) fn park(&mut self) {
@@ -533,6 +545,7 @@ impl Browser {
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
         let mut changed = self.settle_control_notice();
+        self.route_visible = visible;
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
@@ -599,13 +612,17 @@ impl Browser {
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
             self.find(false);
         }
-        let target = self.presentation_target(visible);
-        if let Some(command) = self.presentation_change(target) {
-            self.send(command);
-            // A spring is moving the viewport: look again next frame, until it comes to rest.
-            if target.is_some() && let Some(wake) = wake { wake(); }
-        }
+        self.present();
         changed
+    }
+
+    fn present(&mut self) {
+        if self.engine.is_some() {
+            let target = self.presentation_target(self.route_visible);
+            if let Some(command) = self.presentation_change(target) {
+                self.send(command);
+            }
+        }
     }
 
     pub(crate) fn poll_native_events(&mut self, wake: Option<&rune::Waker>) -> (bool, bool) {
@@ -636,9 +653,10 @@ impl Browser {
                         cutout(rect, menu, s),
                         cutout(rect, self.popover_rect.get(), s),
                         cutout(rect, self.voice_rect.get(), s),
+                        cutout(rect, self.chrome_popup, s),
                     ])
                 } else {
-                    (uncovered(rect, self.occluder.get()), [None; 4])
+                    (uncovered(rect, self.occluder.get()), [None; 5])
                 };
                 let [x, y, w, h] = rect;
                 (w >= 1. && h >= 1.).then(|| {
@@ -657,7 +675,7 @@ impl Browser {
         self.shown = target;
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4] },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] },
         })
     }
 
@@ -1172,8 +1190,9 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             .grow(1.)
             .min_h(0.)
             .drawn_rect_into(&b.drawn)
-            .on_layout_tx(move |s: &mut S, rect, tx| {
+            .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
                 get(s).layout(rect, tx.scale());
+                tx.live_only();
             });
         if let Some(error) = active.and_then(|t| t.error.as_ref()).or(b.error.as_ref()) {
             viewport = viewport.center().padding(24.).child(
@@ -1285,7 +1304,7 @@ mod tests {
         browser.new_tab(HOME);
         browser.new_tab("https://example.com");
         let web = browser.tab().unwrap().id;
-        let visible = Some((web, [2, 8, 640, 480], [None; 4]));
+        let visible = Some((web, [2, 8, 640, 480], [None; 5]));
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
@@ -1315,6 +1334,28 @@ mod tests {
         assert_eq!(browser.presentation_target(true).map(|(_, rect, _)| rect), Some([400, 80, 600, 400]));
         browser.park();
         assert!(browser.presentation_target(true).is_none());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn app_popover_masks_only_overlap_as_the_native_viewport_resizes() {
+        use super::{Browser, Cmd, Event};
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.com");
+        let id = browser.tab().unwrap().id;
+        browser.apply(Event::Committed { id });
+        browser.layout([400., 80., 600., 400.], 2.);
+        browser.chrome_popup(Some([120., 45., 280., 200.]));
+        let target = browser.presentation_target(true).unwrap();
+        assert_eq!(target, (id, [800, 160, 1200, 800], [None; 5]));
+        assert!(matches!(browser.presentation_change(Some(target)), Some(Cmd::Show { id: Some(_), .. })));
+        browser.layout([380., 80., 650., 420.], 2.);
+        let (id, rect, cuts) = browser.presentation_target(true).unwrap();
+        assert_eq!(rect, [760, 160, 1300, 840]);
+        assert_eq!(cuts[4], Some([0, 0, 40, 330]));
+        assert!(matches!(browser.presentation_change(Some((id, rect, cuts))), Some(Cmd::Show { id: Some(_), .. })));
+        browser.chrome_popup(None);
+        assert_eq!(browser.presentation_target(true), Some((id, rect, [None; 5])));
     }
 
     #[test]
@@ -1388,7 +1429,7 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.state.editor.focused);
         rt.update(|s, tx| {
-            s.browser.apply(Event::Title { id: tab, title: "Background update".into() });
+            s.browser.apply(Event::Failed { id: tab, error: "Background navigation failed".into() });
             s.browser.apply(Event::HumanInput { id: tab, at: previous_input });
             assert!(!s.browser.release_composer_focus(tx));
         });
