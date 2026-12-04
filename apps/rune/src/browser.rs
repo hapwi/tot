@@ -8,6 +8,7 @@ use crate::browser_engine::PageAppearance;
 use crate::icons;
 use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 mod controls;
 mod device;
@@ -192,7 +193,8 @@ pub struct Browser {
     shown: Option<Presentation>,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
-    pending_page_input: bool,
+    pending_page_input: Option<Instant>,
+    composer_focused_at: Option<Instant>,
     pending_cycle: Option<bool>,
     pending_workspace_shortcut: Option<KeyEvent>,
     library: Library,
@@ -305,7 +307,8 @@ impl Browser {
             shown: None,
             opened: vec![],
             pending_shortcuts: Default::default(),
-            pending_page_input: false,
+            pending_page_input: None,
+            composer_focused_at: None,
             pending_cycle: None,
             pending_workspace_shortcut: None,
             library: Library::load(),
@@ -593,11 +596,6 @@ impl Browser {
                 self.opened.push(tab.id);
             }
         }
-        let events = self.engine.as_ref().map(Engine::drain).unwrap_or_default();
-        for event in events {
-            changed = true;
-            self.apply(event);
-        }
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
             self.find(false);
         }
@@ -606,6 +604,22 @@ impl Browser {
             self.send(command);
             // A spring is moving the viewport: look again next frame, until it comes to rest.
             if target.is_some() && let Some(wake) = wake { wake(); }
+        }
+        changed
+    }
+
+    pub(crate) fn poll_native_events(&mut self, wake: Option<&rune::Waker>) -> (bool, bool) {
+        let (events, full) = self.engine.as_ref().map(Engine::drain).unwrap_or_default();
+        if full && let Some(wake) = wake {
+            wake();
+        }
+        (self.apply_events(events), full)
+    }
+
+    fn apply_events(&mut self, events: impl IntoIterator<Item = Event>) -> bool {
+        let mut changed = false;
+        for event in events {
+            changed |= self.apply(event);
         }
         changed
     }
@@ -647,90 +661,105 @@ impl Browser {
         })
     }
 
-    fn apply(&mut self, event: Event) {
+    /// Applies all native events, but only reports changes to rendered browser state.
+    fn apply(&mut self, event: Event) -> bool {
         let active = self.tab().map(|t| t.id);
         fn find(tabs: &mut [Tab], id: TabId) -> Option<&mut Tab> {
             tabs.iter_mut().find(|t| t.id == id)
         }
+        fn update<T: PartialEq>(slot: &mut T, value: T) -> bool {
+            if *slot == value { return false; }
+            *slot = value;
+            true
+        }
         match event {
             Event::Url { id, url } => {
-                if find(&mut self.tabs, id).is_some_and(|t| t.artifact.is_some()
-                    || url == HOME && !t.committed && !t.blank()) { return; }
-                if active == Some(id) && self.panel == Some(Panel::Annotate)
-                    && self.tab().is_some_and(|tab| tab.url != url)
-                {
-                    self.dismiss_panel();
+                let Some(t) = find(&mut self.tabs, id) else { return false; };
+                if t.artifact.is_some() || url == HOME && !t.committed && !t.blank() {
+                    return false;
                 }
-                if let Some(t) = find(&mut self.tabs, id) {
-                    if t.url != url && let Some(binding) = &mut t.binding {
-                        binding.invalidate_observation();
-                    }
-                    t.url = url;
+                let navigated = update(&mut t.url, url);
+                if navigated && let Some(binding) = &mut t.binding {
+                    binding.invalidate_observation();
                 }
+                let recovered = self.error.is_some();
                 self.error = None;
-                if active == Some(id) {
+                if navigated && active == Some(id) {
+                    if self.panel == Some(Panel::Annotate) { self.dismiss_panel(); }
                     self.sync_address();
                 }
+                navigated || recovered
             }
             Event::Title { id, title } => {
                 if let Some(t) = find(&mut self.tabs, id) {
-                    if t.artifact.is_some() { return; }
-                    t.title = title;
+                    if t.artifact.is_some() || !update(&mut t.title, title) { return false; }
                     if !t.title.trim().is_empty()
                         && let Some(page) = Page::new(&t.url, &t.title)
                         && self.library.update_recent_title(page)
                     {
                         self.save_library();
                     }
+                    true
+                } else {
+                    false
                 }
             }
-            Event::Committed { id } => {
-                if let Some(tab) = find(&mut self.tabs, id) { tab.committed = true; }
-            }
+            Event::Committed { id } => find(&mut self.tabs, id).is_some_and(|t| update(&mut t.committed, true)),
             Event::Loading { id, loading } => {
-                if let Some(t) = find(&mut self.tabs, id) {
-                    t.loading = loading;
-                    if loading {
-                        t.error = None;
-                    }
-                }
+                let changed = find(&mut self.tabs, id).is_some_and(|t| {
+                    update(&mut t.loading, loading) | (loading && t.error.take().is_some())
+                });
                 self.device_navigation_event(id, Some(loading));
+                changed
             }
             Event::Visited { id } => {
-                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.artifact.is_none()) {
-                    if let Some(page) = Page::new(&tab.url, &tab.title) {
-                        if self.library.remember(page) {
-                            self.save_library();
-                        }
-                    }
+                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.artifact.is_none())
+                    && let Some(page) = Page::new(&tab.url, &tab.title)
+                    && self.library.remember(page)
+                {
+                    self.save_library();
+                    true
+                } else {
+                    false
                 }
             }
             Event::History { id, back, forward } => {
-                if let Some(t) = find(&mut self.tabs, id) {
-                    (t.back, t.forward) = (back, forward);
-                }
+                find(&mut self.tabs, id).is_some_and(|t| {
+                    let changed = update(&mut t.back, back) | update(&mut t.forward, forward);
+                    changed && active == Some(id)
+                })
             }
             Event::OpenTab { id, url } => {
                 self.opened.push(id);
                 self.insert_tab(id, url);
+                true
             }
             Event::AddressSubmitted { id, input } => {
-                if active == Some(id) { self.navigate(&input); }
+                if active != Some(id) { return false; }
+                self.navigate(&input);
+                true
             }
             Event::CloseTab { id } => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) { self.close_tab(index); }
+                let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return false; };
+                self.close_tab(index);
+                true
             }
             Event::Floated { id, active } => {
-                if let Some(tab) = find(&mut self.tabs, id) {
-                    tab.floating = active;
+                if find(&mut self.tabs, id).is_some_and(|t| update(&mut t.floating, active)) {
                     self.shown = None;
+                    true
+                } else {
+                    false
                 }
             }
-            Event::ReturnFloat { id } => self.send(Cmd::Float { id, active: false }),
+            Event::ReturnFloat { id } => {
+                self.send(Cmd::Float { id, active: false });
+                false
+            }
             Event::AnnotationImage { request, bytes } => {
                 if request & device::DEVICE_CAPTURE != 0 {
                     self.finish_device_capture(request & !device::DEVICE_CAPTURE, bytes);
-                    return;
+                    return false;
                 }
                 if self.annotation_pending.as_ref().is_some_and(|pending| pending.request == request) {
                     let pending = self.annotation_pending.take().unwrap();
@@ -742,37 +771,57 @@ impl Browser {
                         Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
                         Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
                     }
+                    true
+                } else {
+                    false
                 }
             }
             Event::FloatVideoReady { id } => {
                 if active == Some(id) { self.send(Cmd::Float { id, active: true }); }
                 else { self.send(Cmd::ClearFloatVideo { id }); }
+                false
             }
-            Event::Shortcut(s) => self.pending_shortcuts.push_back(s),
-            Event::HumanInput { id } => {
+            Event::Shortcut(s) => {
+                self.pending_shortcuts.push_back(s);
+                false
+            }
+            Event::HumanInput { id, at } => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
                     if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
-                        self.pending_page_input = true;
+                        self.pending_page_input = self.pending_page_input.max(Some(at));
                     }
                 }
+                false
             }
-            Event::DeviceAction { request, result } => self.finish_device_action(request, result),
+            Event::DeviceAction { request, result } => {
+                self.finish_device_action(request, result);
+                false
+            }
             Event::Failed { id, error } => {
-                if let Some(t) = find(&mut self.tabs, id) {
-                    t.error = Some(error);
-                    t.loading = false;
-                }
+                let changed = find(&mut self.tabs, id).is_some_and(|t| {
+                    update(&mut t.error, Some(error)) | update(&mut t.loading, false)
+                });
                 self.device_navigation_event(id, None);
+                changed
             }
-            Event::Notice(message) => self.notice = Some(message),
-            Event::Stopped(error) => self.error = Some(error),
+            Event::Notice(message) => update(&mut self.notice, Some(message)),
+            Event::Stopped(error) => update(&mut self.error, Some(error)),
+        }
+    }
+
+    pub(crate) fn composer_focused(&mut self) {
+        self.composer_focused_at = Some(Instant::now());
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = &self.engine {
+            engine.return_keyboard_to_composer();
         }
     }
 
     /// Native page input doesn't reach Rune's pointer handler. Release chat focus
     /// without pulling the native window's keyboard focus away from the page.
     pub(crate) fn release_composer_focus(&mut self, tx: &mut Tx) -> bool {
-        if !std::mem::take(&mut self.pending_page_input) || tx.focused() != Some("message") {
+        let Some(at) = self.pending_page_input.take() else { return false; };
+        if tx.focused() != Some("message") || self.composer_focused_at.is_some_and(|since| at < since) {
             return false;
         }
         tx.blur();
@@ -1324,13 +1373,15 @@ mod tests {
 
     #[test]
     fn native_browser_interaction_releases_composer_focus_without_changing_the_draft() {
-        use super::Event;
+        use super::{Event, Instant};
         use crate::tests::state;
-        use rune::{Env, Runtime};
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
         let mut state = state("http://127.0.0.1:1", false);
         state.browser.new_tab("https://example.com");
         let tab = state.browser.tab().unwrap().id;
         state.editor.text = "keep my draft".to_owned();
+        state.editor.set_caret(state.editor.text.len());
+        let previous_input = Instant::now() - std::time::Duration::from_secs(1);
         let mut rt = Runtime::new(state, crate::view, (1100., 720.), Env::new(true, 1.));
         rt.frame(0.);
         rt.update(|_, tx| tx.focus("message", true));
@@ -1338,17 +1389,44 @@ mod tests {
         assert!(rt.state.editor.focused);
         rt.update(|s, tx| {
             s.browser.apply(Event::Title { id: tab, title: "Background update".into() });
+            s.browser.apply(Event::HumanInput { id: tab, at: previous_input });
             assert!(!s.browser.release_composer_focus(tx));
         });
         rt.frame(0.016);
         assert!(rt.state.editor.focused);
+        rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor.text, "keep my draft ");
         rt.update(|s, tx| {
-            s.browser.apply(Event::HumanInput { id: tab });
+            s.browser.apply(Event::HumanInput { id: tab, at: Instant::now() });
             assert!(s.browser.release_composer_focus(tx));
         });
         rt.frame(0.016);
         assert!(!rt.state.editor.focused);
-        assert_eq!(rt.state.editor.text, "keep my draft");
+        assert_eq!(rt.state.editor.text, "keep my draft ");
+    }
+
+    #[test]
+    fn native_browser_bookkeeping_does_not_request_a_chat_refresh() {
+        use super::{Browser, Event};
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.com");
+        let id = browser.tab().unwrap().id;
+        assert!(!browser.apply_events([
+            Event::Url { id, url: "https://example.com".into() },
+            Event::Loading { id, loading: true },
+            Event::History { id, back: false, forward: false },
+            Event::DeviceAction { request: 1, result: None },
+        ]));
+        assert!(browser.apply_events([
+            Event::Title { id, title: "New page title".into() },
+            Event::Loading { id, loading: false },
+        ]));
+        assert_eq!(browser.tab().unwrap().label(), "New page title");
+        assert!(!browser.apply_events([
+            Event::Title { id, title: "New page title".into() },
+            Event::Loading { id, loading: false },
+        ]));
     }
 
     #[test]

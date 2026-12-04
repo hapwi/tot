@@ -142,7 +142,6 @@ impl Browser {
             }
             true
         });
-        let mut drained = false;
         for _ in 0..192 {
             let Some(event) = self.device.channel.as_ref().and_then(|c| c.incoming.try_recv().ok()) else { break; };
             match event {
@@ -151,14 +150,6 @@ impl Browser {
                     self.device.client_id = Some(id);
                 }
                 Incoming::Command(session, value) if session.live() => {
-                    // Apply already-queued human takeover events before accepting an
-                    // action, including when the native view owns keyboard focus.
-                    if !drained {
-                        let events = self.engine.as_ref().map(super::Engine::drain).unwrap_or_default();
-                        changed |= !events.is_empty();
-                        for event in events { self.apply(event); }
-                        drained = true;
-                    }
                     self.device.session = Some(session.clone());
                     changed |= self.device_command(&session, &value, window_visible);
                 }
