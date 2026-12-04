@@ -197,7 +197,7 @@ export interface PersonaDelivery {
     sourceMessageId?: string,
     sourceWorkId?: string,
     attachments?: ChatMessage["attachments"],
-    options?: { threadId?: string; newThread?: boolean; continuation?: boolean },
+    options?: { threadId?: string; newThread?: boolean; continuation?: boolean; fromTot?: boolean },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
   working(id: string): boolean;
@@ -564,6 +564,7 @@ export class ActAs {
           threadId,
           newThread: args.newThread === true,
           continuation: Boolean(continuationId),
+          fromTot: Boolean(sourceWorkId || continuationId),
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
         },
       );

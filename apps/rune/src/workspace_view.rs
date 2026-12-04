@@ -2455,9 +2455,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w(column)
             .gap(6.)
             .items_start();
-        let handoff = in_worker && message.is_handoff();
+        let handoff = (in_worker || project.is_some()) && message.is_handoff();
         if mine || handoff {
-            let foldable = body.chars().count() > 460 || body.lines().count() > 7;
+            let foldable = if handoff {
+                body.chars().count() > 96 || body.lines().count() > 1
+            } else {
+                body.chars().count() > 460 || body.lines().count() > 7
+            };
             // Expansion follows the message's identity, so it survives refreshes and prepends.
             let ident = message.id.clone().unwrap_or_else(|| body.to_owned());
             let folded = foldable && !s.expanded_messages.contains(&ident);
@@ -2466,7 +2470,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .max_w(bubble_width - 28.)
                 .selectable(true);
             if folded {
-                copy = copy.max_lines(4);
+                copy = copy.max_lines(if handoff { 1 } else { 4 });
             }
             let mut bubble = col()
                 .max_w(bubble_width)
@@ -2477,8 +2481,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 // the tail at the bottom-right; replies from this thread stay at the leading side.
                 .corners([16., 16., 6., 16.])
                 .continuous_corners()
-                .fill(c.raised)
-                .border_gradient(1., c.shine, c.raised)
+                .fill(if handoff { c.well } else { c.raised })
+                .border_gradient(1., if handoff { c.well_top } else { c.shine },
+                    if handoff { c.well_rim } else { c.raised })
                 .items_start()
                 .child(copy);
             if foldable {
@@ -2520,7 +2525,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             item = item.items_end();
             if handoff {
                 // The sender's own name, from the host's attribution, above its message.
-                item = item.child(label(speaker, SECTION, c.secondary).key(format!("{entry}/sender")));
+                item = item.child(
+                    row().gap(5.).items_center().role("group").label(format!("Agent message from {speaker}"))
+                        .child(glyph(&icons::PERSONAS, 13., c.muted))
+                        .child(label(speaker, SECTION, c.secondary).max_lines(1).key(format!("{entry}/sender"))),
+                );
             }
             if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
                 let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
