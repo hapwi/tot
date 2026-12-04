@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-Candidate: 1.9.2
+### Desktop
+
+- In an open chat, new replies are marked with a blue divider until you return to the composer.
+
+### iPhone development build
+
+- Worker threads open on a flat transcript with no composer or status footer. Project and Persona chats stay writable.
+- Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
+- Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.9.2 - 2026-12-04
+
+GitHub published release `468962271` as Latest stable from `1b61f420e54763e7ed5531eedf23b0813ca62ad4` with 12 verified assets. [Tot 1.9.2](https://github.com/hapwi/tot/releases/tag/v1.9.2)
 
 ### Desktop
 

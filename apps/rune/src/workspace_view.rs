@@ -2870,6 +2870,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
+                        .on_focus_change(|_: &mut State, _, tx| tx.request_poll())
                         .label(format!("Message {composer_title}"))
                         .color(c.text)
                         .placeholder(format!("Message {composer_title}"), c.muted)

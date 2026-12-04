@@ -141,8 +141,9 @@ final class DeviceReviewTests: XCTestCase {
         if worker.waitForExistence(timeout: 4) {
             worker.tap()
             XCTAssertTrue(app.scrollViews["tot.worker.transcript"].waitForExistence(timeout: 12))
-            XCTAssertFalse(composer.exists)
-            XCTAssertTrue(app.staticTexts["Read-only"].exists)
+            XCTAssertFalse(composer.isHittable, "The worker detail must cover the project composer")
+            XCTAssertFalse(app.staticTexts["Read-only"].exists)
+            XCTAssertFalse(app.staticTexts["Subagent · read-only"].exists)
             capture("phone-worker-transcript")
             app.navigationBars.buttons["BackButton"].tap()
         }
@@ -190,28 +191,109 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(element("tot.composer", in: app).exists)
     }
 
-    func testPairedPhoneCallPresentation() throws {
+    func testPairedPhoneSettingsPages() {
         continueAfterFailure = false
         let app = pairedPhone()
+        app.openTotSettings()
+        for title in ["Provider limits", "Model & options", "Projects", "Personas", "Routines", "Hapstack",
+                      "Providers", "Apps & connections", "Workflows", "Host & devices", "Host updates"] {
+            let row = app.buttons[title].firstMatch
+            reveal(row, in: app)
+            row.tap()
+            let toolbar = app.navigationBars[title]
+            XCTAssertTrue(toolbar.waitForExistence(timeout: 10), title)
+            capture("phone-settings-" + title)
+            toolbar.buttons["BackButton"].tap()
+        }
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
+    }
+
+    func testPairedPhoneBrowser() {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        app.openTotSettings()
+        let browser = app.buttons["tot.browser"]
+        reveal(browser, in: app)
+        browser.tap()
+        let address = app.textFields["tot.browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://example.com\n")
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 12))
+        capture("phone-in-app-browser")
+        let heading = page.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Example Domain")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 20), "The example page should finish loading within the app")
+        app.buttons["tot.browser-close"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
+    }
+
+    func testPairedPhoneDirectPersona() throws {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        openChannels(in: app)
+        app.buttons["tot.channels.personas"].tap()
+        XCTAssertTrue(app.navigationBars["Personas"].waitForExistence(timeout: 8))
+        let persona = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.persona.open.")).firstMatch
+        guard persona.waitForExistence(timeout: 8) else { throw XCTSkip("No saved Persona to open on this host") }
+        persona.tap()
+        let composer = element("tot.channel.composer", in: app)
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertTrue(composer.isEnabled)
+        XCTAssertFalse(app.navigationBars["Personas"].exists)
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        capture("phone-direct-persona")
+        openChannels(in: app)
+        app.buttons["tot.channels.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        capture("phone-settings-hugeicons")
+    }
+
+    func testPairedPhoneProjectCallPresentation() {
+        continueAfterFailure = false
+        let app = pairedPhone()
+        openChannels(in: app)
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        XCTAssertTrue(element("tot.channel.composer", in: app).waitForExistence(timeout: 10))
+        verifyCallPresentation(in: app, composerID: "tot.channel.composer")
+    }
+
+    func testPairedPhoneCallPresentation() throws {
+        continueAfterFailure = false
+        verifyCallPresentation(in: pairedPhone(), composerID: "tot.composer")
+    }
+
+    private func verifyCallPresentation(in app: XCUIApplication, composerID: String) {
         let start = app.buttons["tot.voice.start"]
         XCTAssertTrue(start.isHittable)
         start.tap()
         let minimize = app.buttons["tot.voice.minimize"]
         XCTAssertTrue(minimize.waitForExistence(timeout: 10), "Start should open the dedicated call screen")
         XCTAssertFalse(app.buttons["tot.voice.expand"].isHittable)
+        XCTAssertGreaterThan(minimize.frame.midX, app.frame.midX)
         capture("phone-call-fullscreen")
         minimize.tap()
         let expand = app.buttons["tot.voice.expand"]
         XCTAssertTrue(expand.waitForExistence(timeout: 12), "The compact call appears only after Minimize")
         XCTAssertGreaterThan(expand.frame.minY, app.frame.midY)
-        XCTAssertLessThanOrEqual(expand.frame.maxY, element("tot.composer", in: app).frame.minY + 2)
+        XCTAssertLessThanOrEqual(expand.frame.maxY, element(composerID, in: app).frame.minY + 2)
         capture("phone-call-compact")
+        expand.tap()
+        XCTAssertTrue(minimize.waitForExistence(timeout: 8))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.22)).press(forDuration: 0.06,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.51)))
+        XCTAssertTrue(expand.waitForExistence(timeout: 8), "Swiping down minimizes without ending the call")
         expand.tap()
         XCTAssertTrue(minimize.waitForExistence(timeout: 8))
         let end = app.buttons["tot.voice.end"]
         XCTAssertTrue(end.isHittable)
         end.tap()
-        XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 12))
+        XCTAssertTrue(element(composerID, in: app).waitForExistence(timeout: 12))
         XCTAssertFalse(expand.isHittable)
     }
 

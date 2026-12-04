@@ -18,6 +18,7 @@ struct ConversationView: View {
     @State private var userScrolling = false
     @State private var dragStartOffset: CGFloat?
     @State private var tail = TranscriptTail()
+    @State private var newReplies = UnreadReplyBoundary()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
     @State private var returning = false
     @State private var scroller = TranscriptScroller()
@@ -39,12 +40,8 @@ struct ConversationView: View {
 
     var body: some View {
         transcript
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                VStack(spacing: 4) {
-                    callDock
-                    composerDock
-                }
-            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { callDock }
+            .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let returnedSince, readingKey == restoredReadingKey {
                     ReturnSummary(since: returnedSince, until: returnedAt) { self.returnedSince = nil }
@@ -128,6 +125,9 @@ struct ConversationView: View {
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
                     ForEach(rows) { row in
+                        if let first = newReplies.first, row.contains(message: first) {
+                            NewMessageDivider().padding(.horizontal, 16).padding(.bottom, 12)
+                        }
                         transcriptRow(row, isLatest: row.id == rows.last?.id)
                             .transition(.identity)
                     }
@@ -274,6 +274,10 @@ struct ConversationView: View {
                       !tail.following || !(scroller.atEnd ?? tail.atEnd) || userScrolling || returning else { return }
                 returnToLatest()
             }
+            .onChange(of: store.state == nil || store.restoredSnapshot ? nil : allRows.flatMap(\.confirmedReplyIDs),
+                      initial: true) { _, ids in
+                if let ids { newReplies.observe(ids) }
+            }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
         }
@@ -317,7 +321,8 @@ struct ConversationView: View {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
             ComposerView(sendMotion: sendMotion, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
-                         keyboardExpansion: min(1, lift / travel), keyboardLift: lift)
+                         keyboardExpansion: min(1, lift / travel), keyboardLift: lift,
+                         onFocus: { newReplies.setActive($0) })
                 .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
@@ -721,5 +726,49 @@ private struct DayMarker: View {
         if calendar.isDateInToday(date) { return String(localized: "Today") }
         if calendar.isDateInYesterday(date) { return String(localized: "Yesterday") }
         return date.formatted(.dateTime.weekday(.wide).month(.wide).day())
+    }
+}
+
+
+/// Tracks arrivals beyond the last real snapshot, not older history inserted above it.
+struct UnreadReplyBoundary {
+    private var initialized = false
+    private var last: String?
+    private var active = false
+    private(set) var first: String?
+
+    mutating func setActive(_ active: Bool) {
+        self.active = active
+        if active { first = nil }
+    }
+
+    mutating func observe(_ ordered: [String]) {
+        guard initialized else {
+            initialized = true
+            last = ordered.last
+            return
+        }
+        guard let newest = ordered.last, newest != last else { return }
+        if !active, first.map({ !ordered.contains($0) }) ?? true {
+            if let last, let index = ordered.lastIndex(of: last), index + 1 < ordered.count {
+                first = ordered[index + 1]
+            } else {
+                first = newest
+            }
+        }
+        last = newest
+    }
+}
+
+struct NewMessageDivider: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(Color.blue.opacity(0.4)).frame(height: 1)
+            Text("New messages").font(.tot(.caption2, weight: .semibold)).layoutPriority(1)
+            Rectangle().fill(Color.blue.opacity(0.4)).frame(height: 1)
+        }
+        .foregroundStyle(Color.blue)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tot.unread-divider")
     }
 }
