@@ -13,6 +13,11 @@
 - Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
 - If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
+### Project chat
+
+- Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
+- Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
 ### Desktop
 
 - Open uploaded and Tot-made documents from chat. Read text in place, view PDFs in Tot’s browser or your default browser, and save the original files.
@@ -28,6 +33,7 @@
 ### Desktop
 
 - Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
 - Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
 - Project bot progress messages no longer show internal update markers.
 - Routine controls are easier to read and click, and move below the details in narrow Settings windows.

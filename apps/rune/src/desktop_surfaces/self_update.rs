@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1135,6 +1135,7 @@ pub struct DownloadProgressTracker {
     percent: Arc<AtomicU8>,
     stage: Arc<AtomicU8>,
     last_error: Arc<Mutex<Option<String>>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Default for DownloadProgressTracker {
@@ -1143,11 +1144,24 @@ impl Default for DownloadProgressTracker {
             percent: Arc::new(AtomicU8::new(0)),
             stage: Arc::new(AtomicU8::new(DownloadStage::Authorizing.to_u8())),
             last_error: Arc::new(Mutex::new(None)),
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl DownloadProgressTracker {
+    pub(super) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub(super) fn check_cancelled(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err("Update preparation was cancelled.".into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn set(&self, percent: u8, stage: DownloadStage) {
         self.percent.store(percent.min(100), Ordering::Relaxed);
         self.stage.store(stage.to_u8(), Ordering::Relaxed);
@@ -1162,6 +1176,7 @@ impl DownloadProgressTracker {
 
     #[allow(dead_code)]
     pub fn clear(&self) {
+        self.cancelled.store(false, Ordering::Release);
         self.set(0, DownloadStage::Authorizing);
         if let Ok(mut guard) = self.last_error.lock() {
             *guard = None;
@@ -1255,10 +1270,12 @@ fn download_asset_to_file(
     destination: &Path,
     max_bytes: u64,
     test_cdn_origin: Option<&str>,
+    progress: &DownloadProgressTracker,
     on_progress: Option<&dyn Fn(u64, u64)>,
 ) -> Result<(String, u64), String> {
     let cdn = direct_cdn_client()?;
     for attempt in 0..2 {
+        progress.check_cancelled()?;
         let ticket: DownloadTicket = if let Some(snapshot) = snapshot {
             let asset = snapshot.asset(name).ok_or("The signed snapshot does not name this asset.")?;
             DownloadTicket {
@@ -1281,6 +1298,7 @@ fn download_asset_to_file(
             None => validate_release_download_url(&ticket.url, test_cdn_origin)?,
         };
         let ticket_digest = parse_sha256_digest(ticket.digest.as_deref())?;
+        progress.check_cancelled()?;
 
         let response = cdn
             .get(url)
@@ -1327,6 +1345,7 @@ fn download_asset_to_file(
         let mut buf = [0u8; 64 * 1024];
         let total = ticket.size;
         loop {
+            progress.check_cancelled()?;
             let n = reader
                 .read(&mut buf)
                 .map_err(|_| format!("{name} download was interrupted. Try again."))?;
@@ -2098,7 +2117,7 @@ pub fn stage_client_update(
     version: &str,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
-    stage_desktop_update(client, env, version, None, None, progress)
+    stage_desktop_update(client, env, version, None, None, true, progress)
 }
 
 pub(super) fn stage_desktop_update(
@@ -2107,6 +2126,7 @@ pub(super) fn stage_desktop_update(
     version: &str,
     snapshot: Option<&Snapshot>,
     stable_scope: Option<StableSwitchScope>,
+    prepare_host: bool,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
     if let Some(reason) = &env.manual_reason {
@@ -2144,7 +2164,7 @@ pub(super) fn stage_desktop_update(
         let checksums_path = work.join(&names.checksums);
         let archive_path = work.join(&names.archive);
 
-        let (manifest_sha256, _) = download_asset_to_file(
+        let manifest_download = || download_asset_to_file(
             client,
             version,
             snapshot,
@@ -2152,21 +2172,28 @@ pub(super) fn stage_desktop_update(
             &manifest_path,
             MAX_METADATA_BYTES,
             env.test_cdn_origin.as_deref(),
+            progress,
             None,
-        )?;
-        let expected = if let Some(snapshot) = snapshot {
-            ParsedChecksums {
+        );
+        let (manifest_sha256, expected) = if let Some(snapshot) = snapshot {
+            (manifest_download()?.0, ParsedChecksums {
                 manifest: snapshot.assets.manifest.sha256.clone(),
                 archive: snapshot.assets.archive.sha256.clone(),
-            }
+            })
         } else {
-            download_asset_to_file(
-                client, version, None, &names.checksums, &checksums_path,
-                MAX_METADATA_BYTES, env.test_cdn_origin.as_deref(), None,
-            )?;
+            let manifest = std::thread::scope(|scope| {
+                let manifest = scope.spawn(manifest_download);
+                let checksums = download_asset_to_file(
+                    client, version, None, &names.checksums, &checksums_path,
+                    MAX_METADATA_BYTES, env.test_cdn_origin.as_deref(), progress, None,
+                );
+                let manifest = manifest.join().map_err(|_| "The update manifest download did not finish.")?;
+                checksums?;
+                manifest
+            })?;
             let checksums_text = fs::read_to_string(&checksums_path)
                 .map_err(|_| "Could not read downloaded update checksums.".to_owned())?;
-            parse_checksums(&checksums_text, &names)?
+            (manifest.0, parse_checksums(&checksums_text, &names)?)
         };
         if manifest_sha256 != expected.manifest {
             return Err("The downloaded update manifest failed its integrity check.".into());
@@ -2214,10 +2241,10 @@ pub(super) fn stage_desktop_update(
             })
         }).transpose()?;
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &parent_dir, &stage_dir, progress);
+            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &parent_dir, &stage_dir, prepare_host, progress);
         }
 
-        progress.set(0, DownloadStage::Downloading);
+        progress.set(0, DownloadStage::Authorizing);
         let (archive_sha256, archive_size) = download_asset_to_file(
             client,
             version,
@@ -2226,6 +2253,7 @@ pub(super) fn stage_desktop_update(
             &archive_path,
             MAX_ARCHIVE_BYTES,
             env.test_cdn_origin.as_deref(),
+            progress,
             Some(&|received, total| {
                 let pct = if total > 0 {
                     ((received.saturating_mul(100)) / total).min(100) as u8
@@ -2352,7 +2380,10 @@ pub(super) fn stage_desktop_update(
                 Err("In-app self-update is not available for this installation.".into())
             }
         }
-    })();
+    })().and_then(|staged| {
+        progress.check_cancelled()?;
+        Ok(staged)
+    });
 
     let _ = fs::remove_dir_all(&work);
     if result.is_err() {
@@ -2375,6 +2406,7 @@ fn stage_appimage(
     work: &Path,
     parent_dir: &Path,
     stage_dir: &Path,
+    prepare_host: bool,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
     let (name, expected_sha256, expected_size) = verify_appimage_manifest(manifest, version)?;
@@ -2383,7 +2415,7 @@ fn stage_appimage(
         .as_deref()
         .ok_or_else(|| "The update manifest is missing executableSha256.".to_owned())?;
 
-    progress.set(0, DownloadStage::Downloading);
+    progress.set(0, DownloadStage::Authorizing);
     remove_stale_stages(parent_dir);
     create_private_dir(stage_dir)?;
     let staged = stage_dir.join(&name);
@@ -2395,6 +2427,7 @@ fn stage_appimage(
         &staged,
         MAX_ARCHIVE_BYTES,
         env.test_cdn_origin.as_deref(),
+        progress,
         Some(&|received, total| {
             let pct = if total > 0 {
                 ((received.saturating_mul(100)) / total).min(100) as u8
@@ -2421,7 +2454,7 @@ fn stage_appimage(
     }
 
     progress.set(100, DownloadStage::Unpacking);
-    let unpack = work.join("appimage-verify");
+    let unpack = if prepare_host { stage_dir.to_path_buf() } else { work.join("appimage-verify") };
     create_private_dir(&unpack)?;
     let status = Command::new(&staged)
         .arg("--appimage-extract")
@@ -2456,8 +2489,6 @@ fn stage_appimage(
         verify_stable_return_payload(&root, manifest, target)?;
     }
     verify_linux_executable_version(&exe, version)?;
-    let _ = fs::remove_dir_all(&unpack);
-
     Ok(StagedUpdate {
         version: version.to_owned(),
         snapshot_commit: snapshot.map(|s| s.source_commit.clone()),

@@ -3415,6 +3415,9 @@ fn outgoing_bubble(
         );
     } else if entry.is_queued() {
         item = item.child(label("Waiting to send", META, c.muted).role("status"));
+    } else if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
+        let status = if entry.is_sending() { "Sending…" } else { "Received" };
+        item = item.child(label(status, META, c.muted).role("status"));
     }
     item
 }
