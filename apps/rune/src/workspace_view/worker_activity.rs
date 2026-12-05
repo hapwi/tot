@@ -1,0 +1,364 @@
+use super::{Colors, LABEL, META, State, glyph, icons, label};
+use crate::transcript::WorkerActivity;
+use rune::{Cursor, El, col, el, row};
+
+pub(super) fn group(
+    s: &State,
+    entry: &str,
+    steps: &[&WorkerActivity],
+    width: f32,
+    c: &Colors,
+) -> El {
+    let key = format!("worker-details/{entry}");
+    let open = s.expanded_messages.contains(&key);
+    let active = steps.iter().rev().find(|step| step.active);
+    let attention = steps
+        .iter()
+        .rev()
+        .find(|step| matches!(step.status, "Failed" | "Stopped" | "Cancelled"));
+    let summary = if steps.len() == 1 {
+        format!("{} · {}", steps[0].title, steps[0].status)
+    } else if let Some(step) = active.or(attention) {
+        format!(
+            "{} steps · {} {}",
+            steps.len(),
+            step.title,
+            step.status.to_lowercase()
+        )
+    } else {
+        format!("{} work steps", steps.len())
+    };
+    let action = if open {
+        "Hide work details"
+    } else {
+        "Show work details"
+    };
+    let dot = if active.is_some() {
+        c.accent
+    } else if attention.is_some() {
+        c.waiting
+    } else {
+        c.muted
+    };
+    let header = row()
+        .key(key.clone())
+        .w_full()
+        .min_h(if s.embedded { 44. } else { 34. })
+        .px(9.)
+        .gap(8.)
+        .items_center()
+        .radius(7.)
+        .hover_fill(c.hover)
+        .role("button")
+        .label(format!("{action}. {summary}"))
+        .expanded(open)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |s: &mut State| {
+            if !s.expanded_messages.remove(&key) {
+                s.expanded_messages.insert(key.clone());
+            }
+        })
+        .child(el().size(6., 6.).radius(3.).fill(dot))
+        .child(
+            label(&summary, LABEL, c.secondary)
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .wrap(),
+        )
+        .child(glyph(
+            if open {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            },
+            13.,
+            c.secondary,
+        ));
+    let mut group = col()
+        .key(entry.to_owned())
+        .w(width)
+        .mt(-6.)
+        .gap(3.)
+        .child(header);
+    if open {
+        group = group.child(
+            col()
+                .ml(11.)
+                .pl(11.)
+                .gap(6.)
+                .py(5.)
+                .border_sides([0., 0., 0., 1.], c.edge_top)
+                .children(steps.iter().map(|step| {
+                    let detail = step.exit_code.map_or_else(
+                        || step.status.into(),
+                        |code| format!("{} · Exit code {code}", step.status),
+                    );
+                    row()
+                        .w_full()
+                        .gap(8.)
+                        .items_center()
+                        .child(
+                            label(step.title, LABEL, c.text)
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .wrap(),
+                        )
+                        .child(label(&detail, META, c.secondary).shrink().min_w(0.).wrap())
+                })),
+        );
+    }
+    group
+}
+
+pub(super) fn receipt(s: &State, status: &'static str, width: f32, c: &Colors) -> El {
+    row()
+        .key("worker-response-status")
+        .w(width)
+        .min_h(if s.embedded { 44. } else { 30. })
+        .px(9.)
+        .gap(8.)
+        .items_center()
+        .role("status")
+        .label(status)
+        .child(el().size(6., 6.).radius(3.).fill(c.accent))
+        .child(label(status, LABEL, c.secondary))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Page,
+        tests::{find, settle, state},
+        transcript::ThreadItem,
+        view,
+    };
+    use rune::{Env, Key, KeyEvent, Runtime};
+    use serde_json::json;
+
+    const GROUP: &str = "worker-details/entry/command-1";
+
+    fn fixture(embedded: bool) -> State {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.page = Page::Worker {
+            project: "project".into(),
+            thread: "child".into(),
+        };
+        s.can_operate = true;
+        s.sidebar = false;
+        s.catalog.project_bots[0].workers[0].run.active_run_id = Some("run".into());
+        s.history_loaded = true;
+        s.messages = [
+            json!({"type":"user_message", "itemId":"request", "text":"Check the layout."}),
+            json!({"type":"assistant_message", "itemId":"ack", "text":"I’ll check the header and transcript at both widths."}),
+            json!({"type":"command_execution", "itemId":"command-1", "title":"Command",
+                "workerProgress":true, "status":"running", "text":"SECRET_BEARER_TOKEN",
+                "runId":"run", "sourceThreadId":"child"}),
+            json!({"type":"file_search", "itemId":"search-1", "title":"File search",
+                "workerProgress":true, "status":"completed", "runId":"run", "sourceThreadId":"child"}),
+            json!({"type":"reasoning", "itemId":"private", "title":"Thinking",
+                "workerProgress":true, "text":"SECRET_PRIVATE_REASONING"}),
+        ].into_iter().filter_map(|item| serde_json::from_value::<ThreadItem>(item).unwrap().present(false)).collect();
+        s
+    }
+
+    fn focus(rt: &mut Runtime<State>, key: &str) {
+        for _ in 0..64 {
+            if rt
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(key) && e.focused && e.focus_visible)
+            {
+                return;
+            }
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Default::default(),
+            });
+            rt.frame(0.);
+        }
+        panic!("{key} is not keyboard reachable");
+    }
+
+    #[test]
+    fn worker_progress_and_header_actions_share_a_readable_keyboard_path() {
+        for (width, embedded) in [(360., true), (1420., false)] {
+            let mut rt = Runtime::new(fixture(embedded), view, (width, 760.), Env::new(true, 1.));
+            settle(&mut rt);
+            let [sx, sy, sw, sh] = find(&rt, "stop-turn").unwrap();
+            let [dx, dy, dw, dh] = find(&rt, "worker-header-delete").unwrap();
+            assert!((sy - dy).abs() < 1. && (sh - dh).abs() < 1.);
+            assert!(sx + sw <= dx && dx + dw < width);
+            let [_, ty, tw, _] = find(&rt, "conversation-title").unwrap();
+            if embedded {
+                assert!(
+                    tw >= 145. && ty < sy,
+                    "compact actions should not squeeze the title"
+                );
+            }
+            let [x, y, w, _] = find(&rt, GROUP).unwrap();
+            assert!(x >= 0. && x + w <= width);
+            assert!(y > find(&rt, "entry/ack").unwrap()[1]);
+            assert!(find(&rt, "entry/private").is_none());
+            assert!(find(&rt, "worker-response-status").is_none());
+            let group = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(GROUP))
+                .unwrap();
+            assert_eq!((group.role, group.expanded), ("button", Some(false)));
+            assert!(group.label.unwrap().contains("Command running"));
+
+            focus(&mut rt, GROUP);
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Default::default(),
+            });
+            settle(&mut rt);
+            let opened = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(GROUP))
+                .unwrap();
+            assert_eq!(opened.expanded, Some(true));
+            let fields = rt.elements();
+            assert!(
+                fields
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("File search"))
+            );
+            assert!(!fields.iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("SECRET"))
+            }));
+
+            rt.state.messages[2] = serde_json::from_value::<ThreadItem>(json!({
+                "type":"command_execution", "itemId":"command-1", "title":"Command", "workerProgress":true,
+                "status":"failed", "text":"Exit code 1", "runId":"run", "sourceThreadId":"child"
+            })).unwrap().present(false).unwrap();
+            rt.state.catalog.project_bots[0].workers[0].run.status = "completed".into();
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Failed · Exit code 1"))
+            );
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some(GROUP))
+                    .count(),
+                1
+            );
+            assert!(find(&rt, "stop-turn").is_none());
+
+            focus(&mut rt, "worker-header-delete");
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Default::default(),
+            });
+            settle(&mut rt);
+            assert_eq!(rt.state.confirm_delete_worker.as_deref(), Some("child"));
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("worker-header-delete-cancel") && e.focused)
+            );
+            assert!(find(&rt, "worker-header-delete-confirm").is_some());
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Default::default(),
+            });
+            settle(&mut rt);
+            assert!(rt.state.confirm_delete_worker.is_none());
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("worker-header-delete") && e.focused)
+            );
+            rt.state.can_operate = false;
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(find(&rt, "worker-header-delete").is_none());
+
+            rt.state.page = Page::Project("project".into());
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(find(&rt, GROUP).is_none());
+            assert!(find(&rt, "worker-header-actions").is_none());
+        }
+    }
+
+    #[test]
+    fn worker_progress_acknowledges_observed_start_only() {
+        let mut s = fixture(false);
+        s.messages.truncate(1);
+        s.catalog.project_bots[0].workers[0].run.status = "starting".into();
+        let mut rt = Runtime::new(s, view, (1050., 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        let status = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("worker-response-status"))
+            .unwrap();
+        assert_eq!(
+            (status.role, status.label.as_deref()),
+            ("status", Some("Starting"))
+        );
+        rt.state.history_error = Some(crate::HistoryNotice::Reconnecting);
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(find(&rt, "worker-response-status").is_none());
+        assert!(find(&rt, "history-reconnecting").is_some());
+        rt.state.history_error = None;
+        rt.state.catalog.project_bots[0].workers[0].run.status = "completed".into();
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(find(&rt, "worker-response-status").is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn worker_progress_snapshots() {
+        let Ok(dir) = std::env::var("TOT_WORKER_PROGRESS_SNAP_DIR") else {
+            return;
+        };
+        for (name, size, embedded, open) in [
+            ("worker-wide", "1420x800", false, false),
+            ("worker-narrow", "360x740", true, true),
+        ] {
+            let mut s = fixture(embedded);
+            if open {
+                s.expanded_messages.insert(GROUP.into());
+                s.confirm_delete_worker = Some("child".into());
+            }
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS,
+                families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new(
+                    "Worker progress fixture",
+                    (1420., 800.),
+                    || unreachable!(),
+                    view,
+                )
+            };
+            let out = format!("{dir}/{name}.png");
+            rune::App::new(spec)
+                .init(move || s)
+                .args(
+                    [
+                        "--snap", &out, "--size", size, "--theme", "dark", "--settle",
+                    ]
+                    .map(String::from),
+                )
+                .try_run()
+                .unwrap();
+        }
+    }
+}

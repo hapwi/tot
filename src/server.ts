@@ -3432,9 +3432,12 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
-      const projectConversation = client.connection()?.owner === "tot" &&
-        actAs.threadOwner(threadId)?.projectBot === true &&
-        (url.searchParams.get("view") === "messages" || attachmentId !== null);
+      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
+      const workerProgressRequested = url.searchParams.get("view") === "worker-progress";
+      const projectConversation = nativeOwner?.projectBot === true &&
+        (url.searchParams.get("view") === "messages" || attachmentId !== null || workerProgressRequested);
+      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
+        attachmentId === null && itemId === null && !nativeOwner;
       const window = url.searchParams.has("itemId")
         ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
         : url.searchParams.get("window") === "recent"
@@ -3445,7 +3448,8 @@ const server = createServer(async (req, res) => {
               ? { afterPosition: nonnegative("afterPosition") }
               : {};
       const data = await readThreadWindow(client, threadId, {
-        ...window, projectConversation, messagesOnly: url.searchParams.get("view") === "messages",
+        ...window, projectConversation, workerProgress,
+        messagesOnly: url.searchParams.get("view") === "messages" || workerProgressRequested,
       }).catch((error: unknown) => {
         if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
         return null;
@@ -3509,11 +3513,13 @@ const server = createServer(async (req, res) => {
           };
         });
       }
+      if (workerProgressRequested && !workerProgress)
+        data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
       if (client === t3) {
         for (const item of data.items)
           if (item.type === "assistant_message")
             rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-        await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+        if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
         data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       } else data.artifacts = [];
       const id = url.searchParams.get("trackMessageId");

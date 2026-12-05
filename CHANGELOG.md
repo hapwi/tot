@@ -4,6 +4,8 @@
 
 ### Desktop
 
+- Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
+
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
 - Linux docks recognize a running Tot window and show its app icon.
 

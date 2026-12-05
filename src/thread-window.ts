@@ -3,6 +3,7 @@ export type ThreadWindowOptions = {
   textOffset?: number;
   recent?: boolean;
   messagesOnly?: boolean;
+  workerProgress?: boolean;
   projectConversation?: boolean;
   beforePosition?: number;
   afterPosition?: number;
@@ -31,12 +32,14 @@ export async function readThreadWindow(
     });
   // Tot's bundled runtime can read the tail and preceding message pages in one
   // snapshot. External environments retain their original forward-cursor contract.
-  if (t3.connection()?.owner === "tot" && (options.recent || options.beforePosition !== undefined)) {
+  if (t3.connection()?.owner === "tot" && (options.recent || options.beforePosition !== undefined || options.workerProgress)) {
     if (options.beforePosition !== undefined && (!Number.isSafeInteger(options.beforePosition) || options.beforePosition < 0))
       throw new Error("Invalid thread position.");
     const data = await t3.call("t3_thread_read", {
-      ...base, threadId, recent: true,
-      ...(options.messagesOnly ? { view: "messages" } : {}),
+      ...base, threadId,
+      ...(options.recent || options.beforePosition !== undefined ? { recent: true } : {}),
+      ...(options.afterPosition === undefined ? {} : { afterPosition: options.afterPosition }),
+      ...(options.workerProgress ? { view: "worker-progress" } : options.messagesOnly ? { view: "messages" } : {}),
       ...projectView,
       ...(options.beforePosition === undefined ? {} : { beforePosition: options.beforePosition }),
     });
