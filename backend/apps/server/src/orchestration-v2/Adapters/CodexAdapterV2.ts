@@ -528,6 +528,8 @@ export const projectCodexDynamicToolItem = Effect.fn("CodexAdapterV2.projectDyna
       toolSurface === "computer" && presentation.toolSource?.kind !== "computer"
         ? COMPUTER_USE_TOOL_SOURCE
         : presentation.toolSource;
+    const itemStatus = codexItemStatus(item.status).turnItem;
+    const toolFailed = item.type === "mcpToolCall" ? item.error != null : item.success === false;
     const projection: CodexDynamicToolProjection = {
       ...presentation,
       ...(toolSurface ? { toolSurface } : {}),
@@ -535,7 +537,7 @@ export const projectCodexDynamicToolItem = Effect.fn("CodexAdapterV2.projectDyna
       toolName,
       ...(title ? { title } : {}),
       input: item.arguments,
-      status: codexItemStatus(item.status).turnItem,
+      status: itemStatus === "completed" && toolFailed ? "failed" : itemStatus,
     };
     return output === undefined ? projection : { ...projection, output };
   },

@@ -912,6 +912,24 @@ describe("CodexAdapterV2 process spawning", () => {
 });
 
 describe("CodexAdapterV2 dynamic tool projection", () => {
+  it.effect("retains the explicit tool failure when Codex completes the item envelope", () =>
+    Effect.gen(function* () {
+      const dynamic = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "dynamicToolCall", id: "completed-envelope", status: "completed",
+        tool: "read", arguments: {}, contentItems: [], success: false,
+      });
+      const mcp = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "mcpToolCall", id: "completed-mcp-envelope", status: "completed",
+        server: "fixture", tool: "read", arguments: {}, error: { message: "Access denied" },
+      });
+      const completed = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "dynamicToolCall", id: "completed-success", status: "completed",
+        tool: "read", arguments: {}, contentItems: [], success: true,
+      });
+      assert.deepEqual([dynamic.status, mcp.status, completed.status], ["failed", "failed", "completed"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps a failed Sky MCP call in Computer Use when its error has no metadata", () =>
     Effect.gen(function* () {
       const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({

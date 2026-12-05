@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -56,6 +57,11 @@ describe("OrchestratorMcpService", () => {
       const childRunId = RunId.make("run:mcp-ack-child");
       const taskId = NodeId.make("node:mcp-ack-task");
       const observingRunId = RunId.make("run:mcp-ack-observer");
+      const nativeFailureEvidence = {
+        runId: childRunId,
+        total: 1,
+        items: [{ itemId: TurnItemId.make("attempt:mcp-ack"), kind: "command", exitCode: 2 }],
+      } as const;
       const acknowledgementCommandIds = yield* Ref.make<ReadonlyArray<string>>([]);
       const acknowledgementAttempts = yield* Ref.make(0);
       const parentProjection = {
@@ -74,6 +80,7 @@ describe("OrchestratorMcpService", () => {
             driver: "codex",
             model: "gpt-5.6-terra",
             result: "terminal result",
+            nativeFailureEvidence,
             completionDelivery: { state: "pending" },
           },
         ],
@@ -189,6 +196,7 @@ describe("OrchestratorMcpService", () => {
         const pending = yield* service.taskStatus(scope, taskId);
         assert.equal(pending.status, "running");
         assert.equal(pending.workState, "waiting_for_children");
+        assert.isUndefined(pending.nativeFailureEvidence);
         assert.isNull(pending.summary);
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
@@ -198,6 +206,7 @@ describe("OrchestratorMcpService", () => {
         const result = yield* service.taskStatus(scope, taskId);
         assert.equal(result.status, "completed");
         assert.equal(result.summary, "terminal result");
+        assert.deepEqual(result.nativeFailureEvidence, nativeFailureEvidence);
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
         assert.equal(result.resultContextTransferId, "transfer:child-result");

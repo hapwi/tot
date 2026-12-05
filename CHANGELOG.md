@@ -40,6 +40,8 @@
 
 - The worker implementing a change now keeps its checks and any explicitly authorized PR merge. It can continue in the same checkout after a turn ends. New briefs keep the current PR and its limits without replaying unrelated saved release notes.
 
+- Worker handoffs now carry recorded tool failures and approval denials to the lead without a second wake or any raw tool inputs. A recovered provider retry is labeled separately.
+
 - Project chat keeps routine worker coordination in activity and doesn’t interrupt the lead for notes that need no reply. Meaningful progress, unresolved failures, decisions, and results stay visible.
 
 - Confirmed GitHub merges now stand out in project chats. Each merge links to its pull request, with related replies grouped beneath it when they follow in order. Other messages stay in place.
