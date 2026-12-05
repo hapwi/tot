@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { readlink } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { networkInterfaces } from "node:os";
-import { isIP } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { DiscoveredServers, T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
@@ -19,6 +19,7 @@ type Metadata = Extract<
   ChatMethods["subscribeTerminalMetadata"]["event"],
   { type: "snapshot" }
 >["terminals"];
+type DiscoveredServer = DiscoveredServers["servers"][number];
 const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 const exec = promisify(execFile);
 
@@ -62,6 +63,28 @@ async function soleListener(port: string, pid: number) {
     return pids.size === 1 && pids.has(pid);
   } catch {
     return false;
+  }
+}
+
+async function directPreviewListeners(ip: string | undefined): Promise<DiscoveredServer[]> {
+  if (!ip || !isIPv4(ip) || (process.platform !== "linux" && process.platform !== "darwin"))
+    return [];
+  try {
+    const { stdout } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
+      ["-nP", "-a", `-iTCP@${ip}`, "-sTCP:LISTEN", "-Fpn"],
+      { timeout: 1500, maxBuffer: 64 * 1024 });
+    const rows: DiscoveredServer[] = [];
+    let pid = 0;
+    for (const line of stdout.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      if (!pid || !line.startsWith(`n${ip}:`)) continue;
+      const port = Number(line.slice(ip.length + 2));
+      if (Number.isInteger(port) && port >= 1024 && port <= 65535)
+        rows.push({ url: `http://${ip}:${port}/`, pid, terminal: null });
+    }
+    return rows;
+  } catch {
+    return [];
   }
 }
 
@@ -123,7 +146,7 @@ function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner |
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. List to identify a session when you do not already have its IDs. Reuse the returned threadId and terminalId to read output, stop, or restart it with its foreground command. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
+    "Manage host-owned sessions visible in Tot’s Agent terminals. Use start for persistent dev servers, not a provider shell. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
     previewGuidance,
   inputSchema: {
     type: "object",
@@ -274,9 +297,12 @@ export class AgentTerminals {
       0,
       32,
     );
-    const { servers } = await snapshot<DiscoveredServers>((onItem, signal) =>
-      this.rpc.request("subscribeDiscoveredLocalServers", { configuredUrls }, { onItem, signal }),
-    );
+    const [{ servers }, directListeners] = await Promise.all([
+      snapshot<DiscoveredServers>((onItem, signal) =>
+        this.rpc.request("subscribeDiscoveredLocalServers", { configuredUrls }, { onItem, signal }),
+      ),
+      directPreviewListeners(network.ipv4),
+    ]);
     const relayId = (ownerKey: string, pid: number | null, origin: string, ip: string | undefined) =>
       JSON.stringify([ownerKey, pid, origin, ip]);
     const activeIds = new Set(servers.flatMap(({ terminal, url, pid }) => {
@@ -301,7 +327,7 @@ export class AgentTerminals {
     let workspace: Promise<ShellSnapshot | null> | undefined;
     const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
     const pages = await Promise.all(
-      [...servers, ...proxyListeners.filter((row) => row !== null)].map(async (server) => {
+      [...servers, ...directListeners, ...proxyListeners.filter((row) => row !== null)].map(async (server) => {
         const owner =
           server.terminal && managed.test(server.terminal.terminalId) ? server.terminal : null;
         const key = owner && JSON.stringify([owner.threadId, owner.terminalId]);
@@ -640,6 +666,23 @@ export class AgentTerminals {
       };
     });
   }
+  async read(threadId: string, terminalId: string) {
+    if (!threadId || !managed.test(terminalId)) throw new Error("Select a managed terminal.");
+    const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
+      this.rpc.request("terminal.observe", { threadId, terminalId }, {
+        signal,
+        onItem(event) {
+          if (event.type === "snapshot") accept(event.snapshot);
+        },
+      }),
+    );
+    return {
+      status: state.status,
+      exitCode: state.exitCode,
+      output: stripVTControlCharacters(state.history).slice(-12000),
+    };
+  }
+
   async stop(threadId: unknown, terminalId: unknown) {
     if (
       typeof threadId !== "string" ||
@@ -716,24 +759,9 @@ export class AgentTerminals {
         (await this.resolveTerminal(terminalId, undefined, projectThreads)).threadId;
       guard();
       if (args.action === "stop") return this.stop(threadId, terminalId);
-      const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
-        this.rpc.request(
-          "terminal.observe",
-          { threadId, terminalId },
-          {
-            signal,
-            onItem(event) {
-              if (event.type === "snapshot") accept(event.snapshot);
-            },
-          },
-        ),
-      );
+      const state = await this.read(threadId, terminalId);
       guard();
-      return {
-        status: state.status,
-        exitCode: state.exitCode,
-        output: stripVTControlCharacters(state.history).slice(-12000),
-      };
+      return state;
     }
     const restart = args.action === "restart";
     if (!restart && args.action !== "start") throw new Error("Select a supported terminal action.");

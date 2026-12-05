@@ -44,6 +44,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "./Manager.ts";
+import * as NodePtyAdapter from "./NodePtyAdapter.ts";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 
 vi.mock("effect/SynchronizedRef", async (importOriginal) => {
@@ -433,6 +434,55 @@ it.layer(
   Layer.merge(NodeServices.layer, ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer))),
   { excludeTestServices: true },
 )("TerminalManager", (it) => {
+  it.effect.skipIf(process.platform === "win32")("runs a dev server in a long worker terminal", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "tot-worker-terminal-" });
+      const logsDir = path.join(cwd, "terminals");
+      const manager = yield* TerminalManager.makeWithOptions({
+        logsDir,
+        ptyAdapter: yield* NodePtyAdapter.make(),
+        shellResolver: () => "/bin/sh",
+        processKillGraceMs: 50,
+      });
+      const threadId = "thread:delegated-task:command%3Amcp%3A" +
+        "a0000000-0000-4000-a000-000000000000%3Adelegate-task%3Asynthetic-project-marketing-preview-20261205";
+      const terminalId = "tot-agent:worker-preview:00000000-0000-4000-a000-000000000000";
+      const id = { threadId, terminalId };
+      yield* fs.writeFileString(path.join(cwd, "dev.cjs"), [
+        "const server = require('node:http').createServer((_req, res) => res.end('worker fixture'));",
+        "server.listen(0, '127.0.0.1', () => console.log('LISTENING=' + server.address().port));",
+      ].join("\n"));
+      const opened = yield* manager.open({ ...id, cwd, worktreePath: cwd });
+      expect(opened).toMatchObject({ ...id, cwd, status: "running" });
+      yield* manager.write({ ...id, data: "exec node dev.cjs\r" });
+      const observed = Stream.callback<TerminalAttachStreamEvent, TerminalManager.TerminalError>((queue) =>
+        Effect.acquireRelease(
+          manager.observeStream(id, (event) => Queue.offer(queue, event)),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        ),
+      ).pipe(Stream.filter((event) => event.type === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+      yield* waitFor(Effect.map(observed, ({ snapshot }) => /LISTENING=\d+/.test(snapshot.history)), 5_000);
+      const { snapshot } = yield* observed;
+      expect(snapshot).toMatchObject({ ...id, status: "running", exitCode: null });
+      const inventory = yield* Stream.callback<TerminalMetadataStreamEvent>((queue) =>
+        Effect.acquireRelease(
+          manager.subscribeMetadata((event) => Queue.offer(queue, event)),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        ),
+      ).pipe(Stream.filter((event) => event.type === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+      expect(inventory.terminals).toMatchObject([{ ...id, cwd, status: "running" }]);
+      const port = /LISTENING=(\d+)/.exec(snapshot.history)?.[1];
+      expect(yield* Effect.promise(async () => (await fetch(`http://127.0.0.1:${port}/`)).text()))
+        .toBe("worker fixture");
+      yield* manager.close(id);
+      expect((yield* manager.open({ ...id, cwd, worktreePath: cwd })).history).toContain(`LISTENING=${port}`);
+      yield* manager.close({ threadId, deleteHistory: true });
+      expect(yield* fs.readDirectory(logsDir)).toEqual([]);
+    }),
+  );
+
   it.effect("spawns lazily and reuses running terminal per thread", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();

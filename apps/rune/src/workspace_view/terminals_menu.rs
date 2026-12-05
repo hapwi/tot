@@ -13,6 +13,16 @@ struct Inventory {
     can_stop: bool,
 }
 
+type TerminalId = (String, String);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalOutput {
+    status: String,
+    exit_code: Option<i32>,
+    output: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Terminal {
@@ -21,6 +31,7 @@ struct Terminal {
     name: String,
     cwd: String,
     status: String,
+    owner: Option<String>,
 }
 
 impl Inventory {
@@ -36,10 +47,14 @@ pub(crate) struct TerminalsMenu {
     pub open: bool,
     data: Option<Inventory>,
     error: Option<String>,
-    busy: Option<(String, String)>,
+    busy: Option<TerminalId>,
     checked: Option<Instant>,
     read: Latest<Result<Inventory, String>>,
     stop: Latest<Result<(), String>>,
+    selected: Option<TerminalId>,
+    output: Option<Result<TerminalOutput, String>>,
+    output_checked: Option<Instant>,
+    read_output: Latest<(TerminalId, Result<TerminalOutput, String>)>,
 }
 
 impl TerminalsMenu {
@@ -48,6 +63,35 @@ impl TerminalsMenu {
         if self.open {
             self.refresh(client, wake);
         }
+    }
+
+    fn toggle_output(
+        &mut self,
+        client: &WorkAreaClient,
+        wake: Option<&rune::Waker>,
+        id: TerminalId,
+    ) {
+        self.selected = (self.selected.as_ref() != Some(&id)).then_some(id);
+        self.output = None;
+        self.refresh_output(client, wake);
+    }
+
+    fn refresh_output(&mut self, client: &WorkAreaClient, wake: Option<&rune::Waker>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.output_checked = Some(Instant::now());
+        if let Some(wake) = wake {
+            self.read_output.set_waker(wake.clone());
+        }
+        let client = client.clone();
+        self.read_output.request(id, move |id| {
+            let result = client.get_value(
+                "/api/terminals",
+                &[("threadId", &id.0), ("terminalId", &id.1)],
+            );
+            (id, result)
+        });
     }
 
     fn refresh(&mut self, client: &WorkAreaClient, wake: Option<&rune::Waker>) {
@@ -67,7 +111,7 @@ impl TerminalsMenu {
         &mut self,
         client: &WorkAreaClient,
         wake: Option<&rune::Waker>,
-        identity: (String, String),
+        identity: TerminalId,
     ) {
         if self.busy.is_some()
             || !self.data.as_ref().is_some_and(|data| {
@@ -128,6 +172,21 @@ impl TerminalsMenu {
             self.refresh(client, wake);
             changed = true;
         }
+        if let Some((id, result)) = self.read_output.take()
+            && self.selected.as_ref() == Some(&id)
+        {
+            self.output = Some(result);
+            changed = true;
+        }
+        if self.open
+            && self.data.as_ref().is_some_and(|data| data.can_stop)
+            && !self.read_output.is_pending()
+            && self
+                .output_checked
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+        {
+            self.refresh_output(client, wake);
+        }
         if desktop
             && self
                 .checked
@@ -169,7 +228,9 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
         .items_center()
         .px(8.)
         .child(label("Agent terminals", LABEL, c.text).grow(1.));
-    if running > 0 { title = title.child(label(&format!("{running} running"), META, c.muted)); }
+    if running > 0 {
+        title = title.child(label(&format!("{running} running"), META, c.muted));
+    }
     let mut rows = col()
         .w_full()
         .gap(4.)
@@ -177,28 +238,28 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
         .shrink()
         .scroll(ScrollSpec::default());
     if let Some(data) = &menu.data {
-        for terminal in data.running() {
+        for terminal in data.terminals.iter().filter(|terminal| {
+            matches!(terminal.status.as_str(), "running" | "starting")
+                || menu.selected.as_ref().is_some_and(|(thread, id)| {
+                    *thread == terminal.thread_id && *id == terminal.terminal_id
+                })
+        }) {
             let id = (terminal.thread_id.clone(), terminal.terminal_id.clone());
-            let worker = s
-                .catalog
-                .project_bots
-                .iter()
-                .flat_map(|bot| &bot.workers)
-                .find(|worker| worker.thread_id == terminal.thread_id);
             let location = terminal
                 .cwd
                 .rsplit(['/', '\\'])
                 .find(|part| !part.is_empty())
                 .unwrap_or("");
             let mut detail = location.to_owned();
-            if let Some(worker) = worker
-                && !worker.task_title().is_empty()
-                && worker.task_title() != location
+            if let Some(owner) = &terminal.owner
+                && !owner.is_empty()
+                && owner != location
+                && owner != &terminal.thread_id
             {
                 if !detail.is_empty() {
                     detail.push_str(" · ");
                 }
-                detail.push_str(&worker.task_title());
+                detail.push_str(owner);
             }
             let mut row = row()
                 .key(format!("agent-terminal/{}/{}", id.0, id.1))
@@ -216,16 +277,42 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                         .child(label(&terminal.name, LABEL, c.text).single_line())
                         .child(label(&detail, META, c.muted).single_line())
                         .child(label(
-                            if terminal.status == "starting" {
-                                "Starting"
-                            } else {
-                                "Running"
+                            match terminal.status.as_str() {
+                                "starting" => "Starting",
+                                "running" => "Running",
+                                "exited" => "Exited",
+                                _ => "Error",
                             },
                             META,
                             c.muted,
                         )),
                 );
             if data.can_stop {
+                let showing = menu.selected.as_ref() == Some(&id);
+                let output_id = id.clone();
+                row = row.child(
+                    button(
+                        "agent-terminal-output",
+                        if showing { "Hide" } else { "Output" },
+                        c,
+                    )
+                    .key(format!("agent-terminal-output/{}/{}", id.0, id.1))
+                    .label(format!(
+                        "{} output for {}",
+                        if showing { "Hide" } else { "Show" },
+                        terminal.name
+                    ))
+                    .on_press(move |s: &mut State| {
+                        s.terminals_menu.toggle_output(
+                            s.work_area_state.client(),
+                            s.wake.as_ref(),
+                            output_id.clone(),
+                        )
+                    }),
+                );
+            }
+            if data.can_stop && matches!(terminal.status.as_str(), "running" | "starting") {
+                let stop_id = id.clone();
                 row = row.child(
                     button(
                         "stop-agent-terminal",
@@ -243,12 +330,15 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                         s.terminals_menu.request_stop(
                             s.work_area_state.client(),
                             s.wake.as_ref(),
-                            id.clone(),
+                            stop_id.clone(),
                         )
                     }),
                 );
             }
             rows = rows.child(row);
+            if data.can_stop && menu.selected.as_ref() == Some(&id) {
+                rows = rows.child(output(menu.output.as_ref(), c));
+            }
         }
         if running == 0 && menu.error.is_none() {
             rows = rows.child(empty_state(c, &ICON_TERMINAL, "No active terminals"));
@@ -291,6 +381,37 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
                 .on_background_press(|s: &mut State| s.terminals_menu.open = false),
         )
         .child(card)
+}
+
+fn output(output: Option<&Result<TerminalOutput, String>>, c: &Colors) -> El {
+    match output {
+        Some(Ok(output)) => {
+            let title = match output.exit_code {
+                Some(code) => format!("Exit {code}"),
+                None if output.status == "error" => "Terminal error".into(),
+                None => "Terminal output".into(),
+            };
+            let text = if output.output.trim().is_empty() {
+                "No output yet"
+            } else {
+                output.output.as_str()
+            };
+            col()
+                .padding(8.)
+                .gap(4.)
+                .child(label(&title, META, c.muted))
+                .child(
+                    col()
+                        .max_h(180.)
+                        .scroll(ScrollSpec::default())
+                        .child(label(text, META, c.text).wrap()),
+                )
+        }
+        Some(Err(error)) => label(error, META, c.error).wrap().padding(8.).role("alert"),
+        None => label("Reading output…", META, c.muted)
+            .padding(8.)
+            .role("status"),
+    }
 }
 
 #[cfg(test)]
