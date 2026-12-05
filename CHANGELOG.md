@@ -34,6 +34,7 @@
 
 ### iPhone development build
 
+- In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
@@ -84,6 +85,7 @@
 
 ### Desktop
 
+- In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
 - Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
 - The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
 - The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.

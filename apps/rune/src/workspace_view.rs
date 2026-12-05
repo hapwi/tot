@@ -6,7 +6,7 @@ use crate::{
     activity,
     decisions::{self, DecisionTarget, DrawerScope},
     desktop_surfaces::{self, DesktopSurface},
-    host::{Channel, Persona, PersonaThread, Worker},
+    host::{Channel, Persona, PersonaThread, UnfinishedTarget, UnfinishedWork, Worker},
     icons, outbox, project_pin, provider_icons,
     work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
@@ -542,6 +542,7 @@ fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
 
 /// How long the worker has run (frozen once it stopped), by the host's clock.
 fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
+    if worker.run.paused || worker.run.status == "paused" { return Some("Paused".into()); }
     match worker.run.status.as_str() {
         "stopped" | "cancelled" | "canceled" | "interrupted" => return Some("Stopped".into()),
         "completed" | "finished" | "done" => return Some("Finished".into()),
@@ -818,6 +819,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             s.surfaces.close();
             s.leave_for_surface();
             s.in_flight = true;
+            if !s.refresh.is_pending() { s.refresh_catalog(); }
         })
         .child(
             rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
@@ -1359,7 +1361,38 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .child(body)), c)
 }
 
+fn unfinished_row(s: &State, work: &UnfinishedWork, c: &Colors) -> El {
+    let project = work.project_id.as_ref().and_then(|id|
+        s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)));
+    let status = project.map_or_else(|| work.status.clone(), |p| format!("{} · {}", p.name, work.status));
+    let description = format!("{}. {}. {}", work.title, status, work.reason);
+    let status_color = if work.status == "In review" { c.secondary } else { c.paused };
+    let content = col().grow(1.).min_w(0.).gap(3.)
+        .child(label(&work.title, LABEL, c.text).w_full().max_lines(2))
+        .child(label(&status, META, status_color).w_full().max_lines(2))
+        .child(label(&work.reason, META, c.secondary).w_full().wrap());
+    let item = row().key(format!("unfinished/{}", work.id)).w_full()
+        .items_center().gap(8.).px(8.).py(7.).radius(8.).child(content);
+    let item = match &work.target {
+        Some(UnfinishedTarget::PullRequest { url })
+            if reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https") => {
+            let url = url.clone();
+            item.help("Open pull request")
+                .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| { let _ = tx.open_url(&url); })
+        }
+        Some(UnfinishedTarget::Worker { thread_id }) if let Some(project) = project => {
+            let page = Page::Worker { project: project.id.clone(), thread: thread_id.clone() };
+            item.help("Open worker thread").on_press(move |s: &mut State| s.open(page.clone()))
+        }
+        _ => return item,
+    };
+    item.role("button").label(description).focusable(true).cursor(Cursor::Pointer)
+        .hover_fill(c.well_hover).child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted).a11y_hidden())
+}
+
 fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+    let unfinished = s.catalog.unfinished_work.as_deref()
+        .filter(|items| s.catalog_error.is_none() && !items.is_empty());
     let mut needs_you = 0usize;
     let mut paused = 0usize;
     let mut queued = 0usize;
@@ -1407,7 +1440,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     // Header text lines up with the project rows: the list's side padding, the group's
     // 4pt inset and the rows' 8pt padding, inside the same 720pt column.
     let side = if narrow { 6. } else { 24. };
-    let heading = row()
+    let mut heading = row()
         .key("flight-heading")
         .w_full()
         .max_w(720.)
@@ -1415,8 +1448,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .px(12.)
         .pl(if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. })
         .gap(8.)
-        .items_center()
-        .child(summary);
+        .items_center();
+    if unfinished.is_some() {
+        heading = heading.child(label("In flight", TITLE, c.text)).child(el().grow(1.));
+    }
 
     let mut top = col()
         .w_full()
@@ -1428,7 +1463,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
-    let header = if has_summary { Some(top.child(heading)) } else if s.embedded || docked { Some(top) } else { None };
+    let header = if unfinished.is_some() || has_summary { Some(top.child(heading.child(summary))) }
+        else if s.embedded || docked { Some(top) } else { None };
 
     let mut list = col()
         .grow(1.)
@@ -1458,6 +1494,11 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         list = list.child(section);
     }
     let mut groups = 0;
+    if let Some(work) = unfinished {
+        list = list.child(well(col().key("unfinished-work"), c, 12.).w_full().max_w(720.)
+            .padding(4.).gap(2.).children(work.iter().map(|item| unfinished_row(s, item, c))));
+        groups += 1;
+    }
     for p in s.catalog.personas.iter().filter(|p| p.status().is_some()) {
         let mut rows = p.threads.iter().filter(|t| t.status().is_some()).peekable();
         let targets = if rows.peek().is_none() { Vec::from([None]) } else { rows.map(Some).collect() };
@@ -1520,7 +1561,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .padding(4.)
             .child(selected_fill(lead, c));
         for (worker, status) in active {
-            group = group.child(worker_button(s, p, worker, status, c, narrow));
+            let item = worker_button(s, p, worker, status, c, narrow);
+            group = group.child(if status == "Paused" {
+                item.child(label("Waiting to resume.", META, c.secondary))
+            } else { item });
         }
         list = list.child(group);
         groups += 1;
@@ -3173,6 +3217,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
                         s.surfaces.close();
                         s.leave_for_surface();
                         s.in_flight = true;
+                        if !s.refresh.is_pending() { s.refresh_catalog(); }
                     }
                 })
                 .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden());

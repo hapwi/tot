@@ -21,6 +21,7 @@ import { routineRelayWake } from "./routine-relay-wake.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
+import { unfinishedWork } from "./in-flight-work.ts";
 import { taskInList } from "./shared/task-presentation.ts";
 import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
@@ -3313,6 +3314,7 @@ const server = createServer(async (req, res) => {
       const recent = environment ? savedProjectActivity(store, environment) : {};
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId);
+      const projectBots = actAs.projectBots();
       return json(res, 200, {
         serverTimeMs: Date.now(),
         environmentId: environment ?? null,
@@ -3322,11 +3324,21 @@ const server = createServer(async (req, res) => {
         projectModelPicker: true,
         activityWorkers: activityWorkers ?? [],
         activityWorkersCurrent: activityWorkers !== null,
+        ...(url.searchParams.get("inFlight") === "1"
+          ? {
+              unfinishedWork: unfinishedWork(
+                store,
+                pendingInputs.view(),
+                environment,
+                new Set(projectBots.map((bot) => bot.projectId!)),
+              ),
+            }
+          : {}),
         generatingImage: chatProvider.active() && chatProvider.synchronized &&
           chatProvider.live.threadId === chatProvider.session()?.threadId &&
           [...chatProvider.live.activity.values()].some((item) => item.generatingImage === true),
         latestReplyId: projector.latestAssistantReplyId(),
-        projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
+        projectBots: sortProjectChannels(projectBots, recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
           return {
             ...bot,
