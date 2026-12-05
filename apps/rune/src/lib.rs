@@ -431,8 +431,8 @@ impl State {
         self.refresh_epoch = self.pins.on_refresh_started();
         let host = self.host.clone();
         let cache = self.startup_cache.clone();
-        self.refresh.request((), move |_| {
-            let catalog = host.catalog()?;
+        self.refresh.request(self.in_flight, move |in_flight| {
+            let catalog = host.catalog(in_flight)?;
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {
@@ -635,6 +635,7 @@ impl State {
                     || previous.latest_reply_id != self.catalog.latest_reply_id
                     || previous.activity_workers != self.catalog.activity_workers
                     || previous.activity_workers_current != self.catalog.activity_workers_current
+                    || previous.unfinished_work != self.catalog.unfinished_work
                     || previous.generating_image != self.catalog.generating_image
                     || previous.project_bots != self.catalog.project_bots
                     || previous.personas != self.catalog.personas

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
+import { unfinishedWork } from "../src/in-flight-work.ts";
 import { taskVisible } from "../src/shared/task-presentation.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
@@ -316,6 +317,14 @@ test("a concrete blocker stays yellow independently from active worker activity 
     [true, true, "working", "Physical phone check is pending.", "Check the keyboard on the phone."],
   );
   assert.equal(item.threads[0].link, "t3-thread://v1/fix-thread");
+  const projection = () => unfinishedWork(store, [], "regular", new Set(["tot", "app"]), now)
+    .find((row) => row.id === "fix");
+  assert.equal(projection()?.reason, "Physical phone check is pending.");
+  store.set("workers:fix", store.get("workers:fix", []).map((worker) => ({ ...worker, status: "completed" })));
+  store.set("provider-outcome:fix", { status: "completed", evidence: "Desktop fix is ready." });
+  assert.equal(task(store, "fix").state, "partial");
+  assert.equal(task(store, "fix").isWorking, false);
+  assert.deepEqual([projection()?.status, projection()?.reason], ["Blocked", "Physical phone check is pending."]);
 });
 
 test("related owner handoff removes stale checking rows and routine completion has an authoritative finish time", (t) => {
@@ -524,4 +533,60 @@ test("cleanup-pending tasks retain structured remaining scope", (t) => {
   const item = task(store, "login");
   assert.equal(item.label, "Merged; cleanup pending");
   assert.deepEqual(item.remaining, [{ title: "Repository or branch changed", gate: "cleanup" }]);
+});
+
+test("In flight shows explicit holds and blockers, not an open PR on its own", (t) => {
+  const { store } = fixture(t);
+  const projectIds = new Set(["app", "tot"]);
+  const items = () => unfinishedWork(store, [], "regular", projectIds, now);
+  const url = "https://github.com/example/app/pull/17";
+  const card = {
+    id: "github.com/example/app#17", workId: "login", repository: "example/app",
+    host: "github.com", number: 17, url, state: "open", source: "t3_snapshot", checkedAt: new Date(now).toISOString(),
+    associations: [{ workId: "login", threadId: "login-thread", environmentId: "regular", projectId: "app" }],
+  } as const;
+  store.set("pull-request-cards", [{ ...card, associations: [...card.associations] }]);
+  store.set("provider-outcome:login", { status: "completed", evidence: "Ready for review." });
+  assert.deepEqual(items(), [{
+    id: "ordered:iphone", title: "Install Tot on iPhone", status: "On hold",
+    reason: "Waiting for you to resume it",
+  }]);
+
+  // A recorded blocker remains visible even after a quiet day or its worker run ends.
+  store.set("provider-outcome:login", { status: "blocked", evidence: "Waiting for integration to resolve a conflict." });
+  assert.deepEqual(items().find((item) => item.id === "login"), {
+    id: "login", title: "Fix login", projectId: "app", status: "Blocked",
+    reason: "Waiting for integration to resolve a conflict.",
+    target: { kind: "pull-request", url },
+  });
+  assert.equal(unfinishedWork(store, [], "another-host", projectIds, now).some((item) => item.id === "login"), false);
+  assert.equal(unfinishedWork(store, [], "regular", new Set(["tot"]), now).some((item) => item.id === "login"), false);
+
+  store.set("pull-request-cards", [{
+    ...card,
+    associations: [{ ...card.associations[0], environmentId: "another-host" }],
+  }]);
+  assert.deepEqual(items().find((item) => item.id === "login")?.target, { kind: "worker", threadId: "login-thread" });
+  store.set("pull-request-cards", [{ ...card, state: "merged", associations: [...card.associations] }]);
+  assert.equal(items().some((item) => item.id === "login"), false, "the existing task projection recognizes the merge");
+});
+
+test("In flight keeps a recorded task blocker beside execution and respects dismissals", (t) => {
+  const { store } = fixture(t);
+  const items = () => unfinishedWork(store, [], "regular", new Set(["tot", "app"]), now);
+  store.set("task-status:fix", {
+    taskId: "fix", state: "blocked", recordedAt: new Date(now).toISOString(), reason: "Needs a device to verify the fix.",
+  } as never);
+  assert.deepEqual(items().find((item) => item.id === "fix"), {
+    id: "fix", projectId: "tot", title: task(store, "fix").title, status: "Blocked",
+    reason: "Needs a device to verify the fix.", target: { kind: "worker", threadId: "fix-thread" },
+  });
+  assert.equal(task(store, "fix").isWorking, true, "the display does not pause execution");
+  store.set("dismissed-worker:regular:fix-thread", { dismissedAt: new Date(now).toISOString() });
+  assert.deepEqual(items().map((item) => item.id), ["ordered:iphone"]);
+
+  store.set("task-dismissal:ordered:iphone", {
+    recordedAt: new Date(now).toISOString(), scopeBasis: taskAcceptanceScope(store, "ordered:iphone"),
+  } as never);
+  assert.deepEqual(items(), []);
 });

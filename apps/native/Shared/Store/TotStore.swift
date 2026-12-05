@@ -93,6 +93,7 @@ final class TotStore {
     private var activityCatalogCurrent = false
     private var activityMainCurrent = false
     private var activityWorkers: [ActivityWorker]?
+    private var unfinishedWork: [FlightWork]?
     private var personaWorking = false
     private var personaWaiting = false
     private var personaRevision: String?
@@ -412,8 +413,28 @@ final class TotStore {
         }
     }
 
+    struct FlightWork: Decodable, Sendable, Identifiable {
+        struct Target: Decodable, Sendable {
+            let kind: String
+            let threadId: String?
+            let url: URL?
+        }
+        let id, title, status, reason: String
+        let projectId: String?
+        let target: Target?
+    }
+
+    var phoneUnfinishedWork: [FlightWork]? {
+        guard phase == "Connected", !restoredSnapshot, activityCatalogCurrent else { return nil }
+        return unfinishedWork
+    }
+
+    func flightProjectName(_ id: String?) -> String? {
+        id.flatMap { projectBotActivities[$0]?.name }
+    }
+
     var phoneFlightIsEmpty: Bool {
-        composerActivity().count == 0 && phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
+        (phoneUnfinishedWork?.isEmpty ?? true) && composerActivity().count == 0 && phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
             (phoneFlightProjects.isEmpty && !personaActivity.contains { persona in
                 persona.visibleThreads.contains { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }
             }))
@@ -1202,7 +1223,7 @@ final class TotStore {
 
     /// One exact, session-bound activity snapshot backs Channels and In flight.
     @discardableResult
-    func refreshPhoneActivity() async -> Bool {
+    func refreshPhoneActivity(includeUnfinished: Bool = false) async -> Bool {
         guard let api, phase == "Connected" else { return false }
         if activityRefreshAPI === api { return true }
         activityRefreshAPI = api
@@ -1233,13 +1254,15 @@ final class TotStore {
             let personas: [Persona]
             let projectBots: [Persona]?
             let activityWorkers: [ActivityWorker]?
+            let unfinishedWork: [FlightWork]?
         }
         let stream = streamID
-        let catalog: Catalog? = try? await api.get("/api/act-as")
+        let catalog: Catalog? = try? await api.get(includeUnfinished ? "/api/act-as?inFlight=1" : "/api/act-as")
         guard self.api === api, stream == streamID, phase == "Connected", !Task.isCancelled else { return false }
         activityCatalogCurrent = catalog != nil
         guard let catalog else { return false }
         activityWorkers = catalog.activityWorkers
+        if includeUnfinished { unfinishedWork = catalog.unfinishedWork ?? [] }
         let recipients = catalog.personas + (catalog.projectBots ?? [])
         allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
             uniquingKeysWith: { _, new in new })
@@ -1284,6 +1307,7 @@ final class TotStore {
     private func resetPersonas() {
         activityCatalogCurrent = false; activityMainCurrent = false
         activityWorkers = nil
+        unfinishedWork = nil
         loadedPersonas = false
         personaRevision = nil
         activePersonas = []

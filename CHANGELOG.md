@@ -24,6 +24,7 @@
 
 ### iPhone development build
 
+- In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
@@ -74,6 +75,7 @@
 
 ### Desktop
 
+- In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
 - In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.
