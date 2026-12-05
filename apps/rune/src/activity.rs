@@ -141,19 +141,22 @@ impl ComposerActivity {
 
     pub fn spinning(&self) -> bool {
         use crate::host::SendPhase;
-        matches!(self.reply, Some(SendPhase::Sending | SendPhase::Starting | SendPhase::Working))
+        (self.prompt_pending() || matches!(self.reply, Some(SendPhase::Starting | SendPhase::Working)))
             || self.has_workers()
+    }
+
+    pub fn prompt_pending(&self) -> bool {
+        use crate::host::SendPhase;
+        matches!(self.reply, Some(SendPhase::Sending | SendPhase::Received))
     }
 
     pub fn reply_label(&self) -> Option<&'static str> {
         use crate::host::SendPhase;
         Some(match self.reply? {
-            SendPhase::Sending => "Sending",
-            SendPhase::Received => "Received",
             SendPhase::Queued => "Queued",
             SendPhase::Starting => "Starting",
             SendPhase::Working => "Working",
-            SendPhase::Unknown => return None,
+            SendPhase::Sending | SendPhase::Received | SendPhase::Unknown => return None,
         })
     }
 

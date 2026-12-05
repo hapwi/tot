@@ -15,7 +15,7 @@
 
 ### Main chat on desktop and iPhone
 
-- Main Tot shows when your message is sending, received, queued or starting, separately from the workers already in progress.
+- Your message appears immediately without a delivery label. Main Tot shows when it is queued or starting, separately from workers already in progress.
 - Late replies stay in chronological order and are marked when they belong to an earlier request.
 
 ### Live Voice

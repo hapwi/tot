@@ -2963,8 +2963,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .key("send-button")
                         .center()
                         .role("button")
-                        .label(if sending {
-                            "Sending message"
+                        .label(if !ready && sending {
+                            "Message pending"
                         } else {
                             "Send message"
                         })
@@ -3110,7 +3110,8 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
     let worker_label = activity.worker_label();
     let reply = activity.reply_label();
-    let status = match (&worker_label, reply) {
+    let prompt_status = reply.or(activity.prompt_pending().then_some("Message pending"));
+    let status = match (&worker_label, prompt_status) {
         (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
         (Some(workers), None) => workers.clone(),
         (None, Some(reply)) => reply.into(),
