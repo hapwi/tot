@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
 
 ### Development and packaging
