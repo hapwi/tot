@@ -2648,6 +2648,7 @@ struct AttachmentHost {
     project_tracked_send: Option<Value>,
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
+    scoped_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -2696,8 +2697,9 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
-                if path == "/api/events?chatUpdates=1" {
-                    let events = h.chat_events.take();
+                let scoped = path == "/api/agent?threadId=bot-thread&updates=1";
+                if path == "/api/events?chatUpdates=1" || scoped {
+                    let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
                         let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
@@ -2881,6 +2883,37 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         assert!(rt.state.refresh.is_pending(), "the blocked catalog is independent of history");
         drop(release);
     }
+}
+
+#[test]
+fn scoped_chat_events_reconcile_project_rows_once_before_the_poll() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        scoped_events: Some(receive),
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.wake = Some(Arc::new(|| {}));
+    let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    assert!(rt.state.messages.is_empty(), "a local send without a host row isn't peer history");
+    fixture.lock().unwrap().worker_history.extend([
+        json!({"type":"user_message","itemId":"sent","messageId":"sent","text":"Accepted"}),
+        json!({"type":"assistant_message","itemId":"reply","messageId":"reply","text":"Reply"}),
+    ]);
+    let started = std::time::Instant::now();
+    send.send("threads").unwrap();
+    send.send("threads").unwrap();
+    pump(&mut rt, "exact project notification", |s| s.messages.len() == 2);
+    assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Accepted", "Reply"]);
+    eprintln!("scoped Rune fixture commit to rendered history: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
 }
 
 #[test]

@@ -63,6 +63,8 @@ import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { streamUserMessages, writeEvent } from "./event-stream.ts";
+import { ThreadUpdates } from "./chat/thread-updates.ts";
+import { T3ChatClient } from "./chat/t3-client.ts";
 import {
   strings,
   toolInput,
@@ -499,6 +501,8 @@ const attentionScope = () => ({
 nativeProvider.actAs = chatProvider.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs);
+const threadUpdateRpc = new T3ChatClient(store);
+const threadUpdates = new ThreadUpdates(threadUpdateRpc);
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
@@ -3484,6 +3488,33 @@ const server = createServer(async (req, res) => {
         store.all("coordinators").some((c) => c.thread_id === threadId)
       )
         throw new Error("Choose a worker thread from the agents list.");
+      const connection = client.connection();
+      const nativeEnvironment = client === t3 && connection?.owner === "tot" &&
+        connection.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? connection.environmentId : undefined;
+      const canRead = (projectId: string) =>
+        client.catalog()?.projects.some((p) => p.id === projectId) === true ||
+        // Persona roots live in the host's private chat project, outside the project picker.
+        (nativeEnvironment !== undefined && projectId === chatProvider.session()?.projectId &&
+          actAs.ownsThread(threadId));
+      if (url.searchParams.get("updates") === "1") {
+        if (!nativeEnvironment)
+          return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
+        const { thread } = await client.call("t3_thread_read", {
+          threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+        });
+        if (res.destroyed) return;
+        const authorized = () =>
+          client.connection()?.environmentId === nativeEnvironment &&
+          store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
+          (!access.device || pairing.active(pairing.devices().find((d) => d.deviceId === access.device!.deviceId))) &&
+          thread.threadId === threadId && canRead(thread.projectId);
+        if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
+        if (!threadUpdates.open(nativeEnvironment, threadId, { response: res, authorized }))
+          return json(res, 503, { error: "Live conversation updates are temporarily at capacity." });
+        pairing.stream(access.device, res);
+        return;
+      }
       const nonnegative = (key: string) => {
         const value = Number(url.searchParams.get(key) ?? 0);
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
@@ -3516,19 +3547,8 @@ const server = createServer(async (req, res) => {
           code: "conversation-backend-unavailable",
           error: "Tot’s conversation backend is temporarily unavailable.",
         });
-      const projectVisible = client.catalog()?.projects.some((p) => p.id === data.thread.projectId);
-      // Persona roots live in the host's private chat project, outside the project picker.
-      const connection = client.connection();
-      const nativeEnvironment = client === t3 && connection?.owner === "tot" &&
-        connection.environmentId === store.get("chat-t3-runtime")?.environmentId
-        ? connection.environmentId : undefined;
-      const personaVisible =
-        !projectVisible &&
-        nativeEnvironment !== undefined &&
-        data.thread.projectId === chatProvider.session()?.projectId &&
-        actAs.ownsThread(threadId);
-      if (data.thread.threadId !== threadId || (!projectVisible && !personaVisible))
-        throw new Error("This thread is no longer available in Tot’s connected projects.");
+      if (data.thread.threadId !== threadId || !canRead(data.thread.projectId))
+        return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
           ?.find((file) => file.id === attachmentId);
@@ -3868,13 +3888,14 @@ const publishTerminals = () => {
     else writeEvent(response, agentTerminalsFrame(canStop));
 };
 const stopTerminals = chatProvider.terminals.watch(publishTerminals);
-const stopUserMessages = streamUserMessages(projector, userMessageClients);
+const stopUserMessages = streamUserMessages(projector, userMessageClients, () => sendChatUpdate("main"));
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
   for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
+  threadUpdates.heartbeat();
   for (const response of chatUpdateClients) writeEvent(response, ": heartbeat\n\n");
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
@@ -3998,6 +4019,8 @@ function close() {
   privateSettlement.close();
   push.close();
   nativeWeb.close();
+  threadUpdates.close();
+  threadUpdateRpc.close();
   stopThread();
   stopUserMessages();
   stopTerminals();
