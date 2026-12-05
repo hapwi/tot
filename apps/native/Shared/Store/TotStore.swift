@@ -1049,6 +1049,8 @@ final class TotStore {
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
                     self.streamReceiving = true
                     switch event {
+                    case .threadChanged:
+                        break
                     case .hostUpdate:
                         if let notice = try? JSONDecoder().decode(BackendClient.HostUpdateNotice.self, from: data) {
                             self.observeHostUpdate(notice)

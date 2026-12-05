@@ -15,14 +15,19 @@ export function writeEvent(response: ServerResponse, frame: string) {
   return true;
 }
 
-export function streamUserMessages(projector: StateProjector, clients: Set<ServerResponse>) {
+export function streamUserMessages(
+  projector: StateProjector,
+  clients: Set<ServerResponse>,
+  wakeHistory?: () => void,
+) {
   return projector.store.subscribe((table, key) => {
-    if (table !== "messages" || !key || !clients.size) return;
+    if (table !== "messages" || !key || (!clients.size && !wakeHistory)) return;
     // Intake can finish attaching photos and reply metadata in the same synchronous turn.
     queueMicrotask(() => {
-      if (!clients.size) return;
-      const [row] = projector.store.all("messages", "id = ? AND role = 'user'", key);
+      const [row] = projector.store.all("messages", "id = ?", key);
       if (!row) return;
+      wakeHistory?.();
+      if (row.role !== "user" || !clients.size) return;
       const frame = `event: user-message\ndata: ${JSON.stringify(projector.message(row))}\n\n`;
       for (const client of clients) writeEvent(client, frame);
     });

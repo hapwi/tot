@@ -170,6 +170,7 @@ struct State {
     phone_host: Option<PhoneHost>,
     next_history_read: f64,
     chat_updates: Option<host::chat_updates::ChatUpdates>,
+    thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
     next_chat_update: f64,
     reply_changed: bool,
     startup_cache: Option<startup_cache::StartupCache>,
@@ -2086,12 +2087,31 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.decisions.refresh_if_idle();
     }
-    if s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)()) && s.catalog.ordered_chat_delivery {
+    let follow_chat = s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)())
+        && s.catalog.ordered_chat_delivery;
+    if follow_chat {
         if s.chat_updates.is_none() && let Some(wake) = &s.wake {
             s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone());
         }
     } else {
         s.chat_updates = None;
+    }
+    let target = s.target();
+    if !follow_chat || !workspace_view::conversation_shown(s)
+        || s.thread_updates.as_ref().is_some_and(|(scope, _)| scope != &target) {
+        s.thread_updates = None;
+    }
+    if follow_chat && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
+        && let Some(wake) = &s.wake {
+        let scope = match &target {
+            History::Thread(thread) | History::OwnedWorker { thread, .. } => Some((thread, None)),
+            History::WorkerReference(thread, environment) => Some((thread, environment.clone())),
+            _ => None,
+        };
+        if let Some((thread, environment)) = scope
+            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment) {
+            s.thread_updates = Some((target, updates));
+        }
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
         use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
@@ -2104,7 +2124,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             (false, false)
         } else {
             // A sidebar/catalog read must not delay a message in the open thread.
-            (updates.take(MAIN), updates.take(THREADS))
+            let scoped = s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(THREADS));
+            (updates.take(MAIN), updates.take(THREADS) | scoped)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && s.in_flight { in_flight::refresh(s); }
@@ -2213,7 +2234,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(opening) = &s.transcript_opening && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
-    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending()) {
+    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending())
+        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending()) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
     if let Some(at) = history_retry_at && !s.history_pending() {
@@ -2400,6 +2422,7 @@ impl State {
             phone_host: None,
             next_history_read: 0.,
             chat_updates: None,
+            thread_updates: None,
             next_chat_update: 0.,
             reply_changed: false,
             startup_cache: None,
