@@ -3018,6 +3018,88 @@ fn scoped_chat_events_reconcile_project_rows_once_before_the_poll() {
 }
 
 #[test]
+fn project_team_refreshes_settled_history_from_events_and_reconnects() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let mut payload = json!({
+        "environmentId":"env","orderedChatDelivery":true,"activityWorkersCurrent":true,
+        "activityWorkers":[{"threadId":"child","rootThreadId":"bot-thread"}],
+        "projectBots":[{
+            "id":"project","projectId":"repo","name":"Field Notes","threadId":"bot-thread",
+            "workers":[{"threadId":"child","title":"Review change","status":"running","activeRunId":"run"}],
+            "settledWorkers":[{"threadId":"earlier","title":"Earlier work"}]
+        }]
+    });
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        catalog: Some(payload.clone()),
+        chat_events: Some(receive),
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.catalog.ordered_chat_delivery = true;
+    s.wake = Some(Arc::new(|| {}));
+    s.open(Page::Project("project".into()));
+    s.expanded_settled.insert("project".into());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1400., 860.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "initial Team roster", |s| s.catalog_loaded);
+    let visible = |rt: &Runtime<State>, key: &str| {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    };
+    assert!(visible(&rt, "team-working/child"));
+
+    payload["projectBots"][0]["workers"] = json!([]);
+    payload["activityWorkers"] = json!([]);
+    fixture.lock().unwrap().catalog = Some(payload.clone());
+    let completed = Instant::now();
+    send.send("projects").unwrap();
+    pump(&mut rt, "terminal worker removed", |s| s.catalog.project_bots[0].workers.is_empty());
+    eprintln!("Team removed the running row in {} ms after projects event", completed.elapsed().as_millis());
+    assert!(!visible(&rt, "team-working/child"));
+    assert!(!visible(&rt, "team-settled/child"));
+
+    payload["activityWorkersCurrent"] = json!(false);
+    payload["projectBots"][0]["settledWorkers"] = Value::Null;
+    fixture.lock().unwrap().catalog = Some(payload.clone());
+    send.send("projects").unwrap();
+    pump(&mut rt, "unavailable worker inventory", |s| s.catalog.activity_workers_current == Some(false));
+    assert!(visible(&rt, "team-settled/earlier"), "unavailable is not empty history");
+
+    let (reconnected, receive) = mpsc::channel();
+    payload["activityWorkersCurrent"] = json!(true);
+    payload["projectBots"][0]["settledWorkers"] = json!([
+        {"threadId":"child","title":"Review change"},
+        {"threadId":"earlier","title":"Earlier work"}
+    ]);
+    {
+        let mut host = fixture.lock().unwrap();
+        host.catalog = Some(payload);
+        host.chat_events = Some(receive);
+    }
+    drop(send);
+    reconnected.send("ready").unwrap();
+    let reconnect = Instant::now();
+    pump(&mut rt, "settled worker after reconnect", |s| {
+        s.catalog.project_bots[0].settled_workers().iter().any(|w| w.thread_id == "child")
+    });
+    eprintln!("Team reconciled the settled row in {} ms after disconnect", reconnect.elapsed().as_millis());
+    assert!(visible(&rt, "team-settled/child"));
+    assert!(!visible(&rt, "team-working/child"));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("team-settled/child")
+        && e.label.as_deref() == Some("Open settled thread Review change")));
+    fixture.lock().unwrap().worker_history = vec![json!({
+        "type":"assistant_message","itemId":"answer","text":"Verified the change."
+    })];
+    settle(&mut rt);
+    press(&mut rt, "team-settled/child");
+    assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
+    pump(&mut rt, "settled worker transcript", |s| {
+        s.messages.iter().any(|message| message.text == "Verified the change.")
+    });
+}
+
+#[test]
 fn cold_project_history_retries_before_the_periodic_read() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {

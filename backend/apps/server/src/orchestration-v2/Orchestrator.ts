@@ -2501,6 +2501,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    options?: { readonly automatic: true },
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -2776,13 +2777,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const automaticQueued = new Set(automaticQueuedRuns);
       const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueued.has(run),
+        (run) => run.status === "queued" && (options?.automatic || !automaticQueued.has(run)),
       );
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
       const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
+        (request) =>
+          options?.automatic ||
+          request.kind !== "user_input" ||
+          request.responseCapability.type !== "message",
       );
       const blocker = blockingRequestExists
         ? "is waiting on an approval or question. Answer it before settling."
@@ -11361,6 +11365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          { automatic: true },
         );
         break;
       }

@@ -5,9 +5,13 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   EventId,
+  NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
+  TurnItemId,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
@@ -1363,6 +1367,115 @@ describe("ThreadSettlementServiceV2 terminals", () => {
 });
 
 describe("ThreadSettlementServiceV2 single-thread sweeps", () => {
+  it.effect.each(["provider-thread", "turn-item"] as const)(
+    "rechecks a merged worker when its follow-up finishes via %s",
+    (source) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const mergedAt = DateTime.makeUnsafe(NOW);
+          yield* TestClock.setTime(Date.parse(NOW));
+          const completed = makeThread("worker-follow-up", {
+            status: "completed",
+            latestRunCompletedAt: DateTime.subtract(mergedAt, { hours: 1 }),
+            linkedPullRequest: {
+              projectId: PROJECT_ID,
+              repository: "owner/repository",
+              number: 42,
+              url: "https://example.test/owner/repository/pull/42",
+            },
+          });
+          const followUp = { taskId: "review", kind: "subagent" as const };
+          const blocked = { ...completed, pendingBackgroundTasks: [followUp] };
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([blocked]),
+            settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+            pullRequestSummary: (input) =>
+              Effect.succeed({
+                ...makePullRequestSummary({ ...input, state: "merged" }),
+                mergedAt: NOW,
+              }),
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+            yield* fixture.publishMerge;
+            yield* Queue.take(fixture.snapshotReads);
+            assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+
+            yield* Ref.set(fixture.snapshots, makeSnapshot([completed]));
+            const event = {
+              id: EventId.make("event:follow-up-finished"),
+              threadId: completed.id,
+              occurredAt: mergedAt,
+            };
+            const provider = {
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: completed.providerInstanceId,
+            };
+            yield* fixture.publishEvent(
+              source === "provider-thread"
+                ? {
+                    ...event,
+                    type: "provider-thread.updated",
+                    payload: {
+                      ...provider,
+                      id: ProviderThreadId.make("provider-thread:worker-follow-up"),
+                      appThreadId: completed.id,
+                      ownerNodeId: null,
+                      providerSessionId: null,
+                      nativeThreadRef: null,
+                      nativeConversationHeadRef: null,
+                      status: "idle",
+                      firstRunOrdinal: null,
+                      lastRunOrdinal: null,
+                      handoffIds: [],
+                      forkedFrom: null,
+                      createdAt: completed.createdAt,
+                      updatedAt: mergedAt,
+                      pendingBackgroundTasks: [],
+                    },
+                  }
+                : {
+                    ...event,
+                    type: "turn-item.updated",
+                    payload: {
+                      ...provider,
+                      type: "subagent",
+                      origin: "app_owned",
+                      id: TurnItemId.make("item:follow-up-finished"),
+                      subagentId: NodeId.make("task:follow-up"),
+                      childThreadId: ThreadId.make("child:follow-up"),
+                      threadId: completed.id,
+                      runId: null,
+                      nodeId: null,
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status: "completed",
+                      title: null,
+                      startedAt: completed.latestRunCompletedAt,
+                      completedAt: mergedAt,
+                      updatedAt: mergedAt,
+                      prompt: "Review the completed change",
+                      result: "Reviewed",
+                    },
+                  },
+            );
+            yield* TestClock.adjust("1 second");
+            yield* service.drain;
+            assert.deepStrictEqual(
+              (yield* Ref.get(fixture.commands)).map((c) => c.threadId),
+              [completed.id],
+              "settle before the 60-second sweep",
+            );
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
+  );
+
   it.effect("a finished run reads only its own thread's settlement candidate", () =>
     Effect.scoped(
       Effect.gen(function* () {
