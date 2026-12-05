@@ -80,10 +80,21 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
     await writeFile(join(directory, "binary"), "fixture");
   }
   await writeFile(join(source, "node_modules/alpha/LICENSE.md"), "External dependency license");
-  const copied = await packageRuntime(source, server, destination, totLicense, {
-    platform: "darwin",
-    arch: "arm64",
-  });
+  await writeFile(join(source, "node_modules/alpha/index.d.ts"), "export {};");
+  await writeFile(join(source, "node_modules/alpha/index.d.ts.map"), "{}");
+  await writeFile(join(source, "node_modules/alpha/index.d.cts.map"), "{}");
+  await writeFile(join(source, "node_modules/alpha/index.js.map"), "{}");
+  const target = { platform: "darwin", arch: "arm64" };
+  await writeFile(
+    join(server, "dist/inline.mjs"),
+    "export {};\n//# sourceMappingURL=data:application/json;base64,e30=",
+  );
+  await assert.rejects(
+    packageRuntime(source, server, join(source, "rejected"), totLicense, target),
+    /contains an inline source map: dist\/inline.mjs/,
+  );
+  await rm(join(server, "dist/inline.mjs"));
+  const copied = await packageRuntime(source, server, destination, totLicense, target);
   assert.deepEqual(copied.map((entry) => entry.name).sort(), [
     "alpha",
     "beta",
@@ -100,6 +111,10 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
   assert.equal(await readFile(join(destination, "Claude-Agent-SDK-LICENSE.md"), "utf8"), "SDK notice");
   const alpha = await realpath(join(destination, "node_modules/alpha"));
   assert.equal(await readFile(join(alpha, "LICENSE.md"), "utf8"), "External dependency license");
+  await access(join(alpha, "index.d.ts"));
+  await access(join(alpha, "index.js.map"));
+  for (const name of ["index.d.ts.map", "index.d.cts.map"])
+    await assert.rejects(access(join(alpha, name)), { code: "ENOENT" });
   const beta = await realpath(join(destination, "node_modules/beta"));
   const shared = await realpath(join(destination, "node_modules/shared"));
   assert.equal(await realpath(join(alpha, "node_modules/shared")), shared);

@@ -16,6 +16,7 @@
 
 ### Maintenance
 
+- Desktop downloads leave out build-only scripts, private-network helper build files, and source maps for dependency type declarations.
 - Removed unused sidebar, goal card, and worker panel code without changing the current interface.
 
 ### Host

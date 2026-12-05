@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { shellBuildSource } from "./client-build-source.ts";
+import { assertNoInlineSourceMap } from "./packaged-source-maps.ts";
 
 /** Stage the current build without copying old hashed assets retained for running clients. */
 export async function stageShellBuild(root: string, directory: string) {
@@ -32,6 +33,8 @@ export async function stageShellBuild(root: string, directory: string) {
       name.split("/").some((part) => !part || part === "." || part === "..")
     )
       throw new Error("Invalid desktop client asset path.");
+    if (/\.map$/i.test(name))
+      throw new Error(`Packaged interface build contains a source map: ${name}`);
     if (typeof expected !== "string") throw new Error("Invalid Tot interface build digest.");
     const source = join(shell, name);
     if (!(await lstat(source)).isFile())
@@ -39,6 +42,7 @@ export async function stageShellBuild(root: string, directory: string) {
     const bytes = await readFile(source);
     const digest = createHash("sha256").update(bytes).digest("hex");
     if (expected !== digest) throw new Error(`The Tot interface asset changed: ${name}`);
+    assertNoInlineSourceMap(name, bytes);
     const path = join(directory, name);
     await mkdir(join(path, ".."), { recursive: true });
     await writeFile(path, bytes);
