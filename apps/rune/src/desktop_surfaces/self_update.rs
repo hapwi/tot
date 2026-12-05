@@ -117,6 +117,7 @@ fn os_version_at_least(actual: &str, minimum: &str) -> bool {
 pub struct SanitizedNotes {
     pub items: Vec<String>,
     pub more: usize,
+    pub shortened: bool,
 }
 
 fn offered_section<'a>(body: &'a str, version: &str) -> Option<&'a str> {
@@ -227,6 +228,7 @@ fn is_control_or_bidi(ch: char) -> bool {
 pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Option<SanitizedNotes> {
     let raw = raw?;
     let bounded: String = raw.chars().take(20_000).collect();
+    let mut shortened = bounded.len() < raw.len();
     let normalized = bounded.replace("\r\n", "\n").replace('\r', "\n");
     let scoped = match version {
         Some(v) => offered_section(&normalized, v)?,
@@ -260,6 +262,7 @@ pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Optio
             continue;
         }
         if text.chars().count() > NOTE_LENGTH {
+            shortened = true;
             let cut: String = text.chars().take(NOTE_LENGTH - 1).collect();
             let shortened = match cut.rfind(' ') {
                 Some(idx) if idx > NOTE_LENGTH / 2 => cut[..idx].trim_end(),
@@ -274,7 +277,7 @@ pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Optio
             items.push(text);
         }
     }
-    (!items.is_empty()).then_some(SanitizedNotes { items, more })
+    (!items.is_empty()).then_some(SanitizedNotes { items, more, shortened })
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +430,14 @@ impl ClientUpdateEnvironment {
                 (_, true) => "Local changes",
                 _ => "Build",
             };
-            format!("{label} · {kind} {}", &build.source_commit[..12])
+            let source = &build.source_commit[..12];
+            if kind == "Latest"
+                && let Some(label) = snapshot_updates::load_label(&self.channel_state_dir(), &build.source_commit)
+            {
+                format!("{label} · {source}")
+            } else {
+                format!("{label} · {kind} {source}")
+            }
         } else {
             label
         }
@@ -1000,7 +1010,8 @@ pub(super) fn check_stable_host_source(
 pub struct ClientUpdateOffer {
     pub version: String,
     pub release_url: String,
-    pub notes: Option<SanitizedNotes>,
+    pub(super) history: super::update_notes::UpdateHistory,
+    pub(super) stable_label_version: Option<String>,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) returning_to_stable: bool,
 }
@@ -1008,7 +1019,7 @@ pub struct ClientUpdateOffer {
 impl ClientUpdateOffer {
     pub fn display_version(&self) -> String {
         match &self.snapshot {
-            Some(snapshot) => format!("{} · Latest {}", self.version, &snapshot.source_commit[..12]),
+            Some(snapshot) => super::update_notes::latest_label(self.stable_label_version.as_deref(), snapshot.issued_at),
             None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }
@@ -1358,7 +1369,7 @@ fn download_asset_to_file(
     Err("The direct update download could not be authorized.".into())
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(super) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -2002,17 +2013,20 @@ pub(super) fn select_stable_offer(
     }
     let version = check
         .version
+        .as_ref()
         .filter(|v| is_release_version(v) && (returning_to_stable || is_newer_version(v, current_version)))
+        .cloned()
         .ok_or_else(|| "The Tot host returned an invalid release identity.".to_owned())?;
     let expected_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
     if check.release_url.as_deref() != Some(expected_url.as_str()) {
         return Err("The Tot host returned an invalid release identity.".into());
     }
-    let notes = sanitize_release_notes(check.notes.as_deref(), Some(&version));
+    let history = super::update_notes::stable_history(&check, current_version, returning_to_stable);
     Ok(Some(ClientUpdateOffer {
         version,
         release_url: expected_url,
-        notes,
+        history,
+        stable_label_version: None,
         snapshot: None,
         returning_to_stable,
     }))
@@ -2045,10 +2059,18 @@ pub(super) fn check_desktop_channel(
         env.platform, matches!(env.target, InstallTarget::LinuxAppImage { .. }),
         &env.channel_state_dir(), &env.app_version,
     )?;
+    let stable_label_version = snapshot.as_ref().and_then(|_| {
+        client.fetch_live_stable_label(&env.app_version, refresh)
+            .filter(|version| parse_stable_version(version).is_some())
+    });
+    if let Some(snapshot) = &snapshot {
+        snapshot_updates::save_label(&env.channel_state_dir(), snapshot, stable_label_version.as_deref());
+    }
     Ok(snapshot.map(|snapshot| ClientUpdateOffer {
         version: snapshot.version.clone(),
         release_url: String::new(),
-        notes: None,
+        history: Default::default(),
+        stable_label_version,
         snapshot: Some(snapshot),
         returning_to_stable: false,
     }))

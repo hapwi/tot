@@ -1159,8 +1159,12 @@ fn desktop_update_channel_row<S: 'static>(
 }
 
 pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -> El {
-    use super::self_update::{ClientUpdatePhase, DownloadStage};
+    use super::self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage};
 
+    let label = |offer: &ClientUpdateOffer| {
+        if offer.snapshot.is_some() { offer.display_version() }
+        else { format!("Version {}", offer.display_version()) }
+    };
     let (title, detail, tone, progress) = match &s.client_update_phase {
         ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. }
             if s.client_update_last_notice.is_some() => (
@@ -1190,8 +1194,8 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
         ClientUpdatePhase::Available { offer, .. } => (
             "Update available",
             s.client_update_env.manual_reason.as_ref().map_or_else(
-                || format!("Version {} is ready to download.", offer.display_version()),
-                |reason| format!("Version {}. {reason}", offer.display_version()),
+                || format!("{} is ready to download.", label(offer)),
+                |reason| format!("{}. {reason}", label(offer)),
             ),
             c.secondary,
             None,
@@ -1204,13 +1208,13 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
                 DownloadStage::Unpacking => "Unpacking update",
                 DownloadStage::Preparing => "Preparing to install",
             },
-            format!("Version {}. Keep Tot open until the download is ready.", offer.display_version()),
+            format!("{}. Keep Tot open until the download is ready.", label(offer)),
             c.secondary,
             Some(*progress),
         ),
         ClientUpdatePhase::Ready { offer, .. } => (
             "Ready to install",
-            format!("Version {} is verified. Tot will quit and reopen when you install it.", offer.display_version()),
+            format!("{} is verified. Tot will quit and reopen when you install it.", label(offer)),
             c.working,
             None,
         ),
@@ -1387,34 +1391,132 @@ fn client_self_update_section<S: 'static>(
         ));
     }
 
-    let offer_for_notes = match phase {
-        ClientUpdatePhase::Available { offer, .. }
-        | ClientUpdatePhase::Downloading { offer, .. }
-        | ClientUpdatePhase::Ready { offer, .. } => Some(offer),
-        ClientUpdatePhase::Error {
-            retained_offer: Some(offer),
-            ..
-        } => Some(offer),
-        _ => None,
-    };
-    let mut notes_panel = None;
-    if let Some(notes) = offer_for_notes.and_then(|offer| offer.notes.as_ref()) {
-        actions = actions.child(secondary_button("client-updates-notes".into(),
-            "Release notes", s.fleet.notes_open, false, c,
-            move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; })
-            .expanded(s.fleet.notes_open));
-        if s.fleet.notes_open {
-            let mut items = col().w_full().gap(6.).padding(10.);
-            for item in &notes.items {
-                items = items.child(txt(item, META, c.secondary).w_full().wrap());
-            }
-            notes_panel = Some(well_box(items, c, 8.));
-        }
-    }
-
-    card = card.child(actions).children(confirmation).children(notes_panel)
+    card = card.child(actions).children(confirmation)
+        .children(s.desktop_offer_for_notes().map(|offer| desktop_notes_disclosure(s, offer, write, c, false)))
         .child(desktop_update_channel_row(s, write, c));
     card_box(card, c, 10.)
+}
+
+fn update_notes_panel<S: 'static>(
+    key: String,
+    history: Option<&super::update_notes::UpdateHistory>,
+    height: f32,
+    c: &ThemeColors,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+) -> El {
+    let mut content = col().w_full().gap(12.).padding(10.);
+    if let Some(history) = history {
+        if let Some(notice) = &history.notice {
+            content = content.child(txt(notice, META, c.secondary).w_full().wrap().role("status").label(notice));
+        }
+        for (index, section) in history.sections.iter().enumerate() {
+            let mut release = col().w_full().gap(6.)
+                .child(txt(&section.title, LABEL, c.text).w_full().wrap().role("heading").level(3));
+            if let Some(notes) = &section.notes {
+                let mut list = col().w_full().gap(5.).role("list").label(&section.title);
+                for item in &notes.items {
+                    list = list.child(row().w_full().gap(8.).items_start().role("listitem").label(item)
+                        .child(txt("•", BODY, c.secondary).w(10.).a11y_hidden())
+                        .child(txt(item, BODY, c.text).grow(1.).min_w(0.).wrap_anywhere()));
+                }
+                release = release.child(list);
+                if notes.more != 0 {
+                    release = release.child(txt(&format!("{} more notes not shown.", notes.more), META, c.secondary).w_full().wrap());
+                }
+            } else {
+                let empty = if section.full_notes_url.is_some() {
+                    "No bullet notes to display. Read the full release notes."
+                } else {
+                    "No notes were published for this build."
+                };
+                release = release.child(txt(empty, META, c.secondary).w_full().wrap());
+            }
+            if section.shortened || section.notes.as_ref().is_some_and(|notes| notes.shortened) {
+                release = release.child(txt("Long notes were shortened.", META, c.secondary).w_full().wrap());
+            }
+            if let Some(url) = &section.full_notes_url
+                && (section.shortened || section.notes.as_ref().is_none_or(|notes| notes.shortened || notes.more > 0))
+            {
+                release = release.child(row().child(external_url_button(
+                    format!("{key}-full-{index}"), "Read full notes", url, c,
+                    move |root: &mut S, res| write(root).record_settings_url_open(res),
+                )));
+            }
+            content = content.child(release);
+        }
+    } else {
+        content = content.child(txt("Loading notes…", META, c.secondary).role("status").label("Loading notes"));
+    }
+    col().key(key.clone()).max_h(height).w_full().scroll(rune::ScrollSpec::default())
+        .on_key(move |_: &mut S, event, tx| {
+            match event.key {
+                rune::Key::PageUp => tx.scroll_page(key.clone(), -1),
+                rune::Key::PageDown => tx.scroll_page(key.clone(), 1),
+                rune::Key::Home => tx.scroll_to_y(key.clone(), 0.),
+                rune::Key::End => tx.scroll_to_bottom_instant(key.clone()),
+                _ => return false,
+            }
+            true
+        })
+        .role("region").label("What’s new").focusable(true)
+        .focus_ring(1.5, 1., c.secondary).border(1., c.edge_soft).radius(8.)
+        .child(content)
+}
+
+pub(super) fn desktop_notes_disclosure<S: 'static>(
+    s: &DesktopSurfacesState,
+    offer: &super::self_update::ClientUpdateOffer,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    sidebar: bool,
+) -> El {
+    let open = if sidebar { s.fleet.sidebar_notes_open } else { s.fleet.notes_open };
+    let key = if sidebar { "sidebar-update-notes" } else { "client-updates-notes" };
+    let button = secondary_button(key.into(), "What’s new", open, false, c,
+        move |root: &mut S| {
+            let s = write(root);
+            if sidebar { s.fleet.sidebar_notes_open = !open; } else { s.fleet.notes_open = !open; }
+            if !open { s.open_latest_notes(); }
+        }).expanded(open);
+    let panel = open.then(|| update_notes_panel::<S>(
+        format!("{key}-scroll"), s.offer_history(offer), if sidebar { 175. } else { 280. }, c, write,
+    ));
+    let earlier = (open && s.offer_history(offer).is_some_and(|history| history.continuation.is_some()))
+        .then(|| row().w_full().child(secondary_button(format!("{key}-earlier"),
+            if s.latest_notes_load.is_pending() { "Loading earlier notes…" } else { "Load earlier notes" },
+            false, s.latest_notes_load.is_pending(), c,
+            move |root: &mut S| write(root).load_earlier_latest_notes())));
+    let build = offer.snapshot.as_ref().map(|snapshot| {
+        let detail = format!("Commit {}{}", &snapshot.source_commit[..12],
+            if offer.stable_label_version.is_none() { " · Current Stable version unavailable" } else { "" });
+        txt(&detail, META, c.secondary).w_full().wrap()
+            .label(format!("Latest commit {}", snapshot.source_commit))
+    });
+    col().w_full().gap(6.).children(build)
+        .child(row().w_full().child(button))
+        .children(panel)
+        .children(earlier)
+}
+
+pub(super) fn host_notes_disclosure<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    surface: &str,
+    installed: &str,
+    target: &str,
+    height: f32,
+) -> El {
+    let key = format!("{surface}-notes-{installed}-{target}");
+    let open = s.fleet.host_notes_open.as_deref() == Some(&key);
+    let history = s.host_notes.as_ref().filter(|(stored, _)| stored == &key).map(|(_, history)| history);
+    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, height, c, write));
+    let (installed, target) = (installed.to_owned(), target.to_owned());
+    col().w_full().gap(6.)
+        .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,
+            move |root: &mut S| write(root).toggle_host_update_notes(key.clone(), installed.clone(), target.clone()))
+            .expanded(open)))
+        .children(panel)
 }
 
 pub(super) fn settings_updates_actions<S: 'static>(
@@ -1603,26 +1705,15 @@ pub fn settings_updates_body<S: 'static>(
             .and_then(|request| request.progress)
             .map(|percent| super::fleet::update_progress("update-host-progress", percent.clamp(0., 100.).round() as u8, c));
         let mut card = col().w_full().padding(14.).gap(8.).child(top).children(progress);
-        if key == "updates-start-host" && delegated_local {
-            let offer_for_notes = match &s.client_update_phase {
-                super::self_update::ClientUpdatePhase::Available { offer, .. }
-                | super::self_update::ClientUpdatePhase::Downloading { offer, .. }
-                | super::self_update::ClientUpdatePhase::Ready { offer, .. } => Some(offer),
-                super::self_update::ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => Some(offer),
-                _ => None,
-            };
-            if let Some(offer) = offer_for_notes && let Some(notes) = &offer.notes {
-                card = card.child(secondary_button("client-updates-notes".into(),
-                    &format!("What’s new in {}", offer.display_version()), s.fleet.notes_open, false, c,
-                    move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; }));
-                if s.fleet.notes_open {
-                    let mut items = col().w_full().gap(5.).padding(10.);
-                    for item in &notes.items {
-                        items = items.child(txt(item, META, c.secondary).w_full().wrap());
-                    }
-                    card = card.child(well_box(items, c, 8.));
-                }
-            }
+        if let Some(view) = status
+            && let Some(version) = view.request.as_ref().filter(|_| view.updating()).map(|r| r.version.as_str())
+                .or(next.filter(|version| *version != view.backend_version))
+        {
+            card = card.child(host_notes_disclosure(s, write, c, key, &view.backend_version, version, 255.));
+        } else if key == "updates-start-host" && delegated_local
+            && let Some(offer) = s.desktop_offer_for_notes()
+        {
+            card = card.child(desktop_notes_disclosure(s, offer, write, c, false));
         }
         card_box(card, c, 10.)
     };

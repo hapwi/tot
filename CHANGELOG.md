@@ -9,6 +9,7 @@
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
 - Latest checks for new main commits every six hours and builds signed snapshots in GitHub Actions when configured. Builds do not publish updates.
 - Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
+- Desktop updates group What’s new by release, flag missing notes, and show a dated Latest build label alongside its exact source.
 - Linux docks recognize a running Tot window and show its app icon.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.

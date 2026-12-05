@@ -576,6 +576,7 @@ fn populated_settings() -> DesktopSurfacesState {
             version: Some("0.4.3".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: Some(HostUpdatePolicy {
             instance_id: "inst-1".into(),
@@ -1560,10 +1561,20 @@ fn settings_visual_fixture() {
             snapshot: None,
             returning_to_stable: false,
             release_url: "https://example.test/release".into(),
-            notes: Some(self_update::SanitizedNotes {
-                items: vec!["Settings keep their place during desktop updates.".into()],
-                more: 0,
-            }),
+            history: super::update_notes::UpdateHistory {
+                sections: vec![super::update_notes::NoteSection {
+                    title: "v1.12.0".into(),
+                    notes: Some(self_update::SanitizedNotes {
+                        items: vec!["Settings keep their place during desktop updates.".into()],
+                        more: 0, shortened: false,
+                    }),
+                    shortened: false,
+                    full_notes_url: None,
+                }],
+                notice: None,
+                continuation: None,
+            },
+            stable_label_version: None,
         };
         let staged = StagedUpdate {
             snapshot_commit: None,
@@ -1668,7 +1679,7 @@ fn settings_visual_fixture() {
                 s.surfaces.updates_data = None;
             });
             inspect(&mut rt, "latest-available");
-            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0 · Latest 0123456789ab"))));
+            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Latest · Jan 1"))));
 
             let mut sidebar = Runtime::new(
                 rt.state,
@@ -1710,7 +1721,8 @@ fn stable_return_settings_shows_confirmation_and_recovery_at_desktop_and_narrow_
         surfaces.client_update_env.app_version = "1.11.5".into();
         let offer = ClientUpdateOffer {
             version: "1.11.4".into(), release_url: "https://example.test/release".into(),
-            notes: None, snapshot: None, returning_to_stable: true,
+            history: Default::default(), stable_label_version: None,
+            snapshot: None, returning_to_stable: true,
         };
         let staged = StagedUpdate {
             version: offer.version.clone(), snapshot_commit: None,
@@ -1763,6 +1775,100 @@ fn stable_return_settings_shows_confirmation_and_recovery_at_desktop_and_narrow_
                 renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
                 rune::render::write_png(&output.join(format!("{width}-{label}.png")), width, height, &target.read(&gpu.device)).unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
+    use super::{models::DesktopReleaseCheck, self_update::{ClientUpdateOffer, ClientUpdatePhase}, update_notes};
+    let output = std::env::var_os("TOT_NOTES_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    for (width, height, dark) in [(1120, 900, true), (440, 780, false)] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Updates;
+        surfaces.client_update_env.manual_reason = None;
+        let check: DesktopReleaseCheck = serde_json::from_value(serde_json::json!({
+            "available": true, "version": "1.11.4", "releases": [
+                {"version": "1.11.4", "notes": "- Worker messages now say when a question needs your answer.\n- Tot shows when unread threads are loading.\n- Linux AppImage checks supported media without starting Tot.\n- Settings keep their place during desktop updates.
+- Downloaded packages stay available until the user reviews them.
+- Update state explains when the host is still on the previous channel."},
+                {"version": "1.11.3", "notes": "- Reopen long conversations without jumping to the bottom.\n- Keep the sidebar steady when a download starts.\n- Show the exact source when an update is ready."},
+                {"version": "1.11.2", "notes": "- Earlier release notes remain visible after updating."}
+            ]
+        })).unwrap();
+        let mut offer = ClientUpdateOffer {
+            version: "1.11.4".into(), release_url: "https://example.test/release".into(),
+            history: update_notes::stable_history(&check, "1.11.1", false),
+            stable_label_version: None, snapshot: None, returning_to_stable: false,
+        };
+        surfaces.client_update_phase = ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 };
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, cx.window_size().0 < 700., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        let mut capture = gpu.as_ref().map(|gpu| (
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT),
+            rune::render::Offscreen::new(&gpu.device, width, height),
+        ));
+        rt.frame(0.);
+        click_key(&mut rt, "client-updates-notes");
+        for channel in ["stable", "latest"] {
+            if channel == "latest" {
+                let snapshot = serde_json::from_value(serde_json::json!({
+                    "schemaVersion": 1, "channel": "snapshot", "sourceRepository": "hapwi/tot",
+                    "sourceBranch": "main", "sourceCommit": "c".repeat(40), "version": "1.12.0",
+                    "sequence": 72, "target": "linux-x64", "issuedAt": 1796409000_u64, "expiresAt": 1796409060_u64,
+                    "assets": {
+                        "manifest":{"name":"fixture","size":1,"sha256":"a".repeat(64)},
+                        "archive":{"name":"fixture","size":1,"sha256":"b".repeat(64)}
+                    }
+                })).unwrap();
+                offer.snapshot = Some(snapshot);
+                offer.stable_label_version = Some("1.11.4".into());
+                let mut history = offer.history.clone();
+                history.sections[0].title = "Latest · Dec 4, 6:30 PM UTC · cccccccccccc".into();
+                history.sections[1].title = "Latest · Dec 4, 12:30 PM UTC · bbbbbbbbbbbb".into();
+                history.sections[2].title = "Latest · Dec 4, 6:30 AM UTC · aaaaaaaaaaaa".into();
+                history.notice = Some("Some earlier Latest notes could not be verified. The history shown is incomplete.".into());
+                rt.update(|s, _| {
+                    s.surfaces.latest_notes = offer.snapshot.clone().map(|snap| (snap, history));
+                    s.surfaces.client_update_phase = ClientUpdatePhase::Ready {
+                        offer: offer.clone(),
+                        staged: self_update::StagedUpdate {
+                            version: offer.version.clone(), snapshot_commit: Some("c".repeat(40)), stable_return: None,
+                            stage_dir: "/fixture/staged".into(), staged_payload: "/fixture/staged/Tot.AppImage".into(),
+                            payload_is_dir: false, verified_summary: "Fixture verified".into(),
+                        },
+                    };
+                });
+            }
+            rt.update(|_, tx| tx.scroll_to_y("client-updates-notes-scroll", 0.));
+            for _ in 0..20 { rt.frame(1. / 60.); }
+            let elements = rt.elements();
+            let notes = elements.iter().find(|el| el.key.as_deref() == Some("client-updates-notes-scroll")).unwrap();
+            assert_eq!(notes.role, "region");
+            assert!(notes.rect[2] <= width as f32 && notes.rect[3] <= 280.5);
+            assert!(elements.iter().any(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("Worker messages"))));
+            let heading = if channel == "stable" { "v1.11.3" } else { "Latest · Dec 4, 12:30 PM UTC" };
+            let find_top = |rt: &Runtime<HarnessState>| rt.elements().iter()
+                .find(|el| el.role == "heading" && el.text.as_deref().is_some_and(|t| t.starts_with(heading))).unwrap().rect[1];
+            let before = find_top(&rt);
+            if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                rune::render::write_png(&output.join(format!("{width}-{channel}-notes.png")), width, height, &target.read(&gpu.device)).unwrap();
+            }
+            rt.update(|_, tx| tx.focus("client-updates-notes-scroll", true));
+            rt.frame(0.);
+            rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
+            rt.frame(1. / 60.);
+            assert!(find_top(&rt) < before, "Page Down must scroll the {channel} notes at {width}");
         }
     }
 }

@@ -181,6 +181,49 @@ withdrawal removes the affected pointer and publishes a correction at a later
 main commit rather than replaying a previous pointer. This workflow does not
 publish the pointer, start builds on merge, deploy code, or install an update.
 
+## What’s new
+
+In the Updates settings and sidebar, **What’s new** groups notes under version
+headings. Use the wheel or focus the notes and press Page Up or Page Down to
+scroll. Stable reads the release catalog through the authenticated Tot host and
+shows every published release newer than the installed version through the
+offer. Returning to an equal or older Stable build shows that build's notes,
+not an invented history of what it replaces. If the host or release does not
+supply notes, the panel says so. Shortened Stable notes link to the full release.
+
+Latest labels use the current Stable version reported by the host and the
+snapshot's signed timestamp in UTC. If the host cannot supply the current Stable
+version, the label gives the verified date without guessing a version. The label
+does not select the package. The updater still identifies it by platform,
+first-parent sequence, the full source commit and the verified asset digests.
+Several builds can share a display time without sharing an install identity.
+
+The current signed pointer does not contain earlier publication events. To
+supply history, retain the signed descriptors of consecutively promoted
+snapshots for the platform, including a baseline at or before the window you
+want to cover. With the catalog signing authority, stage the history in a private
+directory using the full checkout and the pinned public key:
+
+```sh
+node scripts/desktop-snapshot-history.ts linux-x64 /path/to/staging /path/to/promoted-a.json /path/to/promoted-b.json
+```
+
+The command authenticates each descriptor, checks the first-parent sequence
+and extracts new changelog bullets between the exact commits. The oldest supplied
+descriptor is a baseline, so it does not claim notes for an unknown predecessor.
+Build artifacts that were never promoted are not publication evidence. Do not
+include them or fill gaps with guessed entries.
+
+The command only writes signed, numbered pages under the offered snapshot's
+immutable directory. Each page is bound to its exact head and hashes the next
+page. With separate distribution authorization, put those pages beside the
+snapshot before promoting the pointer. No updater action depends on the pages
+being present. If the feed omits the history, a page fails verification, or the
+history does not reach the installed build, Tot says what is missing. The in-app
+reader loads up to 12 pages of six snapshots at a time. Choose **Load earlier
+notes** to continue if more are available.
+A previously published pointer cannot reconstruct missing older descriptors.
+
 ## What a smaller update would save
 
 A differential download saves client bandwidth, not the publisher's need to
