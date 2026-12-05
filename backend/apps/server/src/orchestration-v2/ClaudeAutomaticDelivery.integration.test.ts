@@ -46,8 +46,6 @@ import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 const sessionId = "automatic-delivery-session";
 const settings = Schema.decodeSync(ClaudeSettings)({});
 const decodeScheduledTask = Schema.decodeEffect(ScheduledTaskUpsertInput);
-const refusal =
-  "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
 const statusIds = ["status-1", "status-2", "status-3", "status-4"];
 const modelSelection = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -83,7 +81,7 @@ const batch = frame({
   },
 });
 
-const toolResult = (id: string, cancelled: boolean) =>
+const toolResult = (id: string) =>
   frame({
     type: "user",
     uuid: `result-${id}`,
@@ -95,15 +93,14 @@ const toolResult = (id: string, cancelled: boolean) =>
         {
           type: "tool_result",
           tool_use_id: id,
-          is_error: cancelled,
-          content: cancelled ? refusal : id === "build" ? "build OK" : "Task completed normally",
+          is_error: false,
+          content: id === "build" ? "build OK" : "Task completed normally",
         },
       ],
     },
-    ...(cancelled ? { tool_result_meta: [{ id, non_execution_kind: "cancelled" }] } : {}),
   });
 
-const result = (uuid: string, aborted: boolean) =>
+const result = (uuid: string) =>
   frame({
     type: "result",
     subtype: "success",
@@ -113,7 +110,7 @@ const result = (uuid: string, aborted: boolean) =>
     num_turns: 1,
     result: "",
     stop_reason: "end_turn",
-    terminal_reason: aborted ? "aborted_tools" : "completed",
+    terminal_reason: "completed",
     permission_denials: [],
     duration_ms: 1,
     duration_api_ms: 1,
@@ -130,15 +127,13 @@ const deliveries = [
 ] as const;
 
 it.effect.each(deliveries)(
-  "delivers %s with Claude's native pending-tool cancellation behavior",
+  "delivers %s without cancelling Claude's pending tools",
   (delivery) =>
     Effect.scoped(
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("claude-automatic-delivery");
         const sdkMessages = yield* Queue.unbounded<SDKMessage>();
         const offers: SDKUserMessage[] = [];
-        const nativeQueue: SDKUserMessage[] = [];
-        const batchAbort = new AbortController();
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
           instanceId: modelSelection.instanceId,
           settings,
@@ -156,12 +151,6 @@ it.effect.each(deliveries)(
                 offer: (message) =>
                   Effect.sync(() => {
                     offers.push(message);
-                    nativeQueue.push(message);
-                    // Claude Code 2.1.289's queue watcher aborts when a now-priority
-                    // command arrives, including while Bash blocks pending reads.
-                    if (nativeQueue.some((command) => command.priority === "now")) {
-                      batchAbort.abort({ kind: "interrupt" });
-                    }
                   }),
                 setModel: () => Effect.void,
                 applyFlagSettings: () => Effect.void,
@@ -391,77 +380,82 @@ it.effect.each(deliveries)(
             assert.equal(steer.inputIntent, "promoted_queued_to_steer");
           }
           yield* worker.drain();
-          const explicitSteer =
-            delivery === "user steering" || delivery === "promoted queued message";
-          assert.equal(batchAbort.signal.aborted, explicitSteer);
-          assert.equal(offers.length, explicitSteer ? 2 : 1);
+          const scheduled = delivery === "scheduled message";
+          assert.deepEqual(
+            offers.map((offer) => offer.priority ?? null),
+            scheduled ? [null] : [null, "next"],
+          );
+          const admitted = yield* orchestrator.getThreadProjection(threadId);
+          const notice = scheduled
+            ? admitted.messages.find((message) => message.scheduledTaskId !== undefined)
+            : admitted.messages.find((message) => message.id === messageId);
+          assert.ok(notice);
+          const noticeRun = admitted.runs.find((run) => run.id === notice.runId);
+          assert.ok(noticeRun);
+          if (scheduled) {
+            assert.notEqual(noticeRun.id, parent.id);
+            assert.equal(noticeRun.status, "queued");
+          } else {
+            assert.equal(noticeRun.id, parent.id);
+          }
+
           const finished = yield* watch(
             (event) =>
               event.type === "run.updated" &&
               event.payload.id === parent.id &&
               event.payload.status === "waiting",
           );
-          yield* Queue.offer(sdkMessages, toolResult("build", false));
-          for (const id of statusIds)
-            yield* Queue.offer(sdkMessages, toolResult(id, batchAbort.signal.aborted));
-          if (explicitSteer) yield* Queue.offer(sdkMessages, result("aborted", true));
-          yield* Queue.offer(sdkMessages, result("completed", false));
+          yield* Queue.offer(sdkMessages, toolResult("build"));
+          for (const id of statusIds) yield* Queue.offer(sdkMessages, toolResult(id));
+          yield* Queue.offer(sdkMessages, result("completed"));
           yield* Fiber.join(finished);
           yield* worker.drain();
           yield* orchestrator.resumeQueuedRuns;
           yield* worker.drain();
-          if (!explicitSteer) {
-            const queued = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+          if (scheduled) {
             const noticeFinished = yield* watch(
               (event) =>
                 event.type === "run.updated" &&
-                event.payload.id === queued.id &&
+                event.payload.id === noticeRun.id &&
                 event.payload.status === "waiting",
             );
-            const delivered =
-              delivery === "child completion"
-                ? yield* watch(
-                    (event) =>
-                      event.type === "subagent.updated" &&
-                      event.payload.completionDelivery?.state === "delivered",
-                  )
-                : null;
-            yield* Queue.offer(sdkMessages, result("notice-completed", false));
+            yield* Queue.offer(sdkMessages, result("notice-completed"));
             yield* Fiber.join(noticeFinished);
             yield* worker.drain();
-            if (delivered !== null) yield* Fiber.join(delivered);
           }
           const after = yield* orchestrator.getThreadProjection(threadId);
-          const reads = after.turnItems.filter((item) =>
-            statusIds.includes(item.nativeItemRef?.nativeId ?? ""),
-          );
-          assert.equal(reads.length, 4);
-          for (const read of reads) {
-            assert.equal(read.status, explicitSteer ? "cancelled" : "completed");
-            assert.equal(read.toolNonExecutionKind, explicitSteer ? "cancelled" : undefined);
-            assert.equal(read.type === "dynamic_tool" && read.output === refusal, explicitSteer);
-          }
-          assert.equal(offers.length, 2);
           assert.equal(
-            offers.filter((offer) => offer.priority === "now").length,
-            explicitSteer ? 1 : 0,
+            after.runs.filter((run) => run.status !== "cancelled").length,
+            scheduled ? 2 : 1,
           );
-          if (!explicitSteer) {
-            assert.equal(after.runs.length, 2);
-            if (delivery === "child completion") {
-              assert.equal(after.messages.filter((message) => message.id === messageId).length, 1);
-              assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
-            } else {
-              assert.equal(
-                after.messages.filter((message) => message.scheduledTaskId !== undefined).length,
-                1,
-              );
-            }
+          assert.equal(after.messages.filter((message) => message.id === notice.id).length, 1);
+          assert.equal(
+            after.turnItems.find((item) => item.nativeItemRef?.nativeId === "build")?.status,
+            "completed",
+          );
+          for (const id of statusIds) {
+            const reads = after.turnItems.filter((item) => item.nativeItemRef?.nativeId === id);
+            assert.lengthOf(reads, 1);
+            const [read] = reads;
+            assert.equal(read?.runId, parent.id);
+            assert.equal(read?.status, "completed");
+            assert.isUndefined(read?.toolNonExecutionKind);
+            assert.equal(read?.type === "dynamic_tool" && read.output, "Task completed normally");
+          }
+          if (delivery === "child completion") {
+            assert.equal(
+              after.subagents.find((task) => task.id === "completed-child")?.completionDelivery
+                ?.state,
+              "delivered",
+            );
           }
           yield* orchestrator.recoverDelegatedTasks;
           yield* orchestrator.resumeQueuedRuns;
           yield* worker.drain();
-          assert.equal(offers.length, 2);
+          assert.deepEqual(
+            offers.map((offer) => offer.priority ?? null),
+            scheduled ? [null, null] : [null, "next"],
+          );
         }).pipe(
           Effect.provide(
             ProviderReplayHarness.layerWithRegistry(
