@@ -83,10 +83,12 @@ test("supported recent window is bounded; explicit older pages include position 
   );
 });
 
-test("Tot project conversation history recovers after its owned MCP connection drops", async (t) => {
+test("Tot project conversation history survives an owned engine restart and a stale MCP session", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-thread-reconnect-"));
   const store = new Store(directory);
   let dropRead = false;
+  let generation = 1;
+  let initialized = 0;
   let successfulReads = 0;
   const backend = createServer(async (req, res) => {
     if (req.url === "/.well-known/t3/environment") {
@@ -94,9 +96,19 @@ test("Tot project conversation history recovers after its owned MCP connection d
       return;
     }
     const request = JSON.parse(await Array.fromAsync(req).then((chunks) => Buffer.concat(chunks).toString()));
+    assert.equal(req.headers.authorization, "Bearer test");
+    const session = `fixture-session-${generation}`;
+    if (request.method !== "initialize" && req.headers["mcp-session-id"] !== session) {
+      res.writeHead(404).end();
+      return;
+    }
     if (request.method === "notifications/initialized") {
       res.writeHead(202).end();
       return;
+    }
+    if (request.method === "initialize") {
+      initialized++;
+      res.setHeader("mcp-session-id", session);
     }
     if (request.method === "tools/call" && dropRead) {
       req.socket.destroy();
@@ -129,11 +141,16 @@ test("Tot project conversation history recovers after its owned MCP connection d
   const read = () => readThreadWindow(client, "project-bot", { recent: true, messagesOnly: true });
   assert.equal((await read()).items[0]?.text, "Reply 1");
   dropRead = true;
+  const interrupted = performance.now();
   await assert.rejects(read(), (error) => {
     assert.ok(error instanceof TotProjectBackendUnavailable);
     assert.equal((error.cause as Error).message, "fetch failed");
     return true;
   });
+  assert.equal(initialized, 1, "a dropped read does not replay the request");
   dropRead = false;
+  generation++;
   assert.equal((await read()).items[0]?.text, "Reply 2");
+  assert.equal(initialized, 2, "the replacement acknowledged one new session with the existing grant");
+  t.diagnostic(`interrupted read to successful read on replacement session: ${Math.round(performance.now() - interrupted)} ms`);
 });

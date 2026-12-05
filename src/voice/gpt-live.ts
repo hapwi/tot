@@ -38,6 +38,8 @@ const BYTES_PER_SECOND = 24_000 * 2;
 const ANNOUNCEMENT_FRAME_MS = 40;
 const ANNOUNCEMENT_SILENCE = Buffer.alloc(BYTES_PER_SECOND * ANNOUNCEMENT_FRAME_MS / 1_000).toString("base64");
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
+const REPLY_INDICATOR_MS = 8_000;
+const UNCONFIRMED_READBACK = "Voice couldn’t confirm it spoke the reply.";
 const MAX_FRAME = 64 * 1024;
 const SPOKEN_LIMIT = 900;
 const CONTEXT_TURNS = 3;
@@ -112,7 +114,8 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
       : "No name is saved for the caller. If they ask what their name is, say you don't have it saved yet and ask what to call them.",
     "Talk like a friendly teammate on a call. Use contractions, plain words, and one short thought at a time. Answer directly. Skip stock phrases like 'Great question' or 'I'd be happy to help', don't echo the request, and don't use the caller's name in every reply.",
     `When the caller asks who you are, answer directly on the call without delegating. For example: ${voiceIntroduction(assistant)} A simple question about your name only needs your name.`,
-    "Answer ordinary conversation yourself: greetings, audio checks, thanks, who you are, the caller's name, and reasonable follow-ups about what was already said on this call.",
+    "Answer directly when you already have enough information: ordinary conversation, explanations from stable general knowledge, brainstorming, and follow-ups grounded in the call or the recent context below. Give enough substance to answer the question. Don't send these to Main Tot.",
+    "Stay silent while the caller speaks, including brief thinking pauses. No 'mm-hmm', 'yeah', filler, or other listening sounds. Wait until they have finished the thought, then respond naturally.",
     "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Delegate questions about registered projects too. The host can look up its project list and route explicitly addressed requests. Never delegate conversational examples or a hypothetical send. Never guess a project, result, status, progress or approval.",
     "Ask one short question when the caller hasn't clearly chosen a project or action. Don't turn an ambiguous name or an earlier topic into permission to send anything.",
     "Delegate questions about what is running or whether work finished. Wait for the verified status before making any status claim aloud. Earlier chat and pending voice requests are not evidence of project activity.",
@@ -504,6 +507,7 @@ export class LiveVoiceCall {
   private sent = "";
   private playbackUntil = 0;
   private lastOutputAt = 0;
+  private replyExpectedAt = -Infinity;
   /** After an explicit stop, Tot's audio is dropped until its current speech ends. */
   private muteOutput = false;
   private awaitingHostAnswer = false;
@@ -717,6 +721,15 @@ export class LiveVoiceCall {
     } else if (command?.type === "snooze") {
       if (this.snoozeCapable && this.phase === "open") this.snooze(null);
     } else if (command?.type === "wake") this.wake();
+    else if (command?.type === "retry-reply" && this.live) {
+      const item = this.failedReadback;
+      if (item) {
+        this.unannounceable.delete(item);
+        item.sessionWideRetry = true;
+        if (this.notice === UNCONFIRMED_READBACK) this.notice = null;
+        this.tick();
+      }
+    }
     // A local speech cue is weak evidence: GPT-Live hears the caller and decides to yield.
     else if (command?.type === "interrupt" && command.by !== "speech") this.stop();
     this.emit();
@@ -781,6 +794,7 @@ export class LiveVoiceCall {
           ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
         if (overlapping && echoed) break;
         if (!this.transcript.addCaller(spoken, start, end, eventId, now)) break;
+        if (!overlapping && heard && !backchannel(heard)) this.replyExpectedAt = now;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
         this.totCaption = "";
@@ -827,6 +841,7 @@ export class LiveVoiceCall {
           this.muteOutput = false;
         }
         if (!this.play(audio)) break;
+        this.replyExpectedAt = -Infinity;
         if (up.announced?.length) up.heardOutput = true;
         const commentary = this.lastCommentary;
         if (commentary && !commentary.audioForwarded && this.transcript.lastCallerArrival <= commentary.at) {
@@ -884,7 +899,7 @@ export class LiveVoiceCall {
     const key = `${up.generation}:${id}`;
     if (this.byDelegation.has(key)) return;
     // A silent context append can preempt the automatic acknowledgement before it plays.
-    this.upstreamSend({ type: "session.thinking.append", delegation_id: id,
+    this.upstreamSend({ type: "session.thinking.append", event_id: `tot-${randomUUID()}`, delegation_id: id,
       content: "The host is handling this request. Wait for the verified answer. Don't guess or ask the caller for the result." });
     this.transcript.delegate(id, offset, now);
     // Reserve the binding now so a replay can't start a second dispatch.
@@ -963,10 +978,6 @@ export class LiveVoiceCall {
     const project = this.chat.projectRequest?.(dispatch.text, dispatch.id,
       () => this.phase !== "closed" && this.phase !== "closing");
     if (project) {
-      if (!this.isHostRead(dispatch.text)) {
-        this.queue(dispatch, "Acknowledge that you heard the request, once and briefly, such as ‘Got it.’ Don’t tell the caller it was sent yet.", "progress");
-        this.tick();
-      }
       // Never retry a project send here. An uncertain native command may already have arrived.
       const outcome = await project;
       if ("answer" in outcome) return this.localAnswer(dispatch, outcome.answer, outcome.saved);
@@ -996,14 +1007,15 @@ export class LiveVoiceCall {
   }
 
   private async localAnswer(dispatch: Dispatch, answer: string, callerSaved = false) {
+    dispatch.finished = true;
+    this.queue(dispatch, answer, "result", answer);
+    this.tick();
     try {
       if (!callerSaved) await this.chat.record?.({ id: dispatch.id, caller: dispatch.text, tot: answer });
     } catch {
       this.notice = "This voice reply couldn’t be saved to the chat.";
+      this.emit();
     }
-    dispatch.finished = true;
-    this.queue(dispatch, answer, "result", answer);
-    this.tick();
   }
 
   /** Saves a native exchange as chat messages without starting a Main Tot run. */
@@ -1181,8 +1193,8 @@ export class LiveVoiceCall {
 
   private projectAcceptance(dispatch: Dispatch, reply: VoiceReply) {
     for (const handoff of reply.handoffs ?? []) {
-      const confirmation = handoff.bot ? `I sent that to ${handoff.bot}.` : "I sent that to the project.";
-      const key = unitKey(confirmation);
+      const confirmation = `I’m handing that off to ${handoff.bot || "the project"} now. Anything else?`;
+      const key = unitKey(handoff.bot ? `I sent that to ${handoff.bot}.` : "I sent that to the project.");
       if (dispatch.spoken.has(key)) continue;
       dispatch.spoken.add(key);
       if (handoff.result !== null) continue;
@@ -1222,7 +1234,11 @@ export class LiveVoiceCall {
     if (!attempt || attempt.item.kind !== "result" || attempt.audioForwarded) return;
     this.outbox.unshift(attempt.item);
     this.unannounceable.add(attempt.item);
-    this.notice = "Voice didn’t read the reply. It’s in Tot chat.";
+    this.notice = UNCONFIRMED_READBACK;
+  }
+
+  private get failedReadback() {
+    return this.outbox.find((item) => item.kind === "result" && this.unannounceable.has(item));
   }
 
   /** Gives GPT-Live one queued item at a safe gap: the caller quiet, Tot not speaking. */
@@ -1278,6 +1294,7 @@ export class LiveVoiceCall {
     this.notice = reason;
     this.deferUnplayedResult();
     this.caption = null;
+    this.replyExpectedAt = -Infinity;
     this.totCaption = "";
     this.overlap = null;
     this.early = [];
@@ -1458,6 +1475,9 @@ export class LiveVoiceCall {
   private state(): VoiceState {
     const now = this.now();
     const ready = this.phase === "snoozed" && this.outbox.some((item) => item.kind === "result" || item.kind === "ask");
+    const commentary = this.lastCommentary;
+    const waiting = now - this.replyExpectedAt < REPLY_INDICATOR_MS ||
+      (commentary && !commentary.audioForwarded && now - commentary.at < REPLY_INDICATOR_MS);
     const phase: VoicePhase =
       this.phase === "connecting"
         ? "connecting"
@@ -1475,8 +1495,9 @@ export class LiveVoiceCall {
                     ? "needs-input"
                     : this.dispatches.some((dispatch) => !dispatch.finished)
                       ? "thinking"
-                      : "listening";
-    return { type: "state", phase, caption: this.caption, notice: this.notice, ...(ready ? { ready } : {}) };
+                      : waiting ? "waiting" : "listening";
+    return { type: "state", phase, caption: this.caption, notice: this.notice, ...(ready ? { ready } : {}),
+      ...(this.live && this.failedReadback ? { retryReply: true } : {}) };
   }
 
   private emit() {

@@ -1613,6 +1613,32 @@ fn project_header_keeps_identity_inline() {
 }
 
 #[test]
+fn queued_project_status_stays_in_team_not_the_conversation_header() {
+    for width in [390., 1100.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.catalog.project_bots[0].queued = true;
+        s.catalog.project_bots[0].workers[0].run.status = "queued".into();
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let elements = rt.elements();
+        let header = elements.iter().find(|el| el.key.as_deref() == Some("conversation-heading")).unwrap();
+        assert!(!elements.iter().any(|el| el.path.starts_with(&header.path) && el.text.as_deref() == Some("Queued")));
+        if width == 1100. {
+            assert!(elements.iter().any(|el| el.path.starts_with(&header.path) && el.text.as_deref() == Some("Project bot")));
+        }
+
+        if find(&rt, "project-team").is_none() {
+            press(&mut rt, "open-team");
+        }
+        settle(&mut rt);
+        assert!(find(&rt, "project-team").is_some());
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")
+            || el.label.as_deref().is_some_and(|label| label.contains("Queued"))));
+    }
+}
+
+#[test]
 fn worker_header_wraps_its_title_beside_a_reserved_team_control() {
     for width in [390., 480., 720., 1180.] {
         let mut s = timed(state("http://127.0.0.1:1", false));
@@ -4064,6 +4090,16 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         assert!(find(&rt, "voice-connecting-spinner").is_none());
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
+        rt.update(|s, _| {
+            s.voice.as_mut().unwrap().1.phase = crate::voice::Phase::Waiting;
+        });
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "waiting moves the call controls");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting for a reply")));
+        rt.update(|s, _| s.voice.as_mut().unwrap().1.retry_reply = true);
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-readback-retry") &&
+            e.label.as_deref() == Some("Try reading the voice reply again")));
         press(&mut rt, "voice-end");
         settle(&mut rt);
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");

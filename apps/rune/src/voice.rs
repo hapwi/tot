@@ -48,6 +48,7 @@ pub enum Phase {
     Connecting,
     Listening,
     Hearing,
+    Waiting,
     Thinking,
     NeedsInput,
     Speaking,
@@ -64,6 +65,7 @@ impl Phase {
             "connecting" => Self::Connecting,
             "listening" => Self::Listening,
             "hearing" => Self::Hearing,
+            "waiting" => Self::Waiting,
             "thinking" => Self::Thinking,
             "needs-input" => Self::NeedsInput,
             "speaking" => Self::Speaking,
@@ -80,6 +82,7 @@ impl Phase {
             Self::Listening if muted => "Muted",
             Self::Listening => "Listening",
             Self::Hearing => "Hearing you",
+            Self::Waiting => "Waiting for a reply",
             Self::Thinking => "Tot is working",
             Self::NeedsInput => "Tot needs your input in the chat",
             Self::Speaking => "Tot is speaking",
@@ -112,6 +115,7 @@ pub struct Snapshot {
     pub live: bool,
     /// Snoozed with a verified result waiting to be heard.
     pub ready: bool,
+    pub retry_reply: bool,
 }
 
 impl Snapshot {
@@ -128,6 +132,7 @@ impl Snapshot {
             ended: None,
             live: false,
             ready: false,
+            retry_reply: false,
         }
     }
 
@@ -286,6 +291,7 @@ fn peak_level(peak: f32) -> u8 {
 enum Command {
     Mute(bool),
     Wake,
+    RetryReply,
     End,
 }
 
@@ -368,6 +374,10 @@ impl VoiceCall {
         let _ = self.commands.send(Command::Wake);
     }
 
+    pub fn retry_reply(&self) {
+        let _ = self.commands.send(Command::RetryReply);
+    }
+
     pub fn end(&self) {
         if let Ok(mut snapshot) = self.shared.lock() {
             snapshot.phase = Phase::Closing;
@@ -392,6 +402,7 @@ struct Audio {
     output_rate: u32,
     to_output: Resampler,
     muted: Arc<AtomicBool>,
+    live_turns: Arc<AtomicBool>,
     levels: Arc<AudioLevels>,
     barge: Arc<AtomicU8>,
     last_played: Arc<AtomicU64>,
@@ -477,6 +488,7 @@ impl Audio {
         let system = cpal::default_host();
 
         let muted = Arc::new(AtomicBool::new(false));
+        let live_turns = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(Mutex::new(None));
         let clock = Instant::now();
         let last_played = Arc::new(AtomicU64::new(0));
@@ -491,12 +503,14 @@ impl Audio {
                 pending: Vec::with_capacity(FRAME * 2),
                 frames: frames_tx,
                 muted: muted.clone(),
+                live_turns: live_turns.clone(),
                 levels: levels.clone(),
                 last_played: last_played.clone(),
                 clock,
                 barge: barge.clone(),
                 detector: BargeIn::new(),
                 preroll: VecDeque::with_capacity(PREROLL),
+                rumble: RumbleFilter::new(),
             };
             move |mono: &mut [f32]| capture.push(mono)
         }, {
@@ -539,6 +553,7 @@ impl Audio {
             output_rate: output_config.sample_rate(),
             to_output: Resampler::new(RATE, output_config.sample_rate()),
             muted,
+            live_turns,
             levels,
             barge,
             last_played,
@@ -591,6 +606,7 @@ struct Capture {
     pending: Vec<i16>,
     frames: Sender<Vec<i16>>,
     muted: Arc<AtomicBool>,
+    live_turns: Arc<AtomicBool>,
     levels: Arc<AudioLevels>,
     last_played: Arc<AtomicU64>,
     clock: Instant,
@@ -598,6 +614,32 @@ struct Capture {
     detector: BargeIn,
     /// The latest microphone audio held back while Tot plays, at 24 kHz.
     preroll: VecDeque<i16>,
+    rumble: RumbleFilter,
+}
+
+struct RumbleFilter {
+    b0: f64,
+    a1: f64,
+    a2: f64,
+    delay: [f64; 2],
+}
+
+impl RumbleFilter {
+    fn new() -> Self {
+        // 80 Hz Butterworth high-pass at the wire rate, below most voiced speech.
+        let (sin, cos) = (std::f64::consts::TAU * 80. / f64::from(RATE)).sin_cos();
+        let alpha = sin * std::f64::consts::FRAC_1_SQRT_2;
+        let norm = 1. + alpha;
+        Self { b0: (1. + cos) / (2. * norm), a1: -2. * cos / norm,
+            a2: (1. - alpha) / norm, delay: [0.; 2] }
+    }
+
+    fn sample(&mut self, pcm: i16) -> i16 {
+        let input = f64::from(pcm) * self.b0;
+        let out = input + self.delay[0];
+        self.delay = [-2. * input - self.a1 * out + self.delay[1], input - self.a2 * out];
+        out as i16
+    }
 }
 
 impl Capture {
@@ -611,6 +653,7 @@ impl Capture {
             self.pending.fill(0);
             self.preroll.clear();
             self.detector.reset();
+            self.rumble.delay = [0.; 2];
         }
         let mut out = Vec::with_capacity(mono.len());
         self.resampler.process(mono, &mut out);
@@ -619,12 +662,20 @@ impl Capture {
             && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
         if held {
             // Tot is audible: keep the audio back from the host, and listen for the caller.
-            self.pending.clear();
             self.preroll.extend(pcm.clone());
             let excess = self.preroll.len().saturating_sub(PREROLL);
             self.preroll.drain(..excess);
             let far = f32::from_bits(self.levels.far.load(Ordering::Relaxed));
             if !self.detector.observe(pcm, far) {
+                // GPT-Live needs a running audio clock even while withholding speaker echo.
+                self.pending.fill(0);
+                self.rumble.delay = [0.; 2];
+                if self.live_turns.load(Ordering::Relaxed) {
+                    self.pending.resize(self.pending.len() + out.len(), 0);
+                    self.send_frames();
+                } else {
+                    self.pending.clear();
+                }
                 return;
             }
             self.detector.reset();
@@ -635,11 +686,19 @@ impl Capture {
             self.detector.reset();
             self.pending.extend(pcm);
         }
-        let peak = mono.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
-        self.levels.mic.fetch_max(peak_level(peak), Ordering::Relaxed);
+        self.send_frames();
+    }
+
+    fn send_frames(&mut self) {
         while self.pending.len() >= FRAME {
             let rest = self.pending.split_off(FRAME);
-            let frame = std::mem::replace(&mut self.pending, rest);
+            let mut frame = std::mem::replace(&mut self.pending, rest);
+            let mut peak = 0;
+            for sample in &mut frame {
+                *sample = self.rumble.sample(*sample);
+                peak = peak.max(sample.unsigned_abs());
+            }
+            self.levels.mic.fetch_max(peak_level(f32::from(peak) / 32_768.), Ordering::Relaxed);
             let _ = self.frames.send(frame);
         }
     }
@@ -807,6 +866,7 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
                 .map(|text| (event["caption"]["speaker"] == "tot", text.to_owned()));
             snapshot.notice = event["notice"].as_str().map(str::to_owned);
             snapshot.ready = event["ready"] == true;
+            snapshot.retry_reply = event["retryReply"] == true;
             None
         }
         Some("turns") => {
@@ -838,6 +898,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             match commands.try_recv() {
                 Ok(Command::Mute(muted)) => audio.muted.store(muted, Ordering::Relaxed),
                 Ok(Command::Wake) => socket.send(Message::text(r#"{"type":"wake"}"#)).map_err(|_| lost())?,
+                Ok(Command::RetryReply) => socket.send(Message::text(r#"{"type":"retry-reply"}"#)).map_err(|_| lost())?,
                 Ok(Command::End) | Err(TryRecvError::Disconnected) => {
                     if ending.is_none() {
                         ending = Some(Instant::now());
@@ -899,6 +960,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                 let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
                 if event["type"] == "turns" {
                     live_turns = event["owner"] == "live";
+                    audio.live_turns.store(live_turns, Ordering::Relaxed);
                 }
                 if event["type"] == "mic" {
                     audio.capture(event["on"] != false)?;
@@ -1065,12 +1127,14 @@ mod tests {
             pending: Vec::new(),
             frames: frames_tx,
             muted: Arc::new(AtomicBool::new(false)),
+            live_turns: Arc::new(AtomicBool::new(false)),
             levels: levels.clone(),
             last_played: last_played.clone(),
             clock,
             barge: barge.clone(),
             detector: BargeIn::new(),
             preroll: VecDeque::new(),
+            rumble: RumbleFilter::new(),
         };
         let block = |level: f32, noise: &mut Noise| -> Vec<f32> {
             (0..240).map(|_| level * 1.732 * noise.next()).collect()
@@ -1087,6 +1151,14 @@ mod tests {
         }
         assert_eq!(frames.try_iter().count(), 0);
         assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
+        capture.live_turns.store(true, Ordering::Relaxed);
+        for _ in 0..100 {
+            playing(&levels, &last_played);
+            capture.push(&mut block(0.02, &mut noise));
+        }
+        let held: Vec<_> = frames.try_iter().collect();
+        assert_eq!(held.len(), 50, "one second of capture advances the provider clock one second");
+        assert!(held.iter().flatten().all(|&sample| sample == 0), "speaker bleed never reaches GPT-Live");
         // The caller talks over Tot.
         let mut blocks = 0;
         while barge.load(Ordering::Relaxed) == BARGE_IDLE {
@@ -1120,9 +1192,11 @@ mod tests {
             pending: vec![4000; FRAME / 2],
             frames: frames_tx,
             muted: Arc::new(AtomicBool::new(true)),
+            live_turns: Arc::new(AtomicBool::new(true)),
             levels: levels.clone(), last_played: last_played.clone(), clock,
             barge: barge.clone(), detector: BargeIn::new(),
             preroll: VecDeque::from(vec![4000; PREROLL]),
+            rumble: RumbleFilter::new(),
         };
         for i in 0..60 {
             let mut voice: Vec<f32> = (0..240)
@@ -1135,6 +1209,39 @@ mod tests {
         assert!(capture.preroll.is_empty());
         assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
         assert_eq!(last_played.load(Ordering::Relaxed), 1, "mute does not flush playback");
+    }
+
+    #[test]
+    fn capture_reduces_rumble_without_gating_quiet_voice() {
+        let (frames_tx, frames) = channel();
+        let mut capture = Capture {
+            resampler: Resampler::new(48_000, RATE), pending: Vec::new(), frames: frames_tx,
+            muted: Arc::new(AtomicBool::new(false)), live_turns: Arc::new(AtomicBool::new(true)),
+            levels: Arc::new(AudioLevels::default()), last_played: Arc::new(AtomicU64::new(0)),
+            clock: Instant::now(), barge: Arc::new(AtomicU8::new(BARGE_IDLE)),
+            detector: BargeIn::new(), preroll: VecDeque::new(), rumble: RumbleFilter::new(),
+        };
+        for block in 0..200 {
+            let mut pcm: Vec<_> = (0..480).map(|offset| {
+                let seconds = (block * 480 + offset) as f64 / 48_000.;
+                (0.12 * (std::f64::consts::TAU * 40. * seconds).sin() +
+                 0.013 * (std::f64::consts::TAU * 120. * seconds).sin()) as f32
+            }).collect();
+            capture.push(&mut pcm);
+        }
+        let wire: Vec<f64> = frames.try_iter().flatten().map(|pcm| f64::from(pcm) / 32768.).collect();
+        assert!((48_000 - FRAME..=48_000).contains(&wire.len()));
+        let span = &wire[12_000..36_000];
+        let amplitude = |hz: f64| {
+            let (sin, cos) = span.iter().enumerate().fold((0., 0.), |(a, b), (i, x)| {
+                let (s, c) = (std::f64::consts::TAU * hz * i as f64 / f64::from(RATE)).sin_cos();
+                (a + x * s, b + x * c)
+            });
+            2. * sin.hypot(cos) / span.len() as f64
+        };
+        let (rumble, voice) = (amplitude(40.), amplitude(120.));
+        assert!(rumble < 0.04, "40 Hz wire amplitude {rumble:.4}");
+        assert!((0.011..=0.014).contains(&voice), "quiet 120 Hz wire amplitude {voice:.4}");
     }
 
     #[test]

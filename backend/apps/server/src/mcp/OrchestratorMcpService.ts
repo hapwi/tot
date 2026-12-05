@@ -1,4 +1,4 @@
-import { workerProgressDescription, workerProgressStatus } from "../orchestration-v2/workerProgress.ts";
+import { isWorkerProgressItem, workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
@@ -923,9 +923,9 @@ function timelineItem(input: {
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     type: input.row.item.type,
-    status: progress ? workerProgressStatus(item) : item.status,
+    status: progress ? progress.status : item.status,
     title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
-    ...(progress ? { workerProgress: true as const } : {}),
+    ...(progress ? { workerProgress: true as const, ...(progress.context ? { workerContext: progress.context } : {}) } : {}),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
@@ -2670,6 +2670,8 @@ const make = Effect.gen(function* () {
         if (view === "project-conversation" &&
             (!input.threadId.startsWith("tot-project-bot:") || target.thread.forkedFrom !== null))
           return yield* failure("invalid_request", "Choose a project bot conversation.");
+        if (view === "worker-progress" && /^tot-(?:chat|project-bot|persona|background):/u.test(target.thread.id))
+          return yield* failure("invalid_request", "Choose a worker thread for work details.");
         const afterPosition = input.afterPosition ?? -1;
         const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
         const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
@@ -2683,7 +2685,7 @@ const make = Effect.gen(function* () {
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
           })
           .pipe(Effect.mapError(threadManagementFailure));
-        const page = timeline.items;
+        const page = view === "worker-progress" ? timeline.items.filter(isWorkerProgressItem) : timeline.items;
         const mergeNotices = view === "project-conversation"
           ? page.flatMap(({ item }) => isMergeNotice(item) ? [item] : [])
           : [];
