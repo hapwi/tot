@@ -2,6 +2,7 @@ pub(crate) mod add_project;
 pub(crate) mod project_palette;
 mod settled_workers;
 mod attention;
+mod groups;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
 use super::{Page, State};
@@ -717,7 +718,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.in_flight && !s.show_personas && !s.surfaces.is_open()
+    !s.in_flight && !s.show_personas && !s.groups.open && !s.surfaces.is_open()
 }
 
 pub(crate) fn conversation_shown(s: &State) -> bool {
@@ -896,7 +897,13 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
-    nav = nav.child(primary.child(if s.show_personas { rail_selected(personas, c) } else { personas }));
+    primary = primary.child(if s.show_personas { rail_selected(personas, c) } else { personas });
+    let fg = if s.groups.open { c.text } else { c.secondary };
+    let group_link = utility("open-groups", "Groups", c).min_h(row_h)
+        .on_press(crate::groups::enter)
+        .child(rail_mark(label("#", TITLE, fg)))
+        .child(label("Groups", if s.groups.open { NAV } else { NAV_ITEM }, fg).grow(1.));
+    nav = nav.child(primary.child(if s.groups.open { rail_selected(group_link, c) } else { group_link }));
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -2235,7 +2242,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None, dock);
     }
     let work_beside = s.work_area && (bench_split || mini);
-    if s.surfaces.is_open() || s.in_flight || s.show_personas {
+    if s.surfaces.is_open() || s.in_flight || s.show_personas || s.groups.open {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
         let mut panel_dock = dock;
@@ -2250,7 +2257,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks, dock_room);
             let pane = if pane_docked && settings && settings_dock.is_none() { pane.pt(SIDEBAR_DOCK_HEIGHT) } else { pane };
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_personas { persona_directory(s, &c, narrow, pane_docked) }
+        } else if s.groups.open { groups::pane(s, &c, narrow || left_width < 540., pane_docked) }
+        else if s.show_personas { persona_directory(s, &c, narrow, pane_docked) }
         else { flight_view(s, &c, narrow, pane_docked) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {

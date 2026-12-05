@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./totGroupThread": "./src/totGroupThread.ts",
     "./retiredProjectSession": "./src/retiredProjectSession.ts",
     "./idleThreadDeletion": "./src/idleThreadDeletion.ts",
     "./projectWorkerQuestion": "./src/projectWorkerQuestion.ts",

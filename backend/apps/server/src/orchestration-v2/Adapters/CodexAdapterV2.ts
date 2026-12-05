@@ -1,4 +1,5 @@
 import * as Predicate from "effect/Predicate";
+import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
 import {
@@ -779,7 +780,8 @@ export function buildCodexTurnStartParams(input: {
     const leadWrites = projectLead && Boolean(input.runtimePolicy.cwd) &&
       input.runtimePolicy.interactionMode !== "plan" && input.runtimePolicy.runtimeMode !== "approval-required" &&
       (!requestedSandbox || requestedSandbox.type === "dangerFullAccess" || requestedSandbox.type === "workspaceWrite");
-    const sandboxPolicy = projectLead && !leadWrites ? { type: "readOnly" as const, networkAccess: false } :
+    const group = isTotGroupThread(input.threadId);
+    const sandboxPolicy = (group || projectLead && !leadWrites) ? { type: "readOnly" as const, networkAccess: false } :
       requestedSandbox ?? runtimeModeDefaults.sandboxPolicy;
     // A saved Tot persona is already authorized to read its own skill and context.
     // Keep its read-only sandbox, but let normal sandboxed reads run without the
@@ -787,7 +789,7 @@ export function buildCodexTurnStartParams(input: {
     const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
       sandboxPolicy?.type === "readOnly" &&
       isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
-    const approvalPolicy = projectLead && !leadWrites ? "never" :
+    const approvalPolicy = (group || projectLead && !leadWrites) ? "never" :
       input.runtimePolicy.approvalPolicy === undefined
         ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
@@ -1355,7 +1357,19 @@ export const CODEX_THREAD_CONFIG = {
 // that limit so the server's own wait timeout ends a long call.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 
+const GROUP_CODEX_CONFIG = {
+  "features.shell_tool": false,
+  "features.unified_exec": false,
+  "features.apps": false,
+  "features.plugins": false,
+  "features.multi_agent": false,
+  "tools.update_plan.enabled": false,
+  project_doc_max_bytes: 0,
+  web_search: "disabled",
+} as const;
+
 export function codexThreadRuntimeParams(input: {
+  readonly threadId?: string;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -1364,13 +1378,15 @@ export function codexThreadRuntimeParams(input: {
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const group = isTotGroupThread(input.threadId ?? input.mcpSession?.threadId);
+  const mcpSession = group ? undefined : input.mcpSession;
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...totChatCoordinatorConfig(mcpSession?.threadId),
+      ...(group ? GROUP_CODEX_CONFIG : {}),
       ...(mcpSession === undefined
         ? {}
         : {
@@ -1787,12 +1803,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
         // Reuse native extensions without importing personal instructions or external T3 routing.
         const coordinator = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId);
+        const group = isTotGroupThread(input.threadId);
         const prepareConversationHome = () => prepareCodexCoordinatorHome({
-          coordinatorHome: coordinator ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
+          coordinatorHome: (coordinator || group) ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
+          ...(group ? { group: input.threadId } : {}),
           sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME ||
             (sessionEnvironment?.HOME ? `${sessionEnvironment.HOME}/.codex` : undefined),
         });
-        const coordinatorHome = (coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
+        const coordinatorHome = (group || coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
           ? yield* Effect.try({
               try: prepareConversationHome,
               catch: (cause) =>
@@ -1803,7 +1821,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
             })
           : undefined;
-        const launchArgs = totCodexLaunchArgs({
+        const launchArgs = group
+          ? Object.entries(GROUP_CODEX_CONFIG).map(([key, value]) => `-c '${key}=${JSON.stringify(value)}'`).join(" ")
+          : totCodexLaunchArgs({
           // Keep existing persona provider routes resumable; HTTP migration is coordinator-only.
           isolated: coordinator,
           customConfig: coordinatorHome?.customConfig ?? false,
@@ -6781,7 +6801,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
               Effect.flatMap((mcpSession) => Effect.gen(function* () {
                 const params = codexThreadRuntimeParams({
-                  mcpSession, modelSelection: threadInput.modelSelection, runtimePolicy: threadInput.runtimePolicy,
+                  threadId: threadInput.threadId, mcpSession, modelSelection: threadInput.modelSelection, runtimePolicy: threadInput.runtimePolicy,
                 });
                 const transport = yield* totTransport(threadInput.threadId);
                 const shadowedApps = yield* totShadowedApps(threadInput.threadId);
@@ -6813,6 +6833,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* ensureInitialized;
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               const params = codexThreadRuntimeParams({
+                threadId: appThreadId,
                 mcpSession: yield* readMcpSession(appThreadId),
                 ...(threadInput.modelSelection === undefined ? {} : { modelSelection: threadInput.modelSelection }),
                 ...(threadInput.runtimePolicy === undefined ? {} : { runtimePolicy: threadInput.runtimePolicy }),

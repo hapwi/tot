@@ -216,6 +216,27 @@ function makeClaudeTestTurnInput(input: {
 }
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
+  it("starts group replies without built-in tools, inherited tool grants or MCP servers", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      threadId: "tot-group:fixture",
+      nativeThreadId: "fixture-group",
+      resume: false,
+      cwd: "/fixture/neutral",
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+      allowedTools: ["Read"],
+      mcpServers: { fixture: { type: "http", url: "https://fixture.invalid/mcp" } },
+    });
+    assert.deepEqual(options.tools, []);
+    assert.deepEqual(options.settingSources, []);
+    assert.isTrue(options.strictMcpConfig);
+    assert.equal(options.permissionMode, "default");
+    assert.isUndefined(options.allowDangerouslySkipPermissions);
+    assert.isUndefined(options.mcpServers);
+    assert.isUndefined(options.allowedTools);
+  });
+
   it("restricts project leads to supplied MCP servers when resuming", () => {
     const previous = process.env.TOT_CHAT_GATEWAY_URL;
     process.env.TOT_CHAT_GATEWAY_URL = "http://tot.test";

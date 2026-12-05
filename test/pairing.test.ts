@@ -257,6 +257,44 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   return { record: pairedClient(await response.json()), exchange };
 }
 
+test("groups API enforces room membership on paired devices and retains history after reconnect", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-group-http-"));
+  const host = await instance(directory, "groups");
+  t.after(async () => {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { record: owner } = await pair(host, "control");
+  const { record: member } = await pair(host, "read");
+  const { record: outsider } = await pair(host, "control");
+  const write = (record: PairedClient, body: Record<string, unknown>) =>
+    call(host, "/api/groups", { record, method: "POST", body });
+  const create = { action: "create", requestId: "fixture-create-group", title: "Shared review", participantIds: [] };
+  assert.equal((await write(member, create)).status, 403);
+  const created = await write(owner, create);
+  assert.equal(created.status, 200);
+  const { groupId } = await created.json();
+  const url = `/api/groups?id=${groupId}`;
+  const message = { action: "post", requestId: "fixture-send-group", groupId, text: "Shared notes." };
+  assert.equal((await write(owner, message)).status, 200);
+  assert.equal((await write(owner, message)).status, 200);
+  assert.equal((await call(host, url, { record: member })).status, 404);
+  assert.equal((await call(host, url, { record: outsider })).status, 404);
+  const participant = `person:${member.deviceId}`;
+  assert.equal((await write(owner, { action: "add", groupId, participantIds: [participant] })).status, 200);
+  const joined = await call(host, url, { record: member });
+  assert.equal(joined.status, 200);
+  const history = await joined.json();
+  assert.equal(history.canEdit, false);
+  assert.equal(history.actorId, participant);
+  assert.deepEqual(history.messages.map((item: { text: string }) => item.text), ["Shared notes."]);
+  assert.deepEqual(history.deliveries, []);
+  assert.equal((await write(member, { ...message, requestId: "fixture-bad-group-send" })).status, 403);
+  await pairingCommand(directory, { command: "revoke", deviceId: member.deviceId });
+  assert.equal((await call(host, url, { record: member })).status, 401);
+  assert.equal((await call(host, url, { record: outsider })).status, 404);
+});
+
 test("attention API allows paired reads and requires full control for dismissal", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-attention-api-"));
   const store = new Store(directory);
