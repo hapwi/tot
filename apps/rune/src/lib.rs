@@ -1388,6 +1388,16 @@ impl State {
             None
         }
     }
+    fn worker_response_status(&self) -> Option<&'static str> {
+        let worker = match &self.page {
+            Page::Worker { project, thread } => self.catalog.project_bots.iter()
+                .find(|channel| &channel.id == project)?
+                .workers.iter().find(|worker| &worker.thread_id == thread)?,
+            _ => return None,
+        };
+        self.decisions.reconcile_run_activity(&worker.thread_id, &worker.run)
+    }
+
     fn has_visible_working_indicator(&self) -> bool {
         let rail_visible = if self.narrow.get() {
             self.sidebar
@@ -2031,8 +2041,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let thread_reply_streaming = matches!(s.page, Page::Project(_) | Page::Worker { .. })
         && s.messages.iter().rev().find(|message| message.role == "assistant")
             .is_some_and(|message| message.streaming);
+    let worker_running = matches!(s.worker_response_status(), Some("Starting" | "Working"));
     let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s)
-        && (waiting_for_reply || thread_reply_streaming);
+        && (waiting_for_reply || thread_reply_streaming || worker_running);
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history_pending() {
         s.load();

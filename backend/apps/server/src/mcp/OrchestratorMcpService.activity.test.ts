@@ -9,6 +9,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -493,9 +494,22 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                   ? parentShell
                   : null,
             ),
-          getTimelinePage: (threadId) =>
+          getTimelinePage: (threadId, options) =>
             Effect.succeed({
-              items: foreignProjection(threadId).visibleTurnItems,
+              items: options.view === "worker-progress" ? [
+                ...foreignProjection(threadId).visibleTurnItems,
+                {
+                  position: 1, visibility: "local" as const, sourceThreadId: threadId,
+                  sourceItemId: TurnItemId.make("command-1"),
+                  item: {
+                    type: "command_execution" as const, id: TurnItemId.make("command-1"), threadId,
+                    runId: null, ordinal: 1, status: "failed" as const, nodeId: null, nativeItemRef: null,
+                    providerThreadId: null, providerTurnId: null, parentItemId: null,
+                    title: "SECRET_TITLE", input: "SECRET_INPUT", output: "SECRET_OUTPUT", exitCode: 1,
+                    startedAt: now, completedAt: now, updatedAt: now,
+                  },
+                },
+              ] : foreignProjection(threadId).visibleTurnItems,
               totalItems: 1,
               hasMore: false,
             }),
@@ -547,6 +561,11 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     expect(foreign.thread.threadId).toBe(foreignThreadId);
     expect(foreign.thread.projectId).toBe(foreignProjectId);
     expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
+    const progress = yield* service.readThread(makeScope(), { threadId: foreignThreadId, view: "worker-progress" });
+    expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1"]);
+    expect(progress.items[1]).toMatchObject({ title: "Command", workerProgress: true, status: "failed" });
+    expect(JSON.stringify(progress)).not.toContain("SECRET_");
+
 
     const sent = yield* service.sendToThread(makeScope(), {
       threadId: foreignThreadId,

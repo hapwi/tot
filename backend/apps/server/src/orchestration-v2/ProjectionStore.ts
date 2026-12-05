@@ -1,3 +1,4 @@
+import { isWorkerProgressItem } from "./workerProgress.ts";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { applyThreadPullRequestLinkUpdate } from "@t3tools/shared/threadPullRequests";
 import { projectTurnItemForWire } from "./WireProjection.ts";
@@ -34,6 +35,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ProjectId,
+  ProviderDriverKind,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -374,7 +376,7 @@ export interface ProjectionTimelinePageOptions {
   readonly beforePosition?: number;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
-  readonly view?: "messages" | "activity" | "project-conversation";
+  readonly view?: "messages" | "activity" | "project-conversation" | "worker-progress";
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
@@ -5218,6 +5220,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       >["inputIntent"];
       readonly createdBy?: "user" | "agent" | "system";
       readonly messageId?: MessageId;
+      readonly toolName?: string;
+      readonly nativeItemRef?: Pick<NonNullable<OrchestrationV2TurnItem["nativeItemRef"]>, "driver" | "nativeId">;
     };
     type TimelineIndexRow = {
       readonly sourceThreadId: ThreadId;
@@ -5229,6 +5233,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const readTimelineIndex = (
       threadId: ThreadId,
       seen: ReadonlySet<ThreadId>,
+      workerProgress = false,
     ): Effect.Effect<
       {
         readonly records: ProjectionRecords<"runs" | "attempts">;
@@ -5247,10 +5252,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
           created_by: "user" | "agent" | "system" | null;
           message_id: string | null;
+          tool_name: string | null;
+          native_driver: ProviderDriverKind | null;
+          native_id: string | null;
         }>`SELECT turn_item_id, run_id, node_id, type,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
-          CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id
+          CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'dynamic_tool'
+            THEN json_extract(payload_json, '$.toolName') END AS tool_name,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
+            THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
+            THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id
         FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}
         ORDER BY ordinal ASC, turn_item_id ASC`;
         const items: Array<TimelineIndexItem> = rows.map((row) => ({
@@ -5262,6 +5276,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
           ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
+          ...(row.tool_name === null ? {} : { toolName: row.tool_name }),
+          ...(row.native_driver === null || row.native_id === null ? {} : {
+            nativeItemRef: { driver: row.native_driver, nativeId: row.native_id },
+          }),
         }));
         const local: Array<TimelineIndexRow> = items.map((item) => ({
           sourceThreadId: threadId,
@@ -5277,7 +5295,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const visible = local.filter((row) => isVisible(row.item));
         const fork = records.thread.forkedFrom;
         if (fork?.type !== "run" || seen.has(fork.threadId)) return { records, local, visible };
-        const source = yield* readTimelineIndex(fork.threadId, new Set([...seen, threadId]));
+        const source = yield* readTimelineIndex(fork.threadId, new Set([...seen, threadId]), workerProgress);
         const sourceRun = source.records.runs.find((run) => run.id === fork.runId);
         let inherited: Array<TimelineIndexRow> = [];
         if (sourceRun !== undefined) {
@@ -5533,18 +5551,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           Effect.gen(function* () {
             if (options.view === "project-conversation")
               return yield* readProjectConversation(threadId, options);
-            const index = yield* readTimelineIndex(threadId, new Set());
+            const index = yield* readTimelineIndex(threadId, new Set(), options.view === "worker-progress");
             const matching = index.visible
               .map((row, position) => ({ ...row, position }))
               .filter((row) =>
                 options.itemId === undefined
                   ? row.position > (options.afterPosition ?? -1) &&
                     (options.beforePosition === undefined || row.position < options.beforePosition) &&
-                    (options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(
-                        row.item.type,
-                      ))
-                  : row.sourceItemId === options.itemId,
+                    (options.view === "worker-progress"
+                      ? isWorkerProgressItem(row)
+                      : options.view === "activity" ||
+                        ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
+                  : row.sourceItemId === options.itemId &&
+                    (options.view !== "worker-progress" || isWorkerProgressItem(row)),
               );
             const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
             const items = yield* Effect.forEach(page, (row) =>
@@ -7202,9 +7221,12 @@ return (service
               options.itemId === undefined
                 ? row.position > (options.afterPosition ?? -1) &&
                     (options.beforePosition === undefined || row.position < options.beforePosition) &&
-                  (options.view === "activity" ||
-                    ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
-                : row.sourceItemId === options.itemId,
+                  (options.view === "worker-progress"
+                    ? isWorkerProgressItem(row)
+                    : options.view === "activity" ||
+                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
+                : row.sourceItemId === options.itemId &&
+                  (options.view !== "worker-progress" || isWorkerProgressItem(row)),
             );
             return {
               items: options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit),

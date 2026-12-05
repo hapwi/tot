@@ -4,6 +4,8 @@
 
 ### Desktop
 
+- Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
+
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
 - Linux docks recognize a running Tot window and show its app icon.
 
@@ -14,6 +16,9 @@
 - Removed unused sidebar, goal card, and worker panel code without changing the current interface.
 
 ### Host
+
+- Codex diagnostic logs hide custom values passed as tool-server headers and environment variables.
+- Claude diagnostics distinguish reasoning that was interrupted from reasoning that finished.
 
 - Tot now recognizes delivered worker reports saved through another database connection without needing to reopen the database.
 
