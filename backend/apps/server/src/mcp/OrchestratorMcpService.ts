@@ -101,7 +101,9 @@ import {
   type McpThreadInvocationScope,
   requireThreadScope,
 } from "./McpInvocationContext.ts";
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import * as Metrics from "../observability/Metrics.ts";
+import { isMergeNotice, mergedPullRequests } from "./threadMergeEvents.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -870,6 +872,7 @@ function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
+  readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
   const offset = input.textOffset ?? 0;
@@ -897,6 +900,7 @@ function timelineItem(input: {
     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
     runId: input.row.item.runId,
     messageId,
+    ...input.merge,
     ...(message?.attachments.length ? { attachments: message.attachments } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
@@ -2599,6 +2603,33 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(threadManagementFailure));
         const page = timeline.items;
+        const mergeNotices = view === "project-conversation"
+          ? page.flatMap(({ item }) => isMergeNotice(item) ? [item] : [])
+          : [];
+        const mergeTaskIds = [...new Set(mergeNotices.flatMap(({ source }) =>
+          source.kind === "delegated_task" ? source.taskIds : []))];
+        const mergeTasks = mergeTaskIds.length === 0 ? [] : yield* loadTasks(input.threadId, mergeTaskIds).pipe(
+          Effect.map((records) => records.subagents),
+          Effect.orElseSucceed(() => []),
+        );
+        const mergeWorkers = new Map(yield* Effect.forEach(
+          [...new Set(mergeTasks.flatMap((task) => task.childThreadId === null ? [] : [task.childThreadId]))],
+          (id) => threadManagement.getThreadRecords(id, []).pipe(
+            Effect.map(({ thread }) => [[id, thread] as const]),
+            Effect.orElseSucceed(() => []),
+          ),
+          { concurrency: 4 },
+        ).pipe(Effect.map((rows) => rows.flat())));
+        const runsById = new Map(mergeNotices.length ? target.runs.map((run) => [run.id, run]) : []);
+        const mergesByItem = new Map(mergeNotices.flatMap((notice) => {
+          const pulls = mergedPullRequests(notice, shell, mergeTasks, mergeWorkers);
+          if (!pulls.length) return [];
+          const run = notice.runId === null ? undefined : runsById.get(notice.runId);
+          return [[notice.id, {
+            mergedPullRequests: pulls,
+            mergeStartsRun: run !== undefined && deriveId.userTurnItem({ messageId: run.userMessageId }) === notice.id,
+          }] as const];
+        }));
         const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
         for (const row of page) {
           if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
@@ -2689,6 +2720,7 @@ const make = Effect.gen(function* () {
               row,
               maxChars,
               messagesByThreadId,
+              merge: mergesByItem.get(row.item.id),
               ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
             }),
           ),

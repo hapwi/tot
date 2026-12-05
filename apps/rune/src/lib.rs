@@ -382,14 +382,20 @@ impl State {
         // not by repeatedly searching the entire retained tail for each incoming row.
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
-        let older_count = if self.page == Page::Main { self.older_messages.len() } else { 0 };
+        let ordered_project_refresh = matches!(self.page, Page::Project(_))
+            && page.messages.iter().any(|message| !message.merged_pull_requests.is_empty());
+        let older_count = if self.page == Page::Main || ordered_project_refresh {
+            self.older_messages.len()
+        } else {
+            0
+        };
         let mut replacements = Vec::new();
-        let mut seen = vec![false; page.messages.len()];
+        let mut positions = vec![None; page.messages.len()];
         for (i, message) in self.older_messages.iter().take(older_count)
             .chain(&self.messages).enumerate()
         {
             if let Some(index) = message.id.as_deref().and_then(|id| incoming.remove(id)) {
-                seen[index] = true;
+                positions[index] = Some(i);
                 if message != &page.messages[index] {
                     replacements.push((index, i));
                 }
@@ -397,7 +403,7 @@ impl State {
         }
         drop(incoming);
         let mut messages: Vec<_> = page.messages.into_iter().map(Some).collect();
-        let added = seen.contains(&false);
+        let added = positions.contains(&None);
         changed |= !replacements.is_empty() || added;
         for (from, to) in replacements {
             let message = messages[from].take().expect("replacement is unique");
@@ -407,8 +413,25 @@ impl State {
                 self.messages[to - older_count] = message;
             }
         }
-        self.messages.extend(messages.into_iter().zip(seen).filter_map(|(m, already_seen)|
-            if already_seen { None } else { m }));
+        if ordered_project_refresh {
+            // Verification can arrive after its reply. Use the fresh window's retained rows
+            // as insertion anchors without replacing messages from earlier pages.
+            let mut before = older_count + self.messages.len();
+            for (message, retained) in messages.into_iter().zip(positions).rev() {
+                if let Some(index) = retained {
+                    before = index;
+                } else if let Some(message) = message {
+                    if before < older_count {
+                        self.older_messages.insert(before, message);
+                    } else {
+                        self.messages.insert(before - older_count, message);
+                    }
+                }
+            }
+        } else {
+            self.messages.extend(messages.into_iter().zip(positions).filter_map(|(message, retained)|
+                if retained.is_some() { None } else { message }));
+        }
         if added && self.page == Page::Main && self.older_messages.iter().chain(&self.messages)
             .all(|message| message.chronology().is_some())
         {

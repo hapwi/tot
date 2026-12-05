@@ -670,6 +670,8 @@ export interface T3Tools {
           sizeBytes: number;
           type: "image" | "file";
         }>;
+        mergeStartsRun?: boolean;
+        mergedPullRequests?: Array<{ repository: string; number: number; title: string; url: string }>;
         nextTextOffset?: number | null | null;
         position: number;
         runId: string | null;

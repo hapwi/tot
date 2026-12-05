@@ -21,6 +21,7 @@ mod chat_media_cache;
 mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
+mod merge_events;
 mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
@@ -2590,6 +2591,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .paragraph_margin(0., 10.);
 
     let mut previous_speaker = None;
+    let mut previous_project_reply = None;
+    let mut merge_run = None;
     let mut latest_user_run = None;
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
@@ -2633,7 +2636,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .role("status").w(column).py(6.));
         }
     }
+    let project_chat = matches!(s.page, Page::Project(_));
     for (index, message) in s.older_messages.iter().chain(&s.messages).enumerate() {
+        let entry = entry_key(message, index);
+        if !message.merged_pull_requests.is_empty() {
+            transcript = transcript.child(merge_events::row(message, &entry, column, &c));
+            merge_run = message.thread_run().filter(|_| message.merge_starts_run);
+            previous_speaker = None;
+            previous_project_reply = None;
+            rendered_entries += 1;
+            continue;
+        }
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
             continue;
         };
@@ -2644,6 +2657,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(line()).child(label("New messages", META, c.accent)).child(line()));
             unread_before = None;
             previous_speaker = None;
+            previous_project_reply = None;
+            merge_run = None;
         }
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
@@ -2660,7 +2675,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             && reply_run.is_some_and(|run| {
                 latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
             });
-        let entry = entry_key(message, index);
+        let project_reply = if project_chat && message.role == "assistant" {
+            message.thread_run().map(|run| (run, sender_id))
+        } else {
+            None
+        };
+        let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
+        let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
+        if !follows_merge { merge_run = None; }
         let handoff = (in_worker || project.is_some()) && message.is_handoff();
         let build_entry = || {
             let mut item = col()
@@ -2668,6 +2690,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(column)
                 .gap(6.)
                 .items_start();
+            if follows_merge {
+                item = item.mt(-9.).pl(11.).border_sides([0., 0., 0., 1.], c.edge_top);
+            } else if continues_project_reply {
+                item = item.mt(-8.);
+            }
             if mine || handoff {
                 item = item.items_end();
                 if handoff {
@@ -2740,7 +2767,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
-                    (expanded, menu, s.can_chat, message.queue_status),
+                    (expanded, menu, s.can_chat, message.queue_status, follows_merge, continues_project_reply),
                 ),
                 build_entry,
             )
@@ -2748,6 +2775,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             build_entry()
         };
         previous_speaker = Some(speaker_group);
+        previous_project_reply = project_reply;
         transcript = transcript.child(item);
         rendered_entries += 1;
     }

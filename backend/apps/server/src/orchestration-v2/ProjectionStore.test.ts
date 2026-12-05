@@ -1148,6 +1148,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 20 });
       assert.isTrue(activity.items.findIndex((row) => row.sourceItemId === echo.sourceItemId) >
         activity.items.findIndex((row) => row.sourceItemId === "project-conversation-assistant"));
+
+      const appendNotice = (kind: "delegated_task" | "system", second: number) =>
+        Effect.gen(function* () {
+          const messageId = MessageId.make(`notice:${kind}`);
+          const id = TurnItemId.make(`turn-item:message:${encodeURIComponent(messageId)}`);
+          const notification = {
+            source: kind === "delegated_task" ? { kind, taskIds: [NodeId.make("integration")] } : { kind },
+            outcome: "completed" as const,
+            summary: "Worker finished",
+          } as const;
+          const message = {
+            id: messageId, threadId, runId: active.id, nodeId: active.rootNodeId,
+            role: "user" as const, text: "Internal wake", attachments: [], streaming: false,
+            createdAt: at(second), updatedAt: at(second),
+            createdBy: "agent" as const, creationSource: "server" as const, notification,
+          };
+          yield* store.apply({
+            id: EventId.make(`message:${messageId}`), type: "message.updated",
+            threadId, runId: active.id, occurredAt: at(second), payload: message,
+          });
+          yield* store.apply({
+            id: EventId.make(`item:${messageId}`), type: "turn-item.updated",
+            threadId, runId: active.id, occurredAt: at(second), payload: {
+              ...notification, id, threadId, runId: active.id, nodeId: active.rootNodeId,
+              type: "notification", providerThreadId: null, providerTurnId: null,
+              parentItemId: null, nativeItemRef: null, ordinal: 200 + second,
+              startedAt: at(second), completedAt: at(second), updatedAt: at(second),
+              status: "completed", title: null,
+            },
+          });
+          return id;
+        });
+      const merge = yield* appendNotice("delegated_task", 1);
+      const hidden = yield* appendNotice("system", 4);
+      const withNotice = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", recent: true, limit: 10,
+      });
+      const ids = withNotice.items.map((row) => row.sourceItemId);
+      assert.include(ids, merge);
+      assert.isBelow(ids.indexOf(merge), ids.indexOf(echo.sourceItemId));
+      assert.isBelow(ids.indexOf(echo.sourceItemId), ids.indexOf("project-conversation-assistant"));
+      assert.notInclude(ids, hidden);
+      const retained = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", itemId: merge, limit: 1,
+      });
+      assert.deepEqual(retained.items, withNotice.items.filter((row) => row.sourceItemId === merge));
     }),
   );
 

@@ -22,10 +22,23 @@ pub struct Message {
     pub run_id: Option<String>,
     #[serde(alias = "created_at")]
     created_at: Option<String>,
+    source_thread_id: Option<String>,
+    #[serde(default)]
+    pub merged_pull_requests: Vec<MergedPullRequest>,
+    #[serde(default)]
+    pub merge_starts_run: bool,
     position: Option<u64>,
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+pub struct MergedPullRequest {
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -101,6 +114,12 @@ pub struct ThreadItem {
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
     context: Option<Value>,
+    run_id: Option<String>,
+    source_thread_id: Option<String>,
+    #[serde(default)]
+    merged_pull_requests: Vec<MergedPullRequest>,
+    #[serde(default)]
+    merge_starts_run: bool,
     next_text_offset: Option<usize>,
     id: Option<Value>,
 }
@@ -113,6 +132,7 @@ impl ThreadItem {
         let sender_label = self.sender_label.filter(|name| !name.trim().is_empty());
         let mut role = match self.kind.as_deref()? {
             "assistant_message" => "assistant",
+            "notification" if !self.merged_pull_requests.is_empty() => "notification",
             "user_message" => match self.created_by.as_deref() {
                 Some("system") => return None,
                 _ if sender.is_some() || sender_label.is_some() => "agent",
@@ -147,7 +167,7 @@ impl ThreadItem {
             sender.get_or_insert_with(|| id.into());
             text = body.trim_start();
         }
-        (!text.is_empty() || !self.photos.is_empty()).then(|| Message {
+        (role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
             streaming: self.streaming,
             role: role.into(),
             text: text.into(),
@@ -156,8 +176,11 @@ impl ThreadItem {
             sender_label,
             photos: self.photos,
             delivery_id: self.client_request_id.or(self.message_id),
-            run_id: None,
+            run_id: self.run_id,
             created_at: None,
+            source_thread_id: self.source_thread_id,
+            merged_pull_requests: if role == "notification" { self.merged_pull_requests } else { Vec::new() },
+            merge_starts_run: role == "notification" && self.merge_starts_run,
             position: None,
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
             id: [&self.item_id, &self.id]
@@ -244,6 +267,10 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
 }
 
 impl Message {
+    pub(crate) fn thread_run(&self) -> Option<(&str, &str)> {
+        Some((self.source_thread_id.as_deref()?, self.run_id.as_deref()?))
+    }
+
     pub fn chronology(&self) -> Option<(&str, u64)> {
         Some((self.created_at.as_deref()?, self.position.unwrap_or(u64::MAX)))
     }

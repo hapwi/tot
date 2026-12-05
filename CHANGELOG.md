@@ -21,6 +21,10 @@
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
+### Project chat
+
+- Confirmed GitHub merges now stand out in project chats. Each merge links to its pull request, with related replies grouped beneath it when they follow in order. Other messages stay in place.
+
 ### Main chat on desktop and iPhone
 
 - Your message appears immediately without a delivery label. Main Tot shows when it is queued or starting, separately from workers already in progress.
