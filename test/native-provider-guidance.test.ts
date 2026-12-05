@@ -27,7 +27,6 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
   for (const [threadId, workspace] of [
     ["tot-chat:main", join(directory, "workspace")],
     ["tot-persona:planner", join(directory, "workspace")],
-    ["thread:delegated-task:research", join(directory, "workspace")],
     ["project-worker", join(directory, "repository")],
   ]) {
     const instructions = totChatApplicationInstructions(workspace, threadId);
@@ -81,6 +80,17 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
       instructions,
       /Match the requested teams, calendar date, season and user timezone/,
     );
+  }
+  for (const workspace of [join(directory, "workspace"), join(directory, "repository"), undefined]) {
+    const instructions = totChatApplicationInstructions(workspace, "thread:delegated-task:fixture");
+    assert.doesNotMatch(instructions, /Native result cards|Presentation choice|agenda: \{/);
+    assert.ok(Buffer.byteLength(instructions) < 10_000);
+    assert.match(instructions, /Perform the assigned task yourself/);
+    assert.match(instructions, /Preserve permissions, stops and scope/);
+    assert.match(instructions, /native tool search or the current tool catalog/);
+    assert.match(instructions, /inspect the same tab before retrying/);
+    assert.match(instructions, /A timeout is an unknown outcome until reconciled/);
+    assert.match(instructions, /Deliver any artifacts specifically assigned to you/);
   }
   delete process.env.TOT_CHAT_GATEWAY_URL;
   assert.doesNotMatch(

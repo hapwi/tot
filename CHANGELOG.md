@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- Tot gives private workers shorter instructions focused on their assignment and carries existing merge approval to the worker who owns the PR. Required checks, approvals and holds still apply.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

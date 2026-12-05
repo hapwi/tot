@@ -124,10 +124,25 @@ const TOT_FAILURE_REPORTING = "Report failed or blocked actions to the owning le
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = `${totRoleInstructions(workspace, threadId)}\n\n${TOT_FAILURE_REPORTING}`;
-  if (isTotProjectLead(threadId)) return role;
+  if (!process.env.TOT_CHAT_GATEWAY_URL || isTotProjectLead(threadId)) return role;
+  const privateWorker = threadId?.startsWith("thread:delegated-task:");
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${SHARED_WORK_RULES}\n\n${SHADCN_SKILL}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${SIMULATOR_INTERACTION}\n\n${APP_REFERENCES}\n\n${CHAT_PRESENTATION_GUIDE}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? HANDOFFS : TOT_FINDINGS}\n\n${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
+  return [
+    PROVIDER_TOOLS,
+    SHARED_WORK_RULES,
+    SHADCN_SKILL,
+    TOT_PULL_REQUEST_LINKING,
+    `${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.`,
+    SIMULATOR_INTERACTION,
+    APP_REFERENCES,
+    ...(privateWorker
+      ? ["Return verified findings and sources to the owning lead. The lead formats the chat reply. Deliver any artifacts specifically assigned to you."]
+      : [CHAT_PRESENTATION_GUIDE, TOT_RESULT_CARD_GUIDANCE]),
+    coordinator ? HANDOFFS : TOT_FINDINGS,
+    role,
+    ...(coordinator ? [INLINE_VISUALS] : []),
+  ].join("\n\n");
 }
 
 function totRoleInstructions(
