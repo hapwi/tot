@@ -3824,7 +3824,7 @@ test("the Built by Pete handoff cannot use the persona notification reply path",
   assert.deepEqual(f.nativeCalls, []);
 });
 
-test("the Built by Pete assignment has its own project-bot route", async (t) => {
+test("isolated project bots coordinate an assignment through owned work and return one result", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:3773" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -3867,6 +3867,8 @@ test("the Built by Pete assignment has its own project-bot route", async (t) => 
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_assignment"),
     "The project bot has no authorized assignment route");
+  const peers = (await f.invoke("tot_personas", { action: "list" }, claims)).result.structuredContent.personas;
+  assert.ok(peers.some((peer: { id: string; role: string }) => peer.id === target.id && peer.role === "Project bot"));
   const recipient = nativeProjection({
     thread: nativeThread(targetThread, { projectId: "built-by-pete", creationSource: "server" }),
     providerThreads: [{ id: "pete-provider", providerInstanceId: "fixture-provider",
@@ -3987,15 +3989,59 @@ test("the Built by Pete assignment has its own project-bot route", async (t) => 
   }, recipientClaims);
   assert.equal(delegate.result.structuredContent?.taskId, "task", delegate.result.content?.[0]?.text);
   assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.projectId, "built-by-pete");
-  f.store.set("stopped-run:site-run", true);
-  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.stopped, true);
-  f.store.delete("stopped-run:site-run");
-
-  recipient.runs[0]!.status = "completed";
   recipient.subagents.push({
     id: "task", origin: "app_owned", threadId: targetThread, childThreadId: "child",
     runId: "pete-run", title: "Marketing page", status: "running",
   } as ChatSubagent);
+  const worker = nativeProjection({
+    thread: nativeThread("child", {
+      projectId: "built-by-pete",
+      lineage: { parentThreadId: targetThread, relationshipToParent: "subagent", rootThreadId: targetThread },
+    }),
+    runs: [nativeRun("worker-run", "child", "running", {
+      delegatedTaskId: "task", providerThreadId: "worker-provider",
+    })],
+    providerThreads: [{
+      id: "worker-provider", providerInstanceId: "fixture-provider", providerSessionId: "worker-session",
+    } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set("child", worker);
+  const workerClaims = { threadId: "child", runtimeProviderSessionId: "worker-session" };
+  const report = { threadId: targetThread, message: "The local fixture is ready. Should the store button stay disabled?",
+    projectUpdate: "coordination" };
+  const sentReport = await f.invoke("t3_thread_send", report, workerClaims);
+  assert.notEqual(sentReport.result.isError, true, sentReport.result.content?.[0]?.text);
+  const acceptedReport = f.nativeCalls.at(-1);
+  assert.ok(acceptedReport && isRecord(acceptedReport.arguments) &&
+    typeof acceptedReport.arguments.clientRequestId === "string");
+  assert.deepEqual(acceptedReport.arguments, { ...report, clientRequestId: acceptedReport.arguments.clientRequestId });
+  assert.notEqual((await f.invoke("t3_thread_send", report, workerClaims)).result.isError, true);
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, acceptedReport.arguments);
+  const reply = { threadId: "child", message: "Keep the App Store button disabled and the build local." };
+  assert.equal((await f.invoke("t3_thread_send", reply, claims)).result.isError, true,
+    "The sending project cannot steer the recipient's worker.");
+  assert.equal((await f.invoke("t3_thread_send", { ...report, threadId: senderThread }, workerClaims)).result.isError, true,
+    "The recipient's worker cannot report into the sending project's private thread.");
+  const followup = (await f.invoke("t3_thread_send", reply, recipientClaims)).result;
+  assert.equal(followup.structuredContent?.threadId, "child", followup.content?.[0]?.text);
+  assert.equal(followup.structuredContent?.delivery, "started");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply).message, reply.message);
+  const progress = (await f.invoke("tot_message_tot", {
+    kind: "update", message: "The local download page is in progress and the store button remains disabled.",
+  }, recipientClaims)).result;
+  assert.equal(progress.structuredContent?.queued, true, progress.content?.[0]?.text);
+  const notification = f.store.get<PersonaTotMessage>(`persona-tot-message:${progress.structuredContent.id}`);
+  assert.equal(notification?.threadId, targetThread);
+  assert.equal(notification?.sourceWorkId, "site-request");
+  f.store.set("stopped-run:site-run", true);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.stopped, true);
+  const beforeStoppedReport = f.nativeCalls.length;
+  assert.equal((await f.invoke("t3_thread_send", report, workerClaims)).result.isError, true);
+  assert.match((await status()).content[0].text, /stopped|no longer active/);
+  assert.equal(f.nativeCalls.length, beforeStoppedReport);
+  f.store.delete("stopped-run:site-run");
+
+  recipient.runs[0]!.status = "completed";
   await check();
   assert.deepEqual(relayed, [], "the recipient's first turn is not the worker result");
   recipient.subagents[0]!.status = "completed";
@@ -4021,6 +4067,7 @@ test("the Built by Pete assignment has its own project-bot route", async (t) => 
   const complete = (await status()).structuredContent;
   assert.deepEqual({ status: complete.status, result: complete.result, runId: complete.runId },
     { status: "completed", result: resultText, runId: "pete-result" });
+  assert.equal(commands.length, 1, "coordination and completion do not dispatch another assignment");
 });
 
 function contextualAssignmentFixture(t: test.TestContext) {
