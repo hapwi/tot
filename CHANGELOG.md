@@ -84,6 +84,7 @@
 
 ### Desktop
 
+- Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
 - The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
 - The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.

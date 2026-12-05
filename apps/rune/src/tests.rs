@@ -2575,6 +2575,9 @@ struct AttachmentHost {
     history: Vec<Value>,
     worker_history: Vec<Value>,
     interrupted_history: usize,
+    stall_history: Option<std::sync::mpsc::Receiver<()>>,
+    hold_project_send: Option<std::sync::mpsc::Receiver<()>>,
+    project_tracked_send: Option<Value>,
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
@@ -2636,6 +2639,13 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     return;
                 }
+                if path.starts_with("/api/agent?") && let Some(wait) = h.stall_history.take() {
+                    drop(h);
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                    return;
+                }
+                let hold = (path == "/api/project-chat/message")
+                    .then(|| h.hold_project_send.take()).flatten();
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
                         let id = format!("photo-{}", h.uploads.len() + 1);
@@ -2697,10 +2707,21 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                             "error":"Tot’s conversation backend is temporarily unavailable."
                         }))
                     }
-                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => ("200 OK", json!({"items":h.worker_history})),
+                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => {
+                        let mut result = json!({"items":h.worker_history});
+                        if let Some(receipt) = &h.project_tracked_send
+                            && receipt["id"].as_str().is_some_and(|id| path.contains(&format!("trackMessageId={id}"))) {
+                            result["trackedSend"] = receipt.clone();
+                        }
+                        ("200 OK", result)
+                    }
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
                 drop(h);
+                if let Some(wait) = hold {
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                    return;
+                }
                 let reply = reply.to_string();
                 let _ = write!(
                     conn,
@@ -3857,6 +3878,96 @@ fn worker_history_reconciles_stream_updates_and_window_jumps() {
     assert!(s.older_messages.is_empty(), "disjoint windows must not silently join");
     assert_eq!(s.older, Some(HistoryCursor::Thread(200)));
     assert_eq!(s.messages[0].id.as_deref(), Some("after a burst"));
+}
+
+#[test]
+fn project_delivery_history_timeout_reconnects_without_replacing_the_transcript() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message", "itemId":"cached", "text":"Review is underway.",
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.host.set_history_fixture_timeout(Duration::from_millis(150));
+    s.page = Page::Project("project".into());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.load();
+    pump(&mut rt, "cached project history", |s| s.history_loaded);
+
+    for (attempt, expected) in [HistoryNotice::Retrying, HistoryNotice::Reconnecting].into_iter().enumerate() {
+        let (_release, stall) = mpsc::channel();
+        fixture.lock().unwrap().stall_history = Some(stall);
+        rt.state.load();
+        pump(&mut rt, "project history timeout", |s| !s.history_pending());
+        if let Some(HistoryNotice::Failed(error)) = &rt.state.history_error {
+            panic!("project history timeout became a red error: {error}");
+        }
+        assert!(rt.state.history_error == Some(expected), "timeout attempt {attempt}");
+        assert!(find(&rt, "entry/cached").is_some());
+    }
+    assert!(find(&rt, "history-reconnecting").is_some());
+
+    rt.state.load();
+    pump(&mut rt, "project history reconnect", |s| s.history_error.is_none());
+    settle(&mut rt);
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(find(&rt, "entry/cached").is_some());
+    assert!(fixture.lock().unwrap().sends.is_empty());
+}
+
+#[test]
+fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let page = Page::Project("project".into());
+    for receipt_first in [true, false] {
+        let (release, hold) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost {
+            hold_project_send: Some(hold),
+            ..Default::default()
+        }));
+        let endpoint = serve_attachment_host(fixture.clone());
+        let mut s = state(&endpoint, false);
+        s.catalog.ordered_chat_delivery = true;
+        s.page = page.clone();
+        s.next_read = f64::MAX;
+        s.editor = TextEdit::new("Keep the report local.");
+        assert!(s.send());
+        let id = s.outbox.entries(&page)[0].id.clone();
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        pump(&mut rt, "one project POST", |_| fixture.lock().unwrap().sends.len() == 1);
+
+        let fail_post = |rt: &mut Runtime<State>| {
+            release.send(()).unwrap();
+            pump(rt, "lost POST reply", |s| !s.outbox.sending_message(&page, &id));
+        };
+        if !receipt_first {
+            fail_post(&mut rt);
+            assert!(rt.state.outbox.entries(&page)[0].is_failed());
+        }
+
+        fixture.lock().unwrap().project_tracked_send = Some(json!({"id":id,"working":false}));
+        rt.state.load();
+        pump(&mut rt, "recovered project receipt", |s| s.history_loaded && !s.history_pending());
+        assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
+        if receipt_first {
+            fail_post(&mut rt);
+            assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
+        }
+        settle(&mut rt);
+        assert!(find(&rt, "retry-send").is_none());
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.sends.len(), 1);
+        let (route, body) = &h.sends[0];
+        assert_eq!(route, "/api/project-chat/message");
+        assert_eq!(body["messageId"], id);
+        assert_eq!(body["text"], "Keep the report local.");
+    }
 }
 
 #[test]

@@ -73,6 +73,15 @@ struct ThreadWindow {
 }
 
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn set_history_fixture_timeout(&mut self, timeout: std::time::Duration) {
+        self.client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap();
+    }
+
     pub fn history_page(
         &self,
         thread: Option<&str>,
@@ -108,7 +117,9 @@ impl Host {
                     request.query(&[("beforePosition", position)])
                 }
                 _ => return Err(HistoryError::Other("This history cursor belongs to Tot chat.".into())),
-            }.header("accept", "application/json"))?;
+            }.header("accept", "application/json")).map_err(|error| {
+                if project { HistoryError::BackendUnavailable } else { HistoryError::Other(error) }
+            })?;
             if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
                 || response.status().is_success() && !self.instance_matches(&response)) {
                 return Err(HistoryError::WorkerAccessLost);

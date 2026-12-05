@@ -293,6 +293,17 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         outcomes
     }
 
+    pub fn confirm_project_receipt(&mut self, page: &P, id: &str) -> bool {
+        let Some(entry) = self.pages.get_mut(page).and_then(|queue| {
+            queue.entries.iter_mut().find(|entry| {
+                entry.id == id && matches!(entry.target, DeliveryTarget::Project(_))
+            })
+        }) else { return false; };
+        if entry.status == EntryStatus::Confirmed { return false; }
+        entry.status = EntryStatus::Confirmed;
+        true
+    }
+
     /// Applies one delivery result (used by `poll` and direct unit tests).
     pub fn apply_result(
         &mut self,
@@ -306,10 +317,12 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         if let Some(queue) = self.pages.get_mut(page) {
             queue.in_flight.retain(|flight| flight.id != id);
             if let Some(entry) = queue.entries.iter_mut().find(|e| e.id == id) {
-                entry.status = match result {
-                    Ok(()) => EntryStatus::Confirmed,
-                    Err(error) => EntryStatus::Failed(error),
-                };
+                match result {
+                    Ok(()) => entry.status = EntryStatus::Confirmed,
+                    Err(_) if entry.status == EntryStatus::Confirmed
+                        && matches!(entry.target, DeliveryTarget::Project(_)) => {}
+                    Err(error) => entry.status = EntryStatus::Failed(error),
+                }
             }
         }
         self.dispatch_next(page, host, wake);
