@@ -2871,6 +2871,7 @@ const server = createServer(async (req, res) => {
         agentsCache = null;
         personaThreads.removeDismissedWorker(result.threadId);
         engine.recover();
+        void mergedWorktreeCleanup.reconcile();
         notify();
         return json(res, 200, result);
       }

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Store } from "../store.ts";
 import type { ManagedWorktreeCleanup } from "../shared/managed-worktree-cleanup.ts";
+import { cleanupManagedWorktree } from "../managed-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import type { T3ChatClient } from "./t3-client.ts";
 
@@ -203,14 +204,7 @@ export class ProjectWorktreeCleanup {
       }
       const gate = continuationGate(this.store, offer.originId);
       if (gate) return { status: "pending" as const, reason: gate };
-      const report = await this.rpc.request(
-        "server.runStorageCleanup",
-        { worktree: offer.target },
-        {
-          mutation: true,
-          timeoutMs: 300_000,
-        },
-      );
+      const report = await cleanupManagedWorktree(this.store, offer.target);
       const entry = report.entries.find((entry) => entry.path === offer.target.path);
       if (entry?.outcome === "removed") {
         this.save({ ...offer, status: "removed", reason: undefined });

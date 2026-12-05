@@ -18,6 +18,8 @@
 
 ### Host
 
+- Tot retires verified worker checkouts and branches after merge. Deleting a worker keeps unmerged work and local files, including ignored files.
+
 - Codex diagnostic logs hide custom values passed as tool-server headers and environment variables.
 - Claude diagnostics distinguish reasoning that was interrupted from reasoning that finished.
 

@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { mergeRetained } from "../accepted-runs.ts";
 import { normalizeModelSelection } from "../model-options.ts";
+import { workerDeleteCleanupKey } from "../managed-worktree-cleanup.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { isRecord } from "../shared/json.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -824,6 +823,12 @@ export async function dismissProjectWorker(
     }
   }
 
+  if (!projection.thread.deletedAt && projectId && worktreePath && thread.branch) {
+    store.set(workerDeleteCleanupKey(environmentId, threadId), {
+      projectId, threadId, path: worktreePath, branch: thread.branch,
+    });
+  }
+
   // 2. Delete the native worker thread in Orchestrator V2 if not already deleted.
   if (!projection.thread.deletedAt) {
     await rpc.request(
@@ -851,6 +856,8 @@ export async function dismissProjectWorker(
       parentThreadId,
       title,
       dismissedAt,
+      worktreePath,
+      branch: thread.branch ?? null,
       note: "User deleted this worker thread because it is no longer needed. Forget it, do not resume it, and do not follow up on it.",
     });
 
@@ -895,33 +902,7 @@ export async function dismissProjectWorker(
     if (inputsChanged) store.set("pending-input-records", updatedInputs);
   });
 
-  // 4. Safely clean up an unused dedicated git worktree if it is separate from the main checkout.
-  let worktreeCleaned = false;
-  if (worktreePath && projectId) {
-    try {
-      const shell = await rpc.shellSnapshot({ projectId, leadThreadId: session.threadId });
-      const project = shell.projects.find((item) => item.id === projectId);
-      const root = project?.workspaceRoot ? resolve(project.workspaceRoot) : null;
-      const targetPath = resolve(worktreePath);
-      const otherUsers = shell.threads.some(
-        (candidate) =>
-          candidate.id !== threadId &&
-          !candidate.deletedAt &&
-          candidate.worktreePath &&
-          resolve(candidate.worktreePath) === targetPath,
-      );
-      if (root && targetPath !== root && !otherUsers) {
-        execFileSync("git", ["-C", root, "worktree", "remove", "--force", targetPath], {
-          stdio: "ignore",
-          timeout: 8000,
-        });
-        worktreeCleaned = true;
-      }
-    } catch {
-      // Non-fatal: thread is already deleted even if the worktree was already gone or busy.
-    }
-  }
 
   chat.notify(["agents", "work"]);
-  return { ok: true, threadId, projectId, title, worktreeCleaned };
+  return { ok: true, threadId, projectId, title, worktreeCleaned: false };
 }

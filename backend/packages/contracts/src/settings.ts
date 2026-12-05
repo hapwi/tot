@@ -998,6 +998,7 @@ export function shouldRecommendDatabaseCompaction(status: DatabaseStorageStatus)
 }
 
 export const StorageCleanupReportEntry = Schema.Struct({
+  ownedRemoteRepository: Schema.optionalKey(Schema.String),
   eligible: Schema.optional(Schema.Boolean),
   kind: Schema.Literals(["worktree", "browser-artifacts", "logs"]),
   outcome: Schema.Literals(["removed", "kept", "failed"]),
@@ -1029,6 +1030,7 @@ export const ManagedWorktreeCleanup = Schema.Struct({
   deliveredCommit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   threadIds: Schema.NonEmptyArray(ThreadId),
   discardLocalChanges: Schema.optionalKey(Schema.Boolean),
+  deletedOwner: Schema.optionalKey(Schema.Boolean),
   projectBotCleanup: Schema.optionalKey(Schema.Struct({
     parentThreadId: ThreadId,
     integrationThreadId: Schema.optionalKey(ThreadId),

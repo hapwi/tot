@@ -34,6 +34,15 @@ export function recordedCleanupWorkers(store: Store, workId: string, children?: 
   ];
 }
 
+export type WorkerDeleteCleanup = {
+  projectId: string;
+  threadId: string;
+  path: string;
+  branch: string;
+};
+export const workerDeleteCleanupKey = (environmentId: string, threadId: string) =>
+  `managed-worker-delete:${environmentId}:${threadId}`;
+
 /** Revalidate native ownership after local closeout, before deleting the delivered remote ref. */
 export async function cleanupManagedRemoteBranch(
   store: Store,
@@ -41,6 +50,7 @@ export async function cleanupManagedRemoteBranch(
   target: ManagedWorktreeCleanup,
   assertCurrent = () => {},
   remove = cleanupRemoteBranch,
+  ownedRemoteRepository?: string,
 ) {
   const assertOwners = () => {
     assertCurrent();
@@ -56,15 +66,41 @@ export async function cleanupManagedRemoteBranch(
   const project = shell.projects.find((project) => project.id === target.projectId);
   if (!project?.workspaceRoot)
     throw new Error("The project root is unavailable; remote branch retained.");
-  if (
-    [...shell.threads, ...shell.archivedThreads].some(
-      (thread) =>
-        thread.projectId === target.projectId &&
-        (thread.branch === target.branch || thread.worktreePath === target.path),
+  const verifyBindings = async () => {
+    assertOwners();
+    const current = await rpc.shellSnapshot();
+    if (
+      !current.projects.some(
+        (entry) => entry.id === target.projectId && entry.workspaceRoot === project.workspaceRoot,
+      )
     )
-  )
-    throw new Error("A native thread still uses this branch or checkout; remote branch retained.");
-  return remove(project.workspaceRoot, target.branch, target.expectedHead, assertOwners);
+      throw new Error("The project root changed; remote branch retained.");
+    if (
+      [...current.threads, ...current.archivedThreads].some(
+        (thread) =>
+          thread.branch === target.branch ||
+          thread.worktreePath === target.path ||
+          (target.threadIds.includes(thread.id) &&
+            (thread.pinnedAt ||
+              thread.activeRunId ||
+              thread.pendingRuntimeRequest ||
+              thread.pendingBackgroundTasks?.length ||
+              thread.settledOverride === "active")),
+      )
+    )
+      throw new Error(
+        "A native thread still uses this branch or checkout; remote branch retained.",
+      );
+  };
+  await verifyBindings();
+  return remove(
+    project.workspaceRoot,
+    target.branch,
+    target.expectedHead,
+    verifyBindings,
+    undefined,
+    ownedRemoteRepository,
+  );
 }
 
 /** An advertised, path-scoped native operation. Never fall back to the old global sweep. */
@@ -72,14 +108,28 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
   const environmentId = store.get("chat-t3-runtime")?.environmentId;
   const knownOwners = new Set<string>();
   const targetThreads = new Set(target.threadIds);
+  if (target.deletedOwner) {
+    const [id] = target.threadIds;
+    const intent =
+      id && store.get<WorkerDeleteCleanup>(workerDeleteCleanupKey(environmentId ?? "", id));
+    if (
+      target.threadIds.length !== 1 ||
+      !intent ||
+      intent.projectId !== target.projectId ||
+      intent.path !== target.path ||
+      intent.branch !== target.branch
+    )
+      throw new Error("No exact worker deletion receipt matches this checkout.");
+    knownOwners.add(id);
+  }
   const children = projectBotCleanupOwners(store, environmentId);
   if (
     !target.discardLocalChanges &&
     store.db
       .prepare(
-        "SELECT 1 FROM settings WHERE key GLOB 'project-worktree-cleanup:*' AND json_extract(value, '$.target.path') = ? AND json_extract(value, '$.target.branch') = ? AND json_extract(value, '$.target.projectId') = ? AND json_extract(value, '$.status') IN ('pending', 'kept') LIMIT 1",
+        "SELECT 1 FROM settings WHERE key GLOB 'project-worktree-cleanup:*' AND json_extract(value, '$.target.path') = ? AND json_extract(value, '$.target.branch') = ? AND json_extract(value, '$.target.projectId') = ? AND (json_extract(value, '$.status') = 'kept' OR (json_extract(value, '$.status') = 'pending' AND ? = 0)) LIMIT 1",
       )
-      .get(target.path, target.branch, target.projectId)
+      .get(target.path, target.branch, target.projectId, Number(Boolean(target.projectBotCleanup)))
   )
     throw new Error("An existing worktree cleanup decision must be honored.");
   const workIds = new Set([...store.all("work").map((work) => work.id), ...children.keys()]);
@@ -92,15 +142,16 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
     );
     const ownsTarget = owners.length > 0;
     if (ownsTarget) {
-      const gate = continuationGate(store, workId);
+      const gate = continuationGate(store, workId, { deletedWorker: target.deletedOwner });
       if (gate) throw new Error(gate);
       if (
-        store.get(`stop:${workId}`) ||
-        owners.some(
-          (owner) =>
-            (owner.runId && store.get(`stopped-run:${owner.runId}`)) ||
-            ("taskId" in owner && owner.taskId && store.get(`stop:${owner.taskId}`)),
-        )
+        !target.deletedOwner &&
+        (store.get(`stop:${workId}`) ||
+          owners.some(
+            (owner) =>
+              (owner.runId && store.get(`stopped-run:${owner.runId}`)) ||
+              ("taskId" in owner && owner.taskId && store.get(`stop:${owner.taskId}`)),
+          ))
       )
         throw new Error("An owner was stopped; retain its checkout.");
       if (
@@ -163,7 +214,7 @@ export async function cleanupManagedWorktree(store: Store, target: ManagedWorktr
   const client = new T3ChatClient(store);
   try {
     const descriptor = await client.descriptor();
-    if (descriptor.capabilities?.totManagedWorktreeCleanup !== true)
+    if (descriptor.capabilities?.totManagedWorktreeProvenance !== true)
       throw new Error(
         "This Tot backend needs the managed-worktree cleanup update. No removal was attempted.",
       );
@@ -180,6 +231,7 @@ export async function cleanupManagedWorktree(store: Store, target: ManagedWorktr
     const sameCheckout = (item: (typeof pending)[number]) =>
       item.environmentId === environmentId &&
       item.target.projectId === target.projectId &&
+      Boolean(item.target.deletedOwner) === Boolean(target.deletedOwner) &&
       item.target.path === target.path &&
       item.target.branch === target.branch &&
       item.target.expectedHead === target.expectedHead &&

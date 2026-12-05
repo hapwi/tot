@@ -8,11 +8,12 @@ export async function cleanupRemoteBranch(
   root: string,
   branch: string,
   expectedHead: string,
-  assertCurrent: () => void,
+  assertCurrent: () => void | Promise<void>,
   run: Run = async (command, args) =>
     (
       await execute(command, args, { cwd: root, timeout: 20000, maxBuffer: 1024 * 1024 })
     ).stdout.trim(),
+  ownedRemoteRepository?: string,
 ) {
   if (
     !/^[a-f0-9]{40}$/.test(expectedHead) ||
@@ -32,13 +33,22 @@ export async function cleanupRemoteBranch(
   const fetchMatch = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(
     fetchUrl,
   );
-  if (fetchMatch?.[1] !== match[1])
+  if (fetchMatch?.[1]?.toLowerCase() !== match[1]?.toLowerCase())
     throw new Error("Fetch and push destinations differ; remote branch retained.");
   const repo = match[1]!;
+  if (ownedRemoteRepository !== undefined && ownedRemoteRepository !== repo.toLowerCase())
+    throw new Error("The push destination changed after Tot created this branch.");
   const gh = (...args: string[]) => run("gh", [...args, "--repo", repo]);
   const advertised = await git("ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`);
   const main = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(advertised)?.[1];
-  if (!main || main === branch) throw new Error("Preserve the live default branch.");
+  const defaultHead = /^([a-f0-9]{40})\tHEAD$/m.exec(advertised)?.[1];
+  if (
+    !main ||
+    !defaultHead ||
+    main === branch ||
+    /^(?:(?:main|master)$|release(?:[/-]|$))/i.test(branch)
+  )
+    throw new Error("Preserve the live default and release branches.");
   const remoteHead = advertised
     .split("\n")
     .find((line) => line.endsWith(`\trefs/heads/${branch}`))
@@ -57,24 +67,35 @@ export async function cleanupRemoteBranch(
         "--limit",
         "100",
         "--json",
-        "headRefOid,headRefName,baseRefName,isCrossRepository",
+        "headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit",
       ),
     );
-    if (
-      !pulls.some(
-        (pr: {
-          headRefOid: string;
-          headRefName: string;
-          baseRefName: string;
-          isCrossRepository: boolean;
-        }) =>
-          pr.headRefOid === expectedHead &&
-          pr.headRefName === branch &&
-          pr.baseRefName === main &&
-          pr.isCrossRepository === false,
-      )
-    )
+    const pr = pulls.find(
+      (pr: {
+        headRefOid: string;
+        headRefName: string;
+        baseRefName: string;
+        isCrossRepository: boolean;
+        mergeCommit?: { oid: string };
+      }) =>
+        pr.headRefOid === expectedHead &&
+        pr.headRefName === branch &&
+        pr.baseRefName === main &&
+        pr.isCrossRepository === false &&
+        /^[a-f0-9]{40}$/.test(pr.mergeCommit?.oid ?? ""),
+    );
+    if (!pr)
       throw new Error("No exact merged PR into the default branch verifies this remote head.");
+    await git("fetch", "--no-write-fetch-head", "--no-tags", "origin", `refs/heads/${main}`);
+    await git("merge-base", "--is-ancestor", pr.mergeCommit.oid, defaultHead);
+    const api = (...args: string[]) => run("gh", ["api", ...args]);
+    const endpoint = `repos/${repo}/branches/${encodeURIComponent(branch)}`;
+    const [protection, rules] = await Promise.all([
+      api(endpoint).then(JSON.parse),
+      api(`repos/${repo}/rules/branches/${encodeURIComponent(branch)}`).then(JSON.parse),
+    ]);
+    if (protection?.protected !== false || !Array.isArray(rules) || rules.length)
+      throw new Error("Remote branch is protected, or protection could not be verified.");
     for (const selector of ["--base", "--head"])
       if (
         // A malformed gh --json result must throw and abort deletion; the cleanup caller retains the branch.
@@ -105,7 +126,12 @@ export async function cleanupRemoteBranch(
       .includes(`refs/heads/${branch}`)
   )
     throw new Error("Complete native local branch cleanup first.");
-  assertCurrent();
+  if (
+    remoteHead &&
+    (await git("ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`)) !== advertised
+  )
+    throw new Error("Default branch or remote ref changed during cleanup.");
+  await assertCurrent();
   if (remoteHead)
     await git(
       "push",

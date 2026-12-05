@@ -139,6 +139,7 @@ export interface CreateWorktreeProgress {
 }
 
 export interface CreateWorktreeOptions {
+  readonly managedOwner?: { readonly projectId: string; readonly threadId: string };
   readonly progress?: CreateWorktreeProgress;
   /**
    * Null (or omitted, for callers without settings access) defers to the
