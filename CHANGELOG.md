@@ -11,6 +11,7 @@
 
 - Cross-project starts keep their verified scope when unrelated messages arrive in the same conversation turn.
 - Worker Delete reports held messages or decisions without stopping or clearing work, and can be retried after the blocker is resolved.
+- Cancel confirms removal of the selected queued or held message and shows a failure if Tot cannot confirm it. It leaves the rest of the queue alone.
 
 ### Development and packaging
 

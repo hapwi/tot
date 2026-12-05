@@ -2820,7 +2820,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   const threadId = "worker";
   const environmentId = "native";
   const paused = nativeRun("current", threadId, "interrupted", { ordinal: 4 });
-  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true });
+  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true, startedAt: null });
   const other = nativeRun("other-held", threadId, "queued", { ordinal: 7, queueHeld: true });
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project" }),
@@ -2870,6 +2870,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
     commandId: commands[0]?.commandId,
     threadId,
     runId: queued.id,
+    expectedMessageId: queued.userMessageId,
   });
   assert.equal(other.status, "queued");
   assert.equal(other.queueHeld, true);
@@ -2885,6 +2886,43 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   rememberStoppedAgent(f.store, saved, "pause");
   assert.deepEqual(f.store.get("paused-agents"), [{ ...saved, environmentId: "another-environment" }]);
   assert.equal(commands.length, 1, "stopping an already-paused run must not restart, re-interrupt or release others");
+});
+
+test("exact queue cancellation trusts a committed receipt even when bounded history drops the run", async (t) => {
+  const f = fixture(t);
+  const threadId = "worker";
+  const environmentId = "native";
+  const finished = nativeRun("finished", threadId, "completed");
+  const held = nativeRun("held", threadId, "queued", { ordinal: 2, queueHeld: true });
+  const neighbor = nativeRun("neighbor", threadId, "queued", { ordinal: 3 });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project" }),
+    runs: [finished, held, neighbor],
+    messages: [nativeMessage(held.userMessageId!, { threadId, runId: held.id })],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId, threadId, runId: finished.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted",
+  });
+  const commands: ChatCommand[] = [];
+  const target = { action: "cancel-queued", environmentId, threadId, runId: held.id };
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (commands.length === 1) throw new Error("The connection dropped.");
+    worker.runs = [finished, neighbor];
+    return { sequence: 42 };
+  });
+
+  await assert.rejects(controlProjectWorker(f.chat, target), /Cancellation could not be confirmed/);
+  assert.deepEqual(worker.runs, [finished, held, neighbor]);
+  assert.deepEqual(await controlProjectWorker(f.chat, target), {
+    environmentId, threadId, runId: held.id, status: "confirmed",
+  });
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  assert.equal((await controlProjectWorker(f.chat, { action: "read", threadId }))
+    .queue?.map((entry) => entry.runId).join(), neighbor.id);
 });
 
 test("an exact settled cancellation is inspectable but cannot be resumed", async (t) => {

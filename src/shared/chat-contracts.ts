@@ -3657,6 +3657,7 @@ type ChatRecord220 = {
   commandId: string;
   threadId: string;
   runId: string;
+  expectedMessageId?: string;
 };
 type ChatRecord221 = {
   [key: string]: unknown;
@@ -6127,6 +6128,7 @@ export type ChatOutput4 = ChatRecord65;
 export type ChatInput5 = {
   [key: string]: unknown;
   threadId: string;
+  includeRunId?: string;
   projectBotMessageIds?: Array<string>;
   projectBotAssignmentRunId?: string;
   recoverProjectBotCompletions?: boolean;
