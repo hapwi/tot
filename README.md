@@ -49,7 +49,7 @@ Ask what changed, inspect Files, Changes or Changelog, and open a worker's resul
 
 Desktop provides project browser previews alongside chat. Tot also exposes browser and HTML tools in its own conversation. Local file and Git views depend on an authorized workspace available to the Tot host.
 
-Open **Work area → + → Simulator** to preview an iPhone app without installing it on a phone. Use Xcode on the Tot host if it’s a Mac, or connect a Mac over SSH. If the iOS runtime is missing, choose **Install iOS runtime** in the tab. Tot, project bots, and workers can discover and drive an already-open simulator when agent access is enabled. Closing the Simulator tab ends the selected session without shutting down the Mac’s simulator.
+Open **Work area → + → Simulator** to preview an iPhone app without installing it on a phone. Use Xcode on the Tot host if it’s a Mac, or connect a Mac over SSH. If the iOS runtime is missing, choose **Install iOS runtime** in the tab. Main Tot, personas, and workers can discover and drive an already-open simulator when their agent device access is enabled. Project bots coordinate simulator work through their workers. Closing the Simulator tab ends the selected session without shutting down the Mac’s simulator.
 
 To test a build, ask Tot to build for iOS Simulator on the connected Mac, install the build on the iPhone already open in the work area, and verify the requested behavior there. Tot uses its own simulator tools, even if the desktop client is on Linux. It does not use the physical iPhone or require a separate T3 Code app.
 

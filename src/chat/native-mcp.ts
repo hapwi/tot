@@ -84,11 +84,12 @@ const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
     : 60000;
 
-type BrowserRoute =
+type BrowserRoute = (
   | { binding: "unresolved" }
   | { binding: "background"; sourceWorkId: string; hostOnly?: true }
   | { binding: "host"; clientId: null }
-  | { binding: "device"; clientId: string; pinnedByRoutine?: true };
+  | { binding: "device"; clientId: string }
+) & { pinnedByRoutine?: true };
 
 const browserTabTarget = (operation: string, args: Record<string, unknown>) =>
   operation === BROWSER_ACT
@@ -473,7 +474,7 @@ export class NativeMcp {
         if (occurrence?.browserClientId)
           return { binding: "device", clientId: occurrence.browserClientId, pinnedByRoutine: true };
         if (occurrence?.sourceWorkId && occurrence.sourceWorkId !== sourceWorkId)
-          return this.browserRoute(occurrence.sourceWorkId);
+          return { ...this.browserRoute(occurrence.sourceWorkId), pinnedByRoutine: true };
       }
       const original =
         kind === "request-control"
@@ -490,7 +491,7 @@ export class NativeMcp {
     if (saved?.nativePreview && id === `disconnected:${saved.clientId}`) {
       const pending = saved.pendingBrowser;
       const registered = pending && this.browsers?.registeredOnDevice(pending.id, pending.deviceId);
-      const linkedWindow = live?.clientId === saved.clientId && live.nativePreview
+      const linkedWindow = !pending && live?.clientId === saved.clientId && live.nativePreview
         ? live.browserClientId
         : undefined;
       id = registered ? pending.id : linkedWindow ?? id;
@@ -537,7 +538,11 @@ export class NativeMcp {
     return undefined;
   }
   /** One exact child receipt can supply a deliberate route. Several receipts are not a guess. */
-  private receiptRoute(childThreadId: string, parentThreadId: string | null): BrowserRoute | undefined {
+  private async receiptRoute(
+    childThreadId: string,
+    parentThreadId: string | null,
+    assertCurrent: () => void,
+  ): Promise<BrowserRoute | undefined> {
     // The child's accepted dispatch names its request; that request's device is the child's.
     const environmentId = this.chat.rpc.runtime().environmentId;
     const bound = environmentId
@@ -545,6 +550,7 @@ export class NativeMcp {
       : null;
     if (bound?.route === "child") {
       if (bound.stopped) throw new Error("The browser request's source has stopped.");
+      await this.awaitRequestLink(bound.originId, assertCurrent);
       return this.browserRoute(bound.originId);
     }
     if (!environmentId || !parentThreadId) return undefined;
@@ -561,12 +567,16 @@ export class NativeMcp {
       return { binding: "unresolved" };
     if (this.chat.store.get(`stop:${source}`))
       throw new Error("The browser request's source has stopped.");
+    await this.awaitRequestLink(source, assertCurrent);
+    if (this.chat.store.get(`stop:${source}`))
+      throw new Error("The browser request's source has stopped.");
     return this.browserRoute(source);
   }
-  private childBrowserRoute(
+  private async childBrowserRoute(
     projection: ChatProjection,
     run: ChatProjection["runs"][number] | undefined,
-  ): BrowserRoute {
+    assertCurrent: () => void,
+  ): Promise<{ route: BrowserRoute; assertSource?: () => void }> {
     if (projection.thread.id.startsWith("tot-project-bot:") && run) {
       const binding = projectBotBinding(
         this.chat.store,
@@ -574,9 +584,9 @@ export class NativeMcp {
         projection,
         run.id,
       );
-      return binding && !binding.stopped
-        ? this.browserRoute(binding.originId)
-        : { binding: "unresolved" };
+      if (!binding || binding.stopped) return { route: { binding: "unresolved" } };
+      await this.awaitRequestLink(binding.originId, assertCurrent);
+      return { route: this.browserRoute(binding.originId) };
     }
     const messageId =
       run &&
@@ -592,21 +602,33 @@ export class NativeMcp {
           `persona-browser-input:${projection.thread.id}:${inputId}`,
         )
       : undefined;
-    const messageBound =
-      !personaInput?.sourceWorkId && inputId && this.chat.rpc.runtime().environmentId
+    const messageBinding = () =>
+      inputId && this.chat.rpc.runtime().environmentId
         ? actingFor(this.chat.store, {
             environmentId: this.chat.rpc.runtime().environmentId!,
             threadId: projection.thread.id,
             messageId: inputId,
           })
         : null;
-    if (messageBound?.stopped) return { binding: "unresolved" };
-    if (personaInput?.routineBrowserClientId &&
-        this.chat.store.get(`persona-request-kind:${projection.thread.id}:${inputId}`) === "routine")
-      return { binding: "device", clientId: personaInput.routineBrowserClientId, pinnedByRoutine: true };
+    const messageBound = messageBinding();
+    const routine = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${inputId}`) === "routine";
     const personaSource = personaInput?.sourceWorkId ?? messageBound?.originId;
+    const assertSource = () => {
+      assertCurrent();
+      const current = messageBinding();
+      if (current?.stopped || current?.dispatch !== messageBound?.dispatch ||
+          current?.originId !== messageBound?.originId ||
+          (messageBound && personaSource !== messageBound.originId) ||
+          (personaSource && this.chat.store.get(`stop:${personaSource}`)))
+        throw new Error("The browser request's source changed or stopped. No other computer was used.");
+    };
+    assertSource();
+    if (personaInput?.routineBrowserClientId && routine)
+      return { route: { binding: "device", clientId: personaInput.routineBrowserClientId, pinnedByRoutine: true }, assertSource };
     if (personaSource) {
       const source = personaSource;
+      await this.awaitRequestLink(source, assertSource);
+      assertSource();
       const hasClient =
         this.chat.store.get(`work-client:${source}`) ||
         this.chat.engine?.workArea?.clientFor(source);
@@ -624,8 +646,9 @@ export class NativeMcp {
           route,
         );
       }
-      return route;
+      return { route: routine ? { ...route, pinnedByRoutine: true } : route, assertSource };
     }
+    if (routine) return { route: { binding: "unresolved", pinnedByRoutine: true }, assertSource };
     const environmentId = this.chat.rpc.runtime().environmentId;
     const runBound =
       run && environmentId
@@ -637,16 +660,19 @@ export class NativeMcp {
         : null;
     if (runBound?.route === "child") {
       if (runBound.stopped) throw new Error("The browser request's source has stopped.");
-      return this.browserRoute(runBound.originId);
+      await this.awaitRequestLink(runBound.originId, assertCurrent);
+      if (this.chat.store.get(`stop:${runBound.originId}`))
+        throw new Error("The browser request's source has stopped.");
+      return { route: this.browserRoute(runBound.originId) };
     }
     const parentId = projection.thread.lineage.parentThreadId;
-    const receipt = this.receiptRoute(projection.thread.id, parentId ?? null);
-    if (receipt) return receipt;
+    const receipt = await this.receiptRoute(projection.thread.id, parentId ?? null, assertCurrent);
+    if (receipt) return { route: receipt };
     const current = this.storedRoute(this.chat.store.get(`desktop-browser-thread:${projection.thread.id}`));
-    if (current) return current;
+    if (current) return { route: current };
     // The parent's latest browser can belong to an entirely different request.
-    if (parentId) return { binding: "unresolved" };
-    return { binding: "background", sourceWorkId: projection.thread.id, hostOnly: true };
+    if (parentId) return { route: { binding: "unresolved" } };
+    return { route: { binding: "background", sourceWorkId: projection.thread.id, hostOnly: true } };
   }
   /** Each queued persona input retains its own requesting device, including late client links. */
   bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string, routineBrowserClientId?: string) {
@@ -702,13 +728,13 @@ export class NativeMcp {
       );
     };
     // An app that predates the link never sends one: it pays one bounded wait per request.
-    if (this.linkWaits.has(sourceWorkId) || !linkable()) return;
+    if (this.linkWaits.has(sourceWorkId) || !linkable()) return false;
     const deadline = Date.now() + INPUT_LINK_WAIT_MS;
     while (linkable() && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       assertCurrent();
     }
-    if (!linkable()) return;
+    if (!linkable()) return true;
     this.linkWaits.add(sourceWorkId);
     throw new Error(
       "This request's device link has not reached the host yet. Retry this browser call in a moment; the request stays pending and no other computer's browser was used.",
@@ -1384,20 +1410,23 @@ export class NativeMcp {
       return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const threadId = projection.thread.id;
-    const route = this.childBrowserRoute(projection, activeRun || undefined);
-    const requestedTab = browserTabTarget(operation, args);
-    const tabId = route.binding === "device" && route.pinnedByRoutine ? undefined : requestedTab;
-    const retained = tabId ? this.browsers?.workerTabClient?.(threadId, tabId) : undefined;
-    const hostTab = tabId && this.browsers?.ownsCreatedTab?.(null, threadId, tabId, threadId);
     const currentProjectRequest = () => projectBot && activeRun
       ? projectBotBinding(this.chat.store, this.chat.requireSession().environmentId, projection, activeRun.id)
       : null;
     const originId = currentProjectRequest()?.originId;
-    const assertBrowserCurrent = () => {
+    const assertProjectCurrent = () => {
       assertCurrent();
       const origin = currentProjectRequest();
-      if (origin?.stopped || origin?.originId !== originId ||
-          (projectBot && !origin && (retained || hostTab)))
+      if (origin?.stopped || origin?.originId !== originId)
+        throw new Error("The project request is no longer active.");
+    };
+    const { route, assertSource } = await this.childBrowserRoute(projection, activeRun || undefined, assertProjectCurrent);
+    const tabId = route.pinnedByRoutine ? undefined : browserTabTarget(operation, args);
+    const retained = tabId ? this.browsers?.workerTabClient?.(threadId, tabId) : undefined;
+    const hostTab = tabId && this.browsers?.ownsCreatedTab?.(null, threadId, tabId, threadId);
+    const assertBrowserCurrent = () => {
+      (assertSource ?? assertProjectCurrent)();
+      if (projectBot && !originId && (retained || hostTab))
         throw new Error("The project request is no longer active.");
     };
     assertBrowserCurrent();
@@ -1475,7 +1504,7 @@ export class NativeMcp {
   }
 
   /** Resolve native subagents through the exact project run that delegated each child. */
-  private async projectBrowserOrigin(
+  async projectRequestOrigin(
     projection: ChatProjection,
     environmentId: string,
     runId: string,
@@ -1510,7 +1539,7 @@ export class NativeMcp {
       );
       if (!child?.runId) return null;
       if (store.get(`stopped-run:${child.runId}`))
-        throw new Error("The parent assignment stopped. No other computer was used.");
+        throw new Error("The parent assignment stopped.");
       acceptedRunId = child.runId;
     }
     return null;
@@ -1527,13 +1556,19 @@ export class NativeMcp {
     runId?: string,
   ) {
     const environmentId = this.chat.rpc.runtime().environmentId;
+    const { browserComputer = "request", ...input } = args;
+    if (browserComputer !== "request" && browserComputer !== "workerHost")
+      throw new Error("Choose the requesting computer or the project worker host.");
+    const operation = await this.operation(claims, name);
+    if (!operation || (!browserOperation(operation) && operation !== BROWSER_ACT))
+      throw new Error("This is not an available Tot browser operation.");
     const routes = new Map<string, BrowserRoute>();
     const sources: { workId: string; sourceId: string; route: BrowserRoute }[] = [];
     // The exact run's accepted dispatch names its request. A follow-up from another computer to
     // an existing worker therefore uses that follow-up's device, not an ambiguous thread history.
     const bound =
       runId && environmentId
-        ? await this.projectBrowserOrigin(projection, environmentId, runId)
+        ? await this.projectRequestOrigin(projection, environmentId, runId)
         : null;
     if (bound?.route === "worker" || bound?.projectId) {
       if (
@@ -1544,6 +1579,12 @@ export class NativeMcp {
         throw new Error(
           "This worker run's accepted request stopped or changed project. No other computer was used.",
         );
+      if (runId && environmentId && browserComputer === "request" &&
+          await this.awaitRequestLink(bound.originId, assertCurrent)) {
+        const latest = await this.projectRequestOrigin(projection, environmentId, runId);
+        if (latest?.originId !== bound.originId || latest?.dispatch !== bound.dispatch || latest.stopped)
+          throw new Error("This worker run's accepted request changed or stopped. No other computer was used.");
+      }
       const workId = bound.taskId ?? bound.originId;
       const route = this.browserRoute(bound.originId, workId);
       routes.set(JSON.stringify(route), route);
@@ -1576,16 +1617,13 @@ export class NativeMcp {
         sources.push({ workId: work.id, sourceId: receipt.source.workId, route });
       }
     }
-    const { browserComputer = "request", ...input } = args;
-    if (browserComputer !== "request" && browserComputer !== "workerHost")
-      throw new Error("Choose the requesting computer or the project worker host.");
     const requestRoute = routes.size === 1 ? routes.values().next().value : undefined;
     const tabId = browserTabTarget(name, input);
     // A new device request keeps its own browser. An exact owned tab can still be continued
     // on its original computer, as can an unambiguous existing session with no device link.
     const retained =
       browserComputer === "request" && sources.length &&
-      !sources.some(({ route }) => route.binding === "device" && route.pinnedByRoutine) &&
+      !sources.some(({ route }) => route.pinnedByRoutine) &&
       (tabId !== undefined || !requestRoute || requestRoute.binding === "unresolved")
         ? this.browsers?.workerTabClient?.(projection.thread.id, tabId)
         : undefined;
@@ -1611,9 +1649,6 @@ export class NativeMcp {
           "The worker's accepted browser computer changed or its request stopped. No other computer was used.",
         );
     };
-    const operation = await this.operation(claims, name);
-    if (!operation || (!browserOperation(operation) && operation !== BROWSER_ACT))
-      throw new Error("This is not an available Tot browser operation.");
     await verify();
     current();
     return this.callBrowser(

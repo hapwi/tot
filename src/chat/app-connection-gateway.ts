@@ -18,6 +18,8 @@ import { listMcpTools } from "../t3.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
+import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
 import { isRecord } from "../shared/json.ts";
 import { consultationToolAllowed, isPersonaConsultationThread, personaCollaborationTool } from "./persona-collaboration.ts";
 
@@ -141,6 +143,7 @@ export async function appConnectionGateway(
       !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
       name !== terminalTool.name &&
+      name !== sharedSkillTool.name &&
       !isShadcnTool(name) &&
       name !== personaCollaborationTool.name &&
       name !== BROWSER_ACT &&
@@ -219,11 +222,13 @@ export async function appConnectionGateway(
             (tool) =>
               !isShadcnTool(tool.name) &&
               tool.name !== personaCollaborationTool.name &&
+              tool.name !== sharedSkillTool.name &&
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
           terminalTool,
+          sharedSkillTool,
           ...shadcnTools,
           ...(consultation ? [personaCollaborationTool] : []),
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
@@ -262,6 +267,22 @@ export async function appConnectionGateway(
             const [, latest] = await Promise.all([native.rpc("ping", {}), currentSession()]);
             return latest.projection;
           });
+      } else if (name === sharedSkillTool.name) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        const { thread } = projection;
+        const run = projection.runs.find((run) => run.providerThreadId === source.id &&
+          ["preparing", "starting", "running", "waiting"].includes(run.status));
+        if (!run || thread.deletedAt || thread.archivedAt || thread.settledAt || thread.settledOverride === "settled")
+          throw new Error("Shared skills need an active project worker run.");
+        const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
+        if (!owner || !thread.projectId || owner.projectId !== thread.projectId)
+          throw new Error("Shared skills need the worker's exact accepted request in this project.");
+        if (chat.rpc.runtime().environmentId !== identity.environmentId || owner.stopped ||
+            chat.store.get(`stopped-run:${run.id}`) || chat.store.get(`stop:${owner.originId}`) ||
+            continuationGate(chat.store, owner.originId) || (owner.taskId && continuationGate(chat.store, owner.taskId)))
+          throw new Error("The worker's accepted request changed, stopped or was held.");
+        result = callSharedSkill(chat.store, owner.originId, args);
       } else if (isShadcnTool(name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
