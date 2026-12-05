@@ -479,15 +479,121 @@ fn unfinished_fixture() -> super::State {
         "projectBots": [{"id":"project","projectId":"repo","name":"Tot","threadId":"bot-thread",
             "workers":[{"threadId":"paused", "title":"Check the settings migration", "status":"interrupted", "paused":true}]}],
         "unfinishedWork": [
-            {"id":"held","title":"iPhone install","status":"On hold","reason":"Waiting for you to resume it."},
+            {"id":"held","title":"iPhone install","status":"On hold","reason":"Waiting for you to resume it.",
+             "category":"held","controls":{"revision":"held-v1",
+                "dismiss":{"kind":"unavailable","reason":"Use the original hold controls."},
+                "retry":{"kind":"unavailable","reason":"Use the original hold controls."}}},
             {"id":"blocked","title":"Integrate the fix","status":"Blocked","reason":"The integration branch has conflicts.",
-             "projectId":"repo","target":{"kind":"worker","threadId":"child"}},
+             "projectId":"repo","target":{"kind":"worker","threadId":"child"},"category":"blocked",
+             "controls":{"revision":"blocked-v1","dismiss":{"kind":"available"},
+                "retry":{"kind":"project-chat","botId":"project","threadId":"bot-thread"}}},
+            {"id":"workspace","title":"Find speaker software","status":"Research needs attention",
+             "reason":"The speaker model has not been confirmed.","category":"blocked",
+             "controls":{"revision":"workspace-v1","dismiss":{"kind":"available"},
+                "retry":{"kind":"unavailable","reason":"No project is recorded. Review the request in Tot chat."}}},
             {"id":"review","title":"Keyboard navigation fix","status":"In review","reason":"Waiting for the maintainer to review the pull request.",
-             "projectId":"repo","target":{"kind":"pull-request","url":"https://github.com/example/project/pull/17"}}
+             "projectId":"repo","target":{"kind":"pull-request","url":"https://github.com/example/project/pull/17"},
+             "category":"review","controls":{"revision":"review-v1",
+                "dismiss":{"kind":"unavailable","reason":"Continue the review from its pull request or worker."},
+                "retry":{"kind":"unavailable","reason":"Continue the review from its pull request or worker."}}}
         ]
     })).unwrap();
     s.in_flight = true;
+    s.can_operate = true;
     s
+}
+
+#[test]
+fn in_flight_regular_catalog_keeps_the_settled_scope_without_duplicate_attention() {
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::Duration};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, request) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut first = String::new();
+        BufReader::new(&mut socket).read_line(&mut first).unwrap();
+        arrived.send(first).unwrap();
+        let body = r#"{"projectBots":[]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.in_flight = true;
+    s.refresh_catalog();
+    assert_eq!(request.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "GET /api/act-as?settledProject=project HTTP/1.1\r\n");
+    server.join().unwrap();
+}
+
+#[test]
+fn in_flight_does_not_report_empty_while_attention_is_unresolved() {
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::{Duration, Instant}};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (response_sent, served) = std::sync::mpsc::channel();
+    let (catalog_started, started) = std::sync::mpsc::channel();
+    let (release, pending) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut catalog, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut catalog).read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/act-as "), "{request}");
+        catalog_started.send(()).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        request.clear();
+        BufReader::new(&mut socket).read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/in-flight "), "{request}");
+        let body = r#"{"environmentId":"env","projectIds":[],"items":[{"id":"proof","title":"Waiting on a fixture","status":"Blocked","reason":"A saved blocker."}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        response_sent.send(Instant::now()).unwrap();
+        let _ = pending.recv();
+        let body = r#"{"environmentId":"env","projectBots":[]}"#;
+        let _ = write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(serde_json::json!({
+        "environmentId":"env", "projectBots":[]
+    })).unwrap();
+    s.catalog_loaded = true;
+    s.refresh_catalog();
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let navigation = Instant::now();
+    press(&mut rt, "open-flight");
+    assert!(rt.state.refresh.is_pending());
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No work in flight")));
+    let responded = served.recv_timeout(Duration::from_secs(3)).unwrap();
+    loop {
+        rt.update(|s, _| { crate::in_flight::poll(s, 0.1); });
+        rt.frame(0.);
+        if find(&rt, "unfinished/proof").is_some() { break; }
+        assert!(navigation.elapsed() < Duration::from_secs(3), "ready data did not render: {:?}", rt.state.attention.read_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eprintln!("Fixture navigation to host response {:?}; response to rendered item {:?}",
+        responded.duration_since(navigation), responded.elapsed());
+    assert!(rt.state.refresh.is_pending(), "attention rendered before the regular catalog answered");
+    rt.update(|s, _| {
+        s.in_flight = false;
+        assert!(s.refreshed(Ok(serde_json::from_value(serde_json::json!({
+            "environmentId":"env", "projectBots":[]
+        })).unwrap())) || s.catalog_loaded);
+        crate::in_flight::enter(s);
+        crate::in_flight::poll(s, 0.2);
+    });
+    settle(&mut rt);
+    assert!(find(&rt, "unfinished/proof").is_some(), "same-scope data renders immediately on reentry");
+    rt.update(|s, _| {
+        s.catalog.environment_id = Some("another-env".into());
+        crate::in_flight::poll(s, 0.3);
+    });
+    settle(&mut rt);
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("unfinished/proof")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No work in flight")));
+    drop(release);
+    server.join().unwrap();
 }
 
 #[test]
@@ -502,9 +608,71 @@ fn in_flight_shows_saved_unfinished_work_without_a_running_worker() {
         assert!(find(&rt, "unfinished/held").is_some(), "a hold without a worker is still visible");
         assert!(find(&rt, "unfinished/review").is_some(), "the recorded review has a PR to open");
         assert!(find(&rt, "worker/paused").is_some(), "paused worker remains separate from task status");
+        assert!(find(&rt, "attention/Blocked/repo").is_some());
+        assert!(find(&rt, "attention/Blocked/workspace").is_some());
+        assert!(find(&rt, "attention-retry/held").is_none());
+        assert!(find(&rt, "attention-retry/workspace").is_none());
+        assert!(items.iter().any(|item| item.role == "button" &&
+            item.label.as_deref() == Some("Draft retry in project chat for Integrate the fix")));
+        press(&mut rt, "attention-dismiss/blocked");
+        settle(&mut rt);
+        assert!(find(&rt, "attention-confirm/blocked").is_some());
+        assert_eq!(focused(&rt).as_deref(), Some("attention-cancel/blocked"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(&mut rt);
+        assert!(find(&rt, "attention-confirm/blocked").is_none());
+        assert_eq!(focused(&rt).as_deref(), Some("attention-dismiss/blocked"));
         press(&mut rt, "unfinished/blocked");
         assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
     }
+}
+
+#[test]
+fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
+    use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, time::{Duration, Instant}};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("POST /api/in-flight "), "{line}");
+        let mut length = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() { break; }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut input = vec![0; length];
+        reader.read_exact(&mut input).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), serde_json::json!({
+            "action":"prepare-retry","id":"blocked","revision":"blocked-v1","environmentId":"env",
+        }));
+        let body = r#"{"kind":"project-chat","botId":"project","threadId":"bot-thread","draft":"Review the saved blocker before retrying."}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = unfinished_fixture();
+    s.host = state(&endpoint, false).host;
+    let project = Page::Project("project".into());
+    s.editor = rune::TextEdit::new("Main draft");
+    s.drafts.insert(project.clone(), "Existing project draft".into());
+    let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "attention-retry/blocked");
+    let started = Instant::now();
+    while rt.state.page != project {
+        rt.update(|s, _| { crate::in_flight::poll(s, -1.); });
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", rt.state.attention.action_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rt.state.editor.text, "Existing project draft\n\nReview the saved blocker before retrying.");
+    assert_eq!(rt.state.drafts.get(&Page::Main).map(String::as_str), Some("Main draft"));
+    assert!(rt.state.outbox.entries(&project).is_empty());
+    server.join().unwrap();
 }
 
 #[test]
@@ -568,7 +736,11 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     settle(&mut rt);
     let elements = rt.elements();
     let text = |value| elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(value));
-    assert!(text("2 running") && text("Working") && text("Paused") && text("Queued"));
+    assert!(text("2 running") && !text("Working") && text("Paused") && text("Queued"));
+    assert!(find(&rt, "team-working/build").is_some());
+    assert!(find(&rt, "elapsed/build").is_some());
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")
+        && e.label.as_deref().is_some_and(|label| label.contains("Working · Codex · 6.2 Sol"))));
     assert!(find(&rt, "team-stop/build").is_some());
     assert!(find(&rt, "team-delete/done").is_some());
     press(&mut rt, "team-delete/done");
@@ -612,7 +784,38 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
 }
 
 #[test]
-fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
+fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() {
+    for size in [(390., 740.), (1400., 860.)] {
+        let mut s = team_inset_fixture();
+        s.show_team = size.0 < 1000.;
+        s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+            thread_id: "saved".into(), title: "Verify earlier layout".into(),
+        }]);
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let expanded = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("team-settled-toggle")).unwrap().expanded;
+        assert_eq!(expanded(&rt), Some(false));
+        assert!(find(&rt, "team-settled/saved").is_none());
+        for _ in 0..64 {
+            if focused(&rt).as_deref() == Some("team-settled-toggle") { break; }
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("team-settled-toggle"));
+        for show in [true, false] {
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            settle(&mut rt);
+            assert_eq!(expanded(&rt), Some(show));
+            assert_eq!(find(&rt, "team-settled/saved").is_some(), show);
+            assert!(find(&rt, "team-working/build").is_some());
+            assert_eq!(focused(&rt).as_deref(), Some("team-settled-toggle"));
+        }
+    }
+}
+
+#[test]
+fn team_inset_fades_in_place_and_restores_keyboard_focus() {
     for (size, reduced) in [((390., 740.), false), ((1400., 860.), false), ((390., 740.), true)] {
         let mut s = team_inset_fixture();
         s.work_area = size.0 > 1000.;
@@ -620,7 +823,7 @@ fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
         rt.on_key = Some(on_key);
         rt.set_system_reduced_motion(reduced);
         settle(&mut rt);
-        let inset = find(&rt, "team-inset-button").unwrap();
+        let button = find(&rt, "team-inset-button").unwrap();
         let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
         for _ in 0..24 {
             rt.key(tab.clone());
@@ -629,31 +832,29 @@ fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
         }
         assert_eq!(focused(&rt).as_deref(), Some("open-team"));
         rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
-        rt.frame(0.);
-        let handovers = rt.matched_handovers();
-        let outward = handovers.iter().find(|h| h.from.ends_with("team-inset-button") && h.to.ends_with("team-inset-pane"));
-        assert_eq!(outward.is_some(), !reduced, "{size:?}: {handovers:?}");
-        if let Some(h) = outward { assert_eq!(h.from_rect, inset); }
-        if reduced {
-            let first = find(&rt, "team-inset-pane").unwrap();
-            settle(&mut rt);
-            assert_eq!(first, find(&rt, "team-inset-pane").unwrap());
-        } else {
-            rt.frame(0.12);
-            let mid = find(&rt, "team-inset-pane").unwrap();
-            settle(&mut rt);
-            assert!(inset[2] < mid[2] && mid[2] < find(&rt, "team-inset-pane").unwrap()[2]);
-        }
-        assert!(rt.elements().iter().any(|e|
-            e.key.as_deref() == Some("close-team") && e.focus_visible));
-        rt.key(escape());
-        rt.frame(0.);
-        let handovers = rt.matched_handovers();
-        assert_eq!(handovers.iter().any(|h| h.from.ends_with("team-inset-pane") && h.to.ends_with("team-inset-button")), !reduced, "{size:?}: {handovers:?}");
+        rt.frame(0.04);
+        assert!(rt.matched_handovers().is_empty());
+        let team = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("project-team"));
+        let open = team(&rt).unwrap();
+        assert_eq!(open.rect, open.target);
+        assert_eq!(open.scale, 1.);
+        assert_eq!(open.opacity < 1., !reduced);
+        assert!(find(&rt, "conversation-pane").is_none());
         settle(&mut rt);
-        assert!(rt.elements().iter().any(|e|
-            e.key.as_deref() == Some("open-team") && e.focus_visible));
-        assert_eq!(find(&rt, "team-inset-button"), Some(inset));
+        assert_eq!(team(&rt).unwrap().rect, open.rect);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("close-team") && e.focus_visible));
+        rt.key(escape());
+        rt.frame(0.04);
+        assert!(rt.matched_handovers().is_empty());
+        assert!(team(&rt).is_none(), "outgoing content must not overlap the returning chat");
+        let chat = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-pane")).unwrap();
+        assert_eq!(chat.rect, chat.target);
+        assert_eq!(chat.scale, 1.);
+        assert_eq!(chat.opacity < 1., !reduced);
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("open-team") && e.focus_visible));
+        assert_eq!(find(&rt, "team-inset-button"), Some(button));
     }
 }
 
@@ -669,6 +870,9 @@ fn team_inset_native_snapshots() {
             let mut s = team_inset_fixture();
             s.work_area = layout == "desktop";
             s.show_team = show_team;
+            s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+                thread_id: "saved".into(), title: "Verify earlier layout".into(),
+            }]);
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
@@ -680,5 +884,24 @@ fn team_inset_native_snapshots() {
                 .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
                 .try_run().unwrap();
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn team_fade_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_TEAM_SNAP_DIR") else { return };
+    let script = format!("{dir}/team-fade.json");
+    std::fs::write(&script, r#"[{"t":0.1,"type":"tap","key":"open-team"},{"t":0.5,"type":"tap","key":"close-team"}]"#).unwrap();
+    for (name, at) in [("opening", "0.23"), ("opened", "0.46"), ("closing", "0.63"), ("closed", "0.85")] {
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Project Team transition", (430., 740.), || unreachable!(), view)
+        };
+        let out = format!("{dir}/team-{name}.png");
+        rune::App::new(spec).init(team_inset_fixture)
+            .args(["--script", &script, "--at", at, "--snap", &out, "--size", "430x740", "--theme", "dark"].map(String::from))
+            .try_run().unwrap();
     }
 }

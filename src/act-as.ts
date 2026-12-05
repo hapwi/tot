@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { ChatMessage } from "./chat/contracts.ts";
+import type { ChatMessage, ChatProjection } from "./chat/contracts.ts";
 import type { ProjectBotAssignment } from "./chat/project-bot-assignments.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
@@ -212,7 +212,7 @@ export interface PersonaDelivery {
       continuation?: boolean;
       fromTot?: boolean;
       assignment?: ProjectBotAssignment;
-      mayDispatch?: () => boolean;
+      mayDispatch?: (projection?: ChatProjection) => boolean;
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
@@ -262,6 +262,31 @@ export class ActAs {
     // react-doctor-disable-next-line react-doctor/js-set-map-lookups
     return this.list().find((persona) => this.threadIdsOf(persona.id).includes(threadId));
   }
+  threadOwnerLookup(): (threadId: string) => Persona | undefined {
+    const owners = new Map<string, Persona | undefined>();
+    let bots: Map<string, Persona> | undefined;
+    let personas: Map<string, Persona> | undefined;
+    return (threadId) => {
+      if (owners.has(threadId)) return owners.get(threadId);
+      const botId = this.store.get<string>(`project-bot-thread:${threadId}`);
+      let owner: Persona | undefined;
+      if (botId) {
+        bots ??= new Map(this.projectBots().map((bot) => [bot.id, bot]));
+        owner = bots.get(botId);
+      } else {
+        if (!personas) {
+          personas = new Map();
+          for (const persona of this.list())
+            for (const id of this.threadIdsOf(persona.id))
+              if (!personas.has(id)) personas.set(id, persona);
+        }
+        owner = personas.get(threadId);
+      }
+      owners.set(threadId, owner);
+      return owner;
+    };
+  }
+
   ownsThread(threadId: string) {
     return Boolean(this.threadOwner(threadId));
   }

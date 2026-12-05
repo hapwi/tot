@@ -76,6 +76,7 @@ pub struct Attachment {
     pub thread_id: Option<String>,
     pub item_id: Option<String>,
     pub url: Option<String>,
+    pub preview_photo_id: Option<String>,
 }
 
 impl Attachment {
@@ -110,8 +111,11 @@ impl WorkerActivity {
         if !item.worker_progress { return None; }
         let title = match (item.kind.as_deref()?, item.title.as_deref()?) {
             ("command_execution" | "dynamic_tool", "Command") => "Command",
+            ("command_execution" | "dynamic_tool", "Git command") => "Git command",
+            ("command_execution" | "dynamic_tool", "Run checks") => "Run checks",
+            ("command_execution" | "dynamic_tool", "Run script") => "Run script",
             ("dynamic_tool", "File read") => "File read",
-            ("file_search" | "dynamic_tool", "File search") => "File search",
+            ("file_search" | "command_execution" | "dynamic_tool", "File search") => "File search",
             ("file_change" | "dynamic_tool", "File edit") => "File edit",
             ("web_search" | "dynamic_tool", "Web search") => "Web search",
             ("dynamic_tool", "Tool call") => "Tool call",
@@ -129,7 +133,7 @@ impl WorkerActivity {
             Some("interrupted") => ("Stopped", false),
             _ => ("No status", false),
         };
-        let exit_code = (title == "Command").then(|| {
+        let exit_code = (matches!(item.kind.as_deref(), Some("command_execution" | "dynamic_tool"))).then(|| {
             item.text.as_deref()?.strip_prefix("Exit code ")?.parse().ok()
         }).flatten();
         Some(Self { title, status, active, exit_code })

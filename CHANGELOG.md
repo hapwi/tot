@@ -6,16 +6,22 @@ Candidate: 1.12.0
 
 ### Desktop
 
+- Project chats open without waiting for background reads. Returning to a read worker thread keeps the transcript visible while it refreshes, and queued photos keep their loaded previews.
+- Project Team fades in and out, uses a spinner for running workers, and starts with Settled collapsed. Worker activity counts failed steps separately from the worker’s outcome.
+- Draft files sit in an inset drawer attached to the composer.
+
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
 
-- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
+- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot asks before installing and reopening.
 - Latest checks for new main commits every six hours and builds signed snapshots in GitHub Actions when configured. Builds do not publish updates.
 - Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
-- Desktop updates group What’s new by release, flag missing notes, and show a dated Latest build label alongside its exact source.
+- Settings → Updates shows when your desktop is up to date after an install and keeps the card compact when there are no notes to show. Stable and Latest show build labels without commit hashes, and What’s new groups notes by release.
 - Linux docks recognize a running Tot window and show its app icon.
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
+
+- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat. Saved attention no longer waits for the next channel refresh.
 
 ### Maintenance
 
@@ -25,7 +31,7 @@ Candidate: 1.12.0
 
 ### Host
 
-- Project bots can route explicitly assigned work to another registered project bot. Tot distinguishes a queued handoff from an accepted run and returns the result to the sending project conversation.
+- Project bots can route explicitly assigned work to another registered project bot, even when you ask them to start it in a later message. Tot carries over the original instructions and limits, distinguishes queued work from accepted work, and returns the result to the sending conversation.
 
 - Tot retires verified worker checkouts and branches after merge. Deleting a worker keeps unmerged work and local files, including ignored files.
 

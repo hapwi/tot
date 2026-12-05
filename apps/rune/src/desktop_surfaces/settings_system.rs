@@ -1165,29 +1165,27 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
         if offer.snapshot.is_some() { offer.display_version() }
         else { format!("Version {}", offer.display_version()) }
     };
+    let notice = s.client_update_last_notice.as_deref();
+    let has_offer = s.desktop_offer_for_notes().is_some();
     let (title, detail, tone, progress) = match &s.client_update_phase {
-        ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. }
-            if s.client_update_last_notice.is_some() => (
-            "Desktop update complete",
-            s.client_update_last_notice.as_deref().unwrap_or_default().to_owned(),
-            c.working,
-            None,
-        ),
-        ClientUpdatePhase::Idle => (
-            "Check for a new version",
-            "Look for a new desktop version on the selected update channel.".into(),
-            c.secondary,
-            None,
-        ),
+        ClientUpdatePhase::Idle => match notice {
+            Some(notice) => ("Desktop update complete", notice.to_owned(), c.working, None),
+            None => (
+                "Check for a new version",
+                "Look for a new desktop version on the selected update channel.".into(),
+                c.secondary,
+                None,
+            ),
+        },
         ClientUpdatePhase::Checking => (
             "Checking for updates",
-            "Looking for a new desktop version on the selected update channel.".into(),
+            notice.unwrap_or("Looking for a new desktop version on the selected update channel.").into(),
             c.secondary,
             None,
         ),
         ClientUpdatePhase::Current { .. } => (
             "Up to date",
-            "This desktop is running the latest version on its update track.".into(),
+            notice.unwrap_or("This desktop is running the latest version on its update track.").into(),
             c.working,
             None,
         ),
@@ -1245,7 +1243,7 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
     col().key("client-updates-status").w_full().gap(6.).min_w(0.)
         .instant_changes()
         .child(row().w_full().gap(8.).items_start()
-            .child(col().grow(1.).min_w(0.).min_h(56.).gap(3.)
+            .child(col().grow(1.).min_w(0.).min_h(if has_offer { 56. } else { 44. }).gap(3.)
                 .child(txt(title, PAGE_TITLE, if is_error { c.error } else { c.text }).w_full().wrap()
                     .role(if is_error { "alert" } else { "status" })
                     .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() }))
@@ -1253,9 +1251,10 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             .children(progress.map(|pct| {
                 txt(&format!("{}%", pct.min(100)), META, c.text).w(42.).align(rune::Align::End)
             })))
-        .child(match progress {
-            Some(percent) => super::fleet::update_progress("client-updates-progress-track", percent, c).animated_changes(),
-            None => el().h(super::fleet::PROGRESS_HEIGHT),
+        .children(match progress {
+            Some(percent) => Some(super::fleet::update_progress("client-updates-progress-track", percent, c).animated_changes()),
+            None if has_offer => Some(el().h(super::fleet::PROGRESS_HEIGHT)),
+            None => None,
         })
 }
 
@@ -1377,7 +1376,6 @@ fn client_self_update_section<S: 'static>(
         ))
     } else { None };
 
-    // Release notes when an offer is active.
     if s.coordinates_local_host()
         && matches!(phase, ClientUpdatePhase::Error { retained_offer: Some(offer), .. }
             if offer.returning_to_stable)
@@ -1391,8 +1389,9 @@ fn client_self_update_section<S: 'static>(
         ));
     }
 
-    card = card.child(actions).children(confirmation)
-        .children(s.desktop_offer_for_notes().map(|offer| desktop_notes_disclosure(s, offer, write, c, false)))
+    let offer = s.desktop_offer_for_notes();
+    card = card.children(offer.map(|_| actions)).children(confirmation)
+        .children(offer.map(|offer| desktop_notes_disclosure(s, offer, write, c, false)))
         .child(desktop_update_channel_row(s, write, c));
     card_box(card, c, 10.)
 }
@@ -1486,13 +1485,10 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
             if s.latest_notes_load.is_pending() { "Loading earlier notes…" } else { "Load earlier notes" },
             false, s.latest_notes_load.is_pending(), c,
             move |root: &mut S| write(root).load_earlier_latest_notes())));
-    let build = offer.snapshot.as_ref().map(|snapshot| {
-        let detail = format!("Commit {}{}", &snapshot.source_commit[..12],
-            if offer.stable_label_version.is_none() { " · Current Stable version unavailable" } else { "" });
-        txt(&detail, META, c.secondary).w_full().wrap()
-            .label(format!("Latest commit {}", snapshot.source_commit))
-    });
-    col().w_full().gap(6.).children(build)
+    let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
+    col().w_full().gap(6.).children(stable_version_unavailable.then(||
+        txt("Current Stable version unavailable", META, c.secondary).w_full().wrap()
+    ))
         .child(row().w_full().child(button))
         .children(panel)
         .children(earlier)

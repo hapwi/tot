@@ -58,7 +58,7 @@ pub struct Channel {
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
     #[serde(default, skip_serializing)]
-    pub settled_workers: Vec<SettledWorker>,
+    pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
@@ -72,6 +72,12 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     teams: Vec<Team>,
+}
+
+impl Channel {
+    pub fn settled_workers(&self) -> &[SettledWorker] {
+        self.settled_workers.as_deref().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -378,6 +384,51 @@ pub struct UnfinishedWork {
     pub reason: String,
     pub project_id: Option<String>,
     pub target: Option<UnfinishedTarget>,
+    pub category: Option<AttentionCategory>,
+    pub controls: Option<AttentionControls>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttentionCategory { Blocked, Held, Review }
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionControls {
+    pub revision: String,
+    pub dismiss: DismissAttention,
+    pub retry: RetryAttention,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DismissAttention { Available, Unavailable { reason: String } }
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum RetryAttention {
+    ProjectChat { bot_id: String, thread_id: String },
+    Unavailable { reason: String },
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionSnapshot {
+    pub environment_id: Option<String>,
+    pub project_ids: Vec<String>,
+    pub items: Vec<UnfinishedWork>,
+}
+
+pub struct AttentionError {
+    pub message: String,
+    pub clear_snapshot: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum AttentionReceipt {
+    Dismissed { id: String },
+    ProjectChat { bot_id: String, thread_id: String, draft: String },
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -935,6 +986,35 @@ impl Host {
         }
         Ok(catalog)
     }
+
+    pub fn attention(&self) -> Result<AttentionSnapshot, AttentionError> {
+        let transient = |message| AttentionError { message, clear_snapshot: false };
+        let response = self.send_request(self.client.get(self.origin.join("/api/in-flight").unwrap())
+            .header("accept", "application/json")).map_err(transient)?;
+        let status = response.status().as_u16();
+        let trusted = self.instance_matches(&response);
+        if matches!(status, 403 | 404) && trusted {
+            let mut catalog = self.catalog(true, None).map_err(|message| AttentionError {
+                message, clear_snapshot: status == 403,
+            })?;
+            let items = catalog.unfinished_work.take()
+                .ok_or_else(|| transient("This Tot host does not provide saved attention items.".into()))?;
+            let mut project_ids: Vec<_> = catalog.project_bots.into_iter().filter_map(|bot| bot.project_id).collect();
+            project_ids.sort();
+            project_ids.dedup();
+            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items });
+        }
+        let response = self.validate_response(response).map_err(|message| AttentionError {
+            message, clear_snapshot: !trusted || matches!(status, 401 | 403),
+        })?;
+        response.json().map_err(|_| transient("The host returned unreadable attention items.".into()))
+    }
+
+    pub fn manage_attention(&self, action: &str, id: &str, revision: &str, environment: &str) -> Result<AttentionReceipt, String> {
+        self.execute(self.client.post(self.origin.join("/api/in-flight").unwrap())
+            .header("x-tot-request", "1")
+            .json(&json!({ "action": action, "id": id, "revision": revision, "environmentId": environment })))
+    }
 }
 
 /// A project or persona icon decoded at the size the sidebar draws it.
@@ -1302,6 +1382,40 @@ mod tests {
         net::TcpListener,
         thread,
     };
+    #[test]
+    fn in_flight_legacy_attention_falls_back_without_requesting_settled_workers() {
+        for unsupported in ["403 Forbidden", "404 Not Found"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let fixture = thread::spawn(move || {
+                let catalog = r#"{"environmentId":"env","projectBots":[{"id":"bot","projectId":"repo","name":"Project"}],"unfinishedWork":[{"id":"item","title":"Saved blocker","status":"Blocked","reason":"Fixture","projectId":"repo"}]}"#;
+                for (path, status, body) in [
+                    ("/api/in-flight", unsupported, "{}"),
+                    ("/api/act-as?inFlight=1", "200 OK", catalog),
+                ] {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line.trim().is_empty() { break; }
+                    }
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let host = Host::new(Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+            let snapshot = host.attention().unwrap_or_else(|err| panic!("{}", err.message));
+            assert_eq!(snapshot.environment_id.as_deref(), Some("env"));
+            assert_eq!(snapshot.project_ids, ["repo"]);
+            assert_eq!(snapshot.items[0].title, "Saved blocker");
+            assert!(snapshot.items[0].controls.is_none());
+            fixture.join().unwrap();
+        }
+    }
+
     #[test]
     fn image_attachment_routes_stay_on_the_host_and_require_exact_ids() {
         let host = Host::new(Connection {

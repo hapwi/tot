@@ -161,14 +161,30 @@ const namesExactly = (words: string[], project: ProjectNames) => exactName(words
 export function explicitlyAssignedProject(request: string, projects: readonly ProjectNames[]) {
   if (!/^\p{L}/u.test(request)) return;
   const lead = tokens(request).join(" ").replace(/^(?:(?:can|could) (?:you|we) |would you )?(?:please )?/, "");
-  const destination = lead.match(/^(?:(?:ask|have) |(?:assign|route|send|pass|delegate|hand off) (?:this|it|the task|the work) to |hand (?:this|it) off to )(?:the )?(.+)/)?.[1];
-  if (!destination) return;
-  const matches = projects.flatMap((project) => {
-    const length = Math.max(0, ...projectNames(project, true).map((name) =>
-      destination.startsWith(`${name.join(" ")} `) ? name.length : 0));
-    return length ? [{ id: project.id, length }] : [];
-  }).sort((a, b) => b.length - a.length);
-  if (matches[0] && matches[0].length !== matches[1]?.length) return matches[0].id;
+  const destination = lead.replace(/^(?:(?:ask|have) |i (?:want|need|would like) |(?:assign|route|send|pass|delegate|hand off) (?:this|it|the task|the work) to |hand (?:this|it) off to )/, "");
+  const named = destination.match(/^(.+?) to (?!not |never )\p{L}.+/u)?.[1];
+  const project = named ?? destination.match(/^(.+? project) (?:build|create|design|fix|implement|update) .+/)?.[1];
+  if (!project || (lead === destination && !project.endsWith(" project"))) return;
+  const recipient = assignmentProjectName(project, projects);
+  // Do not forward a combined instruction addressed to another bot as well.
+  if (recipient && projects.some((other) => other.id !== recipient &&
+      projectNames(other, true).some((name) => {
+        const phrase = name.join(" ");
+        return [phrase, name.join("")].some((alias) =>
+          ["ask", "have"].some((verb) => destination.includes(` ${verb} ${alias} to `) ||
+            destination.includes(` ${verb} the ${alias} to `)));
+      }))) return;
+  return recipient;
+}
+
+export function assignmentProjectName(subject: string, projects: readonly ProjectNames[]) {
+  const name = tokens(subject).join(" ").replace(/^the /, "");
+  const alias = name.replace(/ (?:project bot|project|bot)$/, "");
+  const compact = alias.replaceAll(" ", "");
+  const matches = projects.filter((project) => projectNames(project, true).some((words) =>
+    words.join(" ") === name || words.join(" ") === alias ||
+      (compact.length >= 5 && words.join("") === compact)));
+  return matches.length === 1 ? matches[0]!.id : undefined;
 }
 /** "t3 tot checker" against "yogi-tot-checker": same length, one word swapped. */
 function nearName(words: string[], project: ProjectNames) {

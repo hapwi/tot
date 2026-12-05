@@ -12,21 +12,20 @@ pub(super) fn group(
     let key = format!("worker-details/{entry}");
     let open = s.expanded_messages.contains(&key);
     let active = steps.iter().rev().find(|step| step.active);
-    let attention = steps
-        .iter()
-        .rev()
-        .find(|step| matches!(step.status, "Failed" | "Stopped" | "Cancelled"));
+    let failed = steps.iter().filter(|step| step.status == "Failed").count();
+    let stopped = steps.iter().filter(|step| step.status == "Stopped").count();
+    let cancelled = steps.iter().filter(|step| step.status == "Cancelled").count();
     let summary = if steps.len() == 1 {
         format!("{} · {}", steps[0].title, steps[0].status)
-    } else if let Some(step) = active.or(attention) {
-        format!(
-            "{} steps · {} {}",
-            steps.len(),
-            step.title,
-            step.status.to_lowercase()
-        )
     } else {
-        format!("{} work steps", steps.len())
+        let mut summary = format!("{} work steps", steps.len());
+        if let Some(step) = active {
+            summary.push_str(&format!(" · {} {}", step.title, step.status.to_lowercase()));
+        }
+        for (count, status) in [(failed, "failed"), (stopped, "stopped"), (cancelled, "cancelled")] {
+            if count != 0 { summary.push_str(&format!(" · {count} {status}")); }
+        }
+        summary
     };
     let action = if open {
         "Hide work details"
@@ -35,7 +34,7 @@ pub(super) fn group(
     };
     let dot = if active.is_some() {
         c.accent
-    } else if attention.is_some() {
+    } else if failed + stopped + cancelled > 0 {
         c.waiting
     } else {
         c.muted
@@ -166,6 +165,21 @@ mod tests {
         s
     }
 
+    fn completed_with_one_failed_step(s: &mut State) {
+        s.messages[2] = serde_json::from_value::<ThreadItem>(json!({
+                "type":"command_execution", "itemId":"command-1", "title":"Run checks", "workerProgress":true,
+                "status":"failed", "text":"Exit code 1", "runId":"run", "sourceThreadId":"child"
+            })).unwrap().present(false).unwrap();
+            s.catalog.project_bots[0].workers[0].run.status = "completed".into();
+        for i in 0..15 {
+            s.messages.push(serde_json::from_value::<ThreadItem>(json!({
+                "type":"command_execution", "itemId":format!("later-{i}"), "title":if i % 3 == 0 { "Git command" } else { "File search" },
+                "workerProgress":true, "status":"completed", "text":"Exit code 0",
+                "runId":"run", "sourceThreadId":"child"
+            })).unwrap().present(false).unwrap());
+        }
+    }
+
     fn focus(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..64 {
             if rt
@@ -237,11 +251,7 @@ mod tests {
                     .is_some_and(|text| text.contains("SECRET"))
             }));
 
-            rt.state.messages[2] = serde_json::from_value::<ThreadItem>(json!({
-                "type":"command_execution", "itemId":"command-1", "title":"Command", "workerProgress":true,
-                "status":"failed", "text":"Exit code 1", "runId":"run", "sourceThreadId":"child"
-            })).unwrap().present(false).unwrap();
-            rt.state.catalog.project_bots[0].workers[0].run.status = "completed".into();
+            completed_with_one_failed_step(&mut rt.state);
             rt.invalidate();
             settle(&mut rt);
             assert!(
@@ -258,6 +268,10 @@ mod tests {
             );
             assert!(find(&rt, "stop-turn").is_none());
 
+            let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
+            assert!(group.label.unwrap().ends_with("17 work steps · 1 failed"));
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("worker-header-status")
+                && e.label.as_deref() == Some("Finished")));
             focus(&mut rt, "worker-header-delete");
             rt.key(KeyEvent {
                 key: Key::Enter,
@@ -363,10 +377,8 @@ mod tests {
             ("worker-narrow", "360x740", true, true),
         ] {
             let mut s = fixture(embedded);
-            if open {
-                s.expanded_messages.insert(GROUP.into());
-                s.confirm_delete_worker = Some("child".into());
-            }
+            completed_with_one_failed_step(&mut s);
+            if open { s.expanded_messages.insert(GROUP.into()); }
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
