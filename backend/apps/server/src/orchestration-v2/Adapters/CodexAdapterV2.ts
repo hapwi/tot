@@ -1538,9 +1538,19 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      isSensitiveCodexProtocolKey(key)
+        ? "[REDACTED]"
+        : isCodexProtocolVariableMap(key, nested)
+          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+          : redactCodexProtocolValue(nested),
     ]),
   );
+}
+
+// MCP server environment and header values can be credentials under arbitrary names.
+function isCodexProtocolVariableMap(key: string, value: unknown): value is Record<string, unknown> {
+  return (key === "env" || key === "http_headers") &&
+    typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isSensitiveCodexProtocolKey(key: string): boolean {
