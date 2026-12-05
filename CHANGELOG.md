@@ -12,6 +12,7 @@
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
 - What's new appears directly in Settings → Updates when release notes are available. Scroll the inset to read earlier versions.
 - Desktop chat can load while settings and worker status are still being checked. Project chat and worker status recover sooner when the conversation backend becomes available.
+- Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
 
 ### Development and packaging
 
