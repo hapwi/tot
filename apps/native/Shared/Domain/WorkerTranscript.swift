@@ -76,8 +76,16 @@ enum WorkerTranscript {
         var isUser: Bool { projectActivityOnly != true && (type == "user_message" || createdBy == "user") }
         var isAssistant: Bool { type == "assistant_message" }
         func presented(inProjectBot: Bool) -> Item {
-            guard inProjectBot, type == "user_message", creationSource == "server", let text else { return self }
+            guard inProjectBot, let text else { return self }
             var item = self
+            if isAssistant {
+                item.text = text.replacingOccurrences(
+                    of: #"^\[\[tot-project-update\]\](?:[ \t]*\r?\n|[ \t]+|$)"#,
+                    with: "", options: .regularExpression
+                )
+                return item
+            }
+            guard type == "user_message", creationSource == "server" else { return self }
             let visible = WorkerTranscript.projectBotMessageText(text)
             // A paginated prefix can end inside the assignment list. Keep the continuation
             // control available without showing half a JSON payload while it is incomplete.
@@ -199,6 +207,19 @@ enum WorkerTranscript {
     static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = [], projectBot: Bool = false) -> [Row] {
         var rows: [Row] = []
         let publications = Dictionary(grouping: artifacts, by: \.itemId)
+        if projectBot {
+            for item in items {
+                let visuals = item.itemId.flatMap { publications[$0] } ?? []
+                rows.append(contentsOf: visuals.map(Row.visual))
+                guard item.projectActivityOnly != true, item.isUser || item.isAssistant else { continue }
+                let message = item.presented(inProjectBot: true)
+                if message.attachments?.isEmpty == false || (visuals.isEmpty &&
+                    (message.nextTextOffset != nil || !(message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) {
+                    rows.append(.message(message))
+                }
+            }
+            return rows
+        }
         let runsWithVisuals = Set(items.filter { $0.itemId != nil && publications[$0.itemId] != nil }.map(\.runId))
         var prompts: [String: Int] = [:]
         for item in items where item.isUser { prompts[item.runId ?? "", default: 0] += 1 }
@@ -245,7 +266,7 @@ enum WorkerTranscript {
         for item in items {
             if item.isUser {
                 flush(closed: true)
-                rows.append(.message(item.presented(inProjectBot: projectBot)))
+                rows.append(.message(item))
                 boundary = item.id
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)

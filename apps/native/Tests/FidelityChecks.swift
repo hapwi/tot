@@ -141,7 +141,47 @@ extension ProtocolChecks {
         check(item(source: "web", text: raw).presented(inProjectBot: true).text == raw)
         let prefix = item(source: "server", text: "\(header)\n[{\"threadId\":", offset: 80).presented(inProjectBot: true)
         check(prefix.text == "" && prefix.nextTextOffset == 80, "Do not show partial private metadata or lose pagination.")
+
+        let marker = "[[tot-project-update]]"
+        func entry(_ id: String, _ type: String = "assistant_message", _ text: String, status: String = "completed") -> WorkerTranscript.Item {
+            WorkerTranscript.Item(itemId: id, type: type, title: nil, text: text, status: status,
+                createdBy: "agent", creationSource: "provider", runId: "run", position: nil, nextTextOffset: nil)
+        }
+        let reply = entry("reply", "assistant_message", "\(marker)\nThe build passed.")
+        let streaming = entry("streaming", "assistant_message", "\(marker) **Still checking.**", status: "streaming")
+        let literal = entry("literal", "assistant_message", "The spelling is \(marker).")
+        var coordination = entry("coordination", "assistant_message", "Internal logistics")
+        coordination.projectActivityOnly = true
+        var attached = entry("attachment", "assistant_message", "")
+        attached.attachments = [.init(id: "photo", type: "image", name: "photo.jpg", mimeType: "image/jpeg", sizeBytes: 10)]
+        let command = entry("command", "command_execution", "git status", status: "running")
+        let visual = WorkerTranscript.Publication(id: "chart", title: "Chart", itemId: "published")
+        let latestCommand = entry("latest", "command_execution", "git diff", status: "running")
+        let transcript = [original, command, coordination, reply, attached, entry("published", "dynamic_tool", ""),
+                          literal, streaming, latestCommand]
+        for active in [true, false] {
+            let run = WorkerTranscript.Run(runId: "run", status: active ? "running" : "completed", startedAt: nil, completedAt: nil)
+            let activeRunId = active ? "run" : nil
+            let project = WorkerTranscript.rows(transcript, runs: [run], activeRunId: activeRunId, artifacts: [visual], projectBot: true)
+            let worker = WorkerTranscript.rows(transcript, runs: [run], activeRunId: activeRunId, artifacts: [visual])
+            check(project.map(\.id) == ["prompt", "reply", "attachment", "visual:chart", "literal", "streaming"],
+                "Project chat should keep its messages, attachments and visuals without trace rows. Got \(project.map(\.id))")
+            let messages = project.compactMap { row -> WorkerTranscript.Item? in
+                if case .message(let item) = row { return item }
+                return nil
+            }
+            check(messages.map(\.text) == [request, "The build passed.", "", literal.text, "**Still checking.**"])
+            check(messages[2].attachments == attached.attachments && messages[4].status == "streaming")
+            check(worker.contains { row in
+                if case .turn(_, let items, let label, let running, _) = row {
+                    return items.contains { $0.id == latestCommand.id } && running == active && label == (active ? "Working" : "Worked")
+                }
+                return false
+            }, "Worker threads should still show their working and completed trace rows.")
+        }
+        check(reply.text == "\(marker)\nThe build passed.", "Presentation must not change stored reply text.")
         print("Project-bot prompt projection and continuation passed")
+        print("Project chat keeps messages, attachments and streaming replies without showing worker traces or update markers.")
     }
 
     @MainActor static func fidelity() throws {
