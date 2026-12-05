@@ -4559,6 +4559,55 @@ fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
 }
 
 #[test]
+fn project_send_shows_intake_before_the_host_reports_a_queue() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (release, hold) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        hold_project_send: Some(hold),
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.next_read = f64::MAX;
+    s.editor = TextEdit::new("Check the project.");
+    assert!(s.send());
+    let id = s.outbox.entries(&s.page)[0].id.clone();
+    let page = s.page.clone();
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let status = |rt: &Runtime<State>, text| {
+        rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some(text)).count()
+    };
+    pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
+    assert_eq!(status(&rt, "Sending…"), 1, "show intake while POST is unacknowledged");
+    assert_eq!(status(&rt, "Queued"), 0);
+
+    release.send(()).unwrap();
+    pump(&mut rt, "project POST accepted", |s| !s.outbox.sending_message(&page, &id));
+    assert_eq!(status(&rt, "Received"), 1);
+    assert_eq!(status(&rt, "Queued"), 0);
+
+    for (queue_status, label) in [(Some("queued"), "Queued"), (Some("held"), "Held"), (None, "")] {
+        let message = serde_json::from_value::<transcript::ThreadItem>(json!({
+            "type": "user_message", "itemId": "host-item", "messageId": "host-message",
+            "clientRequestId": id, "text": "Check the project.", "queueStatus": queue_status,
+        })).unwrap().present(true).unwrap();
+        rt.update(|s, _| {
+            s.recent_loaded(HistoryPage { messages: vec![message], tracked_send: None, older: None });
+            s.reconcile();
+        });
+        settle(&mut rt);
+        assert_eq!(status(&rt, "Check the project."), 1);
+        assert_eq!(status(&rt, "Received"), 0);
+        assert_eq!(status(&rt, "Queued"), usize::from(label == "Queued"));
+        assert_eq!(status(&rt, "Held"), usize::from(label == "Held"));
+    }
+    assert_eq!(fixture.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
 fn worker_history_recovers_in_place_after_backend_interruption() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
