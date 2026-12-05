@@ -538,6 +538,11 @@ function isBlockingRun(run: OrchestrationV2Run): boolean {
   );
 }
 
+function withQueueHold(run: OrchestrationV2Run, queueHeld: boolean): OrchestrationV2Run {
+  const { restartQueueHold: _, ...rest } = run;
+  return { ...rest, queueHeld };
+}
+
 function isPendingUserDecision(request: OrchestrationV2ThreadProjection["runtimeRequests"][number]) {
   return request.status === "pending" && request.kind !== "dynamic_tool_call" &&
     request.kind !== "auth_refresh";
@@ -1402,7 +1407,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: withQueueHold(run, true),
             })),
         );
         return;
@@ -4747,7 +4752,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: queued.id,
             providerInstanceId: queued.providerInstanceId,
             occurredAt: yield* DateTime.now,
-            payload: { ...queued, queueHeld: false },
+            payload: withQueueHold(queued, false),
           });
         }
         if (resumeQueue.size > 0)
@@ -4828,6 +4833,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: projection.thread,
           });
           return;
+        }
+        const { branch, worktreePath } = projection.thread;
+        const resumableQueue =
+          command.createdBy === "agent" &&
+          command.creationSource === "server" &&
+          command.dispatchMode.type === "start_immediately"
+            ? projection.runs.filter((run) =>
+                run.status === "queued" &&
+                run.queueHeld === true &&
+                run.restartQueueHold?.sourceRunId === source.id &&
+                run.restartQueueHold.branch === branch &&
+                run.restartQueueHold.worktreePath === worktreePath,
+              )
+            : [];
+        if (resumableQueue.length > 0) {
+          const now = yield* DateTime.now;
+          for (const run of resumableQueue) {
+            yield* emit(events, command)({
+              type: "run.updated",
+              threadId: command.threadId,
+              runId: run.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: withQueueHold(run, false),
+            });
+          }
         }
       }
 
@@ -8646,7 +8677,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, queueHeld: false },
+          payload: withQueueHold(run, false),
         });
       }
     });
@@ -9131,14 +9162,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
           continue;
         }
-        if (run.queueHeld === true) continue;
+        if (run.queueHeld === true && run.restartQueueHold === undefined) continue;
         yield* emitEvent({
           type: "run.updated",
           threadId: thread.id,
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: input.now,
-          payload: { ...run, queueHeld: true },
+          payload: withQueueHold(run, true),
         });
       }
       const pullRequests = thread.pullRequests ?? [];
@@ -11377,7 +11408,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runStatuses: ["queued"],
         });
         const now = yield* DateTime.now;
-        const queued = projection.runs.filter((run) => run.queueHeld !== true);
+        const queued = projection.runs.filter((run) =>
+          run.queueHeld !== true || run.restartQueueHold !== undefined,
+        );
         for (const run of queued) {
           yield* emit(events, command)({
             type: "run.updated",
@@ -11385,7 +11418,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: run.id,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: { ...run, queueHeld: true },
+            payload: withQueueHold(run, true),
           });
         }
         if (queued.length === 0) {
@@ -11439,7 +11472,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: run.id,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: { ...run, queueHeld: false },
+            payload: withQueueHold(run, false),
           });
         }
         if (queued.length === 0) {
