@@ -12,6 +12,8 @@ use crate::{
 };
 use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, icon, row, text, text_input};
 
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod composer_dictation;
 mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
@@ -32,8 +34,6 @@ pub(crate) mod voice_strip {
     pub(crate) type Call = std::convert::Infallible;
     #[derive(Default)]
     pub(crate) struct OverlayPosition;
-    pub(super) fn can_start(_: &State) -> bool { false }
-    pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
@@ -719,9 +719,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
 
-/// The phone sits before the unread dot, so the dot keeps the row's trailing edge like other
-/// rows' and stays put while the phone fades in beside it. The cluster stays when empty, so a
-/// call's start removes the phone at once rather than fading its whole cluster out.
+/// The phone sits before the unread dot so the dot keeps the row's trailing edge.
 fn home_trailing(s: &State, c: &Colors) -> El {
     row().items_center().gap(4.)
         .children(voice_strip::sidebar_call_button(s, c))
@@ -2915,6 +2913,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             #[cfg(target_os = "macos")]
                             if automatic_period(s, ev) { return true; }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            #[cfg(not(target_os = "ios"))]
+                            if ev.key == Key::Escape && s.dictation.phase().is_some() {
+                                s.dictation.cancel();
+                                return true;
+                            }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -2938,10 +2941,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
-                    Some(stop) => stop,
-                    None if !ready && !sending && voice_strip::can_start(s) => voice_strip::start_button(&c),
-                    None => el().size(44., 44.)
+                .children({
+                    #[cfg(not(target_os = "ios"))]
+                    { [composer_dictation::cancel_button(s, &c), composer_dictation::button(s, &c)].into_iter().flatten() }
+                    #[cfg(target_os = "ios")]
+                    { std::iter::empty::<El>() }
+                })
+                .children(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
+                    Some(stop) => Some(stop),
+                    None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
                         .key("send-button")
                         .center()
                         .role("button")
@@ -2958,8 +2966,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
-                        }),
-                }.self_end());
+                        })),
+                    None => None,
+                }.map(El::self_end));
+            #[cfg(not(target_os = "ios"))]
+            if let Some(status) = composer_dictation::status(s, &c, column) {
+                body = body.child(status);
+            }
             body = body.child(
                 col()
                     .w_full()
