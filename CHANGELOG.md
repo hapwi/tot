@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 1.16.0
+
+### Chat
+
+- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
+
 ### Projects and workers
 
 - Browser tools in project chats, workers, and personas wait briefly for the sending computer’s browser details, just like Main Tot. Scheduled work stays on its original browser unless you explicitly switch it.
@@ -17,7 +23,6 @@
 
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
-- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
