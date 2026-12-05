@@ -5,8 +5,9 @@ use super::models::valid_external_url;
 use rune::{Color, Cursor, El, Shadow, TextEdit, TextStyle, col, el, row, text, text_input};
 
 pub const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
-pub const SECTION_TITLE: TextStyle = TextStyle::new(12., 600.).lh(16.);
+pub const SECTION_TITLE: TextStyle = TextStyle::new(14., 600.).lh(20.);
 pub const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
+pub const LABEL_STRONG: TextStyle = TextStyle::new(13., 600.).lh(18.);
 pub const BODY: TextStyle = TextStyle::new(13., 400.).lh(18.);
 pub const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 pub const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
@@ -43,7 +44,7 @@ pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
 
 /// Raised card inside the inset panel with lit top edge, quiet bottom edge, and subtle 3D depth.
 pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    let shadow_alpha = if c.dark { 0.34 } else { 0.08 };
+    let shadow_alpha = if c.dark { 0.21 } else { 0.07 };
     node.fill(c.card)
         .radius(radius)
         .continuous_corners()
@@ -64,15 +65,36 @@ pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &T
     }
 }
 
-pub fn badge_pill(label_text: &str, bg: Color, fg: Color) -> El {
+pub fn badge_pill(label_text: &str, bg: Color, tone: Color) -> El {
+    let fg = readable_ink(bg, tone);
     row()
-        .h(20.)
-        .px(7.)
+        .min_h(24.)
+        .px(8.)
+        .py(3.)
+        .shrink()
+        .min_w(0.)
         .items_center()
         .radius(6.)
         .continuous_corners()
         .fill(bg)
-        .child(txt(label_text, BADGE, fg))
+        .border(1., fg.alpha(0.26))
+        .child(txt(label_text, META_ON, fg).shrink().min_w(0.).truncate().help(label_text))
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+fn readable_ink(bg: Color, tone: Color) -> Color {
+    let black = Color::BLACK;
+    let white = Color::WHITE;
+    let target = if contrast(bg, black) > contrast(bg, white) { black } else { white };
+    (0..=10)
+        .map(|step| tone.mix(target, step as f32 / 10.))
+        .find(|candidate| contrast(bg, *candidate) >= 4.5)
+        .unwrap_or(target)
 }
 
 pub fn primary_button<S: 'static>(
@@ -88,7 +110,7 @@ pub fn primary_button<S: 'static>(
     let bottom_edge = if disabled { c.edge } else { c.action };
     let mut btn = row()
         .key(key.into())
-        .h(30.)
+        .min_h(34.)
         .px(12.)
         .items_center()
         .justify_center()
@@ -105,10 +127,13 @@ pub fn primary_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, LABEL, fg))
+        .child(txt(label_text, LABEL, fg).shrink().min_w(0.).truncate())
         .on_press(on_press);
     if !disabled {
-        btn = btn.shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+        btn = neutral_focus(btn, c)
+            .hover_fill(c.action_top)
+            .press_fill(c.action.mix(Color::BLACK, 0.12))
+            .shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
     }
     btn
 }
@@ -122,10 +147,10 @@ pub fn danger_button<S: 'static>(
 ) -> El {
     let bg = if disabled { c.pill } else { c.error };
     let fg = if disabled { c.muted } else { c.on_action };
-    row()
+    neutral_focus(row(), c)
         .key(key.into())
-        .h(28.)
-        .px(10.)
+        .min_h(34.)
+        .px(11.)
         .items_center()
         .justify_center()
         .radius(7.)
@@ -237,20 +262,12 @@ pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeC
             .border(1., c.edge_soft);
     }
     if selected {
-        return lifted(node, c).hover_fill(c.active).focus_fill(c.active);
+        return lifted(node, c).hover_fill(c.hover).press_fill(c.well_hover);
     }
-    node.fill(c.well)
-        .border_gradient(1., c.well_top, c.well_rim)
-        .box_shadow(Shadow {
-            x: 0.,
-            y: 1.,
-            blur: 2.,
-            spread: 0.,
-            color: c.well_shade,
-            inset: true,
-        })
-        .hover_fill(c.well_hover)
-        .focus_fill(c.well_hover)
+    node.fill(c.card)
+        .border_gradient(1., c.edge_top, c.edge)
+        .hover_fill(c.hover)
+        .press_fill(c.well_hover)
 }
 
 /// An inset track holding a few mutually exclusive [`segment`]s, as Appearance and the
@@ -298,7 +315,7 @@ pub fn secondary_button<S: 'static>(
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let fg = if disabled { c.muted } else { c.text };
-    inset_control(row().key(key).h(28.).px(10.).items_center().justify_center()
+    inset_control(row().key(key).min_h(34.).px(11.).items_center().justify_center()
         .radius(7.).continuous_corners(), selected, disabled, c)
         .role("button")
         .label(label_text)
@@ -309,7 +326,7 @@ pub fn secondary_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, if selected { META_ON } else { META }, fg))
+        .child(txt(label_text, if selected { META_ON } else { META }, fg).shrink().min_w(0.).truncate())
         .on_press(on_press)
 }
 
@@ -325,7 +342,7 @@ pub fn external_url_button<S: 'static>(
     let validated = valid_external_url(url);
     let disabled = validated.is_none();
     let fg = if disabled { c.muted } else { c.text };
-    inset_control(row().key(key).h(28.).px(10.).items_center().justify_center()
+    inset_control(row().key(key).min_h(34.).px(11.).items_center().justify_center()
         .radius(7.).continuous_corners(), false, disabled, c)
         .role("link")
         .label(label_text)
@@ -369,9 +386,9 @@ pub fn toggle_pill<S: 'static>(
         (false, false) => (c.well, c.secondary, c.well_top, c.well_rim),
         (false, true) => (c.well.alpha(0.68), c.muted, c.edge_soft, c.edge_soft),
     };
-    let mut pill = row()
+    let mut pill = neutral_focus(row(), c)
         .key(key.into())
-        .h(26.)
+        .size(56., 30.)
         .px(10.)
         .gap(6.)
         .items_center()
@@ -380,6 +397,7 @@ pub fn toggle_pill<S: 'static>(
         .fill(track_bg)
         .border_gradient(1., top_border, bottom_border)
         .role("switch")
+        .checked(checked)
         .label(label_text)
         .focusable(true)
         .disabled(disabled)
@@ -389,10 +407,10 @@ pub fn toggle_pill<S: 'static>(
             Cursor::Pointer
         })
         .child(el().size(7., 7.).radius(4.).fill(thumb_fg))
-        .child(txt(if checked { "On" } else { "Off" }, BADGE, thumb_fg))
+        .child(txt(if checked { "On" } else { "Off" }, META_ON, thumb_fg))
         .on_press(on_press);
     if checked && !disabled {
-        pill = pill.shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+        pill = pill.hover_fill(c.action_top).press_fill(c.action.mix(Color::BLACK, 0.12)).shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
     } else if !checked {
         pill = pill.box_shadow(Shadow {
             x: 0.,
@@ -423,7 +441,14 @@ pub fn banner(message: &str, is_error: bool, c: &ThemeColors) -> El {
         .continuous_corners()
         .fill(bg)
         .border(1., fg.alpha(0.28))
-        .child(txt(message, META, fg).w_full().wrap())
+        .role(if is_error { "alert" } else { "status" })
+        .child(txt(message, META, readable_ink(bg, fg)).w_full().wrap())
+}
+
+pub fn permission_note(message: &str, c: &ThemeColors) -> El {
+    row().w_full().px(12.).py(9.).radius(8.).continuous_corners()
+        .fill(c.card).border(1., c.edge_soft).role("status")
+        .child(txt(message, META, c.secondary).w_full().wrap())
 }
 
 pub fn input_field<S: 'static>(
@@ -435,7 +460,7 @@ pub fn input_field<S: 'static>(
     on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
 ) -> El {
     well_box(
-        text_input(edit, BODY).single_line()
+        neutral_focus(text_input(edit, BODY).single_line(), c)
             .key(key.into())
             .w_full()
             .py(9.)
@@ -529,4 +554,25 @@ pub fn provider_brand_mark(driver_kind: &str, size: f32, c: &ThemeColors) -> Opt
     let (mark, tinted) = crate::provider_icons::mark(key)?;
     let node = rune::icon(mark, size);
     Some(if tinted { node.color(c.text) } else { node })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_badge_ink_meets_text_contrast_in_every_palette() {
+        for theme in crate::appearance::bundled_themes() {
+            for dark in [false, true] {
+                let c = ThemeColors::from_theme(theme, dark);
+                for (bg, fg) in [
+                    (c.working_bg, c.working), (c.paused_bg, c.paused),
+                    (c.waiting_bg, c.error), (c.pill, c.muted),
+                ] {
+                    assert!(contrast(bg, readable_ink(bg, fg)) >= 4.5,
+                        "{} palette, dark={dark}", theme.label);
+                }
+            }
+        }
+    }
 }

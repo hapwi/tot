@@ -3005,7 +3005,6 @@ impl DesktopSurfacesState {
             self_update::ClientUpdatePhase::Idle
                 | self_update::ClientUpdatePhase::Error { context: self_update::ErrorContext::Check, .. }
         ) {
-            self.client_update_last_notice = None;
             self.client_update_phase = self_update::ClientUpdatePhase::Checking;
         }
         let client = self.client.clone();
