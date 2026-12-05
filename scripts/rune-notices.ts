@@ -73,6 +73,7 @@ export async function writeRuneNotices(root: string, rustTarget: string, resourc
     index.push([`${pkg.name} ${pkg.version}`, pkg.license, pkg.authors.join(", "), pkg.repository,
       await references(files)].filter(Boolean).join(" | "));
   }
+  index.push(`GitHub icon | ${await references([join(root, "apps/rune/GitHub-icon.NOTICE.txt")])}`);
   const fonts = join(root, "apps/native/Shared/Resources/Fonts");
   index.push(`Inter | ${await references([join(fonts, "LICENSE.txt")])}`);
   index.push(`OpenMono | ${await references([join(fonts, "OpenMono-OFL.txt")])}`);

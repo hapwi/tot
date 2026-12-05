@@ -5455,23 +5455,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
             WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
             ORDER BY m.created_at, m.message_id`,
-          sql<{ message_id: string; turn_item_id: string; input_intent: string | null }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id,
+          sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type,
               CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId}
-              AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
+              AND type IN ('user_message', 'assistant_message', 'notification')
+              AND json_valid(payload_json)
+              AND (type <> 'notification' OR (
+                json_extract(payload_json, '$.outcome') = 'completed'
+                AND json_extract(payload_json, '$.source.kind') IN ('delegated_task', 'monitor')
+              ))
             ORDER BY ordinal, turn_item_id`,
         ]);
-        const itemsByMessage = new Map(turnItems.map((item) => [item.message_id, item]));
+        const itemsByMessage = new Map(turnItems.filter((item) => item.type !== "notification")
+          .map((item) => [item.message_id, item]));
+        const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
+          .map((item) => item.turn_item_id));
         const index = messages.flatMap((message) => {
           const item = itemsByMessage.get(message.message_id);
           if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn"))
             return [{ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) }];
-          return message.queued_input === 1 ? [{
-            message_id: message.message_id,
-            id: deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) }),
-          }] : [];
+          if (message.queued_input !== 1 && notificationIds.size === 0) return [];
+          const id = deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) });
+          return message.queued_input === 1 || notificationIds.has(id)
+            ? [{ message_id: message.message_id, id }] : [];
         });
         const matching = index.map((row, position) => ({ ...row, position }))
           .filter((row) => options.itemId !== undefined

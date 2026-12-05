@@ -409,12 +409,22 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
 });
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
+export const OrchestratorMcpMergedPullRequest = Schema.Struct({
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  title: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+});
+export type OrchestratorMcpMergedPullRequest = typeof OrchestratorMcpMergedPullRequest.Type;
+
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
   itemId: TurnItemId,
   subagentId: Schema.optional(NodeId),
+  mergedPullRequests: Schema.optional(Schema.Array(OrchestratorMcpMergedPullRequest)),
+  mergeStartsRun: Schema.optional(Schema.Boolean),
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
