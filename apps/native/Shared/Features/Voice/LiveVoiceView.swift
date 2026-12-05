@@ -189,9 +189,19 @@ struct LiveVoiceCallScreen: View {
             // Keep the same footprint before and after connection and as captions stream.
             ZStack(alignment: .top) {
                 Color.clear.accessibilityHidden(true)
-                if let notice = voice.notice {
-                    Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center).lineLimit(4)
+                if voice.notice != nil || voice.retryReplyAvailable {
+                    VStack(spacing: 4) {
+                        if let notice = voice.notice {
+                            Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
+                                .multilineTextAlignment(.center).lineLimit(4)
+                        }
+                        if voice.retryReplyAvailable && voice.phase != .closing {
+                            Button("Try reading again") { voice.retryReply() }
+                                .font(.tot(.footnote, weight: .semibold))
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("tot.voice.retry-reply")
+                        }
+                    }
                 } else if voice.isSnoozed && voice.resultReady {
                     Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 } else if let caption = voice.caption {
@@ -287,6 +297,7 @@ private struct LiveVoiceStatus: View {
         switch voice.phase {
         case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
         case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
+        case .waiting: voice.phase.label(muted: voice.muted)
         default: nil
         }
     }

@@ -805,6 +805,10 @@ test("readback requests minimal reasoning on supported models without changing V
     assert.deepEqual((setup as { session?: { audio: { input: { turn_detection: unknown } } } }).session?.audio.input.turn_detection, {
       type: "semantic_vad", eagerness: "auto", create_response: false, interrupt_response: false,
     });
+    send({ type: "input_audio_buffer.speech_started", item_id });
+    await inbox.event("state", (event) => event.phase === "hearing");
+    send({ type: "input_audio_buffer.speech_stopped", item_id });
+    await inbox.event("state", (event) => event.phase === "waiting");
     send({ type: "input_audio_buffer.committed", item_id });
     send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Is it ready?" });
     const [, id] = await inbox.until(() => h.chat.submits[item_id === "reasoning" ? 0 : 1], "submission");
@@ -873,15 +877,16 @@ test("ending a call waits for a pending transcript, then closes both sockets", a
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
   send({ type: "input_audio_buffer.speech_started" });
+  await inbox.event("state", (event) => event.phase === "hearing");
   client.send(JSON.stringify({ type: "end" }));
   await upstream.inbox.event("input_audio_buffer.commit");
   await inbox.event("state", (event) => event.phase === "closing");
+  const disconnected = Promise.all([once(client, "close"), once(upstream.socket, "close")]);
   send({ type: "input_audio_buffer.committed", item_id: "late" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "late", transcript: "One more thing" });
   const ended = await inbox.event("ended");
   assert.equal(ended.reason, null);
-  await once(client, "close");
-  await once(upstream.socket, "close");
+  await disconnected;
   await h.calls[0]!.delivered;
   assert.deepEqual(h.chat.submits.map(([text]) => text), ["One more thing"]);
 });
