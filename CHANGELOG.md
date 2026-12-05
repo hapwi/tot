@@ -13,6 +13,7 @@
 - What's new appears directly in Settings → Updates when release notes are available. Scroll the inset to read earlier versions.
 - Desktop chat can load while settings and worker status are still being checked. Project chat and worker status recover sooner when the conversation backend becomes available.
 - Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
+- Blocked work in In flight is easier to scan, with quieter Dismiss and Draft retry controls. Dismiss shows a focus outline only when you use the keyboard.
 
 ### Development and packaging
 
