@@ -155,9 +155,11 @@ test("helpers share the requesting device's signed-in browser while each thread 
     threadId: "child",
     dispatch: "chat-child-receipt:task",
   });
-  const childRoute = (native as unknown as { receiptRoute(id: string): unknown }).receiptRoute(
-    "child",
-  );
+  const childRoute = await (
+    native as unknown as {
+      receiptRoute(id: string, parentId: string | null, assertCurrent: () => void): Promise<unknown>;
+    }
+  ).receiptRoute("child", null, () => {});
   assert.deepEqual(childRoute, { binding: "device", clientId: "mac-browser" });
   bindActingFor(store, {
     originId: "original",
