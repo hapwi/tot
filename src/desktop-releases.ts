@@ -102,7 +102,7 @@ export function releaseAsset(release: DesktopRelease, name: string) {
 export async function directAssetTicket(
   release: DesktopRelease,
   name: string,
-  options: { fetch?: typeof fetch; authorize?: () => Promise<string> } = {},
+  options: { fetch?: typeof fetch; authorize?: () => Promise<string>; privateRepository?: boolean } = {},
 ): Promise<DownloadTicket> {
   const asset = releaseAsset(release, name);
   const request = async (token?: string) =>
@@ -118,20 +118,11 @@ export async function directAssetTicket(
         cache: "no-store",
       },
     );
-  let response = await request();
-  if ([401, 403, 404].includes(response.status)) {
-    await response.body?.cancel();
-    const token = await (
-      options.authorize ??
-      (async () =>
-        (
-          await exec("gh", ["auth", "token", "--hostname", "github.com"], {
-            timeout: 10000,
-            maxBuffer: 16000,
-          })
-        ).stdout.trim())
-    )();
-    response = await request(token);
+  const authorize = options.authorize ?? githubReleaseToken;
+  let response = options.privateRepository ? undefined : await request();
+  if (!response || [401, 403, 404].includes(response.status)) {
+    await response?.body?.cancel();
+    response = await request(await authorize());
   }
   const location = response.headers.get("location");
   await response.body?.cancel();
@@ -142,12 +133,28 @@ export async function directAssetTicket(
   return { name, url: releaseDownloadUrl(location).href, size: asset.size, digest: asset.digest };
 }
 
+async function githubReleaseToken() {
+  try {
+    const { stdout } = await exec("gh", ["auth", "token", "--hostname", "github.com"], {
+      timeout: 10000, maxBuffer: 16000,
+    });
+    const token = stdout.trim();
+    if (token) return token;
+  } catch {
+    // Do not expose command output from the credential broker.
+  }
+  throw new Error("GitHub could not authorize this download. Check GitHub access on the Tot host and retry.");
+}
+
 /** Private GitHub access stays on the host. Only published Tot release assets are exposed. */
 export class DesktopReleases {
   private checked = 0;
   private latest: DesktopRelease | null = null;
   private releases: DesktopRelease[] = [];
   private checking: Promise<DesktopRelease | null> | null = null;
+  private exactChecks = new Map<string, Promise<DesktopRelease>>();
+  private privateAccessUntil = 0;
+  private authorizing: Promise<string> | null = null;
   private downloads = new Map<number, Promise<string>>();
   private directory: string;
   constructor(directory: string) {
@@ -183,7 +190,9 @@ export class DesktopReleases {
         ["api", ...(slurp ? ["--paginate", "--slurp"] : []), `repos/${repository}/${path}`],
         { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
       );
-      return JSON.parse(stdout);
+      const data = JSON.parse(stdout);
+      this.privateAccessUntil = Date.now() + 60000;
+      return data;
     } catch {
       throw new Error(
         "Tot could not read its private GitHub releases. Sign in with gh auth login on the Tot host using an account with repository access.",
@@ -239,9 +248,25 @@ export class DesktopReleases {
   async direct(tag: string, name: string) {
     if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))
       throw new Error("Choose an exact Tot release.");
-    const release = publishedRelease([await this.api(`releases/tags/${tag}`)]);
-    if (!release) throw new Error("This Tot release is not published.");
-    return directAssetTicket(release, name);
+    const cached = Date.now() - this.checked < 60000
+      ? publishedRelease(this.releases.filter((r) => r.tag_name === tag))
+      : null;
+    let lookup = this.exactChecks.get(tag);
+    if (!cached && !lookup) {
+      lookup = this.api(`releases/tags/${tag}`).then((data) => {
+        const release = publishedRelease([data]);
+        if (release?.tag_name !== tag) throw new Error("This Tot release is not published.");
+        return release;
+      }).finally(() => this.exactChecks.delete(tag));
+      this.exactChecks.set(tag, lookup);
+    }
+    const release = cached ?? await lookup!;
+    return directAssetTicket(release, name, {
+      privateRepository: Date.now() < this.privateAccessUntil,
+      authorize: () => this.authorizing ??= githubReleaseToken().finally(() => {
+        this.authorizing = null;
+      }),
+    });
   }
   private async download(release: DesktopRelease, asset: Asset) {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });

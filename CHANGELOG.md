@@ -32,6 +32,7 @@
 ### Desktop
 
 - Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
 - Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
 - Project bot progress messages no longer show internal update markers.
 - Routine controls are easier to read and click, and move below the details in narrow Settings windows.

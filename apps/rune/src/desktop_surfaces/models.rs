@@ -1636,6 +1636,8 @@ pub struct HostUpdateView {
     #[serde(default)]
     pub available: bool,
     #[serde(default)]
+    pub staging: bool,
+    #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
@@ -1656,6 +1658,8 @@ pub struct HostUpdateRequestState {
     pub phase: String,
     #[serde(default)]
     pub progress: Option<f64>,
+    #[serde(default)]
+    pub detail: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
 }

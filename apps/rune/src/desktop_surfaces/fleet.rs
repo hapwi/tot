@@ -25,7 +25,23 @@ impl HostUpdateView {
     pub(super) fn updating(&self) -> bool {
         self.request
             .as_ref()
-            .is_some_and(|r| matches!(r.phase.as_str(), "queued" | "downloading" | "installing"))
+            .is_some_and(|r| matches!(r.phase.as_str(), "queued" | "downloading" | "committing" | "installing"))
+    }
+
+    pub(super) fn preparation(&self) -> Option<&super::models::HostUpdateRequestState> {
+        self.request.as_ref().filter(|r| matches!(r.phase.as_str(), "preparing" | "staging" | "prepared"))
+    }
+
+    fn prepared_id(&self, target: &Target) -> Option<String> {
+        self.request.as_ref().filter(|r| self.instance_id == target.instance
+            && r.version == target.version && r.phase == "prepared" && !r.id.is_empty())
+            .map(|r| r.id.clone())
+    }
+
+    fn needs_release(&self, version: &str) -> bool {
+        let eligible = |installed: &str| installed == version || self_update::is_newer_version(version, installed);
+        eligible(&self.backend_version) && self.app_version.as_deref().is_none_or(eligible)
+            && (self.backend_version != version || self.app_version.as_deref().is_some_and(|app| app != version))
     }
 }
 
@@ -114,6 +130,8 @@ pub(super) struct HostStep {
     pub disconnected_since_ms: Option<u64>,
     #[serde(default)]
     pub dispatched: bool,
+    #[serde(default)]
+    pub prepared_request: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +163,10 @@ pub(super) struct FleetRun {
 }
 
 impl FleetRun {
+    fn can_start_linked(&self) -> bool {
+        self.connected_host.as_ref().is_none_or(|h| !h.dispatched || h.status.is_done())
+    }
+
     pub(super) fn connected_host_blocked(&self) -> bool {
         self.connected_host.as_ref().is_some_and(|h| h.status.is_failed())
     }
@@ -284,6 +306,7 @@ pub(super) struct Fleet {
     status_read: Latest<Result<HostUpdateView, String>>,
     host_start: Latest<(Target, Result<HostUpdateView, String>)>,
     peer_starts: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
+    stage_ops: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
     next: f64,
     discovery: Latest<Result<UpdatesSnapshot, String>>,
     discover_at: Option<f64>,
@@ -320,6 +343,22 @@ const ACTIVE_POLL_SECS: f64 = 1.5;
 const SAVED_RUN_FILE: &str = "fleet-update-run.json";
 const MAX_SAVED_RUN_AGE_MS: u64 = 30 * 60 * 1000;
 const HOST_RECOVERY_TIMEOUT_MS: u64 = 15 * 60 * 1000;
+
+fn parallel_targets<T: Send, R: Send>(
+    items: Vec<T>, action: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let mut items = items.into_iter();
+    let mut results = Vec::new();
+    loop {
+        let batch: Vec<_> = items.by_ref().take(4).collect();
+        if batch.is_empty() { return results; }
+        std::thread::scope(|scope| {
+            let action = &action;
+            let pending: Vec<_> = batch.into_iter().map(|item| scope.spawn(move || action(item))).collect();
+            results.extend(pending.into_iter().map(|task| task.join().expect("update worker panicked")));
+        });
+    }
+}
 
 pub(super) const PLAN_CHANGED: &str = "Available updates changed. Check again.";
 pub(super) const CHECK_FAILED: &str = "Couldn’t check for desktop updates. Showing the last result.";
@@ -417,7 +456,7 @@ pub(super) fn restore_saved_run(
         host.status = StepStatus::Running {
             detail: "Reconnecting…".into(),
             progress: None,
-            request_id: None,
+            request_id: host.prepared_request.clone(),
             ambiguous_start: true,
         };
     }
@@ -426,7 +465,7 @@ pub(super) fn restore_saved_run(
             peer.status = StepStatus::Running {
                 detail: "Reconnecting…".into(),
                 progress: None,
-                request_id: None,
+                request_id: peer.prepared_request.clone(),
                 ambiguous_start: true,
             };
         }
@@ -534,7 +573,7 @@ fn evaluate_host_view(
             .then(|| req.id.clone())
             .or_else(|| expected_req_id.map(str::to_owned));
 
-        if req.phase == "error" && (same_req || same_ver) {
+        if req.phase == "error" && same_ver && (expected_req_id.is_none() || same_req) {
             let err = req
                 .error
                 .as_deref()
@@ -545,8 +584,8 @@ fn evaluate_host_view(
             return HostEval::Failed(err);
         }
 
-        if matches!(req.phase.as_str(), "queued" | "downloading" | "installing") {
-            if !same_req && !same_ver {
+        if matches!(req.phase.as_str(), "queued" | "downloading" | "committing" | "installing") {
+            if !same_ver || (expected_req_id.is_some() && !same_req) {
                 return HostEval::Failed(format!(
                     "Another update (v{}) is in progress on {}.",
                     req.version, target.name
@@ -555,6 +594,9 @@ fn evaluate_host_view(
             let progress = req.progress.map(|p| p.round().clamp(0., 100.) as u8);
             let detail = match req.phase.as_str() {
                 "queued" => "Queued…".to_owned(),
+                "committing" => "Ready files accepted · waiting to install…".to_owned(),
+                "downloading" if req.detail.as_deref().is_some_and(|stage| stage != "downloading") =>
+                    format!("{}…", req.detail.as_deref().unwrap_or("Preparing")),
                 "downloading" => match progress {
                     Some(pct) => format!("Downloading · {pct}%"),
                     None => "Downloading…".to_owned(),
@@ -579,7 +621,7 @@ fn evaluate_host_view(
             };
         }
 
-        if req.phase == "completed" && same_ver {
+        if req.phase == "completed" && same_ver && (expected_req_id.is_none() || same_req) {
             if backend_matches && app_matches {
                 return HostEval::Recovered;
             }
@@ -597,7 +639,7 @@ fn evaluate_host_view(
         }
     }
 
-    if backend_matches && app_matches && view.available {
+    if expected_req_id.is_none() && backend_matches && app_matches && view.available {
         return HostEval::Recovered;
     }
 
@@ -688,7 +730,8 @@ impl DesktopSurfacesState {
         self.fleet.status_read.set_waker(wake.clone());
         self.fleet.discovery.set_waker(wake.clone());
         self.fleet.host_start.set_waker(wake.clone());
-        self.fleet.peer_starts.set_waker(wake);
+        self.fleet.peer_starts.set_waker(wake.clone());
+        self.fleet.stage_ops.set_waker(wake);
     }
 
     /// Desktop or authorized host updates are ready to apply.
@@ -1209,7 +1252,7 @@ impl DesktopSurfacesState {
             None
         } else {
             match &self.client_update_phase {
-                Available { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
+                Available { offer, .. } | Downloading { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
                     if let Some(reason) = &self.client_update_env.manual_reason {
                         skipped.push(SkippedTarget {
                             name: "This desktop".into(),
@@ -1231,7 +1274,7 @@ impl DesktopSurfacesState {
         let mut in_progress_host = None;
         let mut local_host_target = None;
 
-        // 1. Connected hosting computer ALWAYS comes first in the plan.
+        // Include the connected computer, but keep its connection alive while linked peers update.
         if let Some(data) = &self.updates_data
             && let Some(view) = &data.host_update
         {
@@ -1271,7 +1314,7 @@ impl DesktopSurfacesState {
                     ));
                 }
             } else if let Some(version) = next_ver
-                && view.backend_version != *version
+                && view.needs_release(version)
             {
                 if !self.scopes().can_manage_limits {
                     skipped.push(SkippedTarget {
@@ -1315,7 +1358,6 @@ impl DesktopSurfacesState {
             }
         }
 
-        // 2. Linked remote hosts come strictly AFTER the connected hosting computer.
         if self.scopes().can_manage_limits {
             if let Some(err) = &self.fleet.peers_error {
                 skipped.push(SkippedTarget {
@@ -1345,7 +1387,7 @@ impl DesktopSurfacesState {
                     let Some(version) = &peer.version else {
                         continue;
                     };
-                    if view.backend_version == *version {
+                    if !view.needs_release(version) {
                         continue;
                     }
                     if !peer.control {
@@ -1390,6 +1432,75 @@ impl DesktopSurfacesState {
         self.fleet.run.as_ref().is_some_and(FleetRun::is_active)
             || self.fleet.host_start.is_pending()
             || self.fleet.peer_starts.is_pending()
+            || self.preparation_request_pending()
+    }
+
+    pub(super) fn preparation_request_pending(&self) -> bool {
+        self.fleet.stage_ops.is_pending()
+    }
+
+    fn target_view(&self, target: &Target) -> Option<&HostUpdateView> {
+        match &target.peer {
+            Some(id) => self.fleet.peers.iter().find(|p| &p.id == id && p.error.is_none())?.status.as_ref(),
+            None if self.fleet.host_read_error.is_none() => self.updates_data.as_ref()?.host_update.as_ref(),
+            None => None,
+        }.filter(|v| v.instance_id == target.instance)
+    }
+
+    pub(super) fn can_prepare_target(&self, target: &Target) -> bool {
+        self.target_view(target).is_some_and(|v| v.available && v.staging && !v.updating()
+            && v.app_version.as_deref().is_some_and(|app| self_update::is_newer_version(&target.version, app))
+            && (v.backend_version == target.version || self_update::is_newer_version(&target.version, &v.backend_version))
+            && v.preparation().is_none())
+    }
+
+    pub(super) fn can_prepare_desktop(&self, plan: &Plan) -> bool {
+        plan.desktop.is_some() && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. })
+    }
+
+    pub(super) fn waiting_for_preparation(&self, plan: &Plan) -> bool {
+        plan.hosts.iter().any(|t| self.target_view(t).and_then(HostUpdateView::preparation)
+            .is_some_and(|r| r.phase != "prepared" || r.version != t.version))
+    }
+
+    pub(super) fn prepare_fleet(&mut self, selected: Option<Target>) {
+        if self.fleet_busy() || self.update_check_pending() || self.fleet.confirm.is_some()
+            || self.client_update_confirm_install
+        {
+            return;
+        }
+        let plan = self.update_plan();
+        let prepare_desktop = selected.is_none() && self.can_prepare_desktop(&plan);
+        let requests: Vec<_> = plan.hosts.into_iter()
+            .filter(|t| selected.as_ref().is_none_or(|selected| selected == t) && self.can_prepare_target(t))
+            .map(|t| (t, "prepare", None))
+            .collect();
+        self.request_preparations(requests);
+        if prepare_desktop {
+            self.check_before_client_update_download(true);
+        }
+    }
+
+    pub(super) fn cancel_host_preparation(&mut self, target: Target, id: String) {
+        if self.fleet_busy() || !self.scopes().can_manage_limits {
+            return;
+        }
+        if self.target_view(&target).and_then(HostUpdateView::preparation)
+            .is_some_and(|r| r.id == id && r.version == target.version)
+        {
+            self.request_preparations(vec![(target, "cancel", Some(id))]);
+        }
+    }
+
+    fn request_preparations(&mut self, requests: Vec<(Target, &'static str, Option<String>)>) {
+        if requests.is_empty() { return; }
+        self.fleet.feedback = None;
+        let client = self.client.clone();
+        self.fleet.stage_ops.request((), move |_| parallel_targets(requests, |(target, action, id)| {
+            let result = client.stage_host_update(&target, action, id.as_deref());
+            (target, result)
+        }));
+        self.fleet.next = 0.;
     }
 
     pub(crate) fn confirm_sidebar_fleet_update(&mut self) {
@@ -1397,7 +1508,7 @@ impl DesktopSurfacesState {
             return;
         }
         let plan = self.update_plan();
-        if plan.count() == 0 {
+        if plan.count() == 0 || self.waiting_for_preparation(&plan) {
             self.fleet.feedback = Some(PLAN_CHANGED.into());
             return;
         }
@@ -1414,8 +1525,9 @@ impl DesktopSurfacesState {
         let current = self.update_plan();
         if self.update_controls_locked()
             || plan.count() == 0
+            || self.waiting_for_preparation(&plan)
             || !plan.hosts.iter().all(|t| current.hosts.contains(t))
-            || (plan.desktop.is_some() && plan.desktop != current.desktop)
+            || (plan.desktop.is_some() && (plan.desktop != current.desktop || plan.local_host_target != current.local_host_target))
         {
             self.fleet.feedback = Some(PLAN_CHANGED.into());
             return;
@@ -1447,6 +1559,7 @@ impl DesktopSurfacesState {
             .find(|t| t.peer.is_none())
             .cloned()
             .map(|target| HostStep {
+                prepared_request: self.target_view(&target).and_then(|v| v.prepared_id(&target)),
                 target,
                 status: StepStatus::Waiting,
                 started_at_ms: now_ms,
@@ -1460,6 +1573,7 @@ impl DesktopSurfacesState {
             .filter(|t| t.peer.is_some())
             .cloned()
             .map(|target| HostStep {
+                prepared_request: self.target_view(&target).and_then(|v| v.prepared_id(&target)),
                 target,
                 status: StepStatus::Waiting,
                 started_at_ms: now_ms,
@@ -1476,6 +1590,7 @@ impl DesktopSurfacesState {
             && let Some((target, req_id)) = plan.in_progress_host
         {
             connected_host = Some(HostStep {
+                prepared_request: None,
                 target,
                 status: StepStatus::Running {
                     detail: "Waiting for host update to finish…".into(),
@@ -1595,6 +1710,7 @@ impl DesktopSurfacesState {
                 host.started_at_ms = now_ms;
                 host.disconnected_since_ms = None;
             } else {
+                host.prepared_request = current_host.as_ref().and_then(|view| view.prepared_id(&host.target));
                 host.status = StepStatus::Waiting;
                 host.dispatched = false;
                 host.started_at_ms = now_ms;
@@ -1621,6 +1737,7 @@ impl DesktopSurfacesState {
             {
                 peer.status = StepStatus::Done;
             } else {
+                peer.prepared_request = live_view.and_then(|view| view.prepared_id(&peer.target));
                 peer.status = StepStatus::Waiting;
                 peer.dispatched = false;
                 peer.started_at_ms = now_ms;
@@ -1669,6 +1786,7 @@ impl DesktopSurfacesState {
             .fleet
             .run
             .as_ref()
+            .filter(|r| r.connected_host_ready() && r.peers_all_done())
             .and_then(|r| r.desktop.as_ref())
             .filter(|d| !d.install_dispatched)
             .map(|d| d.version.clone())
@@ -1733,6 +1851,7 @@ impl DesktopSurfacesState {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| run.instance_id.clone());
             run.connected_host = Some(HostStep {
+                prepared_request: None,
                 target: Target {
                     peer: None,
                     instance,
@@ -1794,8 +1913,8 @@ impl DesktopSurfacesState {
         let mut desktop_failed_sync = false;
         let mut request_download = false;
         let mut trigger_install = false;
-        let mut dispatch_host: Option<Target> = None;
-        let mut dispatch_peers: Vec<Target> = Vec::new();
+        let mut dispatch_host = None;
+        let mut dispatch_peers = Vec::new();
         let mut persist_needed = false;
         let mut clear_saved_needed = false;
 
@@ -1849,84 +1968,46 @@ impl DesktopSurfacesState {
                 }
             }
 
-            let local_coordinated = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+            let desktop_ready = run.desktop.as_ref().is_none_or(|d| d.status.is_done()
+                || matches!(&self.client_update_phase,
+                    ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version));
 
-            if local_coordinated {
-                // LOCALLY-HOSTED ORDER:
-                // 1) Download & install local desktop+host FIRST (never dispatch peers yet!).
-                // 2) After restart, wait for `connected_host` verified recovery.
-                // 3) ONLY THEN dispatch linked remote peers!
-                let desktop_done = run.desktop.as_ref().is_some_and(|d| d.status.is_done());
-                if !desktop_done {
-                    if let Some(desktop) = run.desktop.as_mut()
-                        && !desktop.status.is_failed()
-                        && !desktop.install_dispatched
-                    {
-                        match &self.client_update_phase {
-                            ClientUpdatePhase::Ready { staged, .. }
-                                if staged.version == desktop.version =>
-                            {
-                                trigger_install = true;
-                            }
-                            ClientUpdatePhase::Available { offer, .. }
-                                if offer.version == desktop.version
-                                    && can_start_download
-                                    && matches!(desktop.status, StepStatus::Waiting) =>
-                            {
-                                desktop.status = StepStatus::Running {
-                                    detail: "Downloading…".into(),
-                                    progress: Some(0),
-                                    request_id: None,
-                                    ambiguous_start: false,
-                                };
-                                request_download = true;
-                                changed = true;
-                            }
-                            ClientUpdatePhase::Error {
-                                context: ErrorContext::Download,
-                                retained_offer: Some(offer),
-                                ..
-                            } if offer.version == desktop.version
-                                && can_start_download
-                                && matches!(desktop.status, StepStatus::Waiting) =>
-                            {
-                                desktop.status = StepStatus::Running {
-                                    detail: "Downloading…".into(),
-                                    progress: Some(0),
-                                    request_id: None,
-                                    ambiguous_start: false,
-                                };
-                                request_download = true;
-                                changed = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                } else if run.connected_host_ready() && !run.connected_host_blocked() {
-                    // Local desktop + local host BOTH verified recovered! Dispatch pending peers.
-                    if !self.fleet.peer_starts.is_pending() {
-                        for peer in &mut run.peers {
-                            if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
-                                peer.dispatched = true;
-                                peer.status = StepStatus::Starting;
-                                peer.started_at_ms = now_ms;
-                                peer.disconnected_since_ms = None;
-                                dispatch_peers.push(peer.target.clone());
-                            }
-                        }
-                        if !dispatch_peers.is_empty() {
-                            changed = true;
-                            persist_needed = true;
-                        }
+            if let Some(desktop) = run.desktop.as_mut()
+                && matches!(desktop.status, StepStatus::Waiting)
+                && !desktop.install_dispatched
+                && can_start_download
+                && matches!(&self.client_update_phase,
+                    ClientUpdatePhase::Available { offer, .. }
+                    | ClientUpdatePhase::Error { context: ErrorContext::Download, retained_offer: Some(offer), .. }
+                    if offer.version == desktop.version)
+            {
+                desktop.status = StepStatus::Running {
+                    detail: "Preparing download…".into(),
+                    progress: None,
+                    request_id: None,
+                    ambiguous_start: false,
+                };
+                request_download = true;
+                changed = true;
+            }
+
+            // The connected host carries the links and may authorize this desktop's download.
+            // Keep it up until linked hosts have recovered and the desktop has its files.
+            if run.can_start_linked() && !self.fleet.peer_starts.is_pending() {
+                for peer in &mut run.peers {
+                    if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
+                        peer.dispatched = true;
+                        peer.status = StepStatus::Starting;
+                        peer.started_at_ms = now_ms;
+                        peer.disconnected_since_ms = None;
+                        dispatch_peers.push((peer.target.clone(), peer.prepared_request.clone()));
                     }
                 }
-            } else {
-                // PAIRED-REMOTE (OR LOCAL BACKEND-ONLY) ORDER:
-                // 1) Connected hosting computer FIRST.
-                // 2) Wait for connected hosting computer verified recovery (same instance,
-                //    intended app/backend versions, completed status).
-                // 3) ONLY THEN dispatch linked remote peers (and download paired desktop update).
-                // 4) Restart initiating paired desktop LAST after all hosts/peers are Done.
+                changed |= !dispatch_peers.is_empty();
+                persist_needed |= !dispatch_peers.is_empty();
+            }
+
+            if run.peers_all_done() && desktop_ready {
                 if let Some(host) = run.connected_host.as_mut()
                     && matches!(host.status, StepStatus::Waiting)
                     && !host.dispatched
@@ -1936,79 +2017,15 @@ impl DesktopSurfacesState {
                     host.status = StepStatus::Starting;
                     host.started_at_ms = now_ms;
                     host.disconnected_since_ms = None;
-                    dispatch_host = Some(host.target.clone());
+                    dispatch_host = Some((host.target.clone(), host.prepared_request.clone()));
                     changed = true;
                     persist_needed = true;
                 }
 
-                if run.connected_host_ready() && !run.connected_host_blocked() {
-                    // Dispatch waiting linked peers once connected host is verified recovered.
-                    if !self.fleet.peer_starts.is_pending() {
-                        for peer in &mut run.peers {
-                            if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
-                                peer.dispatched = true;
-                                peer.status = StepStatus::Starting;
-                                peer.started_at_ms = now_ms;
-                                peer.disconnected_since_ms = None;
-                                dispatch_peers.push(peer.target.clone());
-                            }
-                        }
-                        if !dispatch_peers.is_empty() {
-                            changed = true;
-                            persist_needed = true;
-                        }
-                    }
-
-                    // Download paired desktop update while peers run (now that connected host is up).
-                    let all_peers_done = run.peers_all_done();
-                    let any_peer_failed = run.peers_have_failure();
-                    if let Some(desktop) = run.desktop.as_mut()
-                        && !desktop.status.is_terminal()
-                        && !desktop.install_dispatched
-                    {
-                        match &self.client_update_phase {
-                            ClientUpdatePhase::Available { offer, .. }
-                                if offer.version == desktop.version
-                                    && can_start_download
-                                    && matches!(desktop.status, StepStatus::Waiting) =>
-                            {
-                                desktop.status = StepStatus::Running {
-                                    detail: "Downloading…".into(),
-                                    progress: Some(0),
-                                    request_id: None,
-                                    ambiguous_start: false,
-                                };
-                                request_download = true;
-                                changed = true;
-                            }
-                            ClientUpdatePhase::Error {
-                                context: ErrorContext::Download,
-                                retained_offer: Some(offer),
-                                ..
-                            } if offer.version == desktop.version
-                                && can_start_download
-                                && matches!(desktop.status, StepStatus::Waiting) =>
-                            {
-                                desktop.status = StepStatus::Running {
-                                    detail: "Downloading…".into(),
-                                    progress: Some(0),
-                                    request_id: None,
-                                    ambiguous_start: false,
-                                };
-                                request_download = true;
-                                changed = true;
-                            }
-                            ClientUpdatePhase::Ready { staged, .. }
-                                if staged.version == desktop.version
-                                    && all_peers_done
-                                    && !any_peer_failed =>
-                            {
-                                trigger_install = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                trigger_install = run.connected_host_ready() && run.desktop.as_ref().is_some_and(|d|
+                    !d.install_dispatched && !d.status.is_terminal()
+                    && matches!(&self.client_update_phase,
+                        ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version));
             }
 
             if run.all_done() {
@@ -2023,10 +2040,10 @@ impl DesktopSurfacesState {
             persist_saved_run(&self.client_update_env.work_dir, run);
         }
 
-        if let Some(target) = dispatch_host {
+        if let Some((target, prepared)) = dispatch_host {
             let client = self.client.clone();
             self.fleet.host_start.request((), move |_| {
-                let result = client.start_host_update(&target.instance, &target.version);
+                let result = client.install_fleet_target(&target, prepared.as_deref());
                 (target, result)
             });
             self.fleet.next = 0.;
@@ -2034,18 +2051,10 @@ impl DesktopSurfacesState {
 
         if !dispatch_peers.is_empty() {
             let client = self.client.clone();
-            self.fleet.peer_starts.request((), move |_| {
-                dispatch_peers
-                    .into_iter()
-                    .map(|t| {
-                        let result = match &t.peer {
-                            Some(id) => client.start_peer_update(id, &t.instance, &t.version),
-                            None => client.start_host_update(&t.instance, &t.version),
-                        };
-                        (t, result)
-                    })
-                    .collect()
-            });
+            self.fleet.peer_starts.request((), move |_| parallel_targets(dispatch_peers, |(target, prepared)| {
+                let result = client.install_fleet_target(&target, prepared.as_deref());
+                (target, result)
+            }));
             self.fleet.next = 0.;
         }
 
@@ -2386,10 +2395,35 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
+        if let Some(results) = self.fleet.stage_ops.take() {
+            let mut errors = Vec::new();
+            for (target, result) in results {
+                match result {
+                    Ok(view) if view.instance_id == target.instance => {
+                        if let Some(id) = &target.peer {
+                            if let Some(peer) = self.fleet.peers.iter_mut().find(|p| &p.id == id) {
+                                peer.status = Some(view);
+                                peer.error = None;
+                            }
+                        } else {
+                            self.updates_data.get_or_insert_with(Default::default).host_update = Some(view);
+                        }
+                    }
+                    Ok(_) => errors.push(format!("{}: the computer’s identity changed.", target.name)),
+                    Err(e) => errors.push(format!("{}: {e}", target.name)),
+                }
+            }
+            self.fleet.feedback = (!errors.is_empty()).then(|| errors.join("\n"));
+            self.fleet.next = 0.;
+            changed = true;
+        }
+
         if let Some((target, result)) = self.fleet.host_start.take() {
+            let prepared_id = self.fleet.run.as_ref().and_then(|r| r.connected_host.as_ref())
+                .and_then(|h| h.prepared_request.clone());
             match result {
                 Ok(view) => {
-                    let next = match evaluate_host_view(&view, &target, None, false) {
+                    let next = match evaluate_host_view(&view, &target, prepared_id.as_deref(), false) {
                         HostEval::Recovered => StepStatus::Done,
                         HostEval::StillRunning {
                             detail,
@@ -2422,7 +2456,7 @@ impl DesktopSurfacesState {
                             host.status = StepStatus::Running {
                                 detail: "Reconnecting…".into(),
                                 progress: None,
-                                request_id: None,
+                                request_id: prepared_id,
                                 ambiguous_start: true,
                             };
                             host.disconnected_since_ms = Some(now_ms);
@@ -2442,9 +2476,11 @@ impl DesktopSurfacesState {
                 let Some(peer_id) = target.peer.clone() else {
                     continue;
                 };
+                let prepared_id = self.fleet.run.as_ref().and_then(|r| r.peers.iter()
+                    .find(|p| p.target == target)).and_then(|p| p.prepared_request.clone());
                 match result {
                     Ok(view) => {
-                        let next = match evaluate_host_view(&view, &target, None, false) {
+                        let next = match evaluate_host_view(&view, &target, prepared_id.as_deref(), false) {
                             HostEval::Recovered => StepStatus::Done,
                             HostEval::StillRunning {
                                 detail,
@@ -2483,7 +2519,7 @@ impl DesktopSurfacesState {
                                 step.status = StepStatus::Running {
                                     detail: "Reconnecting…".into(),
                                     progress: None,
-                                    request_id: None,
+                                    request_id: prepared_id,
                                     ambiguous_start: true,
                                 };
                                 step.disconnected_since_ms = Some(now_ms);
@@ -2539,6 +2575,9 @@ impl DesktopSurfacesState {
                 .any(|p| matches!(p.status, StepStatus::Running { .. }))
         });
         let run_active = self.fleet.run.as_ref().is_some_and(FleetRun::is_active);
+        let preparing = |view: &HostUpdateView| view.preparation().is_some_and(|r| r.phase != "prepared");
+        let preparing_host = self.updates_data.as_ref().and_then(|data| data.host_update.as_ref()).is_some_and(preparing);
+        let preparing_peers = self.fleet.peers.iter().any(|p| p.status.as_ref().is_some_and(preparing));
 
         if self.scopes().can_read && now >= self.fleet.next {
             let on_page = self.active == Some(DesktopSurface::Settings)
@@ -2554,7 +2593,7 @@ impl DesktopSurfacesState {
                     .status_read
                     .request((), move |_| client.update_status());
             }
-            if (on_page || run_wants_peers || self.fleet.sidebar_open) && !peer_dispatching {
+            if (on_page || run_wants_peers || preparing_peers || self.fleet.sidebar_open) && !peer_dispatching {
                 self.read_peers();
             }
             let active_any = run_active
@@ -2567,7 +2606,9 @@ impl DesktopSurfacesState {
                     .iter()
                     .any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating));
             self.fleet.next = now
-                + if run_wants_host || run_wants_peers {
+                + if run_wants_host || run_wants_peers || preparing_host || preparing_peers
+                    || self.preparation_request_pending()
+                {
                     ACTIVE_POLL_SECS
                 } else if active_any || (on_page && self.fleet.host_read_error.is_some()) {
                     4.
@@ -2690,75 +2731,38 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(super::settings_system::desktop_update_status(s, c));
     }
 
-    // Updatable devices in exact execution order.
     let mut rows = col().w_full().gap(10.).padding(10.);
-    let mut row_count = 0usize;
+    let mut row_count = 0;
+    let has_peers = plan.hosts.iter().any(|target| target.peer.is_some());
 
-    let has_peers = plan.hosts.iter().any(|h| h.peer.is_some());
-    let has_connected_host = plan.hosts.iter().any(|h| h.peer.is_none());
-
-    if local_hosted && let Some(dver) = &plan.desktop {
+    if let Some((host, _)) = &plan.in_progress_host {
         row_count += 1;
-        let note = if has_peers {
-            "Updates first · restarts app & host; linked hosts follow"
-        } else {
-            ""
-        };
         rows = rows.child(plan_row(
-            "This desktop & host",
+            &host.name,
+            host.from_version.as_deref(),
+            &host.version,
+            "Already updating. Tot waits for it to recover.",
+            c,
+        ));
+    }
+
+    for target in plan.hosts.iter().filter(|target| target.peer.is_some()) {
+        row_count += 1;
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, "", c));
+    }
+    for target in plan.hosts.iter().filter(|target| target.peer.is_none()) {
+        row_count += 1;
+        let note = if has_peers { "Restarts after linked computers" } else { "" };
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, note, c));
+    }
+
+    if let Some(version) = &plan.desktop {
+        let note = if row_count > 0 { "Restarts last" } else { "" };
+        row_count += 1;
+        rows = rows.child(plan_row(
+            if local_hosted { "This desktop & host" } else { "This desktop" },
             Some(s.client_update_env.app_version.as_str()),
-            dver,
-            note,
-            c,
-        ));
-    }
-
-    if let Some((in_prog, _)) = &plan.in_progress_host {
-        row_count += 1;
-        rows = rows.child(plan_row(
-            &in_prog.name,
-            in_prog.from_version.as_deref(),
-            &in_prog.version,
-            "Already updating · waiting for recovery first",
-            c,
-        ));
-    }
-
-    for target in &plan.hosts {
-        row_count += 1;
-        let is_connected = target.peer.is_none();
-        let note = if is_connected && (has_peers || plan.desktop.is_some()) {
-            "Updates first · restarts host"
-        } else if is_connected {
-            ""
-        } else if has_connected_host
-            || plan.in_progress_host.is_some()
-            || (local_hosted && plan.desktop.is_some())
-        {
-            "Updates after host recovers · restarts"
-        } else {
-            ""
-        };
-        rows = rows.child(plan_row(
-            &target.name,
-            target.from_version.as_deref(),
-            &target.version,
-            note,
-            c,
-        ));
-    }
-
-    if !local_hosted && let Some(dver) = &plan.desktop {
-        row_count += 1;
-        let note = if !plan.hosts.is_empty() || plan.in_progress_host.is_some() {
-            "Restarts last"
-        } else {
-            ""
-        };
-        rows = rows.child(plan_row(
-            "This desktop",
-            Some(s.client_update_env.app_version.as_str()),
-            dver,
+            version,
             note,
             c,
         ));
@@ -2786,9 +2790,9 @@ fn sidebar_offer_card<S: 'static>(
             }
         } else if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
-                "Hosts restart in order, then Tot reopens. Eligible threads can resume."
+                "Tot reopens after installation. Eligible threads can resume."
             } else {
-                "Hosts restart in order and interrupt active runs. Tot reopens automatically."
+                "Restarts interrupt active runs. Tot reopens after installation."
             }
         } else if restarts_any_host {
             if resumes_threads {
@@ -3022,6 +3026,8 @@ fn sidebar_run_card<S: 'static>(
 
     let can_manual_restart_desktop = !run.is_active()
         && run.has_failures()
+        && run.connected_host_ready()
+        && run.peers_all_done()
         && run.desktop.as_ref().is_some_and(|d| {
             !d.install_dispatched
                 && !d.status.is_done()
@@ -3170,6 +3176,22 @@ impl DesktopClient {
     }
     pub(super) fn update_status(&self) -> Result<HostUpdateView, String> {
         self.get_json("/api/host-app-update")
+    }
+    fn install_fleet_target(&self, target: &Target, prepared: Option<&str>) -> Result<HostUpdateView, String> {
+        if let Some(id) = prepared {
+            return self.stage_host_update(target, "commit", Some(id));
+        }
+        match &target.peer {
+            Some(id) => self.start_peer_update(id, &target.instance, &target.version),
+            None => self.start_host_update(&target.instance, &target.version),
+        }
+    }
+    fn stage_host_update(&self, target: &Target, action: &str, request_id: Option<&str>) -> Result<HostUpdateView, String> {
+        let path = if target.peer.is_some() { "/api/linked-host-update-stage" } else { "/api/host-app-update-stage" };
+        self.post_json(path, &serde_json::json!({
+            "id": target.peer, "instanceId": target.instance, "version": target.version,
+            "action": action, "requestId": request_id,
+        }))
     }
     fn start_peer_update(
         &self,
