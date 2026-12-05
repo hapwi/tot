@@ -24,6 +24,7 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { T3ChatClient } from "./t3-client.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import type { Store } from "../store.ts";
@@ -654,6 +655,7 @@ export class TotChatRuntime {
     if (!runtime) return;
     await verifyDistribution(runtime);
     if (
+      runtime.unitPath !== serviceFile(unit) ||
       sha(await readFile(runtime.unitPath)) !== runtime.unitSha256 ||
       sha(await readFile(runtime.entry)) !== runtime.entrySha256 ||
       sha(await readFile(runtime.executable)) !== runtime.executableSha256
@@ -663,5 +665,44 @@ export class TotChatRuntime {
       );
     signal?.throwIfAborted();
     await serviceStart(unit);
+    if (runtime.phase === "ready") await waitForChatEngine(runtime, signal);
+  }
+}
+
+async function waitForChatEngine(runtime: ChatRuntimeRecord, signal?: AbortSignal) {
+  const origin = new URL(runtime.endpoint);
+  if (
+    origin.protocol !== "http:" ||
+    origin.hostname !== "127.0.0.1" ||
+    origin.origin !== runtime.endpoint ||
+    !runtime.environmentId
+  )
+    throw new Error("The installed Tot Chat backend does not have a verified loopback identity.");
+  const descriptor = new URL("/.well-known/t3/environment", origin);
+  // A supervisor acknowledges spawn, not readiness. It owns process restarts;
+  // intake waits independently so a slow engine doesn't block host identity or the window.
+  for (let retry = 250; ; retry = Math.min(retry * 2, 5000)) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(2000);
+    const attempt = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await fetch(descriptor, { redirect: "manual", signal: attempt }).catch(
+      () => null,
+    );
+    if (response?.ok) {
+      const data: unknown = await response.json().catch(() => null);
+      signal?.throwIfAborted();
+      if (
+        isRecord(data) &&
+        data.environmentId === runtime.environmentId &&
+        data.orchestrationProtocolVersion === 2
+      )
+        return;
+      if (!timeout.aborted) throw new Error("The dedicated Tot chat environment identity changed.");
+    } else if (response) {
+      await response.body?.cancel().catch(() => {});
+      if (![502, 503, 504].includes(response.status))
+        throw new Error(`Tot Chat's readiness check was refused (HTTP ${response.status}).`);
+    }
+    await delay(retry, undefined, { signal });
   }
 }

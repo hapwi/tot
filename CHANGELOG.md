@@ -8,6 +8,7 @@
 
 ### Desktop
 
+- Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
 - Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
 - Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.
 
@@ -74,6 +75,10 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+### Project bot handoffs
+
+- Project bots can retry a handoff after Tot replies to a blocker, without asking you to repeat the original request. Your limits still apply.
 
 ## 1.14.1 - 2026-12-05
 
