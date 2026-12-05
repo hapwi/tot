@@ -26,6 +26,7 @@ test("released host source loads host links without the development checkout", a
     "scripts/host-install.ts",
     "scripts/pair-machine.ts",
     "scripts/routine-webhook-relay.ts",
+    "backend/packages/contracts/src/projectWorkerUpdate.ts",
     "vendor/hapstack/LICENSE",
   ])
     assert.ok(files.includes(name), name);
@@ -43,6 +44,10 @@ test("released host source loads host links without the development checkout", a
   }
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
+  const { personaMessageId } = await import(
+    pathToFileURL(join(output, "src/chat/persona-threads.ts")).href
+  );
+  assert.equal(typeof personaMessageId, "function");
   const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
   assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
