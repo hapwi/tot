@@ -6,6 +6,7 @@
 
 - Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
+- Desktop chat can load while settings and worker status are still being checked. Project chat and worker status recover sooner when the conversation backend becomes available.
 
 ### Development and packaging
 
