@@ -1,0 +1,54 @@
+# Rune cold conversation opening
+
+## Where the wait starts
+
+Tot 1.15.0 points to `cdaf787b8`. The startup and history source matches the baseline, `74a1a002b`. Rune starts the local host while its startup window draws. It checks the host's saved identity before starting chat requests. The Tot host listens before its separate conversation backend is ready. Main can read its stored message window from `/api/messages` at that point. Project and worker windows use `/api/agent` and depend on the conversation backend.
+
+An uncached Main read used Rune's four-slot background queue. A test holds all four slots and verifies that the first Main history request now reaches the host through the same bounded foreground reader used by projects and workers. Main refreshes and warm revisits keep their original path.
+
+Rune's landing code also waited for the channel catalog even when it already had history. Before the first live catalog, the saved read receipt and its exact match in the returned history can establish the unread position. Rune now uses that position if it can prove it. If the receipt is outside the window, Rune still waits for the catalog and can look farther back. A read receipt does not advance from this shortcut. There is no new transcript storage, access decision, retry, or error suppression.
+
+## What T3 does differently
+
+The read-only checker was at `3d99785e60dec0549679816ba77ee9d40a317519`. Its desktop backend manager can wait for a launch-specific readiness signal. The main Electron window opens when the backend is ready. Both apps therefore have a readiness step, but the T3 thread panel can seed its first view from an environment-and-thread-scoped persisted snapshot, even after a client restart. When there is no snapshot, it can request a bounded window on the established environment socket. It can fall back to HTTP and resume by sequence. Its message list virtualizes rows.
+
+Rune keeps a recent window only in memory. It still waits for a fresh authorized read on a true first visit. The change does not adopt T3's transcript persistence, renderer, or stream protocol. This is a source comparison, not a timing comparison with an installed T3 app.
+
+## Measurements
+
+The isolated host benchmark spawns the actual Tot Node entry point with 5,000 synthetic messages and fresh data and configuration directories. The ten process starts returned the exact instance and the expected last 50 rows. No conversation backend was configured. The test measures host listening and requests independently of the desktop runtime.
+
+| Host stage | Median and range |
+| --- | ---: |
+| Spawn to listening | 694 ms (654 to 931) |
+| First identity request | 30 ms (26 to 47) |
+| Channel catalog request | 7 ms (5 to 9) |
+| Main history request, including decode of the response | 12 ms (9 to 21) |
+
+The second fixture uses Rune's real HTTP client, navigation, and offscreen runtime with a loopback host returning 50 Markdown replies. It runs the same viewport and data against both builds with no delay and with a 240 ms catalog hold. The two baseline and two candidate blocks alternate. Each cell has ten completed samples per build. The fixture verifies the history is fetched, the unread marker lands at the expected position, and the saved boundary stays unchanged.
+
+| Main first transcript frame | Baseline | Candidate |
+| --- | ---: | ---: |
+| 390 pt, delayed catalog | 423 ms (367 to 519) | 277 ms (249 to 327) |
+| 1120 pt, delayed catalog | 504 ms (378 to 541) | 455 ms (431 to 507) |
+| 390 pt, no added delay | 296 ms (268 to 403) | 265 ms (250 to 337) |
+| 1120 pt, no added delay | 457 ms (412 to 506) | 466 ms (427 to 491) |
+
+Client and runtime construction took about 30 to 33 ms at the median. The first composer frame took about 58 to 64 ms at 390 pt and 107 to 114 ms at 1120 pt. Typically the request reached the fixture about 1 ms after initialization and the fixture sent its history response about 1 to 2 ms later. In the 390 pt delayed baseline, Rune had applied history by 67 ms at the median but could not draw it before the catalog. In the candidate, the first poll to apply history can also lay out the transcript, so its timestamp is not a wire or decode measurement.
+
+The narrow delayed case shows a clear gain. The wide, no-delay, and warm comparisons have overlapping ranges. Wide debug layout accounts for much of the remaining time. The fixture does not time GPU presentation, bundled engine startup, or a physical device. It does not establish parity with T3.
+
+## What still needs #1589
+
+The patch does not change server projections. The exact open #1589 head, `0a10bf74f381731a85f8935480f090dfa65354c5`, tackles the local worker timeline scan and the cases where a bounded worker page contains only work steps. Its own 18,000-item fixture measures that cost separately. Neither patch removes the wait for an uncached external worker or a genuinely unavailable backend. The held PR and its owner were left untouched.
+
+## Reproduce
+
+Run the host fixture from the repository root with the project's existing Node dependencies. Use the same compatible Cargo target directory for both Rune builds.
+
+```sh
+node scripts/benchmark-rune-cold-host.ts
+cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib cold_open_stage_timings -- --ignored --nocapture --test-threads=1
+```
+
+The scripts print per-run JSON. For the baseline, include the same timing fixture and test module declaration on `74a1a002b` without the production changes. All inputs are synthetic. Neither command installs Tot, reads a live transcript, or starts or restarts an installed host.

@@ -1,0 +1,259 @@
+use super::tests::{find, state};
+use super::*;
+use rune::{Env, Runtime};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    sync::{Arc, mpsc},
+    thread,
+    time::Instant,
+};
+
+fn fixture_catalog() -> Value {
+    json!({
+        "latestReplyId": "reply-49",
+        "projectBots": [{
+            "id": "project", "name": "Field Notes", "threadId": "bot-thread",
+            "latestReplyId": "reply-49"
+        }]
+    })
+}
+
+fn fixture_response(path: &str) -> (&'static str, String) {
+    let rows = (0..50).map(|index| {
+        let id = format!("reply-{index}");
+        let text = format!(
+            "Fixture reply {index}.\n\n{}",
+            "A synthetic update with a **decision**. ".repeat(14)
+        );
+        if path.starts_with("/api/agent?") {
+            json!({"type":"assistant_message","itemId":id,"messageId":id,"text":text})
+        } else {
+            json!({"role":"assistant","id":id,"text":text})
+        }
+    });
+    let value = if path == "/api/act-as" || path.starts_with("/api/act-as?") {
+        fixture_catalog()
+    } else if path.starts_with("/api/messages?") {
+        json!({"messages":rows.collect::<Vec<_>>()})
+    } else if path.starts_with("/api/agent?") && path.contains("threadId=bot-thread") {
+        json!({"items":rows.collect::<Vec<_>>()})
+    } else {
+        return ("404 Not Found", "{}".into());
+    };
+    ("200 OK", value.to_string())
+}
+
+type Observation = (&'static str, Instant, Instant, usize);
+
+fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, observed) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let sent = sent.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                while let Ok(line) = reader.read_until(b'\n', &mut Vec::new()) {
+                    if line <= 2 {
+                        break;
+                    }
+                }
+                let received = Instant::now();
+                let family = if path.starts_with("/api/act-as") {
+                    thread::sleep(catalog_delay);
+                    "catalog"
+                } else if path.starts_with("/api/messages?") {
+                    "main"
+                } else if path.starts_with("/api/agent?") {
+                    "project"
+                } else {
+                    "other"
+                };
+                let (status, body) = fixture_response(path);
+                if write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).is_ok() && status == "200 OK" {
+                    let _ = sent.send((family, received, Instant::now(), body.len()));
+                }
+            });
+        }
+    });
+    (endpoint, observed)
+}
+
+fn drive(
+    rt: &mut Runtime<State>,
+    start: Instant,
+    label: &str,
+    check: impl Fn(&Runtime<State>) -> bool,
+) -> Instant {
+    loop {
+        rt.frame(start.elapsed().as_secs_f64());
+        if check(rt) {
+            return Instant::now();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{label} never arrived"
+        );
+        rt.update(|_, tx| tx.request_poll());
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn cold_open_stage_timings() {
+    let root = std::env::temp_dir().join(format!("tot-cold-open-{}", uuid::Uuid::new_v4()));
+    for width in [390., 1120.] {
+        for slow_catalog in [false, true] {
+            for trial in 0..5 {
+                let (endpoint, observed) = serve(if slow_catalog {
+                    Duration::from_millis(240)
+                } else {
+                    Duration::ZERO
+                });
+                let start = Instant::now();
+                let mut s = state(&endpoint, false);
+                s.catalog = serde_json::from_value(fixture_catalog()).unwrap();
+                let receipts = startup_cache::ReadReceiptStore::in_root(
+                    &root,
+                    &format!("{width}-{slow_catalog}-{trial}"),
+                );
+                s.read_receipts = receipts
+                    .initialize(&HashMap::from([("main".into(), "reply-46".into())]))
+                    .unwrap();
+                s.read_receipts_initialized = true;
+                s.read_receipt_store = Some(receipts);
+                s.next_read = f64::MAX;
+                s.next_history_read = f64::MAX;
+                let mut rt = Runtime::new(s, view, (width, 734.), Env::new(true, 1.));
+                rt.poll = Some(poll);
+                let init = Instant::now();
+                setup_workspace(&mut rt.state, Arc::new(|| {}));
+                let shell = drive(&mut rt, start, "composer", |rt| {
+                    find(rt, "message").is_some()
+                });
+                let loaded = drive(&mut rt, start, "main response", |rt| {
+                    rt.state.history_loaded
+                });
+                let paint = drive(&mut rt, start, "main message frame", |rt| {
+                    find(rt, "entry/reply-47").is_some()
+                });
+                assert!(find(&rt, "unread-divider").is_some());
+                let [_, top, ..] = find(&rt, "transcript").unwrap();
+                let [_, divider, ..] = find(&rt, "unread-divider").unwrap();
+                assert!((divider - top - 16.).abs() < 2.);
+                assert_eq!(rt.state.read_receipts["main"], "reply-46");
+                drive(&mut rt, start, "catalog", |rt| rt.state.catalog_loaded);
+                let click = Instant::now();
+                rt.update(|s, _| s.open(Page::Project("project".into())));
+                let project = drive(&mut rt, start, "project message frame", |rt| {
+                    find(rt, "entry/reply-49").is_some()
+                });
+                assert!(rt.state.history_error.is_none());
+                rt.update(|s, _| s.open(Page::Main));
+                drive(&mut rt, start, "main revisit", |rt| {
+                    find(rt, "entry/reply-47").is_some()
+                });
+                let revisit = Instant::now();
+                rt.update(|s, _| s.open(Page::Project("project".into())));
+                let warm = drive(&mut rt, start, "project revisit", |rt| {
+                    find(rt, "entry/reply-49").is_some()
+                });
+                let ms =
+                    |end: Instant, begin: Instant| end.duration_since(begin).as_secs_f64() * 1000.;
+                let observations: Vec<_> = observed.try_iter().collect();
+                let (_, request, response, bytes) =
+                    observations.iter().find(|row| row.0 == "main").unwrap();
+                let (_, _, catalog, _) =
+                    observations.iter().find(|row| row.0 == "catalog").unwrap();
+                assert!(observations.iter().any(|r| r.0 == "project" && r.3 > 25000));
+                println!(
+                    "{}",
+                    json!({
+                        "width": width, "slowCatalog": slow_catalog, "trial": trial,
+                        "initMs": ms(init, start), "shellFrameMs": ms(shell, start),
+                        "requestMs": ms(*request, init), "fixtureResponseMs": ms(*response, *request),
+                        "historyAppliedMs": ms(loaded, start), "paintMs": ms(paint, start),
+                        "responseBytes": bytes, "catalogResponseMs": ms(*catalog, start),
+                        "projectClickToPaintMs": ms(project, click), "warmClickToPaintMs": ms(warm, revisit),
+                    })
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cold_open_foreground_main_does_not_wait_for_background_work() {
+    let (endpoint, observed) = serve(Duration::ZERO);
+    let mut s = state(&endpoint, false);
+    let (started, starts) = mpsc::channel();
+    let blockers: Vec<_> = (0..4)
+        .map(|_| {
+            let job = Latest::default();
+            let (release, blocked) = mpsc::channel::<()>();
+            let started = started.clone();
+            job.request((), move |_| {
+                started.send(()).unwrap();
+                let _ = blocked.recv();
+            });
+            (job, release)
+        })
+        .collect();
+    for _ in 0..4 {
+        starts.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    s.load();
+    let (family, _, _, _) = observed
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Main history never reached the host while background work was held");
+    assert_eq!(family, "main");
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (900., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    drive(&mut rt, start, "Main history", |rt| {
+        find(rt, "entry/reply-49").is_some()
+    });
+    assert!(rt.state.history_error.is_none());
+    drop(blockers);
+}
+
+#[test]
+fn cold_open_project_only_uses_a_saved_boundary_proven_by_its_history() {
+    let root = std::env::temp_dir().join(format!("tot-cold-boundary-{}", uuid::Uuid::new_v4()));
+    let (endpoint, _) = serve(Duration::ZERO);
+    for (index, receipt, paints) in [(0, "reply-46", true), (1, "not-in-this-window", false)] {
+        let mut s = state(&endpoint, false);
+        s.catalog = serde_json::from_value(fixture_catalog()).unwrap();
+        s.catalog.project_bots[0].latest_reply_id = Some("older-catalog-reply".into());
+        let receipts = startup_cache::ReadReceiptStore::in_root(&root, &index.to_string());
+        s.read_receipts = receipts
+            .initialize(&HashMap::from([("project".into(), receipt.into())]))
+            .unwrap();
+        s.read_receipts_initialized = true;
+        s.read_receipt_store = Some(receipts);
+        s.next_read = f64::MAX;
+        s.open(Page::Project("project".into()));
+        s.refresh.cancel();
+        let start = Instant::now();
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        drive(&mut rt, start, "project history", |rt| {
+            rt.state.history_loaded
+        });
+        rt.frame(start.elapsed().as_secs_f64());
+        assert!(!rt.state.catalog_loaded);
+        assert_eq!(find(&rt, "entry/reply-47").is_some(), paints);
+        assert_eq!(find(&rt, "unread-divider").is_some(), paints);
+        assert_eq!(rt.state.read_receipts["project"], receipt);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
