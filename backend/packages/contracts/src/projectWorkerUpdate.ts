@@ -1,5 +1,11 @@
 export const PROJECT_UPDATE_PREFIX = "[[tot-project-update]]\n";
 
+export function stripProjectUpdatePrefix(text: string, streaming = false) {
+  if (text.startsWith(PROJECT_UPDATE_PREFIX))
+    return text.slice(PROJECT_UPDATE_PREFIX.length).replace(/^\r?\n/, "");
+  return streaming && PROJECT_UPDATE_PREFIX.startsWith(text) ? "" : text;
+}
+
 export function projectWorkerUpdateKind(message: {
   createdBy?: string | null;
   creationSource?: string | null;

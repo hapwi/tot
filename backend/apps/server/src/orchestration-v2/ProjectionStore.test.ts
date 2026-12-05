@@ -1314,7 +1314,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const completion = run("completed-outcome", 6);
       for (const [offset, record] of [history, internalOnly, internal, report, completion].entries()) yield* init(record, offset);
       yield* append(history, history.userMessageId, 5, "Old note", { notification: notice("Old note") });
-      const historic = yield* append(history, "historic", 6, "Existing reply about the checkout.");
+      const historicText = "Existing reply about the checkout.";
+      const historic = yield* append(history, "historic", 6, PROJECT_UPDATE_PREFIX + historicText);
       const note = "Keep the owner in the same checkout. The merge slot is next.";
       const internalNote = yield* append(internalOnly, internalOnly.userMessageId, 7, note, { notification: notice(note, "coordination") });
       const internalOnlyReply = yield* append(internalOnly, "internal-only-reply", 8, "I recorded the isolated checkout.");
@@ -1323,9 +1324,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const escalation = yield* append(internal, "real-decision", 9, PROJECT_UPDATE_PREFIX + "Should I keep the existing test data?");
       const blocker = "CI cannot read the test registry. Which account should it use?";
       yield* append(report, report.userMessageId, 10, blocker, { notification: notice(blocker, "report") });
-      const first = yield* append(report, "known-blocker", 11, blocker);
+      const first = yield* append(report, "known-blocker", 11, PROJECT_UPDATE_PREFIX + "\n" + blocker);
       const duplicate = yield* append(report, "same-blocker-in-final", 12, blocker);
-      const user = yield* append(internal, "user-steer", 13, "Keep the test data.", { user: true });
+      const userText = PROJECT_UPDATE_PREFIX + "What does this marker mean? Keep the test data.";
+      const user = yield* append(internal, "user-steer", 13, userText, { user: true });
       const reply = yield* append(internal, "reply-to-user", 14, "I will keep the test data.");
       yield* append(completion, completion.userMessageId, 15, "Worker finished", {
         notification: { ...notice("Worker finished"), outcome: "completed" },
@@ -1348,6 +1350,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         [historic, escalation, first, user, reply, done]);
       const promoted = project.items.find((row) => row.sourceItemId === escalation)?.item;
       assert.equal(promoted?.type === "assistant_message" && promoted.text, "Should I keep the existing test data?");
+      const reported = project.items.find((row) => row.sourceItemId === first)?.item;
+      assert.equal(reported?.type === "assistant_message" && reported.text, blocker);
+      const historyReply = project.items.find((row) => row.sourceItemId === historic)?.item;
+      assert.equal(historyReply?.type === "assistant_message" && historyReply.text, historicText);
+      const userMessage = project.items.find((row) => row.sourceItemId === user)?.item;
+      assert.equal(userMessage?.type === "user_message" && userMessage.text, userText);
       const tail = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, limit: 2 });
       const older = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, beforePosition: tail.items[0]!.position, limit: 20 });
       assert.deepEqual([...older.items, ...tail.items], project.items);
@@ -1359,6 +1367,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done]);
       const storedNote = activity.items.find((row) => row.sourceItemId === internalNote)?.item;
       assert.equal(storedNote?.type === "notification" && storedNote.detail, note);
+      const storedReport = activity.items.find((row) => row.sourceItemId === first)?.item;
+      assert.equal(storedReport?.type === "assistant_message" && storedReport.text, PROJECT_UPDATE_PREFIX + "\n" + blocker);
       const errorItem = activity.items.find((row) => row.sourceItemId === errorId)?.item;
       assert.equal(errorItem?.type === "error" && errorItem.failure.message, "The local verification process exited unexpectedly.");
     }),
