@@ -4,6 +4,19 @@ import Foundation
 /// `web/src/lib/agent-turns.ts` (adapted from T3 MessagesTimeline.logic deriveTurnFolds, MIT) and
 /// the activity labels in `web/src/lib/thread-presentation.ts`.
 enum WorkerTranscript {
+    enum ReadWindow: Equatable {
+        case recent
+        case before(Int)
+        case after(Int)
+
+        init(older: Bool, fresh: Bool, keepReadingPosition: Bool, before: Int?, after: Int?) {
+            if older { self = .before(before ?? 0) }
+            else if !fresh && !keepReadingPosition { self = .recent }
+            else if let after { self = .after(after) }
+            else { self = .recent }
+        }
+    }
+
     struct Attachment: Codable, Equatable, Sendable {
         let id, type, name, mimeType: String
         let sizeBytes: Int
@@ -329,10 +342,34 @@ enum WorkerTranscript {
         var before: Int?
         var after: Int?
         var expanded: Set<String> = []
+
+        static func opening(_ latest: WorkerTranscript.Page, cached: Self?) -> Self {
+            let saved = cached?.items ?? []
+            let savedByID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
+            let tail = latest.items.map { item in
+                var item = item
+                if let previous = savedByID[item.id] { item.preserveContent(from: previous) }
+                return item
+            }
+            let earlier: ArraySlice<WorkerTranscript.Item>
+            // Keep already loaded history only when it joins the new page at the same host position.
+            if let first = tail.first, let position = first.position,
+               let seam = saved.firstIndex(where: { $0.position == position && $0.id == first.id }) {
+                let newestIDs = Set(tail.map(\.id))
+                earlier = saved[..<seam].contains(where: { newestIDs.contains($0.id) }) ? [] : saved[..<seam]
+            } else {
+                earlier = []
+            }
+            return Self(items: Array(earlier) + tail, page: latest,
+                        before: earlier.isEmpty ? latest.historyBefore : cached?.before,
+                        after: tail.last?.position.map { max(0, $0 - 1) },
+                        expanded: cached?.expanded ?? [])
+        }
     }
 
     nonisolated private static let limit = 8
     nonisolated private static let maxBytes = 1_500_000
+    nonisolated private static let snapshotQueue = DispatchQueue(label: "dev.tot.worker-snapshots", qos: .utility)
     private static var memory: [String: Entry] = [:]
     private static var recent: [String] = []
     private static var warming: Set<String> = []
@@ -375,15 +412,25 @@ enum WorkerTranscript {
         return try await task.value
     }
 
+    static func readPage(_ worker: WorkerReference, window: WorkerTranscript.ReadWindow,
+                         api: BackendClient) async throws -> WorkerTranscript.Page {
+        switch window {
+        case .recent:
+            try await recentPage(worker, instance: api.record.instanceId, api: api)
+        case .before(let cursor):
+            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)")
+        case .after(let cursor):
+            try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(cursor)")
+        }
+    }
+
     /// Disclosure changes stay in memory; transcript reads also replace the saved copy.
     static func store(_ entry: Entry, key: String, persist: Bool = true) {
         // A poll that brought nothing new leaves the saved copy alone.
         let unchanged = memory[key].map { $0.items == entry.items && $0.before == entry.before } ?? false
         memory[key] = entry; touch(key); trimMemory()
         guard persist, !unchanged, let url = file(key) else { return }
-        var saved = entry; saved.expanded = []
-        guard let data = try? JSONEncoder().encode(saved), data.count <= maxBytes else { return }
-        Task.detached(priority: .utility) { WorkerThreadCache.write(data, to: url) }
+        writeSnapshot(entry, to: url)
     }
 
     /// The first window a view would read, fetched ahead of a likely open. An existing copy is left
@@ -431,6 +478,22 @@ enum WorkerTranscript {
 
     private static func trimMemory() {
         while recent.count > limit { memory[recent.removeFirst()] = nil }
+    }
+
+    nonisolated static func writeSnapshot(_ entry: Entry, to url: URL) {
+        snapshotQueue.async {
+            var saved = entry
+            saved.expanded = []
+            guard let data = try? JSONEncoder().encode(saved), data.count <= maxBytes else { return }
+            write(data, to: url)
+        }
+    }
+
+    nonisolated static func removeSnapshots(at directory: URL) throws {
+        try snapshotQueue.sync {
+            let manager = FileManager.default
+            if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
+        }
     }
 
     nonisolated private static func write(_ data: Data, to url: URL) {

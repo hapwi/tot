@@ -15,6 +15,7 @@
 
 ### iPhone development build
 
+- Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
