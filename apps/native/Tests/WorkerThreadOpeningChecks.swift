@@ -1,12 +1,15 @@
 import Foundation
+import Synchronization
 
 private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
     static let count = 1_816
     static let windowSize = 50
     static let origin = "https://project-history.invalid"
     static let thread = "tot-project-bot:fixture"
+    static let otherThread = "tot-project-bot:other"
     static let environment = "fixture-host"
-    static let items: [[String: any Sendable]] = (0..<count).map { index in
+    static let currentCount = Mutex(count)
+    static let items: [[String: any Sendable]] = (0..<count + 24).map { index in
         let step = index % 8
         let type = step == 0 ? "user_message" : step == 7 ? "assistant_message" : "command_execution"
         return [
@@ -23,22 +26,31 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ key: String) -> String? { query.first { $0.name == key }?.value }
+        let end = Self.currentCount.withLock { $0 }
         let range: Range<Int>
-        if value("window") == "recent" { range = (Self.count - Self.windowSize)..<Self.count }
+        if value("window") == "recent" { range = (end - Self.windowSize)..<end }
         else if let end = value("beforePosition").flatMap(Int.init) { range = max(0, end - Self.windowSize)..<end }
         else if let after = value("afterPosition").flatMap(Int.init) {
-            range = (after + 1)..<min(after + 1 + Self.windowSize, Self.count)
+            range = (after + 1)..<min(after + 1 + Self.windowSize, end)
         } else { range = 0..<0 }
         let authorized = request.url?.path == "/api/agent" &&
             request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" &&
-            value("threadId") == Self.thread && value("environmentId") == Self.environment
+            [Self.thread, Self.otherThread].contains(value("threadId") ?? "") &&
+            value("environmentId") == Self.environment
         let headers = ["X-Tot-Instance": "project-fixture"]
         let response = HTTPURLResponse(url: request.url!, statusCode: authorized ? 200 : 403,
                                        httpVersion: nil, headerFields: headers)!
-        var payload: [String: Any] = ["items": Array(Self.items[range])]
+        let prefix = value("threadId") == Self.otherThread ? "other-" : ""
+        let items = Self.items[range].map { item in
+            var item = item
+            item["itemId"] = prefix + (item["itemId"] as! String)
+            return item
+        }
+        var payload: [String: Any] = ["items": items]
         if (value("window") == "recent" || value("beforePosition") != nil) && range.lowerBound > 0 {
             payload["historyBefore"] = range.lowerBound
         }
+        if end > Self.count { Thread.sleep(forTimeInterval: 0.24) }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: payload))
         client?.urlProtocolDidFinishLoading(self)
@@ -158,6 +170,40 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
                 print("Fixture: \(count) sequential pages \(beforeTime) → one recent page \(afterTime); \(bytes.count) bytes, UI actor encode \(encodeTime) → enqueue \(queueTime).")
             }
         }
+
+        let other = WorkerReference(threadId: Fixture.otherThread, environmentId: Fixture.environment, title: "Other synthetic project", status: "")
+        func key(_ reference: WorkerReference) -> String { WorkerThreadCache.key(instance: api.record.instanceId, worker: reference) }
+        let replacedSession = BackendClient(record: api.record, configuration: configuration)
+        defer { replacedSession.close() }
+        for reference in [worker, other] {
+            let page = try await WorkerThreadCache.readPage(reference, window: .recent, api: api)
+            WorkerThreadCache.store(Entry.opening(page, cached: nil), key: key(reference), persist: false)
+            precondition(WorkerThreadCache.projectRevisit(key(reference), api: api) == nil)
+            WorkerThreadCache.store(Entry.opening(page, cached: nil), key: key(reference), persist: false, verifiedBy: api)
+            precondition(WorkerThreadCache.projectRevisit(key(reference), api: replacedSession) == nil)
+        }
+        for round in 1...3 {
+            let head = Fixture.count + round * 8
+            Fixture.currentCount.withLock { $0 = head }
+            for reference in [worker, other] {
+                let prefix = reference.threadId == Fixture.otherThread ? "other-" : ""
+                let start = clock.now
+                async let recent = WorkerThreadCache.readPage(reference, window: .recent, api: api)
+                let cache = WorkerThreadCache.projectRevisit(key(reference), api: api)!
+                let rows = WorkerTranscript.rows(cache.items, runs: [], activeRunId: nil, projectBot: true)
+                let cachedAt = start.duration(to: clock.now)
+                precondition(rows.last?.id == "\(prefix)item-\(head - 9)")
+                let updated = Entry.opening(try await recent, cached: cache)
+                let freshAt = start.duration(to: clock.now)
+                precondition(updated.items.last?.id == "\(prefix)item-\(head - 1)")
+                precondition(cachedAt < freshAt)
+                WorkerThreadCache.store(updated, key: key(reference), persist: false, verifiedBy: api)
+                print("Warm project \(round) \(reference.threadId): cached rows \(cachedAt), latest window \(freshAt)")
+            }
+        }
+        WorkerThreadCache.forget(key(worker))
+        precondition(WorkerThreadCache.projectRevisit(key(worker), api: api) == nil)
+        precondition(WorkerThreadCache.projectRevisit(key(other), api: api) != nil)
     }
 
     private struct FixturePage: Encodable {
