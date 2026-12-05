@@ -1,5 +1,5 @@
 //! Worker controls carry the identity captured from the verified run.
-use super::{Colors, META, label};
+use super::{Colors, LABEL, META, SECTION, label};
 use crate::{Page, State, host::Host};
 use rune::{Cursor, El, Latest, col, el, row};
 use serde::Deserialize;
@@ -455,43 +455,32 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
     if detail.queue.is_empty() {
         return None;
     }
-    let mut list = col().gap(2.).w_full().max_h(124.).scroll(rune::ScrollSpec {
+    let mut list = col().w_full().max_h(188.).scroll(rune::ScrollSpec {
         stick_bottom: false,
     });
     for (index, run) in detail.queue.iter().enumerate() {
         let ordinal = run.ordinal.unwrap_or(index as u64 + 1);
-        let title = format!("Message {ordinal}{}", if run.held { " · Held" } else { "" });
-        let mut text = col()
-            .grow(1.)
-            .min_w(0.)
-            .child(label(&title, META, c.secondary));
-        if let Some(summary) = &run.summary
-            && !summary.is_empty()
-        {
-            text = text.child(label(summary, META, c.muted).w_full().max_lines(1));
-        }
-        let mut line = row().gap(8.).items_center().w_full().child(text);
+        let title = format!("Message {ordinal}");
+        let (status, tint) = if run.held { ("Held", c.paused) } else { ("Queued", c.secondary) };
+        let mut header = row().gap(8.).items_center().w_full().min_h(32.)
+            .child(row().gap(8.).items_center().grow(1.).min_w(0.)
+                .child(label(&title, LABEL, c.text).shrink().min_w(0.).max_lines(1))
+                .child(label(status, SECTION, tint)));
         if let Some(target) = detail.queued(&run.run_id) {
             let busy = s.turn_control.busy(&target);
             let pending = s.turn_control.pending_on(&target);
             let run = run.run_id.clone();
-            line = line.child(
-                row()
-                    .key(format!("cancel-queued/{run}"))
-                    .min_h(30.)
-                    .px(8.)
-                    .items_center()
-                    .radius(7.)
-                    .role("button")
-                    .focusable(true)
-                    .disabled(busy)
-                    .label(format!("Cancel queued message {ordinal}"))
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(c.hover)
+            header = header.child(
+                super::worker_header::action(
+                    &format!("cancel-queued/{run}"), &format!("Cancel queued message {ordinal}"), true, busy, c,
+                )
+                    .min_w(72.)
+                    .px(12.)
+                    .fill(c.raised)
                     .child(label(
                         if pending { "Cancelling…" } else { "Cancel" },
-                        META,
-                        c.secondary,
+                        LABEL,
+                        if busy { c.muted } else { c.text },
                     ))
                     .on_press(move |s: &mut State| {
                         if s.turn_control
@@ -506,7 +495,15 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
                     }),
             );
         }
-        list = list.child(line);
+        list = list.child(
+            col().key(format!("queued-run/{}", run.run_id)).w_full().gap(2.).py(5.)
+                .border_sides([1., 0., 0., 0.], c.edge_soft)
+                .child(header)
+                .children(run.summary.as_deref().filter(|summary| !summary.is_empty()).map(|summary| {
+                    label(summary, META, c.secondary).w_full().wrap_anywhere()
+                        .max_lines(if width < 440. { 4 } else { 2 })
+                })),
+        );
     }
     Some(
         col()
@@ -514,12 +511,15 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
             .role("region")
             .label("Queued messages")
             .w(width)
-            .gap(4.)
+            .mb(12.)
+            .gap(6.)
             .px(12.)
-            .py(7.)
-            .radius(8.)
+            .pt(10.)
+            .pb(6.)
+            .radius(10.)
+            .border(1., c.edge_soft)
             .fill(c.card)
-            .child(label("Queued messages", META, c.text))
+            .child(label("Queued messages", LABEL, c.text))
             .child(list),
     )
 }
