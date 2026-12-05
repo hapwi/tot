@@ -297,6 +297,10 @@ fn timer(seconds: u64) -> String {
 /// The inset waveform starts at rest and responds to audio once connected.
 /// Tot's voice draws in the accent colour. Muting rests only the caller's bars.
 fn waveform(shown: &Snapshot, c: &Colors) -> El {
+    if shown.phase == Phase::Waiting {
+        return inset(el().key("voice-waveform"), c, 10.).w_full().h(40.).center()
+            .child(label(call_state(shown), META, c.text).single_line());
+    }
     let idle_fill = c.muted.alpha(if shown.muted { 0.22 } else { 0.38 });
     let mut bars = inset(row().key("voice-waveform"), c, 10.)
         .role("image")
@@ -344,6 +348,7 @@ pub(super) fn overlay(
             base
                 + if shown.phase == Phase::NeedsInput || shown.phase.snoozed() { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
+                + if shown.retry_reply && shown.phase != Phase::Closing { CONTROL_H + 10. } else { 0. }
         }
         None => 130.,
     };
@@ -455,6 +460,12 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
                 .wrap_anywhere()
                 .max_lines(3),
         );
+    }
+    if shown.retry_reply && !closing {
+        body = body.child(control(c, "voice-readback-retry", Some("Try reading again"),
+            "Try reading the voice reply again", None, ControlTone::Plain, |s| {
+                if let Some((call, _)) = &s.voice { call.retry_reply(); }
+            }).w_full());
     }
     {
         // Keep the controls in place throughout the call. Snoozed, Wake takes Mute's place.

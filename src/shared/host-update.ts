@@ -36,7 +36,12 @@ export type HostUpdateNotice = {
 };
 
 export function hostUpdateNotice(
-  view: HostUpdateNotice & { backendVersion: string; appVersion: string | null },
+  view: {
+    instanceId: string;
+    backendVersion: string;
+    appVersion: string | null;
+    request: { id: string; version: string; phase: string } | null;
+  },
 ): HostUpdateNotice {
   const { instanceId, backendVersion, appVersion, request } = view;
   if (
@@ -45,9 +50,11 @@ export function hostUpdateNotice(
       (backendVersion !== request.version || appVersion !== request.version))
   )
     return { instanceId, request: null };
+  const phase = request.phase === "committing" ? "queued" : request.phase;
+  if (!isHostUpdatePhase(phase)) return { instanceId, request: null };
   return {
     instanceId,
-    request: { id: request.id, version: request.version, phase: request.phase },
+    request: { id: request.id, version: request.version, phase },
   };
 }
 

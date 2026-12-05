@@ -101,7 +101,7 @@ import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
-import { DesktopReleases } from "./desktop-releases.ts";
+import { DesktopReleases, newerVersion } from "./desktop-releases.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
@@ -168,7 +168,7 @@ import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
-import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds } from "./photos.ts";
+import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
 import { antigravitySetupStatus } from "./antigravity-setup.ts";
@@ -662,7 +662,7 @@ const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache
 const hostAppUpdates = new HostAppUpdates(
   store,
   serviceVersion,
-  () => desktopReleases.view(serviceVersion, { refresh: true }),
+  (refresh) => desktopReleases.view(serviceVersion, { refresh }),
   Date.now,
   () => {
     const runtime = store.get("chat-t3-runtime");
@@ -1244,7 +1244,10 @@ const server = createServer(async (req, res) => {
         if (!host.available) return { ...row, error: "Pair this computer again to check for updates." };
         try {
           const status = await hostLinks.hostUpdate(host.id);
-          const release = await desktopReleases.view(status.backendVersion);
+          const appVersion = typeof status.appVersion === "string" ? status.appVersion : null;
+          const current = appVersion && newerVersion(status.backendVersion, appVersion)
+            ? appVersion : status.backendVersion;
+          const release = await desktopReleases.view(current);
           return { ...row, status, version: release.available ? release.version : null };
         } catch {
           return { ...row, error: "Couldn’t check this computer. Check its connection and try again." };
@@ -1842,6 +1845,25 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
         return json(res, 200, rotateRoutineWebhook(store, input.id));
       }
+      if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
+        if (!deviceControls) return json(res, 403, { error: "Full control is required." });
+        const { id, action, instanceId, version, requestId } = input;
+        if (typeof instanceId !== "string" || typeof version !== "string" ||
+          (action !== "prepare" && action !== "commit" && action !== "cancel") ||
+          (action !== "prepare" && (typeof requestId !== "string" || !requestId)))
+          return json(res, 400, { error: "Choose an exact computer, release and staging action." });
+        if (url.pathname === "/api/linked-host-update-stage") {
+          if (typeof id !== "string")
+            return json(res, 400, { error: "Choose a linked computer." });
+          return json(res, 200, await hostLinks.hostUpdate(id, {
+            instanceId, version, action,
+            ...(typeof requestId === "string" ? { requestId } : {}),
+          }));
+        }
+        if (instanceId !== pairing.instanceId)
+          return json(res, 409, { error: "The selected Tot host changed. Check the computer again." });
+        return json(res, 200, publishHostUpdate(await hostAppUpdates.stage(action, version, requestId)));
+      }
       if (url.pathname === "/api/linked-host-updates") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
         if (typeof input.id !== "string" || typeof input.instanceId !== "string" || typeof input.version !== "string")
@@ -1875,7 +1897,7 @@ const server = createServer(async (req, res) => {
           });
         if (input.instanceId !== pairing.instanceId || typeof input.enabled !== "boolean")
           return json(res, 409, { error: "Recheck this hosting computer's update settings." });
-        if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|installing)$/))
+        if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|committing|installing)$/))
           return json(res, 409, {
             error: "Wait for the current update before changing recovery settings.",
           });
@@ -3547,15 +3569,10 @@ const server = createServer(async (req, res) => {
           return {
             ...item,
             ...(item.attachments?.length ? {
-              photos: item.attachments.map((file) => {
-                const draft = previews?.get(file.id);
-                const samePhoto = draft && file.type === "image" &&
-                  file.mimeType === draft.mimeType && file.sizeBytes === draft.sizeBytes;
-                return {
-                  ...file, threadId, itemId: item.itemId,
-                  ...(samePhoto ? { previewPhotoId: draft.id } : {}),
-                };
-              }),
+              photos: item.attachments.map((file) => ({
+                ...file, threadId, itemId: item.itemId,
+                ...nativePhotoPreview(previews, file),
+              })),
             } : {}),
             ...(clientRequestId ? { clientRequestId } : {}),
             ...(projectConversation && item.type === "user_message" && item.status === "pending"

@@ -152,6 +152,8 @@ export const ChatImageAttachment = Schema.Struct({
   mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100), Schema.isPattern(/^image\//i)),
   sizeBytes: NonNegativeInt.check(Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)),
   source: Schema.optional(SnapShotSource),
+  /** Set by the server when it copies a pending image into a thread under a new id. */
+  claimedUploadId: Schema.optional(ChatAttachmentId),
 });
 export type ChatImageAttachment = typeof ChatImageAttachment.Type;
 

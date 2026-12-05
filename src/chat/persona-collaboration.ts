@@ -7,6 +7,7 @@ import { isRecord } from "../shared/json.ts";
 import { projectAuthorized } from "../connections.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { safeMemoryText } from "../personal-memory.ts";
+import { inheritedAssignmentStopped } from "./project-bot-assignments.ts";
 import { projectBotBinding } from "./project-bots.ts";
 import {
   effectiveWorkflow,
@@ -168,16 +169,13 @@ export class PersonaCollaboration {
     const input = this.chat.store.get<{ sourceWorkId?: string }>(
       `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
     );
-    // A stopped binding still names its request, so the stop below refuses instead of falling back.
-    const sourceWorkId =
-      consultation?.sourceWorkId ?? (!consultation && persona.projectBot
-        ? projectBotBinding(
-            this.chat.store,
-            this.chat.requireSession().environmentId,
-            projection,
-            run.id,
-          )?.originId
-        : undefined) ??
+    const projectBinding = !consultation && persona.projectBot
+      ? projectBotBinding(this.chat.store, this.chat.requireSession().environmentId, projection, run.id)
+      : undefined;
+    if (!inspectExistingWorkers && projectBinding &&
+        inheritedAssignmentStopped(this.chat.store, projectBinding, persona.id))
+      throw new Error("The inherited project assignment is stopped or held.");
+    const sourceWorkId = consultation?.sourceWorkId ?? projectBinding?.originId ??
       actingFor(this.chat.store, {
         environmentId: this.chat.requireSession().environmentId,
         threadId: projection.thread.id,

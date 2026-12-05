@@ -187,6 +187,10 @@ The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `
 
 ## Direct update delivery
 
+Use **Settings → Updates → Prepare updates** to download and verify a Stable fleet update without restarting. An eligible hosting desktop prepares its own package. When you confirm the install, linked computers update first, then the connected host. A separate desktop waits for its own download and for the hosts to recover before restarting. Cancel or discard a remote preparation from that computer’s update card. If the hosting app exits before installation, prepare its files again.
+
+Remote preparation needs a compatible Tot host and hosting desktop. Older hosts still need a confirmed update, and a host on Latest must update from its own desktop. Preparation uses the existing package and signature checks. Installation still checks for active work.
+
 New desktop clients download their own platform's update directly from GitHub. For this private repository, the selected Tot host authorizes short-lived GitHub CDN URLs; it sends only metadata and never relays the new client's app archive or AppImage. Pairing cookies and the host's GitHub token are not sent with file downloads. Update the host as well as the client to enable that authorization endpoint. Older clients retain their existing update path for their first upgrade.
 
 Linux AppImage updates reuse embedded block maps when available. Mac updates keep one verified ZIP and block map to reuse unchanged ranges on subsequent updates. Missing/corrupt caches, older releases without differential metadata, or failed range downloads fall back to a direct full download. Verification and unpacking have distinct status text; install and restart still require a second click. These changes do not add Intel Mac, Linux arm64 or Windows packages, change signing, or update a remote host automatically.

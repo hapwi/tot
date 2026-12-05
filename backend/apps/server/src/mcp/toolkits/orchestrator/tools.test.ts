@@ -54,6 +54,15 @@ describe("orchestrator MCP tool guidance", () => {
     assert.include(timeoutText, "does not cancel the child");
   });
 
+  it("publishes same-ID retry guidance in the thread send schema", () => {
+    const schema = Tool.getJsonSchema(OrchestratorToolkit.tools.t3_thread_send) as {
+      readonly properties?: {
+        readonly clientRequestId?: { readonly description?: string };
+      };
+    };
+    assert.include(schema.properties?.clientRequestId?.description ?? "", "reuse this ID");
+  });
+
   it("publishes an actionable schedule schema and compatibility string branch", () => {
     const schema = Tool.getJsonSchema(ScheduleTaskTool) as {
       readonly type?: unknown;

@@ -1042,8 +1042,11 @@ impl DesktopClient {
             return Err("Read access is required.".into());
         }
         let host_update = self.update_status()?;
-        let release_check = (!host_update.backend_version.is_empty())
-            .then(|| self.fetch_desktop_update_check(&host_update.backend_version, false));
+        let current = host_update.app_version.as_deref()
+            .filter(|app| super::self_update::is_newer_version(&host_update.backend_version, app))
+            .unwrap_or(&host_update.backend_version);
+        let release_check = (!current.is_empty())
+            .then(|| self.fetch_desktop_update_check(current, false));
         Ok(UpdatesSnapshot {
             host_update: Some(host_update),
             release_check,

@@ -456,6 +456,11 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   status: OrchestrationV2TurnItemStatus,
   title: Schema.NullOr(Schema.String),
   workerProgress: Schema.optional(Schema.Literal(true)),
+  workerContext: Schema.optional(Schema.Struct({
+    preview: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+    outcome: Schema.optional(Schema.Literals(["no_matches", "recovered", "declined"])),
+  })),
   text: Schema.NullOr(Schema.String),
   textTruncated: Schema.Boolean,
   streaming: Schema.optional(Schema.Boolean),
@@ -495,7 +500,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),
   resumeRunId: Schema.optional(RunId),
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"])),
-  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
+    description:
+      "Set a stable ID before sending. If the reply is lost, reuse this ID and the same arguments in the same session. A new ID can send another message.",
+  }),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 

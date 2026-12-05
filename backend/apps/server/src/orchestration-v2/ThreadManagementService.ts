@@ -768,15 +768,20 @@ const make = Effect.gen(function* () {
       } else if (input.mode === "steer" || input.mode === "restart") {
         const targetRunId = input.targetRunId ?? latestSteerableRun(target)?.id;
         if (targetRunId === undefined) {
-          return yield* new ThreadManagementNoSteerableRunError({
-            threadId: input.threadId,
-            mode: input.mode,
-          });
+          if (!(yield* hasReceipt(input.commandId))) {
+            return yield* new ThreadManagementNoSteerableRunError({
+              threadId: input.threadId,
+              mode: input.mode,
+            });
+          }
+          // Dispatch checks the durable command's thread and type before considering the mode.
+          dispatchMode = { type: "start_immediately" };
+        } else {
+          dispatchMode = {
+            type: input.mode === "steer" ? "steer_active" : "restart_active",
+            targetRunId,
+          };
         }
-        dispatchMode = {
-          type: input.mode === "steer" ? "steer_active" : "restart_active",
-          targetRunId,
-        };
       } else {
         dispatchMode = {
           type: input.mode === "queue" ? "queue_after_active" : "start_immediately",

@@ -2,16 +2,48 @@
 
 ## Unreleased
 
+### Live Voice
+
+- Desktop calls filter low-frequency microphone rumble and keep audio timing moving while holding back speaker echo.
+- Desktop and iPhone show when a reply is pending. If Voice can’t confirm a readback, you can retry it without resending the request.
+- Voice is guided to answer everyday questions directly and stay quiet while you speak. Project handoff confirmations wait for an accepted receipt.
+
+### Projects and workers
+
+- Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
+
+### Project chat
+
+- Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
+- Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
 ### Worker threads
 
 - The queued messages panel has readable previews, clear Held and Queued labels, and larger Cancel buttons.
+
+### Desktop
+
+- Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
+- Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
+- Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.
 
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
+### Desktop
+
+- Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
+- Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
+- Project bot progress messages no longer show internal update markers.
+- Routine controls are easier to read and click, and move below the details in narrow Settings windows.
+
 ### iPhone development build
+
+- If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
@@ -61,6 +93,10 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+### Project bot handoffs
+
+- Project bots can retry a handoff after Tot replies to a blocker, without asking you to repeat the original request. Your limits still apply.
 
 ## 1.14.1 - 2026-12-05
 

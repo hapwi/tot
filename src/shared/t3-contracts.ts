@@ -669,6 +669,7 @@ export interface T3Tools {
           mimeType: string;
           sizeBytes: number;
           type: "image" | "file";
+          claimedUploadId?: string;
         }>;
         mergeStartsRun?: boolean;
         projectActivityOnly?: true;
@@ -693,6 +694,12 @@ export interface T3Tools {
         title: string | null;
         type: string;
         updatedAt: string;
+        workerProgress?: true;
+        workerContext?: {
+          preview?: string;
+          detail?: string;
+          outcome?: "no_matches" | "recovered" | "declined";
+        };
         visibility: "local" | "inherited" | "synthetic";
         [key: string]: unknown;
       }>;
