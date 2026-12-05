@@ -2770,9 +2770,9 @@ fn sidebar_offer_card<S: 'static>(
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
         let restart_copy = if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
-                "Tot reopens after the other computers restart. Eligible threads can resume."
+                "Tot reopens after installation. Eligible threads can resume."
             } else {
-                "Restarting the other computers interrupts active runs. Tot reopens after they restart."
+                "Restarts interrupt active runs. Tot reopens after installation."
             }
         } else if restarts_any_host {
             if resumes_threads {
