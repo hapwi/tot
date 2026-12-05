@@ -76,6 +76,7 @@
 
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
+- In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.
 - Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.
 - Generated images appear in desktop chat. Image tiles show when they are loading or unavailable without shifting the conversation.
