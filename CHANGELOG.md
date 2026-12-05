@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
 
 ### Development and packaging
