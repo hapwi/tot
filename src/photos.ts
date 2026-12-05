@@ -24,6 +24,18 @@ export const photoView = (photo: StoredPhoto) => ({
   url: `/api/photo?id=${photo.id}`,
 });
 
+/** Links a native message attachment to the exact draft photo already shown by Rune. */
+export function photoPreviewIds(store: Pick<Store, "get">, requestId: string) {
+  const byAttachment = new Map<string, StoredPhoto>();
+  for (const photoId of store.get(`message-photos:${requestId}`) ?? []) {
+    const photo = store.get(`photo:${photoId}`);
+    if (!photo?.providerSessionId || photo.claimed !== requestId || photo.type === "file") continue;
+    const upload = store.get(`chat-upload:${photo.providerSessionId}:${photo.id}`);
+    if (upload?.phase === "uploaded") byAttachment.set(upload.attachmentId, photo);
+  }
+  return byAttachment;
+}
+
 // Records store a file name so a moved data directory still resolves. A legacy absolute path
 // that no longer exists falls back to the same file name under the current photos directory.
 export function resolvePhotoPath(store: Store, storedPath: string): string {

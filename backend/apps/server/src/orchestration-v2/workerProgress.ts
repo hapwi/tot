@@ -25,6 +25,27 @@ export function isWorkerProgressItem(row: {
   return !/^(?:(?:worker_)?t3_(?:thread_|queue|context)|tot_(?:message_tot|requests|project_workers|worker_control|report)|delegate_task$|task_(?:status|cancel)$)/u.test(name);
 }
 
+export function workerProgressStatus(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem["status"] {
+  return item.type === "command_execution" && item.status === "completed" &&
+      typeof item.exitCode === "number" && item.exitCode !== 0
+    ? "failed"
+    : item.status;
+}
+
+function commandLabel(input: unknown) {
+  const command = typeof input === "string" ? input :
+    typeof input === "object" && input !== null && "command" in input && typeof input.command === "string"
+      ? input.command
+      : "";
+  const lead = command.trim().replace(/^(?:(?:\/usr)?\/bin\/)?(?:sh|bash|zsh) -lc ['"]/u, "");
+  if (/^(?:rg|grep|find)(?:\s|$)/u.test(lead)) return "File search";
+  if (/^git(?:\s|$)/u.test(lead)) return "Git command";
+  if (/^(?:cargo|npm|bun|pnpm|yarn) (?:run )?(?:test|check|lint|typecheck)(?:\s|$)/u.test(lead))
+    return "Run checks";
+  if (/^(?:node|python3?|ruby)(?:\s|$)/u.test(lead)) return "Run script";
+  return "Command";
+}
+
 export function workerProgressDescription(item: OrchestrationV2TurnItem): {
   title: string;
   detail: string | null;
@@ -32,7 +53,7 @@ export function workerProgressDescription(item: OrchestrationV2TurnItem): {
   const describe = (title: string, detail: string | null = null) => ({ title, detail });
   switch (item.type) {
     case "command_execution":
-      return describe("Command", item.exitCode === undefined ? null : `Exit code ${item.exitCode}`);
+      return describe(commandLabel(item.input), item.exitCode === undefined ? null : `Exit code ${item.exitCode}`);
     case "file_change": return describe("File edit");
     case "file_search": return describe("File search");
     case "web_search": return describe("Web search");
@@ -44,7 +65,7 @@ export function workerProgressDescription(item: OrchestrationV2TurnItem): {
       const name = item.toolName;
       if (name === "Read") return describe("File read");
       if (name === "Glob" || name === "Grep") return describe("File search");
-      if (name === "Bash" || name === "functions.exec") return describe("Command");
+      if (name === "Bash" || name === "functions.exec") return describe(commandLabel(item.input));
       if (name === "Edit" || name === "Write" || name === "apply_patch") return describe("File edit");
       if (name === "WebSearch") return describe("Web search");
       return describe("Tool call");

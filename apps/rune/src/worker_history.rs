@@ -1,25 +1,27 @@
-use crate::host::{HistoryError, HistoryPage};
 use rune::Waker;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-type ResultPage = Result<HistoryPage, HistoryError>;
-type Work = Box<dyn FnOnce() -> ResultPage + Send>;
-type Request = (u64, Work, Option<Waker>);
+type Work<T> = Box<dyn FnOnce() -> T + Send>;
+type Request<T> = (u64, Work<T>, Option<Waker>);
 
-/// Keep foreground worker reads out of Rune's four-slot Latest pool. Two
-/// concurrent reads let one slow old page finish without holding the next page.
-#[derive(Default)]
-pub(crate) struct WorkerHistory {
+/// Two foreground slots let the latest read overtake one slow old request.
+pub(crate) struct ForegroundRead<T> {
     next: u64,
     wanted: Option<u64>,
-    queued: Option<Request>,
-    running: Vec<(u64, Receiver<ResultPage>)>,
+    queued: Option<Request<T>>,
+    running: Vec<(u64, Receiver<T>)>,
 }
 
-impl WorkerHistory {
+impl<T> Default for ForegroundRead<T> {
+    fn default() -> Self {
+        Self { next: 0, wanted: None, queued: None, running: Vec::new() }
+    }
+}
+
+impl<T: Send + 'static> ForegroundRead<T> {
     pub fn request(
         &mut self,
-        work: impl FnOnce() -> ResultPage + Send + 'static,
+        work: impl FnOnce() -> T + Send + 'static,
         wake: Option<Waker>,
     ) {
         self.next += 1;
@@ -37,7 +39,7 @@ impl WorkerHistory {
         };
         let (send, recv) = mpsc::channel();
         let finished = wake.clone();
-        if rune::task::spawn("tot-worker-history", move || {
+        if rune::task::spawn("tot-thread-history", move || {
             let _ = send.send(work());
             if let Some(wake) = finished {
                 wake();
@@ -60,15 +62,13 @@ impl WorkerHistory {
         self.wanted.is_some()
     }
 
-    pub fn take(&mut self) -> Option<ResultPage> {
+    pub fn take(&mut self, disconnected: impl Fn() -> T) -> Option<T> {
         let mut result = None;
         self.running.retain(|(id, recv)| {
             let answer = match recv.try_recv() {
                 Ok(answer) => answer,
                 Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => Err(HistoryError::Other(
-                    "Couldn’t start the worker history read.".into(),
-                )),
+                Err(TryRecvError::Disconnected) => disconnected(),
             };
             if self.wanted == Some(*id) {
                 self.wanted = None;
@@ -84,6 +84,8 @@ impl WorkerHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{HistoryError, HistoryPage};
+    type ResultPage = Result<HistoryPage, HistoryError>;
     use std::{
         thread,
         time::{Duration, Instant},
@@ -101,10 +103,10 @@ mod tests {
         })
     }
 
-    fn receive(job: &mut WorkerHistory) -> String {
+    fn receive(job: &mut ForegroundRead<ResultPage>) -> String {
         let start = Instant::now();
         loop {
-            if let Some(result) = job.take() {
+            if let Some(result) = job.take(|| panic!("request disconnected")) {
                 return result.unwrap().messages.pop().unwrap().text;
             }
             assert!(
@@ -143,7 +145,7 @@ mod tests {
             old_start.recv_timeout(Duration::from_millis(75)),
             Err(mpsc::RecvTimeoutError::Timeout)
         );
-        let mut job = WorkerHistory::default();
+        let mut job = ForegroundRead::<ResultPage>::default();
         job.request(|| page("worker transcript"), None);
         assert_eq!(receive(&mut job), "worker transcript");
         drop(blockers);
@@ -154,7 +156,7 @@ mod tests {
     fn worker_history_skips_intermediate_navigation_and_discards_late_results() {
         let (release_a, a) = mpsc::channel::<()>();
         let (release_b, b) = mpsc::channel::<()>();
-        let mut job = WorkerHistory::default();
+        let mut job = ForegroundRead::<ResultPage>::default();
         job.request(
             move || {
                 let _ = a.recv();
@@ -181,11 +183,11 @@ mod tests {
         );
         job.cancel();
         job.request(|| page("selected page D"), None);
-        assert!(job.take().is_none());
+        assert!(job.take(|| panic!("request disconnected")).is_none());
         drop(release_b);
         assert_eq!(receive(&mut job), "selected page D");
         drop(release_a);
-        assert!(job.take().is_none());
+        assert!(job.take(|| panic!("request disconnected")).is_none());
         assert!(!job.is_pending());
         assert!(calls.recv_timeout(Duration::from_millis(30)).is_err());
     }

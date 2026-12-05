@@ -6,6 +6,10 @@ Candidate: 1.12.0
 
 ### Desktop
 
+- Project chats open without waiting for background reads. Returning to a read worker thread keeps the transcript visible while it refreshes, and queued photos keep their loaded previews.
+- Project Team fades in and out, uses a spinner for running workers, and starts with Settled collapsed. Worker activity counts failed steps separately from the worker’s outcome.
+- Draft files sit in an inset drawer attached to the composer.
+
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
 
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.

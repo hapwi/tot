@@ -137,23 +137,29 @@ fn failed_catalog_still_reads_main_and_the_cached_project() {
         state.page = page;
         state.refresh_catalog();
         state.load();
-        let result = wait(&state.refresh);
-        state.refreshed(result);
+        let start = Instant::now();
+        loop {
+            if let Some(result) = state.refresh.take(|| panic!("catalog read disconnected")) {
+                state.refreshed(result);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(state.catalog.project_bots.len(), 1);
         assert!(state.catalog_error.is_some());
-        assert_eq!(wait(&state.history).unwrap().messages[0].text, body);
+        let start = Instant::now();
+        loop {
+            let result = state.worker_history.take(|| panic!("history read disconnected")).or_else(|| state.history.take());
+            if let Some(result) = result {
+                assert_eq!(result.unwrap().messages[0].text, body);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     server.join().unwrap();
-}
-fn wait<T: Send + 'static>(request: &Latest<T>) -> T {
-    let start = Instant::now();
-    loop {
-        if let Some(value) = request.take() {
-            return value;
-        }
-        assert!(start.elapsed() < Duration::from_secs(3));
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[test]
@@ -253,7 +259,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         press(&mut rt, "persona/reviewer");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
-        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-thread"));
+        assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
         assert!(find(&rt, "message").is_some());
         if !embedded {
             let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
@@ -275,7 +281,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         press(&mut rt, "flight-persona/persona-routine");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
-        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-routine"));
+        assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-routine"));
         assert!(!rt.state.in_flight);
     }
 }
@@ -2599,6 +2605,9 @@ struct AttachmentHost {
     fail_sends: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    attachment_reads: Vec<String>,
+    hold_native_media: Option<std::sync::mpsc::Receiver<()>>,
+    catalog: Option<Value>,
     interrupted_history: usize,
     stall_history: Option<std::sync::mpsc::Receiver<()>>,
     hold_project_send: Option<std::sync::mpsc::Receiver<()>>,
@@ -2664,6 +2673,22 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     return;
                 }
+                if path.starts_with("/api/photo?id=") || path.contains("&attachmentId=") {
+                    h.attachment_reads.push(path.clone());
+                    let id = path.rsplit('=').next().unwrap_or("").trim_start_matches("native-");
+                    let encoded = h.uploads.iter().find(|u| u.0 == id)
+                        .map(|u| (u.2.clone(), u.3.clone()));
+                    let wait = if path.contains("&attachmentId=") { h.hold_native_media.take() } else { None };
+                    drop(h);
+                    if let Some(wait) = wait { let _ = wait.recv_timeout(Duration::from_secs(3)); }
+                    if let Some((mime, bytes)) = encoded {
+                        let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                        let _ = conn.write_all(&bytes);
+                    } else {
+                        let _ = write!(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    return;
+                }
                 if path.starts_with("/api/agent?") && let Some(wait) = h.stall_history.take() {
                     drop(h);
                     let _ = wait.recv_timeout(Duration::from_secs(5));
@@ -2724,6 +2749,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
+                    "/api/act-as" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
                     "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
                     "/api/agent" if h.interrupted_history > 0 => {
                         h.interrupted_history -= 1;
@@ -2791,10 +2817,10 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         s.next_read = f64::MAX;
         s.history_loaded = true;
         let (release, blocked) = mpsc::channel::<()>();
-        s.refresh.request((), move |_| {
+        s.refresh.request(move || {
             let _ = blocked.recv();
             Ok(catalog())
-        });
+        }, None);
         s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), Arc::new(|| {}));
         let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
         rt.poll = Some(poll);
@@ -2909,7 +2935,10 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     let remove = find(&rt, &remove_key).unwrap();
     let composer = find(&rt, "composer").unwrap();
     assert!(!overlaps(remove, composer), "Remove {remove:?} overlaps composer {composer:?}");
-    press(&mut rt, &remove_key);
+    rt.update(|_, tx| tx.focus(&remove_key, true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.);
     assert_eq!(
         rt.state.attachments.entries(&Page::Main).iter().map(|item| &item.id).collect::<Vec<_>>(),
         chips.iter().collect::<Vec<_>>()
@@ -2981,6 +3010,107 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
+    use std::sync::{Arc, Mutex, mpsc};
+    for size in [(430., 740.), (1160., 770.)] {
+        let fixture = Arc::new(Mutex::new(AttachmentHost::default()));
+        let endpoint = serve_attachment_host(fixture.clone());
+        let mut s = state(&endpoint, false);
+        let page = Page::Project("project".into());
+        s.page = page.clone();
+        s.next_read = f64::MAX;
+        s.catalog.ordered_chat_delivery = true;
+        for (name, width, height, color) in [
+            ("Portrait.png", 80, 150, [70, 120, 180, 255]),
+            ("Landscape.png", 210, 70, [180, 105, 80, 255]),
+        ] {
+            let png = rune::FramePixels {
+                width, height, scale: 1.,
+                rgba: color.repeat((width * height) as usize).into(),
+            }.to_png().unwrap();
+            s.attachments.add_png(page.clone(), name, png, &s.host, None);
+        }
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.poll = Some(poll);
+        pump(&mut rt, "draft uploads", |s| s.attachments.all_ready(&page));
+        let uploads: Vec<_> = rt.state.attachments.entries(&page).iter().map(|draft| match &draft.status {
+            attachments::DraftStatus::Ready(file) => file.clone(),
+            _ => unreachable!(),
+        }).collect();
+        fn warm(rt: &mut Runtime<State>, files: &[transcript::Attachment]) {
+            let start = Instant::now();
+            while files.iter().any(|file| rt.state.media.preview(file).is_none()) {
+                workspace_view::chat_media::poll(&mut rt.state);
+                workspace_view::chat_media::load_visible(&mut rt.state);
+                assert!(start.elapsed() < Duration::from_secs(3), "draft previews never loaded");
+                thread::sleep(Duration::from_millis(5));
+            }
+            rt.invalidate();
+            settle(rt);
+        }
+        warm(&mut rt, &uploads);
+        assert!(rt.state.send());
+        let id = rt.state.outbox.entries(&page)[0].id.clone();
+        pump(&mut rt, "project enqueue", |_| fixture.lock().unwrap().sends.len() == 1);
+        let slot = |rt: &Runtime<State>, item: &str| {
+            [0, 1].map(|i| find(rt, &format!("entry/{item}/file/{i}")).unwrap()[2..].to_vec())
+        };
+        let before = slot(&rt, &id);
+        let decoded: Vec<_> = uploads.iter().map(|file| rt.state.media.preview(file).unwrap().id()).collect();
+        let (release, hold) = mpsc::channel();
+        {
+            let mut host = fixture.lock().unwrap();
+            host.hold_native_media = Some(hold);
+            host.worker_history = vec![json!({
+                "type":"user_message", "itemId":"native-queued-item", "clientRequestId":id,
+                "queueStatus":"queued", "text":"Review these attachments.",
+                "photos":uploads.iter().map(|file| json!({
+                    "id":format!("native-{}",file.id),"type":"image","name":file.name,
+                    "mimeType":file.mime_type,"sizeBytes":file.size_bytes,
+                    "threadId":"bot-thread","itemId":"native-queued-item","previewPhotoId":file.id,
+                })).collect::<Vec<_>>(),
+            })];
+        }
+        rt.state.next_read = 0.;
+        pump(&mut rt, "queued echo on the periodic read", |s| s.outbox.entries(&page).is_empty());
+        workspace_view::chat_media::load_visible(&mut rt.state);
+        rt.invalidate();
+        settle(&mut rt);
+        let loading = rt.elements().iter().any(|e| e.text.as_deref() == Some("Loading image…"));
+        let after: Vec<_> = rt.state.messages[0].photos.iter()
+            .filter_map(|file| rt.state.media.preview(file).map(|image| image.id())).collect();
+        eprintln!("{size:?}: queued native echo, loaded images {}/2, loading placeholder {loading}", after.len());
+        drop(release);
+        assert_eq!(after, decoded, "the exact queued echo must retain decoded thumbnails");
+        assert!(!loading);
+        assert_eq!(slot(&rt, &id), before);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Queued")));
+        press(&mut rt, &format!("entry/{id}/file/0"));
+        assert!(rt.state.media.viewer.is_some());
+        if let Ok(dir) = std::env::var("TOT_PROJECT_CHAT_SNAP_DIR") {
+            workspace_view::chat_media::close_viewer(&mut rt.state);
+            let dims = format!("{}x{}", size.0, size.1);
+            let snap = |s: State, name: &str| {
+                let spec = rune::AppSpec { fonts: APP_FONTS, families: APP_FAMILIES,
+                    ..rune::AppSpec::new("Project chat fixture", size, || unreachable!(), view) };
+                let path = format!("{dir}/{name}-{dims}.png");
+                rune::App::new(spec).init(move || s)
+                    .args(["--snap", &path, "--size", &dims, "--theme", "dark", "--settle"].map(String::from))
+                    .try_run().unwrap();
+            };
+            let mut s = rt.state;
+            s.catalog_error = None;
+            s.catalog.activity_workers_current = Some(true);
+            s.catalog.activity_workers = serde_json::from_value(json!([{
+                "threadId":"worker-fixture","rootThreadId":"bot-thread","title":"Review the fixture"
+            }])).unwrap();
+            s.attachments.restore(page.clone(), uploads);
+            snap(s, "queued-and-drawer");
+        }
+    }
 }
 
 #[test]
@@ -4168,6 +4298,141 @@ fn worker_history_reconciles_stream_updates_and_window_jumps() {
 }
 
 #[test]
+fn project_chat_opens_while_background_reads_are_held() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message", "itemId":"project-reply", "text":"The project is ready.",
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture);
+    let (started, starts) = mpsc::channel();
+    let blockers: Vec<_> = (0..4).map(|_| {
+        let read = Latest::default();
+        let (release, held) = mpsc::channel::<()>();
+        let started = started.clone();
+        read.request((), move |_| { started.send(()).unwrap(); let _ = held.recv(); });
+        (read, release)
+    }).collect();
+    for _ in 0..4 { starts.recv_timeout(Duration::from_secs(4)).unwrap(); }
+    let mut s = state(&endpoint, false);
+    s.catalog_loaded = true;
+    s.catalog.activity_workers_current = Some(false);
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    let start = Instant::now();
+    rt.state.switch_conversation(Page::Project("project".into()));
+    rt.state.next_read = f64::MAX;
+    let mut visible = false;
+    while start.elapsed() < Duration::from_millis(750) {
+        rt.invalidate();
+        rt.frame(0.);
+        if find(&rt, "entry/project-reply").is_some() { visible = true; break; }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let edit = find(&rt, "composer");
+    let status = rt.elements().iter().any(|e| e.text.as_deref() == Some("Checking workers…"));
+    drop(blockers);
+    eprintln!("project chat visible={visible}, elapsed={} ms, composer={}, worker status pending={status}",
+        start.elapsed().as_millis(), edit.is_some());
+    assert!(visible && edit.is_some() && status, "history must not wait for background reads or worker status");
+}
+
+#[test]
+fn project_settled_catalog_is_foreground_and_keeps_only_exact_scoped_rows() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let response = json!({
+        "environmentId":"env",
+        "activityWorkersCurrent":true,
+        "activityWorkers":[],
+        "projectBots":[{
+            "id":"project","projectId":"repo","threadId":"bot-thread","name":"Calendar",
+            "settledWorkers":[{"threadId":"saved","title":"Saved review"}]
+        },{
+            "id":"other","projectId":"other-repo","threadId":"other-thread","name":"Notes"
+        }],
+    });
+    let fixture = Arc::new(Mutex::new(AttachmentHost { catalog: Some(response.clone()), ..Default::default() }));
+    let (started, starts) = mpsc::channel();
+    let blockers: Vec<_> = (0..4).map(|_| {
+        let read = Latest::default();
+        let (release, held) = mpsc::channel::<()>();
+        let started = started.clone();
+        read.request((), move |_| { started.send(()).unwrap(); let _ = held.recv(); });
+        (read, release)
+    }).collect();
+    for _ in 0..4 { starts.recv_timeout(Duration::from_secs(4)).unwrap(); }
+    let mut s = state(&serve_attachment_host(fixture), false);
+    let start = Instant::now();
+    s.open(Page::Project("project".into()));
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.next_read = f64::MAX;
+    pump(&mut rt, "scoped settled inventory", |s| s.catalog_loaded);
+    eprintln!("settled inventory arrived with four background slots held in {} ms", start.elapsed().as_millis());
+    drop(blockers);
+    assert_eq!(rt.state.catalog.project_bots[0].settled_workers()[0].thread_id, "saved");
+    assert!(rt.state.catalog.project_bots[1].settled_workers().is_empty());
+
+    let mut partial = response.clone();
+    partial["projectBots"][0]["settledWorkers"] = Value::Null;
+    rt.state.refreshed(Ok(serde_json::from_value(partial.clone()).unwrap()));
+    assert_eq!(rt.state.catalog.project_bots[0].settled_workers()[0].thread_id, "saved");
+    let mut same_environment_empty = partial.clone();
+    same_environment_empty["projectBots"][0]["settledWorkers"] = json!([]);
+    rt.state.refreshed(Ok(serde_json::from_value(same_environment_empty).unwrap()));
+    assert!(rt.state.catalog.project_bots[0].settled_workers().is_empty());
+    rt.state.refreshed(Ok(serde_json::from_value(response).unwrap()));
+    partial["environmentId"] = json!("replacement");
+    rt.state.refreshed(Ok(serde_json::from_value(partial).unwrap()));
+    assert!(rt.state.catalog.project_bots[0].settled_workers().is_empty());
+}
+
+#[test]
+fn worker_history_revisit_shows_read_cache_while_refresh_preserves_unread() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message", "itemId":"seen", "text":"A previously read response.",
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.catalog_loaded = true;
+    let page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.switch_conversation(page.clone());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "initial worker history", |s| s.history_loaded);
+    settle(&mut rt);
+    rt.state.read_receipts.insert("worker:child".into(), "seen".into());
+    rt.state.switch_conversation(Page::Main);
+    let (release, held) = mpsc::channel();
+    fixture.lock().unwrap().stall_history = Some(held);
+    rt.update(|s, tx| { s.switch_conversation(page); tx.request_poll(); });
+    settle(&mut rt);
+    let visible = find(&rt, "entry/seen").is_some();
+    eprintln!("cached worker reply visible={visible}, fresh read pending={}", rt.state.history_pending());
+    assert!(rt.state.history_pending());
+    assert!(visible, "read history should paint while its refresh is held");
+    assert!(find(&rt, "worker-history-loading").is_none());
+    assert_eq!(rt.state.read_receipts["worker:child"], "seen");
+    drop(release);
+
+    fixture.lock().unwrap().worker_history.push(json!({
+        "type":"assistant_message", "itemId":"new", "text":"New since the previous visit.",
+    }));
+    pump(&mut rt, "interrupted refresh", |s| !s.history_pending());
+    rt.state.load();
+    pump(&mut rt, "new worker reply", |s| s.messages.iter().any(|m| m.text == "New since the previous visit."));
+    assert!(find(&rt, "entry/new").is_some());
+    assert!(find(&rt, "unread-divider").is_some());
+}
+
+#[test]
 fn project_delivery_history_timeout_reconnects_without_replacing_the_transcript() {
     use std::sync::{Arc, Mutex, mpsc};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
@@ -4270,10 +4535,12 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     let mut s = state(&endpoint, false);
     s.page = Page::Project("project".into());
     s.catalog.project_bots[0].workers.clear();
-    s.catalog.project_bots[0].settled_workers.push(host::SettledWorker {
+    s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
-    });
+    }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "team-settled-toggle");
     settle(&mut rt);
     press(&mut rt, "team-settled/child");
     rt.state.next_read = f64::MAX;
@@ -4387,7 +4654,7 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
         rt.state.switch_conversation(page.clone());
         let start = Instant::now();
         let page = loop {
-            if let Some(read) = rt.state.worker_history.take().or_else(|| rt.state.history.take()) {
+            if let Some(read) = rt.state.worker_history.take(|| panic!("history read disconnected")).or_else(|| rt.state.history.take()) {
                 break read.unwrap();
             }
             assert!(start.elapsed() < Duration::from_secs(3));

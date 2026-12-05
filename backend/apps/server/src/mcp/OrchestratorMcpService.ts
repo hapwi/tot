@@ -1,4 +1,4 @@
-import { workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
+import { workerProgressDescription, workerProgressStatus } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
@@ -923,7 +923,7 @@ function timelineItem(input: {
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     type: input.row.item.type,
-    status: input.row.item.status,
+    status: progress ? workerProgressStatus(item) : item.status,
     title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
     ...(progress ? { workerProgress: true as const } : {}),
     text: text === null ? null : text.slice(offset, end),

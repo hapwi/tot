@@ -7,8 +7,34 @@ use super::chat_media_cache::PreviewCache;
 
 type InlineKey = (String, String);
 
+#[derive(PartialEq, Eq)]
+enum PreviewKey {
+    Photo(String),
+    Native { thread: String, item: String, id: String },
+    Other(Attachment),
+}
+
+impl PreviewKey {
+    fn of(file: &Attachment) -> Self {
+        match (&file.thread_id, &file.item_id) {
+            (Some(thread), Some(item)) => Self::Native {
+                thread: thread.clone(), item: item.clone(), id: file.id.clone(),
+            },
+            (None, None) if file.url.as_deref().is_none_or(|url| url.strip_prefix("/api/photo?id=") == Some(file.id.as_str())) =>
+                Self::Photo(file.id.clone()),
+            _ => Self::Other(file.clone()),
+        }
+    }
+
+    fn draft_alias(file: &Attachment) -> Option<Self> {
+        file.thread_id.as_ref()?;
+        file.item_id.as_ref()?;
+        Some(Self::Photo(file.preview_photo_id.clone()?))
+    }
+}
+
 pub(crate) struct Media {
-    previews: PreviewCache<Attachment>,
+    previews: PreviewCache<PreviewKey>,
     inline_images: PreviewCache<InlineKey>,
     inline_refs: Option<Vec<InlineKey>>,
     inline_preview: Latest<(InlineKey, Result<Image, String>)>,
@@ -50,15 +76,27 @@ pub(super) enum Thumbnail<'a> {
 
 impl Media {
     pub fn preview(&self, file: &Attachment) -> Option<&Image> {
-        self.previews.get(file, Instant::now())
+        match self.thumbnail(file) {
+            Thumbnail::Ready(image) => Some(image),
+            _ => None,
+        }
     }
 
     pub(super) fn thumbnail(&self, file: &Attachment) -> Thumbnail<'_> {
-        match self.previews.result(file, Instant::now()) {
-            Some(Ok(image)) => Thumbnail::Ready(image),
-            Some(Err(error)) => Thumbnail::Failed(error),
-            None if self.pending_thumbnail.as_ref() == Some(file) => Thumbnail::Loading,
-            None => Thumbnail::Unrequested,
+        let now = Instant::now();
+        let key = PreviewKey::of(file);
+        match self.previews.result(&key, now) {
+            Some(Ok(image)) => return Thumbnail::Ready(image),
+            Some(Err(error)) => return Thumbnail::Failed(error),
+            None => {}
+        }
+        if let Some(image) = PreviewKey::draft_alias(file).and_then(|alias| self.previews.get(&alias, now)) {
+            return Thumbnail::Ready(image);
+        }
+        if self.pending_thumbnail.as_ref().is_some_and(|pending| PreviewKey::of(pending) == key) {
+            Thumbnail::Loading
+        } else {
+            Thumbnail::Unrequested
         }
     }
 
@@ -204,7 +242,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if let Some((id,thumbnail)) = s.media.thumbnail.take() {
         s.media.pending_thumbnail = None;
-        s.media.previews.insert(id, thumbnail, false, Instant::now());
+        s.media.previews.insert(PreviewKey::of(&id), thumbnail, false, Instant::now());
         changed = true;
     }
     if let Some((reference, image)) = s.media.inline_preview.take() {
@@ -220,7 +258,7 @@ pub(super) fn inline_message_id(s: &State, message: &Message) -> Option<String> 
     let id = message.id.as_deref()?;
     match s.target() {
         History::Main => Some(id.to_owned()),
-        History::Thread(thread, _) => Some(format!("{thread}:{id}")),
+        History::Thread(thread) | History::OwnedWorker { thread, .. } => Some(format!("{thread}:{id}")),
         _ => None,
     }
 }
@@ -285,7 +323,11 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
         if recent.len() == 24 { break; }
     }
     let next = recent.into_iter().rev()
-        .filter(|key| !s.media.previews.touch(key, now)).last().cloned();
+        .filter(|file| {
+            let cache = &mut s.media.previews;
+            if cache.touch(&PreviewKey::of(file), now) { return false; }
+            !PreviewKey::draft_alias(file).is_some_and(|alias| cache.get(&alias, now).is_some() && cache.touch(&alias, now))
+        }).last().cloned();
     let Some(item) = next else { return false; };
     let host = s.host.clone();
     let decoder = s.media.decoder.clone();
