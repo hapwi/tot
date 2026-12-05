@@ -370,6 +370,15 @@ final class ReviewBuildTests: XCTestCase {
         let remove = app.buttons["Remove Pasted image.jpg"]
         XCTAssertTrue(remove.waitForExistence(timeout: 30), "A real PNG clipboard transfer must upload through the paired host")
         capture("real-image-attachment")
+        let preview = app.buttons["Preview Pasted image.jpg"]
+        XCTAssertTrue(preview.exists)
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.74, dy: 0.66)).tap()
+        let done = app.navigationBars["Pasted image.jpg"].buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "Tapping the photo outside its X opens the preview")
+        capture("draft-photo-preview")
+        done.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 5), "Closing the preview keeps the photo in the draft")
+        XCTAssertTrue(remove.isHittable)
         remove.tap()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: remove)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 15), .completed)

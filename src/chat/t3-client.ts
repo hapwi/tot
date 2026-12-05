@@ -80,7 +80,7 @@ type RpcFrame = {
     value?: unknown;
     cause?: {
       _tag: string;
-      error?: { _tag?: string; message?: unknown; detail?: unknown; reason?: unknown };
+      error?: { _tag?: string; message?: unknown; detail?: unknown; reason?: unknown; rejectedBeforeCommit?: boolean };
     }[];
   };
 };
@@ -495,7 +495,10 @@ export class T3ChatClient {
             .split(/\r?\n/)[0]
             .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
             .slice(0, 1000);
-          request.reject(Object.assign(new Error(message), { publicTag: failure?._tag }));
+          request.reject(Object.assign(new Error(message), {
+            publicTag: failure?._tag,
+            ...(failure?.rejectedBeforeCommit === true ? { rejectedBeforeCommit: true } : {}),
+          }));
         }
       }
     } catch {

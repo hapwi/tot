@@ -6,6 +6,7 @@ import { MAX_PHOTO_BYTES, MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "./photo
 import type { Store } from "./store.ts";
 import type { StoredPhoto } from "./shared/settings.ts";
 import type { T3ToolInput, T3ToolOutput } from "./shared/t3-contracts.ts";
+import { readImageDimensions } from "../backend/packages/shared/src/imageDimensions.ts";
 
 const formats = {
   "image/png": "png",
@@ -21,6 +22,7 @@ export const photoView = (photo: StoredPhoto) => ({
   name: photo.name,
   mimeType: photo.mimeType,
   sizeBytes: photo.sizeBytes,
+  ...(photo.imageDimensions ? { imageDimensions: photo.imageDimensions } : {}),
   url: `/api/photo?id=${photo.id}`,
 });
 
@@ -34,6 +36,22 @@ export function photoPreviewIds(store: Pick<Store, "get">, requestId: string) {
     if (upload?.phase === "uploaded") byAttachment.set(upload.attachmentId, photo);
   }
   return byAttachment;
+}
+
+export function nativePhotoPreview(previews: ReturnType<typeof photoPreviewIds> | undefined, file: {
+  id: string;
+  type: string;
+  mimeType: string;
+  sizeBytes: number;
+  claimedUploadId?: string;
+}) {
+  const draft = previews?.get(file.claimedUploadId ?? file.id);
+  if (file.type !== "image" || !draft || file.mimeType !== draft.mimeType || file.sizeBytes !== draft.sizeBytes)
+    return {};
+  return {
+    previewPhotoId: draft.id,
+    ...(draft.imageDimensions ? { imageDimensions: draft.imageDimensions } : {}),
+  };
 }
 
 // Records store a file name so a moved data directory still resolves. A legacy absolute path
@@ -138,6 +156,7 @@ export async function uploadPhoto(
     name,
     mimeType,
     sizeBytes: bytes.length,
+    ...(type === "image" ? { imageDimensions: readImageDimensions(bytes) ?? undefined } : {}),
     uploadedAt: Date.now(),
     uploadedByDeviceId,
     ...owner,

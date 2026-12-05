@@ -38,13 +38,6 @@ import {
   VOICE_SOCKET_PATH,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
-import {
-  DICTATION_KEY_REQUIRED,
-  DICTATION_TYPE,
-  MAX_DICTATION_BYTES,
-  readDictationAudio,
-  transcribeDictation,
-} from "./voice/dictation.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
 import {
   gptLiveModel,
@@ -70,6 +63,8 @@ import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { streamUserMessages, writeEvent } from "./event-stream.ts";
+import { ThreadUpdates } from "./chat/thread-updates.ts";
+import { T3ChatClient } from "./chat/t3-client.ts";
 import {
   strings,
   toolInput,
@@ -101,7 +96,7 @@ import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
-import { DesktopReleases } from "./desktop-releases.ts";
+import { DesktopReleases, newerVersion } from "./desktop-releases.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
@@ -168,7 +163,8 @@ import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
-import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds } from "./photos.ts";
+import { DocumentPreviews, sendAttachmentDownload } from "./document-preview.ts";
+import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
 import { antigravitySetupStatus } from "./antigravity-setup.ts";
@@ -505,6 +501,8 @@ const attentionScope = () => ({
 nativeProvider.actAs = chatProvider.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs);
+const threadUpdateRpc = new T3ChatClient(store);
+const threadUpdates = new ThreadUpdates(threadUpdateRpc);
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
@@ -662,7 +660,7 @@ const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache
 const hostAppUpdates = new HostAppUpdates(
   store,
   serviceVersion,
-  () => desktopReleases.view(serviceVersion, { refresh: true }),
+  (refresh) => desktopReleases.view(serviceVersion, { refresh }),
   Date.now,
   () => {
     const runtime = store.get("chat-t3-runtime");
@@ -831,6 +829,7 @@ async function body(req: IncomingMessage, limit = 100000) {
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
 }
+const documentPreviews = new DocumentPreviews();
 const server = createServer(async (req, res) => {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
@@ -940,6 +939,18 @@ const server = createServer(async (req, res) => {
         requiresPairing: pairing.remoteRequest(req),
         paired: Boolean(pairing.cookieDevice(req)),
       });
+    // The browser receives only the one PDF selected by an already authorized client.
+    if (url.pathname === "/api/document-preview/open") {
+      if (req.method !== "POST" || !requestOrigin || req.headers.origin !== requestOrigin ||
+          req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open the PDF from Tot." });
+      const input = await body(req, 512).catch(() => null);
+      const preview = documentPreviews.consume(input?.token, requestOrigin, (deviceId) =>
+        pairing.active(pairing.devices().find((device) => device.deviceId === deviceId)),
+      );
+      if (!preview) return json(res, 404, { error: "This preview has expired. Open it again from chat." });
+      return sendAttachmentDownload(res, preview.name, preview.bytes, "application/pdf");
+    }
     const access =
       url.pathname.startsWith("/api/") || url.pathname.startsWith("/pairing/")
         ? await pairing.guard(req, res, url)
@@ -1244,7 +1255,10 @@ const server = createServer(async (req, res) => {
         if (!host.available) return { ...row, error: "Pair this computer again to check for updates." };
         try {
           const status = await hostLinks.hostUpdate(host.id);
-          const release = await desktopReleases.view(status.backendVersion);
+          const appVersion = typeof status.appVersion === "string" ? status.appVersion : null;
+          const current = appVersion && newerVersion(status.backendVersion, appVersion)
+            ? appVersion : status.backendVersion;
+          const release = await desktopReleases.view(current);
           return { ...row, status, version: release.available ? release.version : null };
         } catch {
           return { ...row, error: "Couldn’t check this computer. Check its connection and try again." };
@@ -1346,11 +1360,6 @@ const server = createServer(async (req, res) => {
         projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
         previousWorkerEnvironmentId: store.get("tot-project-import-source")?.environmentId ?? null,
       });
-    if (url.pathname === "/api/voice/dictation" && req.method === "GET") {
-      return voiceKey.read()
-        ? json(res, 200, { available: true })
-        : json(res, 503, { error: DICTATION_KEY_REQUIRED });
-    }
     if (req.method === "POST") {
       if (
         (!access.device && !allowedOrigins.has(req.headers.origin ?? "")) ||
@@ -1359,25 +1368,6 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
-      if (url.pathname === "/api/voice/dictation") {
-        if (req.headers["content-type"] !== DICTATION_TYPE)
-          return json(res, 415, { error: "Expected a Tot dictation recording." });
-        if (Number(req.headers["content-length"]) > MAX_DICTATION_BYTES)
-          return json(res, 413, { error: "Dictation can record up to five minutes." });
-        if (!voiceKey.read()) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        res.once("close", abort);
-        pairing.stream(access.device, { end: abort, once: (_event, callback) => res.once("close", callback) });
-        const audio = await readDictationAudio(req);
-        if (controller.signal.aborted)
-          return json(res, 403, { error: "This device no longer has access to dictation." });
-        const key = voiceKey.read()?.key;
-        if (!key) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
-        const text = await transcribeDictation(audio, key, controller.signal);
-        if (!controller.signal.aborted) return json(res, 200, { text });
-        return json(res, 403, { error: "This device no longer has access to dictation." });
-      }
       if (url.pathname === "/api/voice/call") {
         res.setHeader("Cache-Control", "no-store");
         const key = voiceKey.read()?.key;
@@ -1842,6 +1832,25 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
         return json(res, 200, rotateRoutineWebhook(store, input.id));
       }
+      if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
+        if (!deviceControls) return json(res, 403, { error: "Full control is required." });
+        const { id, action, instanceId, version, requestId } = input;
+        if (typeof instanceId !== "string" || typeof version !== "string" ||
+          (action !== "prepare" && action !== "commit" && action !== "cancel") ||
+          (action !== "prepare" && (typeof requestId !== "string" || !requestId)))
+          return json(res, 400, { error: "Choose an exact computer, release and staging action." });
+        if (url.pathname === "/api/linked-host-update-stage") {
+          if (typeof id !== "string")
+            return json(res, 400, { error: "Choose a linked computer." });
+          return json(res, 200, await hostLinks.hostUpdate(id, {
+            instanceId, version, action,
+            ...(typeof requestId === "string" ? { requestId } : {}),
+          }));
+        }
+        if (instanceId !== pairing.instanceId)
+          return json(res, 409, { error: "The selected Tot host changed. Check the computer again." });
+        return json(res, 200, publishHostUpdate(await hostAppUpdates.stage(action, version, requestId)));
+      }
       if (url.pathname === "/api/linked-host-updates") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
         if (typeof input.id !== "string" || typeof input.instanceId !== "string" || typeof input.version !== "string")
@@ -1875,7 +1884,7 @@ const server = createServer(async (req, res) => {
           });
         if (input.instanceId !== pairing.instanceId || typeof input.enabled !== "boolean")
           return json(res, 409, { error: "Recheck this hosting computer's update settings." });
-        if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|installing)$/))
+        if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|committing|installing)$/))
           return json(res, 409, {
             error: "Wait for the current update before changing recovery settings.",
           });
@@ -3252,12 +3261,25 @@ const server = createServer(async (req, res) => {
       const workers = rows.flatMap((row) => store.get(`workers:${row.id}`, []));
       return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
+    const issuePdfPreview = (file: { name: string; bytes: Buffer }, mime: string) => {
+      if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open the PDF from Tot." });
+      const token = documentPreviews.issue({
+        name: file.name, bytes: file.bytes, origin: requestOrigin, deviceId: access.device?.deviceId ?? null,
+      }, mime);
+      return json(res, 200, { token, name: file.name });
+    };
+    const openPdf = req.headers["x-tot-document-preview"] === "1";
     if (url.pathname === "/api/media") {
       const messageId = url.searchParams.get("messageId");
       const attachmentId = url.searchParams.get("attachmentId");
-      const media = attachmentId === null
-        ? readMedia(store, messageId, url.searchParams.get("src"))
-        : await chatProvider.readThreadImage(messageId, attachmentId);
+      const published = attachmentId === null ? null : await chatProvider.readPublishedAttachment(messageId, attachmentId);
+      if (published?.type === "file")
+        return openPdf
+          ? issuePdfPreview(published, published.declaredType)
+          : sendAttachmentDownload(res, published.name, published.bytes);
+      if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
+      const media = published ?? readMedia(store, messageId, url.searchParams.get("src"));
       res.setHeader("content-type", media.mimeType);
       res.setHeader("x-content-type-options", "nosniff");
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
@@ -3284,13 +3306,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/photo") {
       const photo = photoBytes(store, url.searchParams.get("id"));
-      if (photo.type === "file") {
-        res.setHeader(
-          "content-disposition",
-          `attachment; filename*=UTF-8''${encodeURIComponent(photo.name)}`,
-        );
-        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
-      }
+      if (photo.type === "file")
+        return openPdf
+          ? issuePdfPreview(photo, photo.mimeType)
+          : sendAttachmentDownload(res, photo.name, photo.bytes, photo.mimeType);
+      if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
       res.setHeader("content-type", photo.mimeType);
       return res.end(photo.bytes);
     }
@@ -3468,6 +3488,33 @@ const server = createServer(async (req, res) => {
         store.all("coordinators").some((c) => c.thread_id === threadId)
       )
         throw new Error("Choose a worker thread from the agents list.");
+      const connection = client.connection();
+      const nativeEnvironment = client === t3 && connection?.owner === "tot" &&
+        connection.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? connection.environmentId : undefined;
+      const canRead = (projectId: string) =>
+        client.catalog()?.projects.some((p) => p.id === projectId) === true ||
+        // Persona roots live in the host's private chat project, outside the project picker.
+        (nativeEnvironment !== undefined && projectId === chatProvider.session()?.projectId &&
+          actAs.ownsThread(threadId));
+      if (url.searchParams.get("updates") === "1") {
+        if (!nativeEnvironment)
+          return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
+        const { thread } = await client.call("t3_thread_read", {
+          threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+        });
+        if (res.destroyed) return;
+        const authorized = () =>
+          client.connection()?.environmentId === nativeEnvironment &&
+          store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
+          (!access.device || pairing.active(pairing.devices().find((d) => d.deviceId === access.device!.deviceId))) &&
+          thread.threadId === threadId && canRead(thread.projectId);
+        if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
+        if (!threadUpdates.open(nativeEnvironment, threadId, { response: res, authorized }))
+          return json(res, 503, { error: "Live conversation updates are temporarily at capacity." });
+        pairing.stream(access.device, res);
+        return;
+      }
       const nonnegative = (key: string) => {
         const value = Number(url.searchParams.get(key) ?? 0);
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
@@ -3502,24 +3549,12 @@ const server = createServer(async (req, res) => {
           code: "conversation-backend-unavailable",
           error: "Tot’s conversation backend is temporarily unavailable.",
         });
-      const catalog = client.catalog();
-      const projectVisible = catalog?.projects.some((p) => p.id === data.thread.projectId);
-      // Persona roots live in the host's private chat project, outside the project picker.
-      const connection = client.connection();
-      const nativeEnvironment = client === t3 && connection?.owner === "tot" &&
-        connection.environmentId === store.get("chat-t3-runtime")?.environmentId
-        ? connection.environmentId : undefined;
-      const personaVisible =
-        !projectVisible &&
-        nativeEnvironment !== undefined &&
-        data.thread.projectId === chatProvider.session()?.projectId &&
-        actAs.ownsThread(threadId);
-      if (data.thread.threadId === threadId && !catalog && !personaVisible)
-        return json(res, 503, {
+      if (data.thread.threadId !== threadId || !canRead(data.thread.projectId)) {
+        if (data.thread.threadId === threadId && !client.catalog()) return json(res, 503, {
           code: "conversation-backend-unavailable", error: "Tot is reconnecting to the worker’s project catalog.",
         });
-      if (data.thread.threadId !== threadId || (!projectVisible && !personaVisible))
         return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
+      }
       if (!workerProgress) delete data.earlierConversation;
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
@@ -3527,12 +3562,14 @@ const server = createServer(async (req, res) => {
         if (!nativeEnvironment || !attachment)
           return json(res, 404, { error: "This attachment is not in the selected conversation message." });
         const { bytes, mimeType } = await chatProvider.rpc.readThreadAttachment(attachment, nativeEnvironment);
+        if (attachment.type === "file")
+          return openPdf
+            ? issuePdfPreview({ name: attachment.name, bytes }, attachment.mimeType)
+            : sendAttachmentDownload(res, attachment.name, bytes);
+        if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
         res.setHeader("content-type", mimeType);
         res.setHeader("content-security-policy", "default-src 'none'; sandbox");
         res.setHeader("x-content-type-options", "nosniff");
-        if (attachment.type === "file") res.setHeader(
-          "content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
-        );
         return res.end(bytes);
       }
       if (nativeEnvironment) {
@@ -3555,15 +3592,10 @@ const server = createServer(async (req, res) => {
           return {
             ...item,
             ...(item.attachments?.length ? {
-              photos: item.attachments.map((file) => {
-                const draft = previews?.get(file.id);
-                const samePhoto = draft && file.type === "image" &&
-                  file.mimeType === draft.mimeType && file.sizeBytes === draft.sizeBytes;
-                return {
-                  ...file, threadId, itemId: item.itemId,
-                  ...(samePhoto ? { previewPhotoId: draft.id } : {}),
-                };
-              }),
+              photos: item.attachments.map((file) => ({
+                ...file, threadId, itemId: item.itemId,
+                ...nativePhotoPreview(previews, file),
+              })),
             } : {}),
             ...(clientRequestId ? { clientRequestId } : {}),
             ...(projectConversation && item.type === "user_message" && item.status === "pending"
@@ -3692,6 +3724,7 @@ const server = createServer(async (req, res) => {
         ".html": "text/html; charset=utf-8",
         ".webmanifest": "application/manifest+json",
         ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
         ".png": "image/png",
@@ -3862,13 +3895,14 @@ const publishTerminals = () => {
     else writeEvent(response, agentTerminalsFrame(canStop));
 };
 const stopTerminals = chatProvider.terminals.watch(publishTerminals);
-const stopUserMessages = streamUserMessages(projector, userMessageClients);
+const stopUserMessages = streamUserMessages(projector, userMessageClients, () => sendChatUpdate("main"));
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
   for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
+  threadUpdates.heartbeat();
   for (const response of chatUpdateClients) writeEvent(response, ": heartbeat\n\n");
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
@@ -3992,6 +4026,8 @@ function close() {
   privateSettlement.close();
   push.close();
   nativeWeb.close();
+  threadUpdates.close();
+  threadUpdateRpc.close();
   stopThread();
   stopUserMessages();
   stopTerminals();

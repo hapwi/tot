@@ -153,29 +153,29 @@ for (const guard of ["active", "pending", "stop", "shared", "external"]) {
   });
 }
 
-import { idleThreadDeletionAllowed } from "../backend/apps/server/src/orchestration-v2/IdleThreadDeletion.ts";
+import { idleThreadDeletionRejection } from "../backend/packages/shared/src/idleThreadDeletion.ts";
 
 test("native close-out guard rejects new or active runs and pending decisions at deletion time", () => {
   const idle = { runs: [{ id: "r1", status: "failed" }], runtimeRequests: [], subagents: [] };
-  assert.equal(idleThreadDeletionAllowed(["r1"], idle), true);
+  assert.equal(idleThreadDeletionRejection(["r1"], idle), undefined);
   assert.equal(
-    idleThreadDeletionAllowed(["r1"], {
+    idleThreadDeletionRejection(["r1"], {
       ...idle,
       runs: [...idle.runs, { id: "r2", status: "completed" }],
     }),
-    false,
+    "The worker changed since it was inspected. Review its current work before deleting.",
   );
   assert.equal(
-    idleThreadDeletionAllowed(["r1"], { ...idle, runs: [{ id: "r1", status: "running" }] }),
-    false,
+    idleThreadDeletionRejection(["r1"], { ...idle, runs: [{ id: "r1", status: "running" }] }),
+    "This worker is still active. Let it finish or stop it separately before deleting.",
   );
   assert.equal(
-    idleThreadDeletionAllowed(["r1"], { ...idle, runtimeRequests: [{ status: "pending" }] }),
-    false,
+    idleThreadDeletionRejection(["r1"], { ...idle, runtimeRequests: [{ status: "pending" }] }),
+    "This worker has a pending decision. Resolve it before deleting.",
   );
   assert.equal(
-    idleThreadDeletionAllowed(["r1"], { ...idle, subagents: [{ status: "running" }] }),
-    false,
+    idleThreadDeletionRejection(["r1"], { ...idle, subagents: [{ status: "running" }] }),
+    "This worker still has unfinished child work. Review it before deleting.",
   );
 });
 

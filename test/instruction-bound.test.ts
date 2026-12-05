@@ -66,6 +66,10 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.doesNotMatch(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
   assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
+  assert.match(policy.guides.workers, /For new work in a registered project, use tot_act_as/);
+  assert.match(policy.guides.workers, /Keep an explicitly authorized merge with the owning worker/);
+  assert.match(policy.guides.workers, /Ask only when merge authority is missing/);
+  assert.doesNotMatch(policy.guides.workers, /before requesting a merge decision/);
   assert.match(text, /Workers implement and run focused checks/);
   assert.match(text, /Never route project execution to the separate T3 Code app/);
   assert.match(
@@ -119,7 +123,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /one integration owner for that checkout/,
     /readOnly true: they run in the project checkout beside every writer, need no worktree and never wait/,
     /tot_work lists each request's exact owner threads with their checkout/,
-    /AGENTS.md\/CLAUDE.md guides your project workers, not you: its subagent limits never apply, so start project threads for requested work without asking/,
+    /Project workers follow repository rules\. A Tot project thread for authorized work is not an optional coding-session helper/,
     /tot_attach_proof/,
     /Use native attachments and controls for engineering results, never HTML\/custom cards/,
     /tot_result link-pr links one PR to the request that owns the work, including PRs you opened/,

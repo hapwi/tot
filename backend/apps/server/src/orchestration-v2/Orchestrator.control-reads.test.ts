@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
@@ -474,6 +475,154 @@ it.effect(
       });
       assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a guarded delete preserves held messages and replays its rejection", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:held-delete");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("held-delete-create"),
+      threadId,
+      projectId: ProjectId.make("project:held-delete"),
+      title: "Held worker",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = {
+      type: "message.dispatch",
+      threadId,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    } as const;
+    yield* orchestrator.dispatch({
+      ...send,
+      commandId: CommandId.make("held-delete-start"),
+      messageId: MessageId.make("held-delete-start"),
+      text: "Original assignment",
+      dispatchMode: { type: "start_immediately" },
+    });
+    yield* orchestrator.dispatch({
+      ...send,
+      commandId: CommandId.make("held-delete-message"),
+      messageId: MessageId.make("held-delete-message"),
+      text: "Keep this in the queue.",
+      dispatchMode: { type: "queue_after_active" },
+    });
+    const [original, queued] = (yield* projections.getThreadProjection(threadId)).runs;
+    yield* orchestrator.dispatch({
+      type: "run.interrupt", commandId: CommandId.make("held-delete-stop"),
+      threadId, runId: original!.id, holdQueue: true,
+    });
+    const before = yield* projections.getThreadProjection(threadId);
+    const held = before.runs.find((run) => run.id === queued!.id)!;
+    assert.equal(held.status, "queued");
+    assert.equal(held.queueHeld, true);
+    const command = {
+      type: "thread.delete",
+      commandId: CommandId.make("held-delete-original"),
+      threadId,
+      expectedIdleRunIds: before.runs.map((run) => run.id),
+    } as const;
+    const failure = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+    assert.equal(failure._tag, "OrchestratorCommandRejectedError");
+    assert.match(String(failure.cause), /held messages.*queued-message controls/);
+    const unchanged = yield* projections.getThreadProjection(threadId);
+    assert.isNull(unchanged.thread.deletedAt);
+    assert.deepEqual(unchanged.runs, before.runs);
+
+    const cancellation = {
+      type: "queued-run.cancel", commandId: CommandId.make("held-delete-user-cancel"), threadId, runId: held.id,
+      expectedMessageId: held.userMessageId!,
+    } as const;
+    const wrongMessage = {
+      ...cancellation, commandId: CommandId.make("held-delete-wrong-input"),
+      expectedMessageId: MessageId.make("wrong-input"),
+    };
+    const rejected = yield* orchestrator.dispatch(wrongMessage).pipe(Effect.flip);
+    assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+    const replayedRejection = yield* orchestrator.dispatch(wrongMessage).pipe(Effect.flip);
+    assert.equal(replayedRejection._tag, "OrchestratorCommandPreviouslyRejectedError");
+    if (replayedRejection._tag === "OrchestratorCommandPreviouslyRejectedError")
+      assert.equal(replayedRejection.detail, "This message can no longer be cancelled independently.");
+    assert.deepEqual((yield* projections.getThreadProjection(threadId)).runs, before.runs);
+
+    const accepted = yield* orchestrator.dispatch(cancellation);
+    assert.equal((yield* orchestrator.dispatch(cancellation)).sequence, accepted.sequence);
+    const wrongReplay = yield* orchestrator.dispatch({
+      ...cancellation, expectedMessageId: wrongMessage.expectedMessageId,
+    }).pipe(Effect.flip);
+    assert.equal(wrongReplay._tag, "OrchestratorCommandRejectedError");
+    const afterCancel = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(afterCancel.runs.filter((run) => run.id !== held.id),
+      before.runs.filter((run) => run.id !== held.id));
+    const cancelled = afterCancel.runs.find((run) => run.id === held.id)!;
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(cancelled.queueHeld, true);
+    assert.isNull(cancelled.startedAt);
+    const window = yield* projections.getThreadSnapshotWindow(threadId, { rowLimit: 1 });
+    assert.isFalse(window.projection.runs.some((run) => run.id === held.id));
+    const exact = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [held.id] });
+    assert.deepEqual(exact.runs, [cancelled]);
+    const replay = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+    assert.equal(replay._tag, "OrchestratorCommandPreviouslyRejectedError");
+    assert.isNull((yield* projections.getThread(threadId)).deletedAt);
+    yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("held-delete-reconfirmed") });
+    assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("cancelling one held input does not start a different parked input", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:held-cancel-only");
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("held-cancel-create"), threadId,
+      projectId: ProjectId.make("project:held-cancel-only"), title: "Parked inputs",
+      modelSelection, runtimeMode: "full-access", interactionMode: "default",
+      branch: "worker", worktreePath: "/synthetic/worker", createdBy: "user", creationSource: "web",
+    });
+    for (const [index, text] of ["Original", "Held note", "Other note"].entries()) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch", commandId: CommandId.make(`held-cancel-input:${index}`),
+        threadId, messageId: MessageId.make(`held-cancel-input:${index}`), text,
+        attachments: [], createdBy: "agent", creationSource: "mcp",
+        dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+      });
+    }
+    const now = yield* DateTime.now;
+    const [original, selected, neighbor] = (yield* projections.getThreadProjection(threadId)).runs;
+    assert.equal(neighbor!.status, "queued");
+    for (const run of [
+      { ...original!, status: "interrupted" as const, completedAt: now },
+      { ...selected!, queueHeld: true },
+    ]) {
+      yield* projections.apply({
+        type: "run.updated", id: EventId.make(`held-cancel-seed:${run.id}`),
+        threadId, runId: run.id, occurredAt: now, payload: run,
+      });
+    }
+    const before = yield* projections.getThreadProjection(threadId);
+    yield* orchestrator.dispatch({
+      type: "queued-run.cancel", commandId: CommandId.make("held-cancel-only"),
+      threadId, runId: selected!.id, expectedMessageId: selected!.userMessageId!,
+    });
+    yield* Effect.promise(() => delay(100));
+    const after = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(after.thread, before.thread);
+    assert.deepEqual(after.runs.filter((run) => run.id !== selected!.id),
+      before.runs.filter((run) => run.id !== selected!.id));
+    assert.equal(after.runs.find((run) => run.id === selected!.id)?.status, "cancelled");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("implements a proposed plan that the command projection leaves out", () =>

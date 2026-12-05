@@ -17,7 +17,7 @@ import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
-import { controlProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
+import { controlProjectWorker, dismissProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
 import { rememberStoppedAgent } from "../src/job-control.ts";
 import {
   isTotConversationThread,
@@ -156,6 +156,7 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "preview_snapshot",
     "preview_navigate",
     "preview_click",
+    "device_list",
     "request_secret",
     "t3_thread_send",
     "t3_thread_wait",
@@ -170,12 +171,12 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "link_pull_requests",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
-  const catalog = { revision: "v1", fail: false, projectFail: false, delegationThreadId: "child" };
+  const catalog = { revision: "v1", fail: false, projectFail: false, preview: true, delegationThreadId: "child" };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method: any, input: any, timeout: any) => {
       if (method === "tools/list")
         return {
-          tools: names.map((name) => ({
+          tools: names.filter((name) => catalog.preview || !name.startsWith("preview_")).map((name) => ({
             name,
             inputSchema: {
               type: "object",
@@ -2234,6 +2235,46 @@ test("a server question wake reads the exact worker question under the original 
   assert.equal(f.nativeCalls.length, 1);
 });
 
+test("a server question wake answers its exact pending question after worker ownership advances", async (t) => {
+  const f = workerQuestionFixture(t);
+  f.startWake();
+  const [first] = f.worker.runs;
+  first!.status = "completed";
+  f.worker.runs.push(nativeRun("worker-follow-up", f.target.threadId, "running", {
+    ordinal: 2, rootNodeId: "follow-up-root",
+  }));
+  f.question.nodeId = "follow-up-root";
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: f.target.threadId, runId: "worker-follow-up", projectId: "project",
+    originId: "separate-follow-up", route: "child", dispatch: "project-bot-delegate:worker-follow-up",
+  });
+  const answer = () => f.call("t3_pending_request_respond", {
+    ...f.target, answers: { url: "https://example.com/" },
+  });
+  const notice = f.wake.notification!;
+  f.wake.notification = { ...notice, source: { ...notice.source, childThreadId: "other-worker" } };
+  assert.equal((await answer()).result.isError, true);
+  f.wake.notification = notice;
+  const other = { ...f.question, id: "another-request" };
+  f.worker.runtimeRequests.push(other);
+  assert.equal((await f.call("t3_pending_request_respond", {
+    threadId: f.target.threadId, requestId: other.id, answers: { url: "https://example.com/" },
+  })).result.isError, true);
+  f.store.set("stop:separate-follow-up", true);
+  assert.match((await answer()).result.content[0].text, /stopped, held or unavailable/);
+  f.store.delete("stop:separate-follow-up");
+  f.question.kind = "command";
+  assert.match((await answer()).result.content[0].text, /pending user question/);
+  f.question.kind = "user_input";
+  assert.deepEqual(f.nativeCalls, []);
+  const response = (await answer()).result;
+  assert.deepEqual(response.structuredContent, { sequence: 42 }, response.content?.[0]?.text);
+  assert.deepEqual(f.nativeCalls.map(({ name, arguments: args }) => ({ name, args })), [{
+    name: "t3_pending_request_respond", args: { ...f.target, answers: { url: "https://example.com/" } },
+  }]);
+  assert.equal(other.status, "pending");
+});
+
 test("opening an asking Project team worker finds and answers its native question without a legacy work row", async (t) => {
   const f = workerQuestionFixture(t);
   const { threadId, requestId } = f.target;
@@ -2820,7 +2861,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   const threadId = "worker";
   const environmentId = "native";
   const paused = nativeRun("current", threadId, "interrupted", { ordinal: 4 });
-  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true });
+  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true, startedAt: null });
   const other = nativeRun("other-held", threadId, "queued", { ordinal: 7, queueHeld: true });
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project" }),
@@ -2870,6 +2911,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
     commandId: commands[0]?.commandId,
     threadId,
     runId: queued.id,
+    expectedMessageId: queued.userMessageId,
   });
   assert.equal(other.status, "queued");
   assert.equal(other.queueHeld, true);
@@ -2885,6 +2927,209 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   rememberStoppedAgent(f.store, saved, "pause");
   assert.deepEqual(f.store.get("paused-agents"), [{ ...saved, environmentId: "another-environment" }]);
   assert.equal(commands.length, 1, "stopping an already-paused run must not restart, re-interrupt or release others");
+});
+
+test("exact queue cancellation trusts a committed receipt even when bounded history drops the run", async (t) => {
+  const f = fixture(t);
+  const threadId = "worker";
+  const environmentId = "native";
+  const finished = nativeRun("finished", threadId, "completed");
+  const held = nativeRun("held", threadId, "queued", { ordinal: 2, queueHeld: true });
+  const neighbor = nativeRun("neighbor", threadId, "queued", { ordinal: 3 });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project" }),
+    runs: [finished, held, neighbor],
+    messages: [nativeMessage(held.userMessageId!, { threadId, runId: held.id })],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId, threadId, runId: finished.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted",
+  });
+  const commands: ChatCommand[] = [];
+  const target = { action: "cancel-queued", environmentId, threadId, runId: held.id };
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (commands.length === 1) throw new Error("The connection dropped.");
+    worker.runs = [finished, neighbor];
+    return { sequence: 42 };
+  });
+
+  await assert.rejects(controlProjectWorker(f.chat, target), /Cancellation could not be confirmed/);
+  assert.deepEqual(worker.runs, [finished, held, neighbor]);
+  assert.deepEqual(await controlProjectWorker(f.chat, target), {
+    environmentId, threadId, runId: held.id, status: "confirmed",
+  });
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  assert.equal((await controlProjectWorker(f.chat, { action: "read", threadId }))
+    .queue?.map((entry) => entry.runId).join(), neighbor.id);
+});
+
+test("an exact settled cancellation is inspectable but cannot be resumed", async (t) => {
+  const { f, sender, post, source, claims, steer, delivery } = contextualAssignmentFixture(t);
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: "yeah" });
+  const relayed = await delivery.send(
+    sender.id, "Resume the release worker to finish the publication record only.", "release-approval",
+    "input", [], { fromTot: true, workerControlEvidence: "yeah", workerBriefEvidence: "yeah" },
+  );
+  assert.equal(relayed.delivered, true);
+  steer();
+  await post("other-task", "The send button is slow.");
+  const threadId = "cancelled-release";
+  const runId = "cancelled-release-run";
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender", settledAt: "2026-01-01T00:00:00.000Z",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: [nativeRun(runId, threadId, "cancelled")],
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "release",
+    route: "child", dispatch: "accepted",
+  });
+  const read = await f.invoke("tot_worker_control", { action: "read", threadId, runId }, claims);
+  assert.equal(read.result.structuredContent?.status, "cancelled", read.result.content[0].text);
+  assert.equal(read.result.structuredContent?.supportsExactControl, false);
+  const resume = await f.invoke("tot_worker_control", { action: "resume", threadId, runId, evidence: "yeah" }, claims);
+  assert.match(resume.result.content[0].text, /cancelled and settled.*cannot be resumed/);
+  assert.deepEqual(f.nativeCalls, []);
+  const missing = await f.invoke("tot_worker_control", { action: "read", threadId, runId: "other" }, claims);
+  assert.equal(missing.result.isError, true);
+});
+
+for (const status of ["completed", "interrupted"] as const)
+test(`signed worker continuation keeps its exact same-run instruction when the worker run is ${status}`, async (t) => {
+  const { f, post, source, claims, steer } = contextualAssignmentFixture(t);
+  const approval = await post("resume-approval", "Yeah, don't stop working. Fix the conflicts and keep working until it is done.");
+  const threadId = "long-history-worker";
+  const runId = "worker-ordinal-7";
+  const runs = Array.from({ length: 7 }, (_, index) => nativeRun(
+    index === 6 ? runId : `old-${index + 1}`, threadId, index === 6 ? status : "completed",
+    { ordinal: index + 1 },
+  ));
+  const held = nativeRun("held-with-pause", threadId, "queued", { ordinal: 8, queueHeld: true });
+  const neighbor = nativeRun("unrelated-held", threadId, "queued", { ordinal: 9, queueHeld: true });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: status === "interrupted" ? [...runs, held, neighbor] : runs,
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "history",
+    route: "child", dispatch: "accepted",
+  });
+  const pause = { threadId, stopMode: "pause" as const, pausedQueueRunIds: [held.id] };
+  if (status === "interrupted") f.store.set(`stopped-run:${runId}`, pause);
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId, messageId: input.messageId, runId: "continued-history", delivery: "started" };
+  });
+  const call = async (args: Record<string, unknown>) =>
+    (await f.invoke("tot_worker_control", { threadId, runId, ...args }, claims)).result;
+  const continueWork = (args?: Record<string, unknown>) => call({
+    action: status === "completed" ? "follow-up" : "resume",
+    evidence: approval.text, message: "Resolve the conflicts and verify the worker history.",
+    clientRequestId: "continue-history", ...args,
+  });
+  assert.equal((await call({ action: "read" })).structuredContent?.status, status === "completed" ? "completed" : "paused");
+  steer();
+  const later = await post("unrelated-mobile", "Yeah, for mobile we want live streams as well.");
+  assert.equal(later.runId, approval.runId);
+  if (status === "completed")
+    assert.match((await continueWork({ action: "resume" })).content[0].text, /This run completed. Use follow-up/);
+
+  assert.match((await continueWork({ evidence: "words the user never sent" })).content[0].text, /exact instruction/);
+  assert.match((await continueWork({ evidence: "Fix the conflicts" })).content[0].text, /exact instruction/);
+  assert.equal((await continueWork({ runId: runs[5]!.id })).isError, true);
+  assert.equal((await continueWork({ modelSelection: { instanceId: "other", model: "other" } })).isError, true);
+  const laterText = later.text;
+  later.text = "Wait. Keep the history worker paused.";
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  later.text = laterText;
+  approval.createdBy = "agent";
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  approval.createdBy = "user";
+  f.store.set("stop:resume-approval", true);
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  f.store.delete("stop:resume-approval");
+  f.store.set(`stopped-run:${runId}`, { ...pause, stopMode: "stop" });
+  assert.equal((await continueWork()).isError, true);
+  if (status === "interrupted") f.store.set(`stopped-run:${runId}`, pause);
+  else f.store.delete(`stopped-run:${runId}`);
+  worker.runtimeRequests.push({ kind: "command", status: "pending" } as ChatProjection["runtimeRequests"][number]);
+  assert.match((await continueWork()).content[0].text, /pending decision/);
+  worker.runtimeRequests.pop();
+  f.store.set("ordered-work", { items: [{ workId: "history", gate: "check", title: "On hold" }] });
+  assert.match((await continueWork()).content[0].text, /request is still on hold/);
+  f.store.delete("ordered-work");
+  assert.equal(sends.length, 0);
+  const response = await continueWork();
+  assert.equal(response.structuredContent?.runId, "continued-history", response.content?.[0]?.text);
+  assert.deepEqual(sends.map(({ threadId, resumeRunId, resumeQueuedRunIds, text }) =>
+    ({ threadId, resumeRunId, resumeQueuedRunIds, text })), [
+      status === "completed"
+        ? { threadId, resumeRunId: undefined, resumeQueuedRunIds: undefined, text: "Resolve the conflicts and verify the worker history." }
+        : { threadId, resumeRunId: runId, resumeQueuedRunIds: [held.id],
+            text: "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.\n\nResolve the conflicts and verify the worker history." },
+  ]);
+});
+
+test("worker delete preserves held work and retries only after a confirmed native rejection", async (t) => {
+  const f = fixture(t);
+  const threadId = "pending-worker";
+  const run = nativeRun("worker-done", threadId, "completed");
+  const held = nativeRun("worker-held", threadId, "queued", { queueHeld: true });
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "project",
+      lineage: { parentThreadId: "tot-project-bot:fixture", rootThreadId: "tot-project-bot:fixture", relationshipToParent: "subagent" },
+    }),
+    runs: [run, held],
+  });
+  const attempts: string[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    assert.fail(`Delete must never send ${command.type} through the interrupt path`);
+  });
+  t.mock.method(f.chat.rpc, "request", async (method: string, command: ChatCommand) => {
+    if (method === "orchestration.getThreadProjection") return projection;
+    assert.equal(method, "orchestration.dispatchCommand");
+    assert.equal(command.type, "thread.delete");
+    if (command.type !== "thread.delete") assert.fail("Expected delete");
+    attempts.push(command.commandId);
+    if (attempts.length === 1) {
+      projection.runs[1]!.status = "queued";
+      throw Object.assign(new Error("Worker deletion blocked. The worker changed."), { publicTag: "OrchestrationV2DispatchCommandError", rejectedBeforeCommit: true });
+    }
+    if (attempts.length === 2) throw new Error("Lost response");
+    projection.thread.deletedAt = "2026-01-01T00:00:00.000Z";
+    return { sequence: 3 };
+  });
+  const dismiss = () => dismissProjectWorker(f.chat, { threadId });
+  await assert.rejects(dismiss, /held messages.*queued-message controls/i);
+  assert.deepEqual(attempts, []);
+  assert.equal(f.store.get(`stopped-run:${held.id}`), null);
+  assert.equal(f.store.get(`closed-worker:native:${threadId}`), null);
+
+  held.status = "completed";
+  await assert.rejects(dismiss, /held messages.*queued-message controls/i);
+  assert.equal(attempts.length, 1);
+  held.status = "completed";
+  await assert.rejects(dismiss, /deletion is unconfirmed/i);
+  assert.equal(f.store.get(`closed-worker:native:${threadId}`), null);
+  assert.equal((await dismiss()).ok, true);
+  assert.equal((await dismiss()).ok, true);
+  assert.equal(attempts.length, 3);
+  assert.notEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[1], attempts[2]);
+  assert.ok(f.store.get(`closed-worker:native:${threadId}`));
 });
 
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
@@ -4144,11 +4389,71 @@ function contextualAssignmentFixture(t: test.TestContext) {
     return source.messages.at(-1)!;
   };
   const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
-  const send = async (evidence: string | string[], id = target.id) =>
-    (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
-  return { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims,
+  const send = async (evidence?: string | string[], id = target.id) =>
+    (await f.invoke("tot_project_assignment", {
+      action: "send", id, ...(evidence === undefined ? {} : { evidence }),
+    }, claims)).result;
+  return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
+
+test("Main Tot and a project bot can start the same bounded assignment", async (t) => {
+  const request = "Ask Studio Services to build a local download page. Leave the App Store button disabled.";
+  const preference = "Could we use Rune if possible?";
+  const limit = "Do not publish or deploy the site.";
+  const start = "Start the Studio Services work.";
+  const brief = [request, preference, limit, start].join("\n\n");
+
+  const main = contextualAssignmentFixture(t);
+  main.f.store.put("work", { ...main.f.chat.work("input")!, request: start });
+  main.f.parent.messages.push(nativeMessage("input", {
+    threadId: main.f.parent.thread.id, runId: "run", createdBy: "user", text: start,
+  }));
+  const mainResult = (await main.f.invoke("tot_act_as", {
+    action: "send", id: main.target.id, message: brief, evidence: start,
+  })).result;
+  assert.equal(JSON.parse(mainResult.content[0].text).delivered, true);
+  assert.deepEqual(main.recipientCommands.map(({ text }) => text), [brief]);
+
+  const project = contextualAssignmentFixture(t);
+  await project.post("request", request);
+  await project.post("preference", preference);
+  const restriction = await project.post("limit", limit);
+  const current = await project.post("start", start);
+  assert.match((await project.send([request, start])).content[0].text, /task-related follow-ups/);
+  for (const override of ["Pause the Studio Services work.", "Ask Sender to build the download page."]) {
+    restriction.text = override;
+    assert.equal((await project.send()).isError, true);
+  }
+  restriction.text = limit;
+  current.createdBy = "agent";
+  assert.equal((await project.send()).isError, true);
+  current.createdBy = "user";
+  project.f.store.set("stop:limit", true);
+  assert.match((await project.send()).content[0].text, /stopped or held/);
+  project.f.store.delete("stop:limit");
+  project.recipient.thread.runtimeMode = "full-access";
+  assert.match((await project.send()).content[0].text, /access is incompatible/);
+  project.recipient.thread.runtimeMode = "approval-required";
+  project.recipient.thread.heldQueueCount = 1;
+  assert.match((await project.send()).content[0].text, /stopped or has held work/);
+  project.recipient.thread.heldQueueCount = undefined;
+  const shellSnapshot = project.f.chat.rpc.shellSnapshot.bind(project.f.chat.rpc);
+  let holdWhileDispatching = true;
+  t.mock.method(project.f.chat.rpc, "shellSnapshot", async () => {
+    if (holdWhileDispatching) restriction.text = "Pause the Studio Services work.";
+    return shellSnapshot();
+  });
+  assert.equal((await project.send()).isError, true);
+  holdWhileDispatching = false;
+  restriction.text = limit;
+  assert.deepEqual(project.recipientCommands, []);
+
+  const result = await project.send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal((await project.send()).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.deepEqual(project.recipientCommands.map(({ text }) => text), [brief]);
+});
 
 test("a contextual cross-project assignment uses the original request and the live start instruction", async (t) => {
   const { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims, steer } =
@@ -4295,7 +4600,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   });
   const quotes = [request, preference, earlierStart, start];
   canonicalHistory = false;
-  assert.match((await send(quotes)).content[0].text, /Could not verify the complete assignment history/);
+  assert.match((await send()).content[0].text, /Could not verify the complete assignment history/);
   canonicalHistory = true;
   restriction.text = "Pause the Studio Services assignment.";
   assert.match((await send(quotes)).content[0].text, /task-related follow-ups/);
@@ -4306,7 +4611,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   assert.match((await send(quotes)).content[0].text, /stopped or held/);
   f.store.delete("stop:limit");
   assert.deepEqual(recipientCommands, []);
-  const result = await send(quotes);
+  const result = await send();
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
@@ -4357,6 +4662,188 @@ test("a named request to get work started preserves the local handoff and its pa
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
     [[request, contact, packaging, deferral, local, start].join("\n\n")]);
+});
+
+test("a cross-project start steer survives a later unrelated steer in the same run", async (t) => {
+  const { post, send, steer, source, recipientCommands } = contextualAssignmentFixture(t);
+  const request = "Can we host on studioservices.com and create a download page? Keep source files out of packaged builds. Add an App Store button but leave it disabled.";
+  const contact = "Can we use Rune for downloads on Studio Services? Can you tell that bot to start this work?";
+  const deferral = "Studio Services isn't set up yet. Then we can host there.";
+  const packaging = "Packaged apps must not include source code.";
+  const earlierStart = "Okay so the Studio Services work needs to be started still";
+  const repeat = "Okay we need the Studio Services work started";
+  const local = "Can we also start the Studio Services changes locally? Tell the bot.";
+  const earlier = "Okay so can you have the Studio Services stuff start talk to the bot about what we need and trying to do";
+  const start = "Also can you start the Studio Services stuff ?";
+  await post("original", request);
+  steer();
+  await post("contact", contact);
+  await post("packaging", packaging);
+  await post("deferral", deferral);
+  await post("earlier-start", earlierStart);
+  await post("local", local);
+  await post("repeat", repeat);
+  await post("earlier", earlier);
+  await post("other-turn", "Please record the published version.");
+  steer();
+  await post("start", start);
+  steer();
+  const subsequent = await post("unrelated", "The send button is slow.");
+  const quotes = [request, contact, packaging, earlierStart, local, repeat, earlier, start];
+  const projected = source.messages.find((message) => message.id === subsequent.id)!;
+  for (const text of ["Pause the Studio Services work.", "Do not publish.", "Use a different project instead."]) {
+    projected.text = text;
+    const held = await send();
+    assert.equal(held.isError, true, held.content[0].text);
+  }
+  projected.text = "The send button is slow.";
+  assert.deepEqual(recipientCommands, []);
+
+  const sent = await send();
+  assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, sent.structuredContent?.assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, contact, packaging, deferral, earlierStart, local, repeat, earlier, start].join("\n\n")]);
+});
+
+test("a coordinator reply resumes only its verified cross-project handoff", async (t) => {
+  const { f, sender, target, post, send, source, recipient, recipientCommands,
+    targetThread, claims, steer, delivery } = contextualAssignmentFixture(t);
+  const request = "Can we host on studioservices.com and create a download page? Keep source files out of packaged builds. Add an App Store button but leave it disabled.";
+  const contact = "Can we use Rune for downloads on Studio Services? Can you tell that bot to start this work?";
+  const packaging = "Packaged apps must not include source code.";
+  const deferral = "Studio Services isn't set up yet. Then we can host there.";
+  const earlier = "Okay so the Studio Services work needs to be started still";
+  const local = "Can we also start the Studio Services changes locally? Tell the bot.";
+  const repeat = "Okay we need the Studio Services work started";
+  const start = "Okay so can you have the Studio Services stuff start talk to the bot about what we need and trying to do";
+  await post("original", request);
+  steer();
+  await post("contact", contact);
+  await post("packaging", packaging);
+  await post("deferral", deferral);
+  await post("earlier", earlier);
+  await post("local", local);
+  await post("repeat", repeat);
+  await post("other-ui", "Move the attachment counter. What if we put it in the composer instead?");
+  const releaseQuestion = "Also I really need the next version shipped and released so I can start the work in Studio Services. Did you test this to make sure project bots can message other bots?";
+  await post("release-question", releaseQuestion);
+  await post("start", start);
+  const quotes = [request, contact, packaging, earlier, local, repeat, start];
+  const note = await f.invoke("tot_message_tot", { kind: "handoff", message: "Help the project bot resume this handoff." }, claims);
+  const id = note.result.structuredContent?.id;
+  assert.equal(note.result.structuredContent?.queued, true, note.result.content?.[0]?.text);
+  await post("unrelated", "The send button is slow.");
+
+  t.mock.method(f.chat, "dispatch", async (work) => {
+    f.store.set("chat-session:session", { ...f.session, activeInputId: work.id });
+    f.store.set(`provider-input:${work.id}`, {
+      ...f.store.get("provider-input:input"), id: work.id, workId: work.id, messageId: work.id, kind: "notification",
+    });
+    f.store.set(`chat-message-input:session:${work.id}`, work.id);
+    f.store.set(`chat-message-work:session:${work.id}`, work.id);
+    f.parent.runs[0]!.userMessageId = work.id;
+    f.parent.messages.push(nativeMessage(work.id, { role: "user", createdBy: "agent", runId: "run" }));
+  });
+  assert.equal(f.chat.personaTot.deliverNext(), true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const reply = "Retry the verified handoff and report the actual receipt.";
+  const answered = await f.invoke("tot_act_as", { action: "send", id: sender.id, threadId: source.thread.id, message: reply });
+  assert.equal(JSON.parse(answered.result.content[0].text).delivered, true);
+  const wake = source.messages.at(-1)!;
+  assert.equal(wake.text, reply);
+  assert.equal(wake.createdBy, "user", "the transport uses a user-role envelope for Tot's reply");
+  assert.equal(f.store.get(`persona-request-kind:${source.thread.id}:${wake.id}`), "continuation");
+  assert.match((await send([request, contact, reply])).content[0].text, /complete original user instruction/);
+  const noteKey = `persona-tot-message:${id}`;
+  const saved = f.store.get<PersonaTotMessage>(noteKey)!;
+  assert.equal(saved.sourceWorkId, "start");
+  f.store.set(noteKey, { ...saved, sourceWorkId: "unrelated" });
+  assert.equal((await send()).isError, true);
+  f.store.set(noteKey, saved);
+  const replyReceipt = `act-as-delivered:persona-continuation:${id}`;
+  const receipt = f.store.get(replyReceipt);
+  f.store.delete(replyReceipt);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.set(replyReceipt, receipt);
+  f.store.set(`stop:persona-message-${id}`, true);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.delete(`stop:persona-message-${id}`);
+  f.store.set(`stopped-run:${saved.runId}`, true);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.delete(`stopped-run:${saved.runId}`);
+  const other = source.messages.find((message) => message.text === "The send button is slow.")!;
+  for (const changed of ["Pause the Studio Services work.", "What if we deploy instead?", releaseQuestion]) {
+    other.text = changed;
+    assert.equal((await send(quotes)).isError, true);
+  }
+  other.text = "The send button is slow.";
+  assert.deepEqual(recipientCommands, []);
+  const sent = await send();
+  assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
+  const { assignmentId } = sent.structuredContent;
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, contact, packaging, deferral, earlier, local, repeat, start].join("\n\n")]);
+
+  const recipientRun = recipient.runs[0]!;
+  recipientRun.status = "running";
+  recipient.providerThreads.push({ id: "bot-provider", providerInstanceId: "fixture-provider",
+    providerSessionId: "recipient-session" } as ChatProjection["providerThreads"][number]);
+  const recipientClaims = { threadId: targetThread, runtimeProviderSessionId: "recipient-session" };
+  const status = async () =>
+    (await f.invoke("tot_project_assignment", { action: "status", assignmentId }, claims)).result.structuredContent;
+  assert.equal((await status())?.status, "accepted");
+  const task = { role: "implementation",
+    task: "Build a local Rune download page with the App Store button disabled. Defer hosting." };
+  f.store.set(`stopped-run:${saved.runId}`, true);
+  assert.equal((await status())?.status, "stopped");
+  const stopped = await f.invoke("delegate_task", task, recipientClaims);
+  assert.match(stopped.result.content?.[0]?.text ?? "", /assignment.*stopped/);
+  f.store.delete(`stopped-run:${saved.runId}`);
+  const child = await f.invoke("delegate_task", task, recipientClaims);
+  assert.equal(child.result.structuredContent?.childThreadId, "child", child.result.content?.[0]?.text);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.projectId, "studio");
+  recipient.subagents.push({
+    id: "task", origin: "app_owned", threadId: targetThread, childThreadId: "child",
+    runId: recipientRun.id, title: "Local page", status: "running",
+  } as ChatSubagent);
+  f.projections.set("child", nativeProjection({
+    thread: nativeThread("child", { projectId: "studio",
+      lineage: { parentThreadId: targetThread, relationshipToParent: "subagent", rootThreadId: targetThread } }),
+    runs: [nativeRun("child-run", "child", "running", { delegatedTaskId: "task" })],
+  }));
+  const followup = { threadId: "child", message: "Keep hosting deferred." };
+  assert.equal((await f.invoke("t3_thread_send", followup, claims)).result.isError, true);
+  f.store.set("stop:packaging", true);
+  const held = await f.invoke("t3_thread_send", followup, recipientClaims);
+  assert.match(held.result.content?.[0]?.text ?? "", /assignment.*stopped or held/);
+  f.store.delete("stop:packaging");
+  assert.equal((await f.invoke("t3_thread_send", followup, recipientClaims)).result.structuredContent?.delivery, "started");
+  recipientRun.status = "completed";
+  const reports: string[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact: { text: string; messageId: string }, guard?: () => void, threadId?: string) => {
+    guard?.();
+    assert.equal(threadId, source.thread.id);
+    reports.push(fact.text);
+    return { messageId: fact.messageId };
+  });
+  const check = () => (delivery as unknown as { check: () => Promise<void> }).check();
+  await check();
+  assert.deepEqual(reports, []);
+  recipient.subagents[0]!.status = "completed";
+  recipient.runs.push(nativeRun("recipient-result", targetThread, "completed", { ordinal: 2, userMessageId: "wake" }));
+  const outcome = "The local download page is ready. The App Store button is disabled. Nothing was hosted.";
+  recipient.messages.push(nativeMessage("wake", {
+    threadId: targetThread, runId: "recipient-result", createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: recipientRun.id, generation: 1, taskIds: ["task"] },
+  }), nativeMessage("outcome", {
+    threadId: targetThread, runId: "recipient-result", role: "assistant", text: outcome,
+  }));
+  await check();
+  await check();
+  assert.deepEqual(reports, [`[[act-as:${target.id}]]\n\nProject assignment report from Studio Services.\n\n${outcome}`]);
+  assert.equal((await status())?.result, outcome);
 });
 
 test("persona handoff can recover with a quote from the current user message", async (t) => {
@@ -4740,7 +5227,8 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   browsers.register({
     instanceId: "22222222-2222-4222-8222-222222222222", label: "Paired Mac", engine: "rune-webkit",
   }, { device: { deviceId: "mac" } } as never);
-  t.mock.method(browsers, "workerTabClient", () => "retired-linux-electron");
+  t.mock.method(browsers, "workerTabClient", (_thread: string, tabId?: string) =>
+    tabId === "other-request-tab" ? host.clientId : "retired-linux-electron");
   t.mock.method(browsers, "call", async (clientId: string, _thread: string, action: string, { url }: { url: string }) => {
     assert.equal(action, "preview_open");
     const page = { device: browsers.client(clientId).label, url };
@@ -4753,6 +5241,8 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   const url = "https://example.test/routine";
   const open = async (tabId?: string) => (await f.invoke("tot_browser_open", { url, tabId }, claims)).result;
   assert.match((await open()).content[0].text, /not registered with the host/);
+  assert.match((await open("other-request-tab")).content[0].text, /not registered with the host/,
+    "a legacy routine cannot select another request's browser through an owned tab");
 
   run.userMessageId = "rebound-occurrence";
   f.store.set(`persona-request-kind:${threadId}:rebound-occurrence`, "routine");
@@ -4761,6 +5251,10 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   assert.deepEqual((await open("saved-electron-tab")).structuredContent, { device: "Linux host", url },
     "an old tab ID cannot route the rebound occurrence back to its retired profile");
   assert.deepEqual(f.store.get("work-client:original-schedule"), source);
+  run.userMessageId = "unbound-occurrence";
+  f.store.set(`persona-request-kind:${threadId}:unbound-occurrence`, "routine");
+  f.store.set(`desktop-browser-thread:${threadId}`, { binding: "device", clientId: host.clientId });
+  assert.match((await open("other-request-tab")).content[0].text, /no usable device binding/);
   run.userMessageId = "routine-input";
   assert.match((await open()).content[0].text, /not registered with the host/);
 });
@@ -6008,13 +6502,39 @@ test("assistant images survive the iPhone feed and are fetched only for their pu
     assert.equal(loc.searchParams.get("messageId"), messageId);
     assert.equal(loc.searchParams.get("attachmentId"), attachment.id);
   }
-  await assert.rejects(f.chat.readThreadImage("other-message", attachment.id), /not published/);
-  await assert.rejects(f.chat.readThreadImage(id, "other-image"), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment("other-message", attachment.id), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment(id, "other-image"), /not published/);
   assert.equal(grants, 0);
-  assert.deepEqual(await f.chat.readThreadImage(id, attachment.id), {
-    bytes: png, mimeType: "image/png",
+  assert.deepEqual(await f.chat.readPublishedAttachment(id, attachment.id), {
+    bytes: png, mimeType: "image/png", name: attachment.name, declaredType: attachment.mimeType, type: "image",
   });
   assert.equal(grants, 1);
+});
+
+test("published documents survive history reload and require the exact message attachment", async (t) => {
+  const f = fixture(t);
+  const bytes = Buffer.from("Milestone,Status\nPlan,Ready\n");
+  const attachment = { id: "generated-csv", type: "file" as const, name: "notes.csv", mimeType: "text/csv", sizeBytes: bytes.length };
+  const fact = nativeMessage("published-document", {
+    threadId: "thread", runId: null, role: "assistant", text: "", attachments: [attachment],
+  });
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ messages: [fact] }));
+  const read = t.mock.method(f.chat.rpc, "readThreadAttachment", async () => ({
+    bytes, mimeType: "application/octet-stream",
+  }));
+  await f.chat.syncPublicFacts();
+  const id = "tot-chat-message:native:published-document";
+  const row = f.store.all("messages", "id=?", id)[0]!;
+  const projector = new StateProjector({ store: f.store } as never);
+  const [document] = projector.message(row).photos;
+  assert.deepEqual(document, { ...attachment, url: `/api/media?messageId=${encodeURIComponent(id)}&attachmentId=${attachment.id}` });
+  await assert.rejects(f.chat.readPublishedAttachment(id, "other-file"), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment("other-message", attachment.id), /not published/);
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await f.chat.readPublishedAttachment(id, attachment.id), {
+    bytes, mimeType: "application/octet-stream", name: attachment.name, declaredType: attachment.mimeType, type: "file",
+  });
+  assert.deepEqual(read.mock.calls[0]?.arguments, [attachment, "native"]);
 });
 
 test("an accepted browser request never follows a window that reconnects as another device instance", async (t) => {
@@ -6036,19 +6556,144 @@ test("an accepted browser request never follows a window that reconnects as anot
   const result = await f.invoke("tot_browser_open", { url: "https://example.com" });
   assert.notEqual(result.result.isError, true);
   assert.deepEqual(seen, ["mac-original"]);
+  const pending = {
+    clientId: "same-window", nativePreview: true, browserClientId: "disconnected:same-window",
+    pendingBrowser: { id: "mac-original", deviceId: "mac" },
+  };
+  f.store.set("work-client:input", pending);
+  f.chat.engine = {
+    workArea: { clientFor: () => ({ clientId: "same-window", browserClientId: "linux-other", nativePreview: true }) },
+  } as never;
+  Object.assign(f.chat.nativeMcp.browsers, { registeredOnDevice: () => false });
+  const unavailable = (await f.invoke("tot_browser_open", {})).result;
+  assert.equal(unavailable.isError, true, "an exact pending browser cannot follow another instance");
+  assert.match(unavailable.content[0].text, /unresolved/);
+  assert.deepEqual(f.store.get("work-client:input"), pending);
+  Object.assign(f.chat.nativeMcp.browsers, {
+    registeredOnDevice: (id: string, device: string) => id === "mac-original" && device === "mac",
+  });
+  assert.notEqual((await f.invoke("tot_browser_open", {})).result.isError, true);
+  assert.deepEqual(seen, ["mac-original", "mac-original"]);
   f.store.set("work-client:input", {});
   assert.equal(
     (await f.invoke("tot_browser_open", {})).result.isError,
     true,
     "an old host binding cannot borrow a newly registered desktop or fall back to Linux",
   );
-  assert.deepEqual(seen, ["mac-original"]);
+  assert.deepEqual(seen, ["mac-original", "mac-original"]);
   f.chat.engine = { workArea: { clientFor: () => null } } as never;
   assert.equal(
     (await f.invoke("tot_browser_open", {})).result.isError,
     true,
     "an expired legacy binding with unknown device provenance stays unresolved",
   );
+});
+
+test("signed conversation and worker browser calls wait for the same exact native input link", async (t) => {
+  for (const role of ["main", "project bot", "worker", "persona"] as const) {
+    await t.test(role, async (t) => {
+      const f = fixture(t);
+      const projectId = "project";
+      const threadId = role === "main" ? f.session.threadId :
+        role === "project bot" ? "tot-project-bot:browser-fixture" :
+        role === "persona" ? "tot-persona:browser-fixture" : "fixture-worker";
+      const runId = role === "main" ? "run" : `${threadId}:run`;
+      if (role !== "main") {
+        f.store.set("connection", { environmentId: "native", owner: "tot" });
+        f.store.set("chat-t3-runtime", { environmentId: "native" });
+        f.store.set("discovery", { projects: [{ id: projectId, title: "Fixture", workspaceRoot: f.directory }] });
+        const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+        if (role === "persona") actAs.save({ id: "browser-fixture", name: "Fixture", instructions: "Read the fixture." });
+        if (role !== "worker") {
+          const owner = role === "project bot" ? actAs.recipient(`project:${projectId}`).id : "browser-fixture";
+          actAs.bindThread(owner, threadId);
+          f.store.set(`act-as-thread-project:${threadId}`, projectId);
+        }
+        const thread = nativeThread(threadId, { projectId, creationSource: "server", activeProviderThreadId: "fixture-thread" });
+        f.projections.set(threadId, nativeProjection({
+          thread,
+          runs: [nativeRun(runId, threadId, "running", { providerThreadId: "fixture-thread", userMessageId: "accepted-message" })],
+          providerThreads: [{ id: "fixture-thread", providerInstanceId: "fixture-provider", providerSessionId: "provider-session" }] as ChatProjection["providerThreads"],
+        }));
+        bindActingFor(f.store, {
+          environmentId: "native", threadId, originId: "input", dispatch: "fixture-accepted", projectId,
+          ...(role === "worker" ? { route: "child", runId } : { route: "persona", messageId: "accepted-message" }),
+        });
+        if (role === "persona") f.chat.nativeMcp.bindPersonaBrowser(threadId, "accepted-message", "input");
+      }
+      f.store.set("provider-input:input", {
+        ...f.store.get("provider-input:input")!, nativeClient: true, observedAt: new Date().toISOString(),
+      });
+      const routes: unknown[][] = [];
+      f.chat.nativeMcp.browsers = {
+        call: async (client: string, thread: string, method: string) => {
+          routes.push([client, thread, method]);
+          return { structuredContent: { tabId: "synthetic-tab" }, content: [] };
+        },
+        callHost: async () => assert.fail("No host fallback for a desktop input"),
+      } as never;
+      const claims = { threadId, ...(role === "worker" && { kind: "project-apps" }) };
+      const listed = (await f.invoke(undefined, {}, claims)).result.tools;
+      assert.ok(listed.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+      assert.equal(listed.some((tool: { name: string }) => tool.name === "device_list"), role !== "project bot");
+      if (role === "project bot") {
+        const simulator = (await f.invoke("device_list", {}, claims)).result;
+        assert.match(simulator.content[0].text, /owning worker thread/);
+      }
+      const lateLink = setTimeout(() => {
+        f.store.set("work-client:input", { browserClientId: "exact-desktop", nativePreview: true });
+      }, 35);
+      try {
+        const result = await f.invoke("tot_browser_open", { url: "https://fixture.test/" }, claims);
+        assert.equal(result.result?.structuredContent?.tabId, "synthetic-tab", JSON.stringify(result));
+      } finally {
+        clearTimeout(lateLink);
+      }
+      assert.deepEqual(routes, [["exact-desktop", threadId, "preview_open"]]);
+      const foreign = await f.invoke("tot_browser_open", {}, { ...claims, environmentId: "separate-host" });
+      assert.ok(foreign.result?.isError || foreign.error, "another environment cannot borrow this route");
+      f.catalog.preview = false;
+      const denied = (await f.invoke(undefined, {}, claims)).result.tools;
+      assert.equal(denied.some((tool: { name: string }) => tool.name.startsWith("tot_browser_")), false);
+      for (const name of ["tot_browser_open", "preview_open"]) {
+        const result = (await f.invoke(name, {}, claims)).result;
+        assert.equal(result.isError, true, `${name} has no native preview grant`);
+      }
+      f.catalog.preview = true;
+      f.store.set("stop:input", true);
+      const stopped = await f.invoke("tot_browser_open", { url: "https://fixture.test/" }, claims);
+      assert.match(stopped.result?.content?.[0]?.text ?? stopped.error?.message ?? "", /stopped|no longer the exact active/i);
+      assert.equal(routes.length, 1, "a stop cannot dispatch another browser command");
+    });
+  }
+});
+
+test("a signed project worker reads the same shared skills as its accepted request", async (t) => {
+  const f = fixture(t);
+  const threadId = "shared-skill-worker";
+  const runId = "shared-skill-run";
+  const projectId = "fixture-project";
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId, activeProviderThreadId: "provider-thread" }),
+    runs: [nativeRun(runId, threadId, "running", { providerThreadId: "provider-thread", userMessageId: "worker-input" })],
+    providerThreads: f.parent.providerThreads,
+  });
+  f.projections.set(threadId, projection);
+  const claims = { threadId, kind: "project-apps" };
+  const args = { action: "read", id: "builtin:shadcn" };
+  const expected = (await f.invoke("tot_skills", args)).result;
+  assert.equal(expected.isError, undefined);
+  assert.match(expected.content[0].text, /shadcn/);
+  assert.ok((await f.invoke(undefined, {}, claims)).result.tools.some((tool: { name: string }) => tool.name === "tot_skills"));
+  assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /accepted request/);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId, projectId, route: "worker", originId: "input", dispatch: "fixture-accepted" });
+  assert.deepEqual((await f.invoke("tot_skills", args, claims)).result, expected);
+  assert.equal(f.store.get("request-shared-skills:worker-input"), null, "lookups use the original request's pin");
+  f.store.set("ordered-work", { items: [{ workId: "input", title: "Fixture", gate: "deferred" }] });
+  assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /was held/);
+  f.store.delete("ordered-work");
+  f.store.set("stop:input", true);
+  assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /stopped/);
 });
 
 test("persona browser discovery does not wait for its provider projection during MCP startup", async (t) => {

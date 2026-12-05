@@ -259,13 +259,17 @@ export class TotHostLinks {
     }
   }
   /** Read or update only the selected peer's own hosting app, never its linked hosts. */
-  async hostUpdate(id: string, install?: { instanceId: string; version: string }): Promise<Record<string, unknown> & { backendVersion: string }> {
+  async hostUpdate(id: string, install?: {
+    instanceId: string; version: string;
+    action?: "prepare" | "commit" | "cancel"; requestId?: string;
+  }): Promise<Record<string, unknown> & { backendVersion: string }> {
     const record = this.require(id);
     if (install && (!control(record) || install.instanceId !== record.instanceId))
       throw new Error("Recheck this computer and its update permissions.");
     let response: Response;
     try {
-      response = await this.fetch(`${record.endpoint}/api/host-app-update`, {
+      const path = install?.action ? "/api/host-app-update-stage" : "/api/host-app-update";
+      response = await this.fetch(`${record.endpoint}${path}`, {
         method: install ? "POST" : "GET",
         headers: this.headers(record),
         redirect: "error",
@@ -277,7 +281,7 @@ export class TotHostLinks {
         throw new TypeError("The linked computer is reconnecting.");
       }
     } catch (error) {
-      if (!install) throw error;
+      if (!install || install.action) throw error;
       // The peer can restart before its response reaches us. Read its persisted
       // request from the same grant before reporting an ambiguous failure.
       for (const wait of [0, 500, 1500, 3000]) {
@@ -300,6 +304,10 @@ export class TotHostLinks {
     if (response.headers.get("x-tot-instance") !== record.instanceId) {
       await response.body?.cancel();
       throw new Error("Could not verify the linked computer.");
+    }
+    if (install?.action && response.status === 404) {
+      await response.body?.cancel();
+      throw new Error("This linked computer needs a compatible Tot update before it can prepare files.");
     }
     const result = await responseJson(response);
     this.assertCurrent(record);

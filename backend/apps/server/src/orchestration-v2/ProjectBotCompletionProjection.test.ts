@@ -218,18 +218,19 @@ it("recovers bounded canonical assignment inputs without copying internal worker
     )`;
     const threadId = "tot-project-bot:site";
     yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES
-      (${threadId}, 'too-old', 44), (${threadId}, 'original', 45),
-      (${threadId}, 'continuation', 123), (${threadId}, 'live', 300),
-      (${threadId}, 'later', 301), ('other-thread', 'other', 299)`;
-    const original = { id: "original", ordinal: 45, status: "completed" };
-    const continuation = { id: "continuation", ordinal: 123, status: "completed" };
-    const live = { id: "live", ordinal: 300, status: "running" };
-    const later = { id: "later", ordinal: 301, status: "queued" };
+      (${threadId}, 'too-old', 43), (${threadId}, 'original', 279),
+      (${threadId}, 'continuation', 423), (${threadId}, 'live', 811),
+      (${threadId}, 'later', 812), ('other-thread', 'other', 810)`;
+    const original = { id: "original", ordinal: 279, status: "completed" };
+    const continuation = { id: "continuation", ordinal: 423, status: "completed" };
+    const live = { id: "live", ordinal: 811, status: "running" };
+    const later = { id: "later", ordinal: 812, status: "queued" };
     const input = {
       id: "original-input", runId: original.id, role: "user", createdBy: "user",
       text: "Build the page. Do not publish.",
     };
     const steer = { ...input, id: "original-steer", text: "Use Rune if possible." };
+    const other = { ...input, id: "unrelated-user-input", text: "Other user context ".repeat(59_000) };
     const worker = {
       ...input, id: "worker-report", runId: continuation.id, createdBy: "agent",
       text: "Internal context".repeat(100_000),
@@ -243,7 +244,7 @@ it("recovers bounded canonical assignment inputs without copying internal worker
       expect(filter?.runIds).toEqual(["original", "continuation", "live"]);
       expect(filter?.messageRunIds).toEqual(["original", "continuation", "live"]);
       return Effect.succeed({
-        ...bounded, runs: [original, continuation, live], messages: [input, steer, worker], turnItems: [activity],
+        ...bounded, runs: [original, continuation, live], messages: [input, steer, other, worker], turnItems: [activity],
       } as unknown as OrchestrationV2ThreadProjection);
     };
     const recovered = yield* includeProjectBotAssignmentInputs(sql, bounded, RunId.make("live"), read);
@@ -252,9 +253,13 @@ it("recovers bounded canonical assignment inputs without copying internal worker
     expect(recovered.messages.map(({ id, text }) => [id, text])).toEqual([
       ["original-input", "Build the page. Do not publish."],
       ["original-steer", "Use Rune if possible."],
+      ["unrelated-user-input", other.text],
       ["worker-report", ""],
     ]);
     expect(recovered.turnItems).toMatchObject([{ messageId: "original-steer" }]);
+    other.text = "Other user context ".repeat(70_000);
+    const oversized = yield* includeProjectBotAssignmentInputs(sql, bounded, RunId.make("live"), read);
+    expect(oversized).toBe(bounded);
     const queued = yield* includeProjectBotAssignmentInputs(sql, bounded, RunId.make("later"), read);
     expect(queued).toBe(bounded);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))));

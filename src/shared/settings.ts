@@ -213,6 +213,7 @@ export interface InputReceipt {
   }[];
 }
 export type StoredPhoto = Omit<Photo, "url"> & {
+  imageDimensions?: { width: number; height: number };
   path: string;
   uploadedAt: number;
   claimed?: string;
@@ -607,6 +608,7 @@ export interface Settings {
   [key: `task-identity:${string}`]: TaskIdentity;
   [key: `task-closed:${string}`]: { taskId: string; recordedAt: string };
   [key: `closed-worker:${string}`]: { taskId: string };
+  [key: `worker-dismiss-attempt:${string}`]: { commandId: string; expectedIdleRunIds: string[] };
   [key: `task-change:${string}`]: TaskChange;
   [
     key: `chat-thread-settlement:${string}`
@@ -920,6 +922,7 @@ export interface Settings {
     threadId: string;
     environmentId: string;
     images: Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes">[];
+    attachments?: (Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes"> & { type: "image" | "file" })[];
   };
   [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {

@@ -93,6 +93,8 @@ pub struct DesktopSurfacesState {
 
     // General / Appearance / Hapstack
     pub(crate) host_prefs: HostPreferences,
+    #[cfg(not(target_os = "ios"))]
+    dictation_settings: Option<settings_personal::DictationSettings>,
     pub(crate) owner_name_saved: Option<String>,
     pub(crate) host_version: Option<String>,
     pub(crate) hapstack: Option<HapstackInfo>,
@@ -337,6 +339,8 @@ impl DesktopSurfacesState {
             settings_directory_open: false,
             appearance_target,
             host_prefs: HostPreferences::default(),
+            #[cfg(not(target_os = "ios"))]
+            dictation_settings: None,
             owner_name_saved: None,
             host_version: None,
             hapstack: None,
@@ -635,6 +639,10 @@ impl DesktopSurfacesState {
     }
 
     fn load_active_settings_tab(&mut self) {
+        #[cfg(not(target_os = "ios"))]
+        if self.settings_tab == SettingsTab::General {
+            self.dictation_settings = Some(settings_personal::DictationSettings::load());
+        }
         match self.settings_tab {
             SettingsTab::General | SettingsTab::Appearance | SettingsTab::Hapstack => {
                 self.request_settings_load();
@@ -3235,8 +3243,9 @@ impl DesktopSurfacesState {
         let client = self.client.clone();
         let env = self.client_update_env.clone();
         let progress = self.client_update_progress.clone();
+        let prepare_host = self.coordinates_local_host();
         self.client_update_download.request((), move |_| {
-            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, &progress)
+            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, prepare_host, &progress)
         });
     }
 

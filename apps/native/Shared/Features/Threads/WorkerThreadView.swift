@@ -18,6 +18,7 @@ struct WorkerThreadView: View {
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
+    var sendingMessageId: String? = nil
     var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
@@ -85,8 +86,12 @@ struct WorkerThreadView: View {
 
     private struct RefreshKey: Equatable {
         let scene: ScenePhase
-        let working: Bool
-        let sentMessageRevision: Int
+        let connection: ObjectIdentifier?
+        let thread: String
+    }
+    private struct SentKey: Equatable {
+        let scene: ScenePhase
+        let revision: Int
     }
 
     var body: some View {
@@ -156,15 +161,9 @@ struct WorkerThreadView: View {
         .onChange(of: outgoing.last?.id) { _, id in
             if id != nil { following = true; position.scrollTo(edge: .bottom) }
         }
-        .onAppear {
-            if !loaded, let cached = WorkerThreadCache.entry(cacheKey) { restore(cached) }
-        }
         // A work-status update must not cancel the first read during navigation.
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            if !loaded, let cached = await WorkerThreadCache.restore(cacheKey), !Task.isCancelled, !loaded {
-                restore(cached)
-            }
             if !Task.isCancelled { await read() }
         }
         .task(id: scenePhase) {
@@ -176,18 +175,30 @@ struct WorkerThreadView: View {
         .onChange(of: requests.isEmpty, initial: true) { _, empty in
             if !empty { openedQuestion = true }
         }
-        .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
-            guard scenePhase == .active else { return }
-            if sentMessageRevision > 0 { await read() }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
-                guard !Task.isCancelled else { return }
-                await read()
+        .task(id: RefreshKey(scene: scenePhase, connection: store.api.map(ObjectIdentifier.init), thread: threadQuery)) {
+            guard scenePhase == .active, let api = store.api else { return }
+            let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
+            defer { feed.stop() }
+            for await _ in feed.updates {
+                await reconcileUpdate(from: api)
             }
+        }
+        .task(id: SentKey(scene: scenePhase, revision: sentMessageRevision)) {
+            guard sentMessageRevision > 0, scenePhase == .active, let api = store.api else { return }
+            await reconcileUpdate(from: api)
         }
     }
 
-    // Saved rows are measured while hidden, then shown at the final offset in one paint.
+    private func reconcileUpdate(from api: BackendClient) async {
+        // Keep the dirty signal until a first read, earlier page, or expanded item finishes.
+        while reading, !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+        guard !Task.isCancelled, store.api === api else { return }
+        await read()
+    }
+
+    // Rows are measured while hidden, then shown at the final offset in one paint.
     private var historyReady: Bool { positioned || rows.isEmpty }
 
     private func transcriptScroll(minimumHeight: CGFloat) -> some View {
@@ -200,7 +211,7 @@ struct WorkerThreadView: View {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    let observed = Set(items.lazy.filter(\.isUser).compactMap(\.clientRequestId))
+                    let observed = outgoing.isEmpty ? [] : Set(items.lazy.filter(\.isUser).compactMap(\.clientRequestId))
                     let tail = outgoing.filter { !observed.contains($0.id) }.map(WorkerTranscript.Row.outgoing)
                     ForEach(Array(rows[start...]) + tail) { row in
                         transcriptRow(row)
@@ -380,7 +391,8 @@ struct WorkerThreadView: View {
         switch row {
         case .message(let item): itemView(item)
         case .outgoing(let echo):
-            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
+            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
+                                 sending: sendingMessageId == echo.id)
         case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
@@ -542,20 +554,39 @@ struct WorkerThreadView: View {
     /// The first read takes the recent window; later reads continue after the last position seen, so
     /// polls never leave a gap and never drop older pages or text the reader already expanded.
     private func read(older: Bool = false) async {
-        guard let api = store.api, !reading else { return }
+        guard !reading else { return }
         reading = true; defer { reading = false }
         if older { readingOlder = true }
         defer { if older { readingOlder = false } }
-        do {
-            let next: WorkerTranscript.Page
-            if older || after != nil {
-                let suffix = older ? "&beforePosition=\(before ?? 0)" : "&afterPosition=\(after ?? 0)"
-                next = try await api.get("/api/agent?threadId=\(threadQuery)\(suffix)")
-            } else {
-                next = try await WorkerThreadCache.recentPage(worker, instance: api.record.instanceId, api: api)
+        let key = cacheKey
+        let api = store.api
+        let window = WorkerTranscript.ReadWindow(older: older, fresh: fresh,
+            keepReadingPosition: loaded && (!following || userScrolling), before: before, after: after)
+        guard let api else {
+            if !loaded, let cached = await WorkerThreadCache.restore(key),
+               !Task.isCancelled, cacheKey == key, store.api == nil {
+                restore(cached)
             }
+            return
+        }
+        do {
+            let next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
             try Task.checkCancellation()
             guard store.api === api else { return }
+            if window == .recent && !fresh {
+                let cached = loaded ? cacheEntry : await WorkerThreadCache.restore(key)
+                try Task.checkCancellation()
+                guard store.api === api, !loaded || (following && !userScrolling) else { return }
+                let opening = WorkerThreadCache.Entry.opening(next, cached: cached)
+                firstDisplayedID = nil
+                historyAnchor = nil
+                if loaded { position.scrollTo(edge: .bottom) }
+                fresh = true
+                error = nil
+                restore(opening)
+                WorkerThreadCache.store(opening, key: key)
+                return
+            }
             let updated = merge(next.items)
             if older || after == nil { before = next.historyBefore }
             if !older, let last = next.items.last?.position { after = max(0, last - 1) }
@@ -563,7 +594,7 @@ struct WorkerThreadView: View {
                 page?.recentRuns != next.recentRuns || page?.artifacts != next.artifacts))
             if pageChanged { page = next }
             loaded = true
-            fresh = true
+            if !older { fresh = true }
             error = nil
             if updated || pageChanged {
                 rebuildRows()
@@ -572,9 +603,20 @@ struct WorkerThreadView: View {
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, store.api === api else { return }
+            if !loaded, Self.canReadCache(after: error), let cached = await WorkerThreadCache.restore(key) {
+                guard !Task.isCancelled, store.api === api else { return }
+                restore(cached)
+            }
+            guard !Task.isCancelled, store.api === api else { return }
             loaded = true
             self.error = error.localizedDescription
         }
+    }
+
+    private static func canReadCache(after error: Error) -> Bool {
+        if error is URLError { return true }
+        if case .http(let status, _) = error as? TotError { return (500..<600).contains(status) }
+        return false
     }
 
     private func rebuildRows() {
@@ -641,7 +683,8 @@ struct PhoneChannelView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var uploading = false
-    @State private var sending = false
+    @State private var sendingMessageId: String?
+    private var sending: Bool { sendingMessageId != nil }
     @AppStorage private var savedAttempt: Data
     @State private var outgoing: [WorkerTranscript.Echo] = []
     @State private var error: String?
@@ -691,14 +734,15 @@ struct PhoneChannelView: View {
         Group {
             if let reference {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
-                                 sentMessageRevision: sentMessageRevision, outgoing: outgoing,
+                                 sentMessageRevision: sentMessageRevision, sendingMessageId: sendingMessageId, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages)
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
                     ForEach(outgoing) { echo in
-                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
+                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
+                                             sending: sendingMessageId == echo.id)
                     }
                         .padding(.horizontal, 16)
                 }.defaultScrollAnchor(.bottom)
@@ -778,12 +822,6 @@ struct PhoneChannelView: View {
             guard !photos.isEmpty else { return }
             pickedPhotos = []
             Task { await attachPhotos(photos) }
-        }
-        .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil },
-                                                set: { if !$0 { dictation.notice = nil } })) {
-            Button("OK") { dictation.notice = nil }
-        } message: {
-            Text(dictation.notice ?? "")
         }
     }
 
@@ -954,9 +992,9 @@ struct PhoneChannelView: View {
             ?? Submission(text: bodyText, draftText: self.text, files: files)
         guard let recovery = try? JSONEncoder().encode(submission) else { return }
         savedAttempt = recovery
-        sending = true
+        sendingMessageId = submission.id
         error = nil
-        defer { sending = false }
+        defer { sendingMessageId = nil }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
         outgoing.removeAll { $0.id == submission.id }
         outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files))
@@ -977,6 +1015,9 @@ struct PhoneChannelView: View {
             Task { try? await store.refresh() }
         } catch {
             guard store.api === api else { return }
+            // The connection can lose the response after the host accepted the message.
+            // A matching durable message already reconciled this exact send.
+            guard savedAttempt == recovery else { return }
             sendMotion.cancel()
             outgoing.removeAll { $0.id == submission.id }
             restoreAttempt()
@@ -993,7 +1034,7 @@ struct PhoneChannelView: View {
             AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
             return true
         }
-        guard !sending, let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
+        guard let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
               let item = received[saved.id],
               WorkerTranscript.Echo(id: saved.id, text: saved.text, photos: saved.files).isAcknowledged(by: item) else { return }
         if text == saved.draftText && pendingFiles == saved.files {
@@ -1001,6 +1042,7 @@ struct PhoneChannelView: View {
             pendingFiles = []
         }
         savedAttempt = Data()
+        error = nil
     }
 
     private func restoreAttempt() {
@@ -1096,6 +1138,7 @@ private struct ChannelMessageBubble: View {
     let text: String
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
+    var sending = false
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
@@ -1110,6 +1153,7 @@ private struct ChannelMessageBubble: View {
                         else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
                     }
             }
+            if sending { Text("Sending…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
         }
         .padding(.leading, 48)
         .frame(maxWidth: .infinity, alignment: .trailing)

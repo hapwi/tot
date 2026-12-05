@@ -1763,6 +1763,7 @@ type ChatRecord125 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord124 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord126 = {
   [key: string]: unknown;
@@ -3517,6 +3518,7 @@ type ChatRecord207 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord206 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord208 = {
   [key: string]: unknown;
@@ -3655,6 +3657,7 @@ type ChatRecord220 = {
   commandId: string;
   threadId: string;
   runId: string;
+  expectedMessageId?: string;
 };
 type ChatRecord221 = {
   [key: string]: unknown;
@@ -3836,6 +3839,7 @@ type ChatRecord237 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord236 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord238 = {
   [key: string]: unknown;
@@ -4963,6 +4967,7 @@ type ChatRecord299 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord298 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord300 = {
   [key: string]: unknown;
@@ -5395,6 +5400,7 @@ type ChatRecord321 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord320 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord322 = {
   [key: string]: unknown;
@@ -5464,6 +5470,7 @@ type ChatRecord327 = {
   mimeType: string;
   sizeBytes: number;
   source?: ChatRecord326 | null;
+  claimedUploadId?: string | null;
 };
 type ChatRecord328 = {
   [key: string]: unknown;
@@ -6121,6 +6128,7 @@ export type ChatOutput4 = ChatRecord65;
 export type ChatInput5 = {
   [key: string]: unknown;
   threadId: string;
+  includeRunId?: string;
   projectBotMessageIds?: Array<string>;
   projectBotAssignmentRunId?: string;
   recoverProjectBotCompletions?: boolean;

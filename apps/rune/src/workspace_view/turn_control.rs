@@ -1,5 +1,5 @@
 //! Worker controls carry the identity captured from the verified run.
-use super::{Colors, META, label};
+use super::{Colors, LABEL, META, SECTION, label};
 use crate::{Page, State, host::Host};
 use rune::{Cursor, El, Latest, col, el, row};
 use serde::Deserialize;
@@ -455,43 +455,32 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
     if detail.queue.is_empty() {
         return None;
     }
-    let mut list = col().gap(2.).w_full().max_h(124.).scroll(rune::ScrollSpec {
+    let mut list = col().w_full().max_h(188.).scroll(rune::ScrollSpec {
         stick_bottom: false,
     });
     for (index, run) in detail.queue.iter().enumerate() {
         let ordinal = run.ordinal.unwrap_or(index as u64 + 1);
-        let title = format!("Message {ordinal}{}", if run.held { " · Held" } else { "" });
-        let mut text = col()
-            .grow(1.)
-            .min_w(0.)
-            .child(label(&title, META, c.secondary));
-        if let Some(summary) = &run.summary
-            && !summary.is_empty()
-        {
-            text = text.child(label(summary, META, c.muted).w_full().max_lines(1));
-        }
-        let mut line = row().gap(8.).items_center().w_full().child(text);
+        let title = format!("Message {ordinal}");
+        let (status, tint) = if run.held { ("Held", c.paused) } else { ("Queued", c.secondary) };
+        let mut header = row().gap(8.).items_center().w_full().min_h(32.)
+            .child(row().gap(8.).items_center().grow(1.).min_w(0.)
+                .child(label(&title, LABEL, c.text).shrink().min_w(0.).max_lines(1))
+                .child(label(status, SECTION, tint)));
         if let Some(target) = detail.queued(&run.run_id) {
             let busy = s.turn_control.busy(&target);
             let pending = s.turn_control.pending_on(&target);
             let run = run.run_id.clone();
-            line = line.child(
-                row()
-                    .key(format!("cancel-queued/{run}"))
-                    .min_h(30.)
-                    .px(8.)
-                    .items_center()
-                    .radius(7.)
-                    .role("button")
-                    .focusable(true)
-                    .disabled(busy)
-                    .label(format!("Cancel queued message {ordinal}"))
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(c.hover)
+            header = header.child(
+                super::worker_header::action(
+                    &format!("cancel-queued/{run}"), &format!("Cancel queued message {ordinal}"), true, busy, c,
+                )
+                    .min_w(72.)
+                    .px(12.)
+                    .fill(c.raised)
                     .child(label(
                         if pending { "Cancelling…" } else { "Cancel" },
-                        META,
-                        c.secondary,
+                        LABEL,
+                        if busy { c.muted } else { c.text },
                     ))
                     .on_press(move |s: &mut State| {
                         if s.turn_control
@@ -506,7 +495,15 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
                     }),
             );
         }
-        list = list.child(line);
+        list = list.child(
+            col().key(format!("queued-run/{}", run.run_id)).w_full().gap(2.).py(5.)
+                .border_sides([1., 0., 0., 0.], c.edge_soft)
+                .child(header)
+                .children(run.summary.as_deref().filter(|summary| !summary.is_empty()).map(|summary| {
+                    label(summary, META, c.secondary).w_full().wrap_anywhere()
+                        .max_lines(if width < 440. { 4 } else { 2 })
+                })),
+        );
     }
     Some(
         col()
@@ -514,12 +511,15 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
             .role("region")
             .label("Queued messages")
             .w(width)
-            .gap(4.)
+            .mb(12.)
+            .gap(6.)
             .px(12.)
-            .py(7.)
-            .radius(8.)
+            .pt(10.)
+            .pb(6.)
+            .radius(10.)
+            .border(1., c.edge_soft)
             .fill(c.card)
-            .child(label("Queued messages", META, c.text))
+            .child(label("Queued messages", LABEL, c.text))
             .child(list),
     )
 }
@@ -566,13 +566,8 @@ pub(super) fn error(s: &State) -> Option<&str> {
         && s.can_operate
     {
         let current = match target {
-            Target::Queued { run, .. } => {
-                s.turn_control
-                    .detail(s)
-                    .and_then(|detail| detail.queued(run))
-                    .as_ref()
-                    == Some(target)
-            }
+            Target::Queued { environment, .. } => target.visible_in(&s.page) &&
+                s.turn_control.detail(s).is_none_or(|detail| detail.environment_id == *environment),
             Target::RecoverWorktree { .. } => {
                 s.turn_control.detail(s).and_then(WorkerDetail::recover_worktree).as_ref() == Some(target)
             }
@@ -744,5 +739,167 @@ mod tests {
                 .iter()
                 .any(|item| item.key.as_deref() == Some("cancel-queued/handoff-4"))
         );
+    }
+
+    const HELD_PREVIEW: &str = "Check whether the new settings survive a restart, including the theme and keyboard preferences. Keep the existing defaults and report what changed.";
+    const QUEUED_PREVIEW: &str = "Verify the empty state after the settings check.";
+
+    fn queue_fixture(embedded: bool, split: bool) -> State {
+        let mut s = crate::tests::state("http://127.0.0.1:1", embedded);
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.rail_hidden = !split;
+        s.can_operate = true;
+        s.history_loaded = true;
+        s.messages = serde_json::from_value(json!([
+            {"id":"worker-reply","role":"assistant","text":"The settings fixture is ready for review."}
+        ])).unwrap();
+        s.turn_control.worker_thread = Some("child".into());
+        s.turn_control.detail = Some(serde_json::from_value(json!({
+            "environmentId":"env", "threadId":"child", "runId":"finished", "status":"completed",
+            "supportsExactControl":true, "queue":[
+                {"runId":"held","ordinal":2,"held":true,"summary":HELD_PREVIEW,"canCancel":true},
+                {"runId":"queued","ordinal":3,"held":false,"summary":QUEUED_PREVIEW,"canCancel":false}
+            ],
+        })).unwrap());
+        if split {
+            s.open_work_area();
+            s.work_area_state.reveal.snap(true);
+        }
+        s
+    }
+
+    #[test]
+    fn worker_queue_panel_fits_with_readable_previews_and_exact_controls() {
+        use crate::tests::{find, settle};
+        for (size, embedded, split) in [
+            ((1900., 1000.), false, true),
+            ((390., 740.), true, false),
+            ((320., 660.), true, false),
+        ] {
+            let mut rt = rune::Runtime::new(queue_fixture(embedded, split), crate::view, size, rune::Env::new(true, 1.));
+            settle(&mut rt);
+            let panel = find(&rt, "worker-queue").unwrap();
+            let pane = find(&rt, "conversation-pane").unwrap();
+            let button = find(&rt, "cancel-queued/held").unwrap();
+            assert!(pane[1] + pane[3] - (panel[1] + panel[3]) >= 10., "{size:?}: queue is flush with the pane edge");
+            assert!(button[2] >= 60. && button[3] >= 44., "{size:?}: Cancel has a {button:?} hit target");
+            let elements = rt.elements();
+            let text = |value| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(value))
+                .unwrap_or_else(|| panic!("{size:?}: missing {value}")).rect;
+            let held = text("Held");
+            let queued = text("Queued");
+            let preview = text(HELD_PREVIEW);
+            assert!(held[1] < queued[1], "{size:?}: host queue order changed");
+            assert!(preview[3] > 16. && preview[0] + preview[2] <= panel[0] + panel[2],
+                "{size:?}: the long preview is clipped or limited to one line");
+            assert!(preview[1] >= button[1] + button[3] - 1., "{size:?}: Cancel crowds the preview");
+            assert!(find(&rt, "cancel-queued/queued").is_none());
+            crate::tests::press(&mut rt, "cancel-queued/held");
+            let (target, _) = rt.state.turn_control.sending.first().expect("cancel requested");
+            assert_eq!(target.request().1, json!({
+                "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
+            }));
+        }
+    }
+
+    #[test]
+    fn worker_queue_cancel_uses_native_http_and_keeps_rejection_visible_after_refresh() {
+        use crate::tests::{find, press, settle};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        for confirmed in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let mut state = queue_fixture(false, false);
+            state.host = crate::tests::state(&endpoint, false).host;
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), "POST /api/agent/native-control HTTP/1.1");
+                let mut content_length = 0;
+                let mut has_origin = false;
+                let mut has_request_marker = false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    let (name, value) = line.split_once(':').unwrap();
+                    match name.to_ascii_lowercase().as_str() {
+                        "content-length" => content_length = value.trim().parse().unwrap(),
+                        "origin" => has_origin = value.trim() == endpoint,
+                        "x-tot-request" => has_request_marker = value.trim() == "1",
+                        _ => {}
+                    }
+                }
+                assert!(has_origin && has_request_marker);
+                let mut body = vec![0; content_length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({
+                    "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
+                }));
+                let (status, response) = if confirmed {
+                    ("200 OK", json!({"status":"confirmed","environmentId":"env","threadId":"child","runId":"held"}))
+                } else {
+                    ("400 Bad Request", json!({"error":"That message is no longer queued."}))
+                };
+                let response = response.to_string();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            });
+            let mut rt = rune::Runtime::new(state, crate::view, (1000., 800.), rune::Env::new(true, 1.));
+            settle(&mut rt);
+            press(&mut rt, "cancel-queued/held");
+            press(&mut rt, "cancel-queued/held");
+            assert_eq!(rt.state.turn_control.sending.len(), 1);
+            let started = Instant::now();
+            while !rt.state.turn_control.sending.is_empty() {
+                poll(&mut rt.state, 1.);
+                assert!(started.elapsed() < Duration::from_secs(3));
+                std::thread::yield_now();
+            }
+            server.join().unwrap();
+            assert_eq!(rt.state.turn_control.detail.as_ref().unwrap().queue.iter()
+                .map(|run| run.run_id.as_str()).collect::<Vec<_>>(),
+                if confirmed { vec!["queued"] } else { vec!["held", "queued"] });
+            if !confirmed {
+                rt.state.turn_control.detail.as_mut().unwrap().queue.clear();
+                assert_eq!(error(&rt.state), Some("That message is no longer queued."));
+                rt.state.turn_control.detail = None;
+                assert_eq!(error(&rt.state), Some("That message is no longer queued."));
+                rt.invalidate();
+                settle(&mut rt);
+                assert!(rt.elements().iter().any(|el| !el.exiting &&
+                    el.text.as_deref() == Some("That message is no longer queued.")));
+                rt.state.page = Page::Main;
+                assert_eq!(error(&rt.state), None);
+            }
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(find(&rt, "cancel-queued/held").is_none());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn worker_queue_panel_native_snapshots() {
+        let Ok(dir) = std::env::var("TOT_QUEUE_PANEL_SNAP_DIR") else { return; };
+        for (name, size, dims, embedded, split, theme) in [
+            ("worker-queue-split", "1900x1000", (1900., 1000.), false, true, "dark"),
+            ("worker-queue-narrow", "390x740", (390., 740.), true, false, "light"),
+        ] {
+            let s = queue_fixture(embedded, split);
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS,
+                families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new("Worker queue fixture", dims, || unreachable!(), crate::view)
+            };
+            let out = format!("{dir}/{name}.png");
+            rune::App::new(spec).init(move || s)
+                .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+                .try_run().unwrap();
+        }
     }
 }

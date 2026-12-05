@@ -1,3 +1,4 @@
+import { idleThreadDeletionBlock } from "../backend/packages/shared/src/idleThreadDeletion.ts";
 import { createHash } from "node:crypto";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import type { Store } from "./store.ts";
@@ -111,7 +112,7 @@ export async function closeTask(
   }
   try {
     for (const worker of workers) {
-      // Closeout reads and cancels one worker at a time against mutable task gates.
+      // Read one worker at a time against mutable task gates.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const projection = await read(worker);
       if (
@@ -119,19 +120,8 @@ export async function closeTask(
         projection.thread.projectId !== worker.projectId
       )
         throw new Error("The selected worker identity changed.");
-      if (
-        !projection.thread.deletedAt &&
-        (projection.runs.some((run) =>
-          ["queued", "preparing", "starting", "running", "waiting"].includes(run.status),
-        ) ||
-          projection.runtimeRequests.some((request) => request.status === "pending") ||
-          projection.subagents.some((child) =>
-            ["pending", "queued", "running", "waiting"].includes(child.status),
-          ))
-      )
-        throw new Error(
-          "Stop or finish active work and resolve pending requests before close-out.",
-        );
+      const block = !projection.thread.deletedAt && idleThreadDeletionBlock(projection);
+      if (block) throw new Error(block);
       projections.set(worker.threadId, projection);
     }
     if (snapshot() !== before || JSON.stringify(store.get("ordered-work")) !== JSON.stringify(plan))
@@ -143,7 +133,7 @@ export async function closeTask(
         const commandId = createHash("sha256")
           .update(JSON.stringify([requestId, worker.threadId]))
           .digest("hex");
-        // Await each acknowledged cancellation before proceeding with task closeout.
+        // Confirm each deletion before removing task records.
         // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await client.request(
           "orchestration.dispatchCommand",

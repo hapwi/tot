@@ -2,7 +2,7 @@ use super::{Colors, META, composer_commands, glyph, label};
 use crate::{State, dictation::Phase, icons};
 use rune::{Cursor, El, el, row};
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     if s.dictation.phase().is_none() {
         return false;
     }
@@ -16,128 +16,104 @@ pub(crate) fn poll(s: &mut State) -> bool {
         return true;
     }
     let recipient = composer_commands::recipient(s).cloned();
-    s.dictation.poll(&mut s.editor, recipient.as_ref())
+    let changed = s.dictation.poll(&mut s.editor, recipient.as_ref());
+    if changed && s.dictation.phase().is_none() && matches!(tx.focused(), Some("dictation-cancel" | "dictation-finish")) {
+        tx.focus_when_shown("message", false);
+    }
+    changed
+}
+
+pub(super) fn focus_key(s: &State) -> &'static str {
+    if s.dictation.phase().is_some() { "dictation-cancel" } else { "message" }
 }
 
 pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
-    if s.embedded {
-        return None;
-    }
-    let (name, help, icon, color, enabled) = match s.dictation.phase() {
-        None => {
-            if s.voice.is_some() {
-                (
-                    "Dictate message",
-                    "End Live Voice to dictate",
-                    &icons::MIC,
-                    c.muted,
-                    false,
-                )
-            } else {
-                (
-                    "Dictate message",
-                    "Dictate message. OpenAI transcribes your recording through the Tot host.",
-                    &icons::MIC,
-                    c.text,
-                    true,
-                )
-            }
-        }
-        Some(Phase::Preparing) => (
-            "Preparing dictation",
-            "Preparing dictation",
-            &icons::SENDING,
-            c.muted,
-            false,
-        ),
-        Some(Phase::Recording | Phase::Recorded) => (
-            "Finish dictation",
-            "Finish recording and transcribe with OpenAI",
-            &icons::STATUS_STOPPED,
-            c.error,
-            true,
-        ),
-        Some(Phase::Transcribing) => (
-            "Transcribing dictation",
-            "Transcribing dictation",
-            &icons::SENDING,
-            c.muted,
-            false,
-        ),
+    if s.embedded || s.dictation.phase().is_some() { return None; }
+    let enabled = s.voice.is_none();
+    let help = if enabled {
+        "Dictate message. Audio stays on this device."
+    } else {
+        "End Live Voice to dictate"
     };
     Some(
         el().key("dictation-button")
             .size(44., 44.)
             .center()
+            .pl(8.)
             .self_end()
             .role("button")
-            .label(name)
+            .label("Dictate message")
             .help(help)
             .focusable(true)
             .disabled(!enabled)
             .child(
-                el().size(30., 30.)
+                el().key("dictation-face").size(24., 24.)
                     .center()
-                    .radius(15.)
+                    .radius(12.)
                     .fill(c.pill)
-                    .child(glyph(icon, 15., color)),
+                    .child(glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })),
             )
             .on_press_tx(|s: &mut State, tx| {
-                match s.dictation.phase() {
-                    Some(Phase::Recording | Phase::Recorded) => s.dictation.finish(),
-                    None if s.can_chat && s.voice.is_none() => {
-                        let recipient = composer_commands::recipient(s).cloned();
-                        s.dictation.start(s.host.clone(), s.wake.clone(), recipient);
-                    }
-                    _ => return,
+                if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
+                    let recipient = composer_commands::recipient(s).cloned();
+                    s.dictation.start(s.wake.clone(), recipient);
+                    s.browser.composer_focused();
+                    tx.focus_when_shown(focus_key(s), false);
                 }
-                s.browser.composer_focused();
-                tx.focus_when_shown("message", false);
             }),
     )
 }
 
-pub(super) fn cancel_button(s: &State, c: &Colors) -> Option<El> {
+fn cancel(s: &mut State, tx: &mut rune::Tx) {
+    s.dictation.cancel();
+    s.browser.composer_focused();
+    tx.focus_when_shown("message", false);
+}
+
+pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
-    let name = if phase == Phase::Transcribing {
-        "Discard transcript"
-    } else {
-        "Cancel dictation"
+    let (status, description, color) = match phase {
+        Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
+        Phase::Recording => ("Recording", "Recording. Finish to transcribe on this device.", c.error),
+        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
+        Phase::Transcribing => ("Transcribing…", "Transcribing dictation", c.secondary),
     };
-    Some(
-        el().key("dictation-cancel")
-            .size(34., 44.)
-            .center()
-            .self_end()
-            .role("button")
-            .label(name)
-            .help(name)
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .child(glyph(&icons::CLEAR, 15., c.secondary))
+    let discarding = phase == Phase::Transcribing;
+    let can_finish = matches!(phase, Phase::Recording | Phase::Recorded);
+    let voice_action = |key, name, accessible, primary| {
+        el().key(key).h(44.).min_w(62.).center().radius(8.)
+            .role("button").label(accessible).focusable(true).press_on_return()
+            .focus_border(c.accent).cursor(Cursor::Pointer)
+            .on_key(|s: &mut State, ev, tx| {
+                if ev.key != rune::Key::Escape { return false; }
+                cancel(s, tx);
+                true
+            })
+            .child(row().h(28.).px(9.).items_center().radius(7.)
+                .fill(if primary { c.action } else { c.pill })
+                .child(label(name, META, if primary { c.on_action } else { c.text })))
+    };
+    Some(row().key("composer-voice-row").w_full().h(44.).pl(12.).pr(6.).gap(4.).items_center()
+        .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description)
+            .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
+            .child(label(status, META, c.text).min_w(0.).truncate().a11y_hidden()))
+        .child(voice_action("dictation-cancel", if discarding { "Discard" } else { "Cancel" },
+                if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
+            .on_press_tx(cancel))
+        .child(voice_action("dictation-finish", "Finish", "Finish dictation", can_finish)
+            .help("Finish recording and transcribe on this device")
+            .disabled(!can_finish)
+            .layer_opacity(if can_finish { 1. } else { 0.55 })
             .on_press_tx(|s: &mut State, tx| {
-                s.dictation.cancel();
-                s.browser.composer_focused();
-                tx.focus_when_shown("message", false);
-            }),
-    )
+                s.dictation.finish();
+                tx.focus("dictation-cancel", false);
+            })))
 }
 
 pub(super) fn status(s: &State, c: &Colors, width: f32) -> Option<El> {
-    let (message, color) = match s.dictation.phase() {
-        Some(Phase::Preparing) => ("Preparing microphone…", c.secondary),
-        Some(Phase::Recording) => (
-            "Recording. Finish to send audio to OpenAI for transcription.",
-            c.text,
-        ),
-        Some(Phase::Recorded) => (
-            "Microphone off after five minutes. Finish to transcribe with OpenAI.",
-            c.text,
-        ),
-        Some(Phase::Transcribing) => ("Transcribing dictation…", c.secondary),
-        None => (s.dictation.notice.as_deref()?, c.error),
-    };
-    let mut line = row()
+    let message = s.dictation.notice.as_deref()?;
+    let color = c.error;
+    Some(row()
         .key("dictation-status")
         .w(width)
         .min_w(0.)
@@ -152,9 +128,8 @@ pub(super) fn status(s: &State, c: &Colors, width: f32) -> Option<El> {
                 .grow(1.)
                 .min_w(0.)
                 .wrap_anywhere(),
-        );
-    if s.dictation.notice.is_some() {
-        line = line.child(
+        )
+        .child(
             el().key("dictation-dismiss")
                 .size(26., 26.)
                 .center()
@@ -166,9 +141,7 @@ pub(super) fn status(s: &State, c: &Colors, width: f32) -> Option<El> {
                 .cursor(Cursor::Pointer)
                 .child(glyph(&icons::CLEAR, 13., c.secondary))
                 .on_press(|s: &mut State| s.dictation.notice = None),
-        );
-    }
-    Some(line)
+        ))
 }
 
 #[cfg(test)]
@@ -181,6 +154,19 @@ mod tests {
         tests::{find, press, settle, state},
     };
     use rune::{Env, Key, KeyEvent, Runtime};
+
+    fn assert_compact_pair(rt: &Runtime<State>) {
+        let [x, y, w, h] = find(rt, "dictation-button").unwrap();
+        let [action_x, action_y, action_w, action_h] = find(rt, "send-button").unwrap();
+        let [face_x, face_y, face_w, face_h] = find(rt, "dictation-face").unwrap();
+        assert_eq!((w, h, action_w, action_h), (44., 44., 44., 44.));
+        assert_eq!(y, action_y);
+        assert_eq!(x + w, action_x, "the hit targets meet without overlapping");
+        assert_eq!((face_w, face_h), (24., 24.));
+        assert_eq!(face_y + face_h / 2., y + h / 2.);
+        assert!(face_x + face_w <= action_x);
+        assert!(action_x + 7. - face_x - face_w <= 14., "the face sits close to Send or Stop");
+    }
 
     #[test]
     fn dictation_and_stop_are_separate_while_the_bot_and_workers_are_running() {
@@ -215,34 +201,43 @@ mod tests {
                 }
                 let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
                 rt.frame(0.);
-                let assert_controls = |rt: &Runtime<State>, dictation_label| {
+                let assert_controls = |rt: &Runtime<State>| {
                     let elements = rt.elements();
                     let by_key = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
                     let mic = by_key("dictation-button");
                     let stop = by_key("send-button");
-                    assert_eq!((mic.role, mic.label.as_deref()), ("button", Some(dictation_label)));
+                    assert_eq!((mic.role, mic.label.as_deref()), ("button", Some("Dictate message")));
                     assert_eq!((stop.role, stop.label.as_deref()), ("button", Some("Stop this turn")));
-                    assert_eq!((mic.rect[2], stop.rect[2]), (44., 44.));
-                    assert!(mic.rect[0] + mic.rect[2] <= stop.rect[0]);
+                    assert_compact_pair(rt);
                     assert!(stop.rect[0] + stop.rect[2] <= width);
                     let activity = by_key("composer-activity").label.as_deref().unwrap();
                     assert!(activity.contains("4 workers in progress, Working"), "{activity}");
                 };
-                assert_controls(&rt, "Dictate message");
+                assert_controls(&rt);
                 press(&mut rt, "message");
                 rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
                 rt.frame(0.);
                 assert_eq!(rt.presented_focus_key(), Some("dictation-button"));
 
                 let (recording, complete) = crate::dictation::tests::fixture();
-                rt.update(|s, _| s.dictation = recording);
-                rt.frame(0.);
-                assert_controls(&rt, "Finish dictation");
-                press(&mut rt, "dictation-cancel");
-                complete(Ok("Discarded.".into()));
-                rt.update(|s, _| assert!(!poll(s)));
+                rt.update(|s, tx| {
+                    s.dictation = recording;
+                    tx.focus_when_shown(focus_key(s), true);
+                });
                 settle(&mut rt);
-                assert_controls(&rt, "Dictate message");
+                assert!(find(&rt, "message").is_none() && find(&rt, "send-button").is_none());
+                assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+                if width < 500. {
+                    rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+                } else {
+                    press(&mut rt, "dictation-cancel");
+                }
+                settle(&mut rt);
+                complete(Ok("Discarded.".into()));
+                rt.update(|s, tx| assert!(!poll(s, tx)));
+                settle(&mut rt);
+                assert_controls(&rt);
+                assert_eq!(rt.presented_focus_key(), Some("message"));
                 assert_eq!(rt.state.editor.text, "");
                 assert!(!rt.state.outbox.has_entries(&page));
             }
@@ -250,50 +245,112 @@ mod tests {
     }
 
     #[test]
-    fn dictation_controls_keep_the_draft_editable_at_desktop_and_compact_widths() {
+    fn dictation_voice_row_restores_draft_and_appends_only_on_finish() {
         for width in [390., 1280.] {
             let mut s = state("http://127.0.0.1:1", false);
             s.editor = rune::TextEdit::new("Original draft.");
+            s.attachments.restore(Page::Main, vec![serde_json::from_value(serde_json::json!({
+                "id":"notes","name":"Notes.pdf","mimeType":"application/pdf","sizeBytes":100
+            })).unwrap()]);
             let (dictation, complete) = crate::dictation::tests::fixture();
             s.dictation = dictation;
             let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
-            rt.frame(0.);
-            let elements = rt.elements();
-            let by_key = |key| {
-                elements
-                    .iter()
-                    .find(|e| e.key.as_deref() == Some(key))
-                    .unwrap()
+            settle(&mut rt);
+            let voice_row = find(&rt, "composer-voice-row").unwrap();
+            let attachments = find(&rt, "attachment-strip").unwrap();
+            let hit = |key| {
+                let [x, y, w, h] = find(&rt, key).unwrap();
+                assert!(w >= 44. && h == 44.);
+                assert!(x >= voice_row[0] && x + w <= voice_row[0] + voice_row[2]);
+                [x, y, w, h]
             };
+            let cancel = hit("dictation-cancel");
+            let finish = hit("dictation-finish");
+            assert!(cancel[0] + cancel[2] <= finish[0]);
+            assert!(find(&rt, "message").is_none() && find(&rt, "send-button").is_none());
+            let elements = rt.elements();
+            let by_key = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert!(elements.iter().any(|element| {
+                element.role == "status"
+                    && element.label.as_deref() == Some("Recording. Finish to transcribe on this device.")
+            }));
             assert_eq!(
-                by_key("dictation-button").label.as_deref(),
+                by_key("dictation-finish").label.as_deref(),
                 Some("Finish dictation")
             );
             assert_eq!(
                 by_key("dictation-cancel").label.as_deref(),
                 Some("Cancel dictation")
             );
-            assert_eq!(&*by_key("dictation-status").role, "status");
-            let field = by_key("message").rect;
-            let mic = by_key("dictation-button").rect;
-            let send = by_key("send-button").rect;
-            assert!(field[2] > 90. && field[0] + field[2] <= mic[0]);
-            assert!(mic[0] + mic[2] <= send[0] && send[0] + send[2] <= width);
-
-            press(&mut rt, "dictation-button");
+            rt.update(|_, tx| tx.focus("dictation-cancel", true));
+            rt.frame(0.);
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+            assert_eq!(rt.presented_focus_key(), Some("dictation-finish"));
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
             rt.frame(0.);
             assert_eq!(rt.state.editor.text, "Original draft.");
+            assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+            assert_eq!(find(&rt, "composer-voice-row").unwrap(), voice_row);
+            assert_eq!(find(&rt, "attachment-strip").unwrap(), attachments);
             assert!(
                 rt.elements()
                     .iter()
                     .any(|e| e.label.as_deref() == Some("Transcribing dictation"))
             );
             complete(Ok("Dictated words.".into()));
-            rt.update(|s, _| assert!(poll(s)));
+            rt.update(|s, tx| assert!(poll(s, tx)));
             settle(&mut rt);
             assert_eq!(rt.state.editor.text, "Original draft. Dictated words.");
             assert!(!rt.state.outbox.is_sending(&Page::Main));
             assert!(find(&rt, "dictation-cancel").is_none());
+            assert_eq!(rt.presented_focus_key(), Some("message"));
+            assert_eq!(find(&rt, "attachment-strip").unwrap(), attachments);
+            assert_compact_pair(&rt);
+
+            let (recording, complete) = crate::dictation::tests::fixture();
+            rt.update(|s, tx| {
+                s.dictation = recording;
+                tx.focus_when_shown(focus_key(s), true);
+            });
+            settle(&mut rt);
+            complete(Err("Microphone unavailable.".into()));
+            rt.update(|s, tx| assert!(poll(s, tx)));
+            settle(&mut rt);
+            assert_eq!(rt.state.editor.text, "Original draft. Dictated words.");
+            assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
+            assert_eq!(rt.presented_focus_key(), Some("message"));
+            assert!(rt.elements().iter().any(|e| e.role == "status" && e.label.as_deref() == Some("Microphone unavailable.")));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes native visual evidence to TOT_DICTATION_SNAP_DIR"]
+    fn dictation_controls_native_snapshots() {
+        let dir = std::env::var("TOT_DICTATION_SNAP_DIR").unwrap();
+        for (name, size) in [("narrow", "390x760"), ("wide", "1280x760")] {
+            for recording in [false, true] {
+                let spec = rune::AppSpec {
+                    fonts: crate::APP_FONTS, families: crate::APP_FAMILIES,
+                    ..rune::AppSpec::new("Composer actions fixture", (1280., 760.), || unreachable!(), view)
+                };
+                let mode = if recording { "recording" } else { "idle-stop" };
+                let out = format!("{dir}/{name}-{mode}.png");
+                rune::App::new(spec).init(move || {
+                    let mut s = state("http://127.0.0.1:1", false);
+                    s.page = Page::Project("project".into());
+                    s.can_operate = true;
+                    s.catalog.project_bots[0].working = true;
+                    s.catalog.project_bots[0].active_run_id = Some("project-run".into());
+                    if recording {
+                        s.editor = rune::TextEdit::new("Keep the draft while recording.");
+                        s.dictation = crate::dictation::tests::fixture().0;
+                    }
+                    s
+                })
+                .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
+                .try_run().unwrap();
+            }
         }
     }
 
@@ -305,7 +362,7 @@ mod tests {
         s.editor = rune::TextEdit::new("Original draft.");
         s.switch_conversation(Page::Project("project".into()));
         complete(Ok("Discarded.".into()));
-        assert!(!poll(&mut s));
+        assert!(s.dictation.phase().is_none());
         assert_eq!(s.editor.text, "");
         s.switch_conversation(Page::Main);
         assert_eq!(s.editor.text, "Original draft.");

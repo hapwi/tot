@@ -155,7 +155,11 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 ## Package assets locally
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser is embedded on X11 or XWayland. If Tot cannot connect to XWayland, it opens pages in a separate Tot Browser window on native Wayland. Browser tools work in both modes. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+
+Tot embeds the Work browser when its desktop window runs on X11 or XWayland. By default Tot uses X11 if the launch environment provides a reachable `DISPLAY`, even in a Wayland session. On native Wayland, WebKitGTK needs a GTK container and cannot attach to Tot's Rune window. The Work tab then controls a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
+
+To require the embedded mode on your next launch, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. This requires that the launcher inherit a working `DISPLAY`. The override fails explicitly if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to require native Wayland instead.
 
 If an X post or another site cannot play video in Tot on Linux, run
 `tot-desktop --check-browser-media`, or pass the same flag directly to the AppImage.
@@ -186,6 +190,10 @@ Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matchi
 The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging includes the Rune executable, bundled Node and host, interface assets, icons and third-party notices. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.
 
 ## Direct update delivery
+
+Use **Settings → Updates → Prepare updates** to download and verify a Stable fleet update without restarting. An eligible hosting desktop prepares its own package. When you confirm the install, linked computers update first, then the connected host. A separate desktop waits for its own download and for the hosts to recover before restarting. Cancel or discard a remote preparation from that computer’s update card. If the hosting app exits before installation, prepare its files again.
+
+Remote preparation needs a compatible Tot host and hosting desktop. Older hosts still need a confirmed update, and a host on Latest must update from its own desktop. Preparation uses the existing package and signature checks. Installation still checks for active work.
 
 New desktop clients download their own platform's update directly from GitHub. For this private repository, the selected Tot host authorizes short-lived GitHub CDN URLs; it sends only metadata and never relays the new client's app archive or AppImage. Pairing cookies and the host's GitHub token are not sent with file downloads. Update the host as well as the client to enable that authorization endpoint. Older clients retain their existing update path for their first upgrade.
 

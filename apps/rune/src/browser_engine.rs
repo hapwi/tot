@@ -28,6 +28,9 @@ mod mac_filter;
 #[cfg(target_os = "macos")]
 #[path = "browser_engine/mac_overlay.rs"]
 mod mac_overlay;
+#[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_popup.rs"]
+mod mac_popup;
 
 pub(crate) type TabId = u64;
 
@@ -489,6 +492,7 @@ mod imp {
             stack.show();
             let active = Rc::new(std::cell::Cell::new(None));
             let header = gtk::HeaderBar::new();
+            header.set_title(Some("Tot Browser"));
             header.set_show_close_button(true);
             let address = gtk::Entry::new();
             address.set_width_chars(42);
@@ -1461,6 +1465,7 @@ mod imp {
                     clip_viewport(&view);
                     mac_navigation::observe(&view.webview(), id, &out);
                     let webview = view.webview().into_super();
+                    super::mac_popup::observe_close(&webview, id, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
                     out.post(Event::OpenTab { id, opener, url });

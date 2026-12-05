@@ -173,6 +173,7 @@ struct State {
     phone_host: Option<PhoneHost>,
     next_history_read: f64,
     chat_updates: Option<host::chat_updates::ChatUpdates>,
+    thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
     next_chat_update: f64,
     reply_changed: bool,
     startup_cache: Option<startup_cache::StartupCache>,
@@ -323,21 +324,22 @@ impl State {
             });
         let host = self.host.clone();
         match self.target() {
-            target @ (History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
+            History::Main if self.embedded || self.history_loaded => {
+                self.history.request((), move |_| host.history_with_receipt(None, false, None, None, tracking.as_deref()));
+            }
+            target @ (History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
                     let (thread, project, environment) = match target {
-                        History::Thread(thread) => (thread, true, None),
-                        History::OwnedWorker { thread, .. } => (thread, false, None),
-                        History::WorkerReference(thread, environment) => (thread, false, environment),
+                        History::Main => (None, false, None),
+                        History::Thread(thread) => (Some(thread), true, None),
+                        History::OwnedWorker { thread, .. } => (Some(thread), false, None),
+                        History::WorkerReference(thread, environment) => (Some(thread), false, environment),
                         _ => unreachable!(),
                     };
                     self.worker_history.request(move || {
-                        host.history_with_receipt(Some(&thread), project, None, environment.as_deref(), tracking.as_deref())
+                        host.history_with_receipt(thread.as_deref(), project, None, environment.as_deref(), tracking.as_deref())
                     }, self.wake.clone());
                 }
-            }
-            History::Main => {
-                self.history.request((), move |_| host.history_with_receipt(None, false, None, None, tracking.as_deref()));
             }
             target => {
                 self.history.cancel();
@@ -707,7 +709,30 @@ impl State {
         }
     }
 
+    fn cold_channel_receipt_key(&self) -> Option<&str> {
+        if self.catalog_loaded || self.read_receipt_store.is_none() || !self.read_receipts_initialized {
+            return None;
+        }
+        match &self.page {
+            Page::Main => Some("main"),
+            Page::Project(id) | Page::Persona { id, thread: None } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn history_reply_after_receipt(&self, key: &str) -> Option<&str> {
+        if !self.history_loaded { return None; }
+        let after = self.read_receipts.get(key)?;
+        let mut rows = self.older_messages.iter().chain(&self.messages);
+        // A live history window can prove order only if it contains the saved boundary.
+        rows.find(|message| message.matches_reply(after))?;
+        Some(rows.rev().find_map(Message::completed_reply_id).unwrap_or(after))
+    }
+
     fn opening_reply(&self) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+        if let Some(key) = self.cold_channel_receipt_key() {
+            return Some((key.into(), self.history_reply_after_receipt(key)?));
+        }
         let (key, latest) = self.transcript_reply()?;
         if !self.page.is_worker() && self.history_loaded && self.history_error.is_none()
             && self.read_receipts.get(key.as_ref()).is_some_and(|after| after == latest) {
@@ -725,7 +750,7 @@ impl State {
         if self.unread_visit.is_some() { return; }
         let Some((key, latest)) = self.opening_reply() else { return; };
         let Some(after) = self.read_receipts.get(key.as_ref()).filter(|&after| after != latest) else { return; };
-        if self.page.is_worker() || self.reply_is_unread(&key, latest) {
+        if self.page.is_worker() || self.cold_channel_receipt_key().is_some() || self.reply_is_unread(&key, latest) {
             self.unread_visit = Some(UnreadVisit::Waiting { after: after.clone(), lookback: 2, live: false });
         }
     }
@@ -789,7 +814,10 @@ impl State {
         let expired = std::time::Instant::now() >= opening.expires;
         if opening.check_unread && !expired && self.history_error.is_none() {
             let needs_live_catalog = self.read_receipt_store.is_some()
-                && !self.catalog_loaded && !self.page.is_worker();
+                && !self.catalog_loaded && !self.page.is_worker()
+                && self.cold_channel_receipt_key().is_none_or(|key| {
+                    self.read_receipts.contains_key(key) && self.history_reply_after_receipt(key).is_none()
+                });
             let needs_worker_history = self.worker_history_cached && self.worker_receipt_key()
                 .and_then(|key| self.read_receipts.get(&key))
                 .is_some_and(|after| {
@@ -2053,9 +2081,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= workspace_view::voice_strip::poll(s, tx);
     #[cfg(not(target_os = "ios"))]
-    { changed |= workspace_view::composer_dictation::poll(s); }
+    { changed |= workspace_view::composer_dictation::poll(s, tx); }
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
+    changed |= workspace_view::document_preview::poll(s, tx);
     if changed || s.media.check_due() { changed |= workspace_view::chat_media::load_visible(s); }
     changed |= browser_chrome && browser_changed;
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
@@ -2099,12 +2128,31 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.decisions.refresh_if_idle();
     }
-    if s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)()) && s.catalog.ordered_chat_delivery {
+    let follow_chat = s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)())
+        && s.catalog.ordered_chat_delivery;
+    if follow_chat {
         if s.chat_updates.is_none() && let Some(wake) = &s.wake {
             s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone());
         }
     } else {
         s.chat_updates = None;
+    }
+    let target = s.target();
+    if !follow_chat || !workspace_view::conversation_shown(s)
+        || s.thread_updates.as_ref().is_some_and(|(scope, _)| scope != &target) {
+        s.thread_updates = None;
+    }
+    if follow_chat && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
+        && let Some(wake) = &s.wake {
+        let scope = match &target {
+            History::Thread(thread) | History::OwnedWorker { thread, .. } => Some((thread, None)),
+            History::WorkerReference(thread, environment) => Some((thread, environment.clone())),
+            _ => None,
+        };
+        if let Some((thread, environment)) = scope
+            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment) {
+            s.thread_updates = Some((target, updates));
+        }
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
         use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
@@ -2117,7 +2165,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             (false, false)
         } else {
             // A sidebar/catalog read must not delay a message in the open thread.
-            (updates.take(MAIN), updates.take(THREADS))
+            let scoped = s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(THREADS));
+            (updates.take(MAIN), updates.take(THREADS) | scoped)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && s.in_flight { in_flight::refresh(s); }
@@ -2226,7 +2275,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(opening) = &s.transcript_opening && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
-    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending()) {
+    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending())
+        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending()) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
     if let Some(at) = history_retry_at && !s.history_pending() {
@@ -2413,6 +2463,7 @@ impl State {
             phone_host: None,
             next_history_read: 0.,
             chat_updates: None,
+            thread_updates: None,
             next_chat_update: 0.,
             reply_changed: false,
             startup_cache: None,
@@ -2778,5 +2829,7 @@ enum ChatLink { InApp, System(String), Blocked }
 mod project_pin_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod cold_open_tests;
 #[cfg(test)]
 mod work_area_tests;

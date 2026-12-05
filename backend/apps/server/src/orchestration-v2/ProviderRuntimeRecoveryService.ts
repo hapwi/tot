@@ -318,6 +318,16 @@ export const make = Effect.gen(function* () {
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
+      const { branch, worktreePath, lineage } = projection.thread;
+      const cutRun = runs.length === 1 ? runs[0] : undefined;
+      const restartQueueHold =
+        continueAfterRestart &&
+        lineage?.relationshipToParent === "subagent" &&
+        lineage.parentThreadId?.startsWith("tot-project-bot:") &&
+        cutRun !== undefined &&
+        cutRun.status !== "preparing"
+          ? { sourceRunId: cutRun.id, branch, worktreePath }
+          : undefined;
       for (const run of queuedRuns) {
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
@@ -331,7 +341,11 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, queueHeld: true },
+          payload: {
+            ...run,
+            queueHeld: true,
+            ...(restartQueueHold === undefined ? {} : { restartQueueHold }),
+          },
         });
       }
       for (const request of requests) {

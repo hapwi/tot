@@ -2,8 +2,30 @@
 
 ## Unreleased
 
+### Live Voice
+
+- Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
+
+### Chat
+
+- Open project bot and worker conversations update live on iPhone and desktop. Accepted messages appear on connected devices without showing a second copy of the local send.
+- Main Tot resumes queued messages after a late follow-up moves to its own turn. Already accepted messages are not sent again.
+- Follow-ups in Tot and project bot chat can steer as soon as a starting provider turn is ready. Stops and held or earlier queued messages still take precedence.
+- Project chat keeps internal Tot handoff briefs in activity while showing direct user messages and the bot’s replies in the conversation.
+
+### Desktop
+
+- On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.
+- The Chat button and title sit closer to the left edge of the Pull requests page.
+- What’s new opens by default in the update popover. Long release notes scroll inside their section while Update settings stays visible.
+- Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
+- Verification popups return you to the Tot tab that opened them. If a site needs a passkey or security key that Tot can't use, open the site in your default browser from More browser controls.
+
 ### Projects and workers
 
+- An unrelated project chat message no longer blocks a worker follow-up you already authorized in the same turn. Stops, holds, and pending decisions still apply.
+- A project bot can answer the exact worker question it was notified about after the worker receives a follow-up. Approval requests still need your decision.
+- Project bots can start a handoff from your verified request and follow-ups without repeating them word for word. Your limits, holds, and approval requirements still apply.
 - Long worker threads open faster in Rune and show an earlier message when recent work steps fill the first page. Loading older history preserves the expanded work groups already on screen.
 
 ### Development and packaging
@@ -12,6 +34,12 @@
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
 ### iPhone development build
+
+- Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
+- Tap a draft photo or file to preview it before sending. Tap its X to remove it.
+- Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Earlier activity remains available on request.
+- Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
+- If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
@@ -61,6 +89,87 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.16.0 - 2026-12-05
+
+### Chat
+
+- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
+
+### Projects and workers
+
+- Browser tools in project chats, workers, and personas wait briefly for the sending computer’s browser details, just like Main Tot. Scheduled work stays on its original browser unless you explicitly switch it.
+- Project workers can use the same shared skills as the request that started their work.
+- Tot gives private workers shorter instructions focused on their assignment and carries existing merge approval to the worker who owns the PR. Required checks, approvals and holds still apply.
+
+<!--
+Verified private Stable release 470650739, source 81cf061444ab5d237ca9a51434f60f77062faa9f, 12 assets.
+-->
+
+## 1.15.1 - 2026-12-05
+
+### Chat
+
+- Main Tot keeps queued user messages in order when a new message arrives during a reply.
+- Main and project chat check less saved state before starting a reply.
+
+### Projects and workers
+
+- Cross-project starts keep their verified scope when unrelated messages arrive in the same conversation turn.
+- Worker Delete reports held messages or decisions without stopping or clearing work, and can be retried after the blocker is resolved.
+- Cancel confirms removal of the selected queued or held message and shows a failure if Tot cannot confirm it. It leaves the rest of the queue alone.
+
+### Desktop
+
+- Tot chat loads even when background work is busy. Tot and project conversations can show their messages and unread marker while the channel list is still refreshing.
+
+<!--
+Verified private Stable release 470155565, source 6dffd540b071d53abf95766516af35fd02e537e8, 12 assets.
+-->
+
+## 1.15.0 - 2026-12-05
+
+### Live Voice
+
+- Desktop calls filter low-frequency microphone rumble and keep audio timing moving while holding back speaker echo.
+- Desktop and iPhone show when a reply is pending. If Voice can’t confirm a readback, you can retry it without resending the request.
+- Voice is guided to answer everyday questions directly and stay quiet while you speak. Project handoff confirmations wait for an accepted receipt.
+
+### Projects and workers
+
+- Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
+- Queued follow-ups keep their order when Tot automatically continues a worker after a restart. Explicitly held or stopped work stays held.
+
+### Project chat
+
+- Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
+- Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
+### Worker threads
+
+- The queued messages panel has readable previews, clear Held and Queued labels, and larger Cancel buttons.
+
+### Desktop
+
+- Open uploaded and Tot-made documents from chat. Read text in place, view PDFs in Tot’s browser or your default browser, and save the original files.
+- Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
+- Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
+- Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.
+- Dictation never sends audio off the computer. Find setup instructions for the local runtime and English speech model in **Settings › General › Dictation**.
+- Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
+- Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
+- Project bot progress messages no longer show internal update markers.
+- Routine controls are easier to read and click, and move below the details in narrow Settings windows.
+
+### Project bot handoffs
+
+- Project bots can retry a handoff after Tot replies to a blocker, without asking you to repeat the original request. Your limits still apply.
+
+<!--
+Verified private Stable release 470106763, source cdaf787b8a38fb819970d72a526fd2fb861825f9, 12 assets.
+-->
 
 ## 1.14.1 - 2026-12-05
 

@@ -530,6 +530,13 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  restartQueueHold: Schema.optional(
+    Schema.Struct({
+      sourceRunId: RunId,
+      branch: Schema.NullOr(TrimmedNonEmptyString),
+      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    }),
+  ),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -2943,6 +2950,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    expectedMessageId: Schema.optionalKey(MessageId),
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
@@ -3296,6 +3304,7 @@ export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2Dispatc
 
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
+  includeRunId: Schema.optionalKey(RunId),
   projectBotMessageIds: Schema.optionalKey(Schema.Array(MessageId).check(Schema.isMaxLength(32))),
   projectBotAssignmentRunId: Schema.optionalKey(RunId),
   recoverProjectBotCompletions: Schema.optionalKey(Schema.Boolean),
@@ -3446,6 +3455,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    rejectedBeforeCommit: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

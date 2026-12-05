@@ -15,14 +15,15 @@ pub(super) fn group(
     let failed = steps.iter().filter(|step| step.status == "Failed").count();
     let stopped = steps.iter().filter(|step| step.status == "Stopped").count();
     let cancelled = steps.iter().filter(|step| step.status == "Cancelled").count();
+    let declined = steps.iter().filter(|step| step.status == "Declined").count();
     let summary = if steps.len() == 1 {
-        format!("{} · {}", steps[0].title, steps[0].status)
+        format!("{} · {}", steps[0].context.preview.as_deref().unwrap_or(steps[0].title), steps[0].status)
     } else {
         let mut summary = format!("{} work steps", steps.len());
         if let Some(step) = active {
             summary.push_str(&format!(" · {} {}", step.title, step.status.to_lowercase()));
         }
-        for (count, status) in [(failed, "failed"), (stopped, "stopped"), (cancelled, "cancelled")] {
+        for (count, status) in [(failed, "failed"), (stopped, "stopped"), (cancelled, "cancelled"), (declined, "declined")] {
             if count != 0 { summary.push_str(&format!(" · {count} {status}")); }
         }
         summary
@@ -34,7 +35,7 @@ pub(super) fn group(
     };
     let dot = if active.is_some() {
         c.accent
-    } else if failed + stopped + cancelled > 0 {
+    } else if failed > 0 {
         c.waiting
     } else {
         c.muted
@@ -90,27 +91,70 @@ pub(super) fn group(
                 .gap(6.)
                 .py(5.)
                 .border_sides([0., 0., 0., 1.], c.edge_top)
-                .children(steps.iter().map(|step| {
-                    let detail = step.exit_code.map_or_else(
-                        || step.status.into(),
-                        |code| format!("{} · Exit code {code}", step.status),
-                    );
-                    row()
-                        .w_full()
-                        .gap(8.)
-                        .items_center()
-                        .child(
-                            label(step.title, LABEL, c.text)
-                                .grow(1.)
-                                .shrink()
-                                .min_w(0.)
-                                .wrap(),
-                        )
-                        .child(label(&detail, META, c.secondary).shrink().min_w(0.).wrap())
-                })),
+                .children(steps.iter().map(|step| step_row(s, step, c))),
         );
     }
     group
+}
+
+fn step_row(s: &State, step: &WorkerActivity, c: &Colors) -> El {
+    let title = step.context.preview.as_deref().unwrap_or(step.title);
+    let summary = match step.exit_code {
+        Some(code) if code != 0 && step.status == "Failed" => format!("Failed · Exit code {code}"),
+        _ => step.status.to_owned(),
+    };
+    let mut details = Vec::new();
+    if step.context.preview.is_some() {
+        details.push(step.title.to_owned());
+    }
+    if let Some(detail) = &step.context.detail {
+        details.push(detail.clone());
+    }
+    if let Some(code) = step.exit_code {
+        details.push(format!("Exit code {code}"));
+    }
+    if step.context.preview.as_deref().is_some_and(|preview| preview.contains('…')) {
+        details.push("Some command text hidden".into());
+    }
+    let key = format!("worker-step/{}", step.id);
+    let open = s.expanded_messages.contains(&key);
+    let mut header = row()
+        .w_full()
+        .gap(8.)
+        .min_h(if s.embedded { 44. } else { 27. })
+        .items_center()
+        .child(label(title, LABEL, c.text).grow(1.).shrink().min_w(0.).wrap())
+        .child(label(&summary, META, if step.status == "Failed" { c.waiting } else { c.secondary })
+            .shrink().min_w(0.).wrap());
+    if !details.is_empty() && !step.id.is_empty() {
+        header = header
+            .key(key.clone())
+            .radius(6.)
+            .hover_fill(c.hover)
+            .role("button")
+            .label(format!("{title}. {summary}"))
+            .expanded(open)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut State| {
+                if !s.expanded_messages.remove(&key) {
+                    s.expanded_messages.insert(key.clone());
+                }
+            })
+            .child(glyph(if open { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 12., c.secondary));
+    }
+    let mut entry = col().w_full().child(header);
+    if open {
+        entry = entry.child(
+            label(&details.join(" · "), META, c.secondary)
+                .key(format!("worker-step-detail/{}", step.id))
+                .w_full()
+                .py(5.)
+                .wrap(),
+        );
+    }
+    entry
 }
 
 pub(super) fn receipt(s: &State, status: &'static str, width: f32, c: &Colors) -> El {
@@ -178,6 +222,34 @@ mod tests {
                 "runId":"run", "sourceThreadId":"child"
             })).unwrap().present(false).unwrap());
         }
+    }
+
+    fn detailed_history(s: &mut State) {
+        s.messages.truncate(2);
+        let items = [
+            json!({"type":"command_execution", "itemId":"command-1", "title":"Run script",
+                "status":"completed", "text":"Exit code 0",
+                "workerContext":{"preview":"node --test worker-progress.test.ts"}}),
+            json!({"type":"command_execution", "itemId":"search-1", "title":"File search",
+                "status":"completed", "text":"Exit code 1",
+                "workerContext":{"preview":"rg -n … src","outcome":"no_matches"}}),
+            json!({"type":"command_execution", "itemId":"command-2", "title":"Run checks",
+                "status":"failed", "text":"Exit code 2",
+                "workerContext":{"preview":"cargo test --locked …"}}),
+            json!({"type":"command_execution", "itemId":"command-3", "title":"Git command",
+                "status":"interrupted", "workerContext":{"preview":"git status --short"}}),
+            json!({"type":"error", "itemId":"provider", "title":"Provider retry",
+                "status":"completed", "workerContext":{"detail":"Attempt 2 of 5","outcome":"recovered"}}),
+            json!({"type":"file_change", "itemId":"edit", "title":"File edit",
+                "status":"completed", "workerContext":{"preview":"worker_progress.rs","detail":"+3 / −1 lines"}}),
+        ];
+        s.messages.extend(items.into_iter().filter_map(|mut item| {
+            item["workerProgress"] = json!(true);
+            item["sourceThreadId"] = json!("child");
+            item["runId"] = json!("run");
+            serde_json::from_value::<ThreadItem>(item).unwrap().present(false)
+        }));
+        s.catalog.project_bots[0].workers[0].run.status = "completed".into();
     }
 
     fn focus(rt: &mut Runtime<State>, key: &str) {
@@ -367,18 +439,52 @@ mod tests {
     }
 
     #[test]
+    fn worker_activity_expands_safe_step_details_at_both_widths() {
+        for (width, embedded) in [(360., true), (1420., false)] {
+            let mut s = fixture(embedded);
+            detailed_history(&mut s);
+            s.expanded_messages.insert(GROUP.into());
+            let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+            settle(&mut rt);
+            let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
+            assert!(group.label.unwrap().ends_with("6 work steps · 1 failed · 1 stopped"));
+            for text in ["No matches", "Failed · Exit code 2", "Stopped", "Recovered", "worker_progress.rs"] {
+                assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)), "{text}");
+            }
+            let key = "worker-step/search-1";
+            let detail = "worker-step-detail/search-1";
+            assert!(find(&rt, detail).is_none());
+            focus(&mut rt, key);
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            settle(&mut rt);
+            let [x, _, w, _] = find(&rt, detail).unwrap();
+            assert!(x >= 0. && x + w <= width);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref()
+                == Some("File search · Exit code 1 · Some command text hidden")));
+            for page in [Page::Project("project".into()), Page::Main] {
+                rt.state.page = page;
+                rt.invalidate();
+                settle(&mut rt);
+                assert!(find(&rt, GROUP).is_none());
+                assert!(find(&rt, key).is_none());
+            }
+        }
+    }
+
+    #[test]
     #[ignore]
     fn worker_progress_snapshots() {
         let Ok(dir) = std::env::var("TOT_WORKER_PROGRESS_SNAP_DIR") else {
             return;
         };
         for (name, size, embedded, open) in [
-            ("worker-wide", "1420x800", false, false),
-            ("worker-narrow", "360x740", true, true),
+            ("worker-wide", "1420x800", false, "worker-step/provider"),
+            ("worker-narrow", "360x740", true, "worker-step/search-1"),
         ] {
             let mut s = fixture(embedded);
-            completed_with_one_failed_step(&mut s);
-            if open { s.expanded_messages.insert(GROUP.into()); }
+            detailed_history(&mut s);
+            s.expanded_messages.insert(GROUP.into());
+            s.expanded_messages.insert(open.into());
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,

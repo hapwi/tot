@@ -7,6 +7,7 @@ struct ComposerAttachmentStrip: View {
     let uploading: Bool
     let canRemove: Bool
     let remove: (Photo) -> Void
+    @State private var preview: Photo?
 
     var body: some View {
         if !photos.isEmpty || uploading {
@@ -28,30 +29,44 @@ struct ComposerAttachmentStrip: View {
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("tot.composer.attachments")
+            .sheet(item: $preview) { photo in
+                NavigationStack { AttachmentViewer(photo: photo, opensFilePreview: true) }.sheetSizing()
+            }
         }
     }
 
     private func thumbnail(_ photo: Photo) -> some View {
-        AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, fillsFrame: true)
-            .frame(width: 68, height: 60)
-            .background(theme.muted)
-            .clipShape(.rect(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.border) }
-            .accessibilityHidden(true)
-            .overlay(alignment: .topTrailing) {
-                removeButton(photo, onImage: true)
+        ZStack(alignment: .topTrailing) {
+            Button { preview = photo } label: {
+                AttachmentImage(photo: photo, edge: AttachmentImage.previewEdge, fillsFrame: true)
+                    .frame(width: 68, height: 60)
+                    .background(theme.muted)
+                    .clipShape(.rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.border) }
+                    .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview \(photo.name)")
+
+            removeButton(photo, onImage: true).padding(4)
+        }
     }
 
     private func fileChip(_ photo: Photo) -> some View {
-        HStack(spacing: 6) {
-            Label(photo.name, systemImage: "doc")
-                .font(.tot(.caption)).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 120, alignment: .leading)
-                .accessibilityHidden(true)
+        HStack(spacing: 0) {
+            Button { preview = photo } label: {
+                Label(photo.name, systemImage: "doc")
+                    .font(.tot(.caption)).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 120, minHeight: 44, alignment: .leading)
+                    .padding(.leading, 10).padding(.trailing, 6)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview \(photo.name)")
+
             removeButton(photo, onImage: false)
+                .padding(.trailing, 8)
         }
-        .padding(.leading, 10)
         .background(theme.muted, in: .rect(cornerRadius: 12))
     }
 
@@ -62,11 +77,9 @@ struct ComposerAttachmentStrip: View {
             Image(systemName: "xmark")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(onImage ? Color.white : theme.foreground)
-                .frame(width: 20, height: 20)
+                .frame(width: 26, height: 26)
                 .background(onImage ? Color.black.opacity(0.78) : theme.card, in: .circle)
-                .frame(width: 44, height: 44, alignment: onImage ? .topTrailing : .center)
-                .padding(onImage ? 4 : 0)
-                .contentShape(.rect)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .disabled(!canRemove)

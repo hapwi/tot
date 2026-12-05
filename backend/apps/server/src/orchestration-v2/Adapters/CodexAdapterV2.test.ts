@@ -58,6 +58,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import packageJson from "../../../package.json" with { type: "json" };
 import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
+import { workerProgressDescription } from "../workerProgress.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -4131,6 +4132,27 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 },
               },
             },
+            ...[
+              { id: "no-matches", command: "rg -n absent sample.ts", exitCode: 1, output: "" },
+              { id: "search-error", command: "rg -n '[' sample.ts", exitCode: 2, output: "fixture regex error" },
+            ].map(({ id, command, exitCode, output }) => ({
+              type: "emit_inbound" as const,
+              label: `item/completed/${id}`,
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  completedAtMs: 1782622445020,
+                  item: {
+                    type: "commandExecution", id, command, cwd: "/workspace",
+                    processId: null, source: "unifiedExecStartup", status: "failed",
+                    commandActions: [{ type: "unknown", command }],
+                    aggregatedOutput: output, exitCode, durationMs: 1,
+                  },
+                },
+              },
+            })),
             {
               type: "emit_inbound",
               label: "turn/completed",
@@ -4175,6 +4197,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(retryItems[1]?.id, retryItems[0]?.id);
         assert.equal(retryItems[1]?.status, "completed");
         assert.equal(retryItems[1]?.title, "Provider recovered");
+        assert.equal(workerProgressDescription(retryItems[1]!)?.context?.outcome, "recovered");
+        const searches = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "command_execution" &&
+          event.turnItem.input.startsWith("rg ") ? [event.turnItem] : [],
+        );
+        assert.deepEqual(searches.map((item) => item.status), ["failed", "failed"]);
+        assert.deepEqual(searches.map((item) => {
+          const progress = workerProgressDescription(item);
+          return [progress?.status, progress?.context?.outcome];
+        }), [["completed", "no_matches"], ["failed", undefined]]);
 
         const recoveredIndex = harness.events.findIndex(
           (event) =>

@@ -2087,19 +2087,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (
       input?.runId &&
       input.runId !== run.id &&
-      input.nativeClient &&
       input.kind === "user" &&
       input.delivery === "steer" &&
+      (input.nativeClient || input.targetRunId === input.runId) &&
       input.workId === workId &&
       input.sessionId === session.id
     ) {
       const previous = this.store.get(`chat-run:${session.id}:${input.runId}`);
       const source = this.store.get(`work-source:${workId}`);
-      // V2 redispatches a too-late steer as a new run with the same user message.
-      // Observe that exact native transition; never dispatch another copy ourselves.
+      // V2 can queue a missed steer before the old run finishes its post-turn drain.
       if (
         previous &&
-        terminalRunStatuses.has(previous.status) &&
+        (terminalRunStatuses.has(previous.status) ||
+          (previous.status === "waiting" && run.status === "queued")) &&
         typeof previous.ordinal === "number" &&
         previous.userMessageId !== run.userMessageId &&
         previous.ordinal < run.ordinal &&
@@ -2773,7 +2773,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (!message.streaming && this.store.get(`message-source:${id}`)?.streaming !== false)
         harnessLatency("final_reply", elapsed);
     }
-    this.rememberThreadImages(id, message, session);
+    this.rememberThreadAttachments(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work.project_id,
@@ -3435,30 +3435,41 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       },
     };
   }
-  private rememberThreadImages(id: string, message: PublicChatMessage, session: ChatProviderSession) {
-    const images = message.attachments
-      ?.filter((attachment) => attachment.type === "image")
-      .map(({ id, name, mimeType, sizeBytes }) => ({ id, name, mimeType, sizeBytes }));
+  private rememberThreadAttachments(id: string, message: PublicChatMessage, session: ChatProviderSession) {
+    const attachments = message.attachments?.flatMap(({ id, name, mimeType, sizeBytes, type }) =>
+      type === "image" || type === "file" ? [{ id, name, mimeType, sizeBytes, type }] : [],
+    );
     const key = `message-thread-images:${id}` as const;
-    if (!images || (!images.length && !this.store.get(key))) return;
-    this.store.set(key, { threadId: session.threadId, environmentId: session.environmentId, images });
+    if (!attachments || (!attachments.length && !this.store.get(key))) return;
+    this.store.set(key, {
+      threadId: session.threadId,
+      environmentId: session.environmentId,
+      images: attachments.filter((attachment) => attachment.type === "image"),
+      attachments,
+    });
   }
 
-  async readThreadImage(messageId: string | null, attachmentId: string) {
+  async readPublishedAttachment(messageId: string | null, attachmentId: string) {
     const session = this.session();
     const saved = this.store.get(`message-thread-images:${messageId}`);
-    const image = saved?.images.find((entry) => entry.id === attachmentId);
+    const legacy = !saved?.attachments && saved?.images.find((entry) => entry.id === attachmentId);
+    const attachment = legacy
+      ? { ...legacy, type: "image" as const }
+      : saved?.attachments?.find((entry) => entry.id === attachmentId);
     const message = this.store.all("messages", "id=? AND role='assistant'", messageId)[0];
     if (
       !session ||
       !this.active() ||
-      !image ||
+      !attachment ||
       !message ||
       saved?.threadId !== session.threadId ||
       saved.environmentId !== session.environmentId
     )
-      throw new Error("This image was not published in the selected conversation message.");
-    return this.rpc.readImageAttachment(image, session.environmentId);
+      throw new Error("This attachment was not published in the selected conversation message.");
+    const read = attachment.type === "image"
+      ? await this.rpc.readImageAttachment(attachment, session.environmentId)
+      : await this.rpc.readThreadAttachment(attachment, session.environmentId);
+    return { ...read, name: attachment.name, declaredType: attachment.mimeType, type: attachment.type };
   }
 
   readVisualAttachment(attachmentId: string, environmentId: string) {
@@ -3473,7 +3484,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.store.statement(
       "INSERT OR IGNORE INTO messages (id,project_id,role,text,work_id,created_at) VALUES (?,'__workspace__','user',?,NULL,?)",
     ).run(message.id, message.text, message.createdAt);
-    this.rememberThreadImages(message.id, message, session);
+    this.rememberThreadAttachments(message.id, message, session);
     return true;
   }
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
@@ -3483,7 +3494,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       message.role !== "assistant" ||
       message.runId ||
       message.streaming ||
-      (!message.text.trim() && !message.attachments?.some((attachment) => attachment.type === "image"))
+      (!message.text.trim() && !message.attachments?.some((attachment) => attachment.type === "image" || attachment.type === "file"))
     )
       return;
     const row = this.store.db
@@ -3498,7 +3509,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const id = `tot-chat-message:${session.environmentId}:${message.id}`;
     const details = projectWorkerDetails(message);
     if (details.length) this.store.set(`message-worker-details:${id}`, details);
-    this.rememberThreadImages(id, message, session);
+    this.rememberThreadAttachments(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work?.project_id ?? "__workspace__",

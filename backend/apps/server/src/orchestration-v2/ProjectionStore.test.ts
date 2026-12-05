@@ -1182,6 +1182,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         view: "worker-progress", limit: 1, itemId: TurnItemId.make("worker-thought"),
       });
       assert.lengthOf(privateRead.items, 0);
+      const retry = {
+        type: "error",
+        failure: { class: "transport_error", message: "fixture", code: null, retryable: true },
+        retry: { attempt: 2, maxAttempts: 5, retryDelayMs: null },
+      };
+      yield* put("worker-retry", 160, { ...retry, status: "running" });
+      const retrying = (yield* recent()).items.at(-1)!;
+      assert.equal(retrying.item.status, "running");
+      yield* put("worker-retry", 160, { ...retry, status: "completed" });
+      const recovered = (yield* recent()).items.at(-1)!;
+      assert.equal(recovered.sourceItemId, "worker-retry");
+      assert.equal(recovered.position, retrying.position);
+      assert.equal(recovered.item.status, "completed");
+      const messages = yield* store.getTimelinePage(threadId, { view: "messages", recent: true, limit: 10 });
+      assert.notInclude(messages.items.map((row) => row.sourceItemId), "worker-retry");
     }),
   );
 
@@ -1355,7 +1370,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       const append = (
         record: ReturnType<typeof run>, id: string, second: number, text: string,
-        options: { user?: true; notification?: Notice; streaming?: boolean } = {},
+        options: { user?: true; handoff?: true; notification?: Notice; streaming?: boolean } = {},
       ) => Effect.gen(function* () {
         const messageId = MessageId.make(id);
         const itemId = TurnItemId.make(`turn-item:message:${encodeURIComponent(id)}`);
@@ -1365,6 +1380,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           attachments: [], streaming: options.streaming ?? false, createdAt: at(second), updatedAt: at(second),
           createdBy: options.user ? "user" as const : "agent" as const,
           creationSource: "server" as const,
+          ...(options.handoff ? { context: { version: 1 as const, records: [],
+            totProjectHandoff: { userEvidence: "Keep the test data." } } } : {}),
           ...(options.notification ? { notification: options.notification } : {}),
         } as const;
         yield* store.apply({
@@ -1392,9 +1409,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const internal = run("owner-coordination", 4);
       const report = run("sync-blocker", 5);
       const completion = run("completed-outcome", 6);
+      const handoff = run("tot-handoff", 7);
+      const queuedHandoff = { ...run("queued-tot-handoff", 8), status: "queued" as const };
       for (const [offset, record] of [history, internalOnly, internal, report, completion].entries()) yield* init(record, offset);
+      yield* init(handoff, 7);
+      yield* store.apply({ id: EventId.make("run:queued-tot-handoff"), type: "run.created",
+        threadId, runId: queuedHandoff.id, occurredAt: at(8), payload: queuedHandoff });
       yield* append(history, history.userMessageId, 5, "Old note", { notification: notice("Old note") });
-      const historic = yield* append(history, "historic", 6, "Existing reply about the checkout.");
+      const historicText = "Existing reply about the checkout.";
+      const historic = yield* append(history, "historic", 6, PROJECT_UPDATE_PREFIX + historicText);
       const note = "Keep the owner in the same checkout. The merge slot is next.";
       const internalNote = yield* append(internalOnly, internalOnly.userMessageId, 7, note, { notification: notice(note, "coordination") });
       const internalOnlyReply = yield* append(internalOnly, "internal-only-reply", 8, "I recorded the isolated checkout.");
@@ -1403,14 +1426,25 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const escalation = yield* append(internal, "real-decision", 9, PROJECT_UPDATE_PREFIX + "Should I keep the existing test data?");
       const blocker = "CI cannot read the test registry. Which account should it use?";
       yield* append(report, report.userMessageId, 10, blocker, { notification: notice(blocker, "report") });
-      const first = yield* append(report, "known-blocker", 11, blocker);
+      const first = yield* append(report, "known-blocker", 11, PROJECT_UPDATE_PREFIX + "\n" + blocker);
       const duplicate = yield* append(report, "same-blocker-in-final", 12, blocker);
-      const user = yield* append(internal, "user-steer", 13, "Keep the test data.", { user: true });
+      const userText = PROJECT_UPDATE_PREFIX + "What does this marker mean? Keep the test data.";
+      const user = yield* append(internal, "user-steer", 13, userText, { user: true });
       const reply = yield* append(internal, "reply-to-user", 14, "I will keep the test data.");
       yield* append(completion, completion.userMessageId, 15, "Worker finished", {
         notification: { ...notice("Worker finished"), outcome: "completed" },
       });
       const done = yield* append(completion, "verified-outcome", 16, "The sync fix passed its regression check.");
+      const brief = yield* append(handoff, handoff.userMessageId, 18, "Internal brief with assignment context.",
+        { user: true, handoff: true });
+      const handoffReply = yield* append(handoff, "handoff-outcome", 19, "The test data was preserved.");
+      yield* store.apply({ id: EventId.make("message:queued-handoff"), type: "message.updated",
+        threadId, runId: queuedHandoff.id, occurredAt: at(20), payload: {
+          id: queuedHandoff.userMessageId, threadId, runId: queuedHandoff.id, nodeId: queuedHandoff.rootNodeId,
+          role: "user", text: "Internal queued brief.", attachments: [], streaming: false,
+          createdAt: at(20), updatedAt: at(20), createdBy: "user", creationSource: "server",
+          context: { version: 1, records: [], totProjectHandoff: {} },
+        } });
       const errorId = TurnItemId.make("exact-worker-error");
       yield* store.apply({
         id: EventId.make("routing-test-error"), type: "turn-item.updated", threadId,
@@ -1425,9 +1459,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       const project = yield* store.getTimelinePage(threadId, { view: "project-conversation", limit: 20 });
       assert.deepEqual(project.items.filter(({ item }) => item.type !== "notification").map((row) => row.sourceItemId),
-        [historic, escalation, first, user, reply, done]);
+        [historic, escalation, first, user, reply, done, handoffReply]);
       const promoted = project.items.find((row) => row.sourceItemId === escalation)?.item;
       assert.equal(promoted?.type === "assistant_message" && promoted.text, "Should I keep the existing test data?");
+      const reported = project.items.find((row) => row.sourceItemId === first)?.item;
+      assert.equal(reported?.type === "assistant_message" && reported.text, blocker);
+      const historyReply = project.items.find((row) => row.sourceItemId === historic)?.item;
+      assert.equal(historyReply?.type === "assistant_message" && historyReply.text, historicText);
+      const userMessage = project.items.find((row) => row.sourceItemId === user)?.item;
+      assert.equal(userMessage?.type === "user_message" && userMessage.text, userText);
       const tail = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, limit: 2 });
       const older = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, beforePosition: tail.items[0]!.position, limit: 20 });
       assert.deepEqual([...older.items, ...tail.items], project.items);
@@ -1436,9 +1476,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 40 });
       assert.includeMembers(activity.items.map((row) => row.sourceItemId),
-        [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done]);
+        [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done, brief, handoffReply]);
+      const queued = yield* store.getRunMessage(threadId, queuedHandoff.id);
+      assert.equal(queued?.text, "Internal queued brief.");
       const storedNote = activity.items.find((row) => row.sourceItemId === internalNote)?.item;
       assert.equal(storedNote?.type === "notification" && storedNote.detail, note);
+      const storedReport = activity.items.find((row) => row.sourceItemId === first)?.item;
+      assert.equal(storedReport?.type === "assistant_message" && storedReport.text, PROJECT_UPDATE_PREFIX + "\n" + blocker);
       const errorItem = activity.items.find((row) => row.sourceItemId === errorId)?.item;
       assert.equal(errorItem?.type === "error" && errorItem.failure.message, "The local verification process exited unexpectedly.");
     }),

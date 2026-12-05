@@ -144,7 +144,10 @@ import {
 } from "./orchestration-v2/ShellStream.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
 import { bufferLiveStream } from "./orchestration-v2/LiveStreamBudget.ts";
-import { coalesceThreadLiveStream } from "./orchestration-v2/ThreadLiveEventCoalescer.ts";
+import {
+  coalesceThreadLiveStream,
+  coalesceThreadReplayUpdates,
+} from "./orchestration-v2/ThreadLiveEventCoalescer.ts";
 import {
   buildBoundedThreadStreamSnapshot,
   decideThreadResume,
@@ -859,7 +862,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         // Only replace its bounded replay when a snapshot can exist.
         if (shell !== null) return yield* snapshotThenLive();
       }
-      const replay = yield* loadReplayThrough(input.afterSequence, highWater);
+      const replay = coalesceThreadReplayUpdates(
+        yield* loadReplayThrough(input.afterSequence, highWater),
+      );
       const plan = decideThreadResume({
         afterSequence: input.afterSequence,
         highWater,
@@ -1779,12 +1784,19 @@ const layerWsRpc = (
                 .pipe(
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
-                    const detail = userFacingDispatchErrorMessage(cause);
+                    const exactQueueCancel = command.type === "queued-run.cancel" && command.expectedMessageId !== undefined;
+                    const detail = exactQueueCancel && cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                      ? cause.detail : userFacingDispatchErrorMessage(cause);
+                    const rejectedBeforeCommit = (command.type === "thread.delete" || exactQueueCancel) && (
+                      cause instanceof Orchestrator.OrchestratorCommandRejectedError ||
+                      cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                    );
                     return new OrchestrationV2DispatchCommandError({
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(rejectedBeforeCommit ? { rejectedBeforeCommit } : {}),
                       cause,
                     });
                   }),
@@ -1892,6 +1904,17 @@ const layerWsRpc = (
                           sql, projection, input.projectBotAssignmentRunId, threadManagement.getThreadRecords,
                         ),
                   ),
+                  Effect.flatMap((projection) => {
+                    const runId = input.includeRunId;
+                    if (runId === undefined || projection.runs.some((run) => run.id === runId))
+                      return Effect.succeed(projection);
+                    return threadManagement.getThreadRecords(input.threadId, ["runs"], { runIds: [runId] }).pipe(
+                      Effect.map(({ runs }) => ({
+                        ...projection,
+                        runs: [...projection.runs, ...runs].sort((a, b) => a.ordinal - b.ordinal),
+                      })),
+                    );
+                  }),
                   Effect.mapError(
                     (cause) =>
                       new OrchestrationV2GetThreadProjectionError({

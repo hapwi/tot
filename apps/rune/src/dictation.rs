@@ -1,7 +1,6 @@
-use crate::{
-    host::Host,
-    voice::{Resampler, microphone_error, open_microphone},
-};
+pub(crate) mod local;
+
+use crate::voice::{Resampler, microphone_error, open_microphone};
 use cpal::traits::StreamTrait;
 use std::{
     sync::{
@@ -52,7 +51,6 @@ impl Dictation {
 
     pub(crate) fn start(
         &mut self,
-        host: Host,
         wake: Option<rune::Waker>,
         recipient: Option<Recipient>,
     ) {
@@ -71,7 +69,7 @@ impl Dictation {
                         wake();
                     }
                 };
-                match record(&host, &commands, &post) {
+                match record(&commands, &post) {
                     Ok(None) => {}
                     Ok(Some(text)) => post(Event::Finished(Ok(text))),
                     Err(error) => post(Event::Finished(Err(error))),
@@ -165,12 +163,13 @@ struct Recording {
 }
 
 fn record(
-    host: &Host,
     commands: &Receiver<()>,
     post: &impl Fn(Event),
 ) -> Result<Option<String>, String> {
-    host.check_dictation()?;
     let cancelled = || matches!(commands.try_recv(), Err(TryRecvError::Disconnected));
+    let Some(recognizer) = local::Recognizer::prepare(&local::directory()?, &cancelled)? else {
+        return Ok(None);
+    };
     if cancelled() {
         return Ok(None);
     }
@@ -260,8 +259,7 @@ fn record(
     if cancelled() {
         return Ok(None);
     }
-    host.transcribe_dictation(pcm.into_iter().flat_map(i16::to_le_bytes).collect())
-        .map(Some)
+    recognizer.transcribe(&pcm, &cancelled)
 }
 
 #[cfg(test)]

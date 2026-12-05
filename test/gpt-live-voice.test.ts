@@ -50,6 +50,8 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.equal(start.session.safety_identifier, "f".repeat(64));
   assert.match(start.session.instructions, /saved name is "Pete"/);
   assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
+  assert.match(start.session.instructions, /stable general knowledge.*Don't send these to Main Tot/);
+  assert.match(start.session.instructions, /Stay silent while the caller speaks.*No 'mm-hmm'/);
   assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
   assert.equal(start.session.instructions.includes('"caller":"old"'), false, "only the last three exchanges");
@@ -83,7 +85,7 @@ test("transcript fragments become one bubble across a pause, a late fragment and
   groups.delegate("del_1", 4_100, now + 10);
   assert.deepEqual(groups.take(now + 20), [], "a delegation settles before its words are sent");
   groups.addCaller(" please", 4_000, 4_090, "c4", now + 30);
-  assert.deepEqual(groups.take(now + 70), [
+  assert.deepEqual(groups.take(now + 80), [
     { kind: "delegated", caller: "Can you check the weather in Phoenix please", tot: "", delegation: "del_1" },
   ]);
   assert.deepEqual(groups.take(now + 1_000), [], "each bubble is taken once");
@@ -146,6 +148,21 @@ test("a native answer followed by a delegation of the same words is one request"
   assert.deepEqual(groups.take(100), [
     { kind: "delegated", caller: "Start the deploy for Field Notes.", tot: "", delegation: "del_1" },
   ]);
+});
+
+test("a delegation waits for delayed caller captions before closing its transcript range", () => {
+  const groups = new LiveTranscript({ settleMs: 600, totIdleMs: 3_000 });
+  groups.delegate("d1", 2_000, 0);
+  assert.deepEqual(groups.take(700), [], "the provider can delegate before sending the words");
+  assert.equal(groups.addCaller("Check", 1_000, 1_300, "late", 900), true);
+  assert.deepEqual(groups.take(1_000), [], "do not dispatch the first late fragment on its own");
+  assert.equal(groups.addCaller(" the preview.", 1_300, 1_800, "late_tail", 1_100), true);
+  assert.deepEqual(groups.take(1_700), [
+    { kind: "delegated", caller: "Check the preview.", tot: "", delegation: "d1" },
+  ]);
+  assert.deepEqual(groups.take(3_000), []);
+  groups.delegate("d2", 4_000, 3_000);
+  assert.deepEqual(groups.take(6_000), [{ kind: "delegated", caller: "", tot: "", delegation: "d2" }]);
 });
 
 class FakeChat {
@@ -295,6 +312,56 @@ test("a GPT-Live call starts with marin and its own instructions, and relays aud
   assert.equal(h.upstream.inbox.of("response.create").length, 0, "no Realtime events");
 });
 
+test("after caller words, GPT-Live shows waiting rather than listening until reply audio", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  h.caller("Can you hear me?", 0, 200);
+  await until(() => phases(h).at(-1) === "hearing", "caller heard");
+  h.advance(700);
+  await until(() => phases(h).at(-1) !== "hearing", "after caller pause");
+  assert.equal(phases(h).at(-1), "waiting");
+
+  h.tot("Yes.", 900, 950);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Yes.", "reply transcript");
+  h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
+  assert.equal(phases(h).at(-1), "waiting", "text and zero PCM are not audible speech");
+  h.audio(20);
+  await until(() => phases(h).at(-1) === "speaking", "audible reply");
+  assert.equal(h.inbox.binaries(), 1);
+  h.advance(100);
+  await until(() => phases(h).at(-1) === "listening", "ready for another turn");
+
+  h.caller("Are you still there?", 1_100, 1_300);
+  await until(() => phases(h).at(-1) === "hearing", "new caller words");
+  h.advance(700);
+  await until(() => phases(h).at(-1) === "waiting", "waiting on a second reply");
+  h.advance(10_000);
+  await until(() => phases(h).at(-1) === "listening", "provider never spoke, no permanent waiting state");
+});
+
+test("a verified host readback does not wait for the chat save to complete", async (t) => {
+  const h = await harness(t);
+  const saved = Promise.withResolvers<void>();
+  let saving = false;
+  h.chat.runningWork = async () => "One project thread is running in Tot.";
+  const record = h.chat.record.bind(h.chat);
+  h.chat.record = async (exchange) => {
+    saving = true;
+    await saved.promise;
+    await record(exchange);
+  };
+  t.after(() => saved.resolve());
+  h.caller("What are we working on right now?", 100, 400);
+  await until(() => saving, "chat save started");
+  const reply = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "readback before chat save", 300);
+  assert.match(reply.content, /One project thread is running/);
+  assert.equal(h.chat.records.length, 0, "fixture still has the write blocked");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "first audio forwarded while save is blocked");
+  saved.resolve();
+  await until(() => h.chat.records.length === 1, "chat saved");
+  assert.deepEqual(h.chat.submits, []);
+});
+
 test("a stale call gets one warm opening without old chat, and a quick reconnect doesn't greet again", async (t) => {
   const stale = await harness(t, { setup: (chat, now) => {
     chat.exchanges[0]!.at = now - 45 * 60_000;
@@ -361,6 +428,7 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   h.send({ type: "session.delegation.created", offset_ms: 4_000, delegation: { id: "del_1", type: "delegation", target: "client" } });
   const suppress = await until(() => h.upstream.inbox.of("session.thinking.append")[0], "acknowledgement cancel");
   assert.equal(suppress.delegation_id, "del_1");
+  assert.ok(suppress.event_id);
   assert.match(suppress.content, /Wait for the verified answer/);
   const [[text, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   assert.equal(text, "Can you check the weather in Phoenix if I need a jacket");
@@ -390,6 +458,9 @@ test("a second delegation of the same words reuses the dispatch; a genuine follo
   assert.equal(h.chat.submits.length, 1);
   const [, id] = h.chat.submits[0]!;
   h.chat.set(id, { status: "completed", messages: [{ text: "The build passed.", done: true }] });
+  await wait(100);
+  assert.deepEqual(h.upstream.inbox.of("session.commentary.append"), [], "wait instead of using the older delegation ID");
+  h.advance(3_000);
   const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length && h.upstream.inbox.of("session.commentary.append"), "result");
   assert.equal(result.delegation_id, "del_2", "the result goes to the delegation GPT-Live is waiting on");
   h.tot("The build passed.", 2_000);
@@ -410,15 +481,15 @@ test("Main Tot intake stays quiet until the project bot accepts the request", as
   assert.match(accepted.content, /accepted.*Field Notes.*doesn't mean a worker started or finished/);
 });
 
-test("a slow direct send acknowledges hearing the caller but reports the actual blocker", async (t) => {
+test("a slow direct send stays quiet until it can report the actual blocker", async (t) => {
   const gate = Promise.withResolvers<{ answer: string }>();
   const h = await harness(t, { setup: (chat) => { chat.projectRequest = () => gate.promise; } });
   h.caller("Ask Calendar to fix the date picker.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_project", target: "client" } });
-  const acknowledgment = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "acknowledgment");
-  assert.match(acknowledgment.content, /heard the request.*Don’t tell the caller it was sent yet/);
+  await until(() => phases(h).at(-1) === "thinking", "host is routing");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0);
   gate.resolve({ answer: "The project bot’s queue is held." });
-  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "actual blocker");
+  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "actual blocker");
   assert.match(blocked.content, /The project bot’s queue is held/);
   assert.equal(h.chat.submits.length, 0);
 });
@@ -477,7 +548,7 @@ test("approvals stay in the chat without an unsupported spoken progress claim", 
   assert.equal(h.inbox.of("state").at(-1)!.phase, "needs-input");
 });
 
-test("echo or a brief cue never cuts Tot off; the caller's own words do once GPT-Live yields", async (t) => {
+test("echo, a local cue and caller captions never flush GPT-Live playback", async (t) => {
   const h = await harness(t);
   h.tot("The deploy finished and every check passed on the first try.", 100);
   // GPT-Live keeps streaming speech until `talking` is cleared.
@@ -500,12 +571,15 @@ test("echo or a brief cue never cuts Tot off; the caller's own words do once GPT
   h.caller(" wait, hold on", 1_000);
   await wait(150);
   assert.equal(h.inbox.of("flush").length, 0, "no flush while GPT-Live keeps talking");
-  // GPT-Live stops sending speech: the queued tail is cleared once.
+  // GPT-Live stops sending speech. Let its queued PCM drain and relay the next reply.
   talking = false;
   await stream;
-  await until(() => h.inbox.of("flush").length === 1, "flush");
   await wait(100);
-  assert.equal(h.inbox.of("flush").length, 1);
+  assert.equal(h.inbox.of("flush").length, 0);
+  const priorFrames = h.inbox.binaries();
+  h.tot("Sure, go ahead.", 1_600);
+  h.audio(100);
+  await until(() => h.inbox.binaries() > priorFrames, "next reply after the caller interrupts");
 });
 
 test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async (t) => {
@@ -518,6 +592,22 @@ test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async
   h.caller(" uh", 800);
   await wait(250);
   assert.equal(h.inbox.of("flush").length, 0);
+});
+
+test("late caller captions and a packet gap do not flush a reply already playing", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  h.tot("One way to approach it is", 1_300, 1_800);
+  h.audio(1_000);
+  await until(() => h.inbox.binaries() === 1, "first reply audio");
+  h.caller("How would you do it?", 600, 1_000);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.speaker === "you", "late caller caption");
+  h.advance(150);
+  // A zero PCM frame drives the same event loop that processes gapped speech.
+  h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
+  h.tot(" to start with the smallest piece.", 1_950, 2_300);
+  h.audio(400);
+  await until(() => h.inbox.binaries() === 2, "second reply audio");
+  assert.equal(h.inbox.of("flush").length, 0, "the caller spoke before the reply; keep its queued tail");
 });
 
 test("background sound annotations don't become messages or interrupt Tot", async (t) => {
@@ -569,6 +659,29 @@ test("a quiet status question is answered even when GPT-Live never delegates or 
   assert.deepEqual(h.chat.submits, []);
 });
 
+test("a slow status lookup does not mute the next conversational turn", async (t) => {
+  const h = await harness(t);
+  const lookup = Promise.withResolvers<string>();
+  let reading = false;
+  h.chat.runningWork = () => {
+    reading = true;
+    return lookup.promise;
+  };
+  t.after(() => lookup.resolve("The preview is the only active thread."));
+  h.caller("What are we working on right now?", 100, 400);
+  await until(() => reading, "host status lookup started");
+  h.tot("Nothing is running.", 550, 800);
+  h.audio(40);
+  h.caller("By the way, what is a linked list?", 1_000, 1_400);
+  h.tot("A linked list connects items with pointers.", 1_600, 2_000);
+  h.audio(100);
+  await until(() => h.inbox.binaries() > 0, "ordinary reply while status lookup is still pending", 500);
+  assert.equal(h.inbox.binaries(), 1, "the unverified status audio was suppressed, but the new answer played");
+  lookup.resolve("The preview is the only active thread.");
+  const result = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "verified status still queued");
+  assert.match(result.content, /only active thread/);
+});
+
 test("asking what Tot is working on uses live status without swallowing a follow-up action", async (t) => {
   const ask = "Tot, what are you working on right now?";
   assert.equal(liveWorkQuestion(ask), true, "second-person status should take the same read-only route as 'we'");
@@ -608,7 +721,7 @@ test("a named project status question reads the host directly, without a project
   assert.deepEqual(h.chat.submits, []);
 });
 
-test("an interrupted verified readback resumes once after the caller's new turn", async (t) => {
+test("a caller can interrupt a verified readback without a local flush or duplicate commentary", async (t) => {
   const h = await harness(t);
   h.caller("What's the project status?", 100, 400);
   h.send({ type: "session.delegation.created", delegation: { id: "status" }, offset_ms: 500 });
@@ -621,13 +734,12 @@ test("an interrupted verified readback resumes once after the caller's new turn"
   h.audio(1_500);
   await until(() => h.inbox.binaries() === 1, "result audio");
   h.caller("wait which project", 1_000, 1_400);
-  await until(() => h.inbox.of("flush").length === 1, "interrupted audio");
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
+  await wait(100);
+  assert.equal(h.inbox.of("flush").length, 0);
   h.tot("NFL Pick'em.", 1_500, 1_800);
-  const continuation = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "resume readback");
-  assert.match(continuation.content, /earlier result.*preview is ready and has not shipped/);
-  await wait(300);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  h.audio(60);
+  await until(() => h.inbox.binaries() === 2, "answer to the interruption");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 });
 
 test("an explicit stop clears audio and asks GPT-Live to stop; mute frames still flow", async (t) => {
@@ -1016,7 +1128,8 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   h.chat.set(first, { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] });
   const sent = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "verified result");
   h.send({ type: "session.commentary.appended", client_event_id: sent.event_id, start_ms: 1000, end_ms: 1100 });
-  await until(() => h.inbox.of("state").at(-1)?.notice?.includes("didn’t read the reply"), "explicit audio failure");
+  await until(() => h.inbox.of("state").at(-1)?.retryReply &&
+    h.inbox.of("state").at(-1)?.notice?.includes("couldn’t confirm"), "unconfirmed audio");
   assert.equal(h.inbox.binaries(), 0);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 
@@ -1036,4 +1149,24 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   await wait(60);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
   assert.equal(h.upstreams.length, 1, "a failed readback doesn't start another paid session");
+});
+
+test("explicit readback retry uses the verified result without dispatching work again", async (t) => {
+  const h = await harness(t, { resultStartMs: 180 });
+  const id = await pendingRequest(h, "Read the Field Notes build number.");
+  h.chat.set(id, { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] });
+  const first = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "original readback");
+  h.send({ type: "session.commentary.appended", client_event_id: first.event_id, start_ms: 1000, end_ms: 1100 });
+  await until(() => h.inbox.of("state").at(-1)?.retryReply, "explicit retry offered without playable audio");
+  h.client.send(JSON.stringify({ type: "retry-reply" }));
+  h.client.send(JSON.stringify({ type: "retry-reply" }));
+  const retry = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "session-wide readback retry");
+  assert.equal(retry.delegation_id, null);
+  assert.equal(retry.content, first.content);
+  h.audio(100);
+  await until(() => h.inbox.binaries() === 1, "readback audio");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  assert.equal(h.inbox.of("state").at(-1)?.retryReply, undefined);
+  assert.equal(h.chat.submits.length, 1);
+  assert.equal(h.upstreams.length, 1);
 });

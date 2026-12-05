@@ -4,6 +4,19 @@ import Foundation
 /// `web/src/lib/agent-turns.ts` (adapted from T3 MessagesTimeline.logic deriveTurnFolds, MIT) and
 /// the activity labels in `web/src/lib/thread-presentation.ts`.
 enum WorkerTranscript {
+    enum ReadWindow: Equatable {
+        case recent
+        case before(Int)
+        case after(Int)
+
+        init(older: Bool, fresh: Bool, keepReadingPosition: Bool, before: Int?, after: Int?) {
+            if older { self = .before(before ?? 0) }
+            else if !fresh && !keepReadingPosition { self = .recent }
+            else if let after { self = .after(after) }
+            else { self = .recent }
+        }
+    }
+
     struct Attachment: Codable, Equatable, Sendable {
         let id, type, name, mimeType: String
         let sizeBytes: Int
@@ -63,8 +76,16 @@ enum WorkerTranscript {
         var isUser: Bool { projectActivityOnly != true && (type == "user_message" || createdBy == "user") }
         var isAssistant: Bool { type == "assistant_message" }
         func presented(inProjectBot: Bool) -> Item {
-            guard inProjectBot, type == "user_message", creationSource == "server", let text else { return self }
+            guard inProjectBot, let text else { return self }
             var item = self
+            if isAssistant {
+                item.text = text.replacingOccurrences(
+                    of: #"^\[\[tot-project-update\]\](?:[ \t]*\r?\n|[ \t]+|$)"#,
+                    with: "", options: .regularExpression
+                )
+                return item
+            }
+            guard type == "user_message", creationSource == "server" else { return self }
             let visible = WorkerTranscript.projectBotMessageText(text)
             // A paginated prefix can end inside the assignment list. Keep the continuation
             // control available without showing half a JSON payload while it is incomplete.
@@ -102,16 +123,20 @@ enum WorkerTranscript {
         let artifacts: [Publication]
         let items: [Item]
         let historyBefore: Int?
+        let nextPosition: Int?
+        let hasMore: Bool
         let thread: Thread?
         let recentRuns: [Run]?
 
-        private enum Key: String, CodingKey { case items, historyBefore, thread, recentRuns, artifacts }
+        private enum Key: String, CodingKey { case items, historyBefore, nextPosition, hasMore, thread, recentRuns, artifacts }
         // Thread chrome is optional presentation; an unexpected field never hides the transcript.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
             artifacts = ((try? container.decodeIfPresent([Lossy<Publication>].self, forKey: .artifacts)) ?? []).compactMap(\.value)
             items = try container.decode([Lossy<Item>].self, forKey: .items).compactMap(\.value)
             historyBefore = try? container.decodeIfPresent(Int.self, forKey: .historyBefore)
+            nextPosition = try? container.decodeIfPresent(Int.self, forKey: .nextPosition)
+            hasMore = (try? container.decode(Bool.self, forKey: .hasMore)) ?? false
             thread = try? container.decodeIfPresent(Thread.self, forKey: .thread)
             recentRuns = ((try? container.decodeIfPresent([Lossy<Run>].self, forKey: .recentRuns)) ?? []).compactMap(\.value)
         }
@@ -120,8 +145,41 @@ enum WorkerTranscript {
             try container.encode(artifacts, forKey: .artifacts)
             try container.encode(items, forKey: .items)
             try container.encodeIfPresent(historyBefore, forKey: .historyBefore)
+            try container.encodeIfPresent(nextPosition, forKey: .nextPosition)
+            try container.encode(hasMore, forKey: .hasMore)
             try container.encodeIfPresent(thread, forKey: .thread)
             try container.encodeIfPresent(recentRuns, forKey: .recentRuns)
+        }
+
+        func continueAfter(_ position: Int) -> Int? {
+            guard hasMore, let nextPosition, nextPosition > position else { return nil }
+            return nextPosition
+        }
+
+        @MainActor
+        static func forward(from position: Int, load: (Int) async throws -> Page) async throws -> Page {
+            var cursor = position
+            var page = try await load(cursor)
+            guard page.continueAfter(cursor) != nil else { return page }
+            let historyBefore = page.historyBefore
+            var items = page.items
+            while let next = page.continueAfter(cursor) {
+                try Task.checkCancellation()
+                cursor = next
+                page = try await load(cursor)
+                items.append(contentsOf: page.items)
+            }
+            return Page(page, items: items, historyBefore: historyBefore)
+        }
+
+        private init(_ tail: Page, items: [Item], historyBefore: Int?) {
+            artifacts = tail.artifacts
+            self.items = items
+            self.historyBefore = historyBefore
+            nextPosition = tail.nextPosition
+            hasMore = tail.hasMore
+            thread = tail.thread
+            recentRuns = tail.recentRuns
         }
     }
     struct Thread: Codable, Equatable, Sendable {
@@ -186,6 +244,19 @@ enum WorkerTranscript {
     static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = [], projectBot: Bool = false) -> [Row] {
         var rows: [Row] = []
         let publications = Dictionary(grouping: artifacts, by: \.itemId)
+        if projectBot {
+            for item in items {
+                let visuals = item.itemId.flatMap { publications[$0] } ?? []
+                rows.append(contentsOf: visuals.map(Row.visual))
+                guard item.projectActivityOnly != true, item.isUser || item.isAssistant else { continue }
+                let message = item.presented(inProjectBot: true)
+                if message.attachments?.isEmpty == false || (visuals.isEmpty &&
+                    (message.nextTextOffset != nil || !(message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) {
+                    rows.append(.message(message))
+                }
+            }
+            return rows
+        }
         let runsWithVisuals = Set(items.filter { $0.itemId != nil && publications[$0.itemId] != nil }.map(\.runId))
         var prompts: [String: Int] = [:]
         for item in items where item.isUser { prompts[item.runId ?? "", default: 0] += 1 }
@@ -232,7 +303,7 @@ enum WorkerTranscript {
         for item in items {
             if item.isUser {
                 flush(closed: true)
-                rows.append(.message(item.presented(inProjectBot: projectBot)))
+                rows.append(.message(item))
                 boundary = item.id
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)
@@ -329,10 +400,34 @@ enum WorkerTranscript {
         var before: Int?
         var after: Int?
         var expanded: Set<String> = []
+
+        static func opening(_ latest: WorkerTranscript.Page, cached: Self?) -> Self {
+            let saved = cached?.items ?? []
+            let savedByID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
+            let tail = latest.items.map { item in
+                var item = item
+                if let previous = savedByID[item.id] { item.preserveContent(from: previous) }
+                return item
+            }
+            let earlier: ArraySlice<WorkerTranscript.Item>
+            // Keep already loaded history only when it joins the new page at the same host position.
+            if let first = tail.first, let position = first.position,
+               let seam = saved.firstIndex(where: { $0.position == position && $0.id == first.id }) {
+                let newestIDs = Set(tail.map(\.id))
+                earlier = saved[..<seam].contains(where: { newestIDs.contains($0.id) }) ? [] : saved[..<seam]
+            } else {
+                earlier = []
+            }
+            return Self(items: Array(earlier) + tail, page: latest,
+                        before: earlier.isEmpty ? latest.historyBefore : cached?.before,
+                        after: tail.last?.position.map { max(0, $0 - 1) },
+                        expanded: cached?.expanded ?? [])
+        }
     }
 
     nonisolated private static let limit = 8
     nonisolated private static let maxBytes = 1_500_000
+    nonisolated private static let snapshotQueue = DispatchQueue(label: "dev.tot.worker-snapshots", qos: .utility)
     private static var memory: [String: Entry] = [:]
     private static var recent: [String] = []
     private static var warming: Set<String> = []
@@ -375,15 +470,27 @@ enum WorkerTranscript {
         return try await task.value
     }
 
+    static func readPage(_ worker: WorkerReference, window: WorkerTranscript.ReadWindow,
+                         api: BackendClient) async throws -> WorkerTranscript.Page {
+        switch window {
+        case .recent:
+            try await recentPage(worker, instance: api.record.instanceId, api: api)
+        case .before(let cursor):
+            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)")
+        case .after(let cursor):
+            try await WorkerTranscript.Page.forward(from: cursor) { position in
+                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)")
+            }
+        }
+    }
+
     /// Disclosure changes stay in memory; transcript reads also replace the saved copy.
     static func store(_ entry: Entry, key: String, persist: Bool = true) {
         // A poll that brought nothing new leaves the saved copy alone.
         let unchanged = memory[key].map { $0.items == entry.items && $0.before == entry.before } ?? false
         memory[key] = entry; touch(key); trimMemory()
         guard persist, !unchanged, let url = file(key) else { return }
-        var saved = entry; saved.expanded = []
-        guard let data = try? JSONEncoder().encode(saved), data.count <= maxBytes else { return }
-        Task.detached(priority: .utility) { WorkerThreadCache.write(data, to: url) }
+        writeSnapshot(entry, to: url)
     }
 
     /// The first window a view would read, fetched ahead of a likely open. An existing copy is left
@@ -431,6 +538,22 @@ enum WorkerTranscript {
 
     private static func trimMemory() {
         while recent.count > limit { memory[recent.removeFirst()] = nil }
+    }
+
+    nonisolated static func writeSnapshot(_ entry: Entry, to url: URL) {
+        snapshotQueue.async {
+            var saved = entry
+            saved.expanded = []
+            guard let data = try? JSONEncoder().encode(saved), data.count <= maxBytes else { return }
+            write(data, to: url)
+        }
+    }
+
+    nonisolated static func removeSnapshots(at directory: URL) throws {
+        try snapshotQueue.sync {
+            let manager = FileManager.default
+            if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
+        }
     }
 
     nonisolated private static func write(_ data: Data, to url: URL) {

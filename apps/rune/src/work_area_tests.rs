@@ -1684,9 +1684,19 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
 
 #[test]
 fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
-    for width in [1240., 390.] {
+    let server = MockWorkbenchServer::start(false);
+    for (width, rail_hidden, embedded) in [
+        (1240., false, false), (1240., true, false), (900., true, false),
+        (390., false, false), (390., false, true),
+    ] {
         let mut rt = app(width);
         rt.state.catalog = sample_catalog();
+        rt.state.work_area_state = make_state(&server.endpoint);
+        rt.state.rail_hidden = rail_hidden;
+        rt.state.embedded = embedded;
+        if embedded {
+            rt.set_safe_area([24., 16., 18., 12.]);
+        }
         let channel = crate::Page::Project(rt.state.catalog.project_bots[0].id.clone());
         rt.state.open(channel.clone());
         rt.state.editor = rune::TextEdit::new("Unsent project message");
@@ -1695,16 +1705,52 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         let nodes = rt.elements();
         let rect = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap().rect;
         let [x, y, w, h] = rect("project-pulls-open");
-        let [left, top, width, height] = rect("conversation-header");
-        assert!(x >= left && y >= top && x + w <= left + width && y + h <= top + height);
-        assert!(x > left + width / 2.);
+        let [left, top, header_width, height] = rect("conversation-header");
+        assert!(x >= left && y >= top && x + w <= left + header_width && y + h <= top + height);
+        assert!(x > left + header_width / 2.);
         assert!(on(&rt, "transcript"));
         click_app(&mut rt, "project-pulls-open");
-        assert!(on(&rt, "project-pulls-back") && on(&rt, "pulls-loading"));
+        rt.state.work_area_state.refresh_visible_pulls(true, false, Instant::now());
+        wait_until(&mut rt.state.work_area_state, &rt.state.catalog, |wa| {
+            wa.inset_pull_project().is_some_and(|(_, p)| p.extra.pulls.shown().is_some())
+        });
+        rt.invalidate();
+        settle_app(&mut rt);
+        assert!(on(&rt, "pull-17"));
         assert!(!on(&rt, "transcript") && !rt.state.work_area);
         assert_eq!(rt.state.page, channel);
-        click_app(&mut rt, "project-pulls-back");
+
+        let nodes = rt.elements();
+        let node = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let back = node("project-pulls-back");
+        let [back_x, back_y, back_w, back_h] = back.rect;
+        let title = nodes.iter().find(|e| e.text.as_deref() == Some("Pull requests") && !e.exiting).unwrap();
+        let [title_x, title_y, title_w, title_h] = title.rect;
+        let search_x = node("pulls-search").rect[0];
+        let [pane_x, _, pane_w, _] = node("project-pulls-pane").rect;
+        let expected_x = nodes.iter().find(|e| e.key.as_deref() == Some("sidebar-toggle") && !e.exiting)
+            .filter(|e| (pane_x..pane_x + pane_w).contains(&e.rect[0]))
+            .map_or(search_x, |e| e.rect[0] + e.rect[2] + 8.);
+        assert!((back_x - expected_x).abs() <= 0.5,
+            "at {width} pt (rail hidden: {rail_hidden}, embedded: {embedded}), Chat starts at {back_x} pt, expected {expected_x} pt");
+        assert!((title_x - back_x - back_w - 10.).abs() <= 0.5);
+        assert!((title_y + title_h / 2. - back_y - back_h / 2.).abs() <= 0.5);
+        assert!(!title.text_cut && title_x + title_w <= pane_x + pane_w);
+        if embedded {
+            assert!(pane_x >= 12. && pane_x + pane_w <= width - 16.);
+        }
+        assert_eq!(back.role, "button");
+        assert_eq!(back.label.as_deref(), Some("Back to messages"));
+        assert!(back.focusable && back.focused);
+        assert_eq!(back_h, if width < 720. { 44. } else { 28. });
+        if embedded {
+            click_app(&mut rt, "project-pulls-back");
+        } else {
+            rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+            settle_app(&mut rt);
+        }
         assert!(on(&rt, "transcript") && !on(&rt, "project-pulls-pane"));
+        assert_eq!(rt.presented_focus_key(), Some("project-pulls-open"));
         assert_eq!(rt.state.editor.text, "Unsent project message");
     }
 }

@@ -191,6 +191,9 @@ struct ConversationView: View {
                 if next.atEnd {
                     if !userScrolling, !tail.following { tail.following = true }
                     if returning { returning = false }
+                    if firstDisplayedID != nil, tail.following, !userScrolling, next.settledAtEnd {
+                        firstDisplayedID = nil
+                    }
                 } else if userScrolling, next.draggedIntoHistory, tail.following {
                     // Increasing the offset moves toward the latest message. Only a drag
                     // in the other direction should leave live follow and offer a jump back.
@@ -209,6 +212,8 @@ struct ConversationView: View {
                 let wasScrolling = userScrolling
                 if phase == .tracking || (phase == .interacting && dragStartOffset == nil) {
                     dragStartOffset = TranscriptEnd(context.geometry).offset
+                    // Keep the same rows under the reader if the live tail advances mid-drag.
+                    if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
                 }
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
                 if phase == .interacting {
@@ -231,8 +236,9 @@ struct ConversationView: View {
                             tail.following = true
                             // Restore the semantic bottom edge after a manual scroll. Do this
                             // only at the physical end so a small drag never snaps back.
-                            if settled.bottom - settled.offset <= 1, position.edge != .bottom {
-                                position.scrollTo(edge: .bottom)
+                            if settled.bottom - settled.offset <= 1 {
+                                if position.edge != .bottom { position.scrollTo(edge: .bottom) }
+                                firstDisplayedID = nil
                             }
                         }
                         if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
@@ -269,11 +275,6 @@ struct ConversationView: View {
                 restoredReadingKey = key
                 returnedAt = .now
                 returnedSince = UserDefaults.standard.object(forKey: key + ".left") as? Date
-            }
-            .task(id: rows.isEmpty) {
-                // The native bottom anchor lands the reading copy. Reconnects and foregrounding
-                // must not issue a second scroll after it is already visible.
-                if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
             }
             // A notification opens its request in the composer dock; the reader's place is unchanged.
             .onChange(of: questionTarget, initial: true) { _, key in

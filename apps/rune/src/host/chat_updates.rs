@@ -16,14 +16,32 @@ pub(crate) struct ChatUpdates(Arc<AtomicU8>);
 
 impl ChatUpdates {
     pub(crate) fn start(host: Host, wake: rune::Waker) -> Option<Self> {
+        Self::connect(host, wake, None)
+    }
+
+    pub(crate) fn for_thread(host: Host, wake: rune::Waker, thread: String, environment: Option<String>) -> Option<Self> {
+        Self::connect(host, wake, Some((thread, environment)))
+    }
+
+    fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>)>) -> Option<Self> {
         let pending = Arc::new(AtomicU8::new(0));
         let owner = Arc::downgrade(&pending);
         std::thread::Builder::new().name("tot-chat-updates".into()).spawn(move || {
             let mut retry = 1;
             while owner.strong_count() > 0 {
-                let request = host.client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
+                let mut request = if let Some((thread, environment)) = &scope {
+                    let request = host.client.get(host.origin.join("/api/agent").unwrap())
+                        .query(&[("threadId", thread.as_str()), ("updates", "1")]);
+                    if let Some(environment) = environment {
+                        request.query(&[("environmentId", environment)])
+                    } else { request }
+                } else {
+                    host.client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
+                };
+                request = request.header("accept", "text/event-stream")
                     .timeout(Duration::from_secs(600));
-                if let Ok(response) = host.response(request) {
+                if let Ok(response) = host.response(request)
+                    && response.headers().get("content-type").is_some_and(|value| value == "text/event-stream") {
                     let mut reader = BufReader::new(response);
                     let mut line = String::new();
                     loop {

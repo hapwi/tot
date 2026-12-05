@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./retiredProjectSession": "./src/retiredProjectSession.ts",
+    "./idleThreadDeletion": "./src/idleThreadDeletion.ts",
     "./repositoryGroup": "./src/repositoryGroup.ts",
     "./projectGitSource": "./src/projectGitSource.ts",
     "./totProjectMessage": "./src/totProjectMessage.ts",

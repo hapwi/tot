@@ -13,8 +13,14 @@ fi
 checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
 if [[ "${1:-}" == "--chat-readiness" ]]; then
   checks=(Tests/ChatReadinessChecks.swift)
+elif [[ "${1:-}" == "--conversation-resume" ]]; then
+  checks=(Tests/ConversationResumeChecks.swift)
+elif [[ "${1:-}" == "--worker-thread-opening" ]]; then
+  checks=(Tests/WorkerThreadOpeningChecks.swift)
 fi
-swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
+optimization=()
+if [[ "${2:-}" == "--benchmark" ]]; then optimization=(-O); fi
+swiftc "${optimization[@]}" -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/EventStreamParser.swift \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \

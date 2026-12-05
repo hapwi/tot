@@ -4,19 +4,17 @@ Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone 
 
 On Rune desktop, open the sidebar and select the phone beside **Tot chat** to start Live Voice. The microphone in the composer is for dictation instead.
 
-## Dictate a draft on desktop
+## Dictate a draft
 
-Select the composer microphone to record. Select **Finish dictation** to send the recording through your Tot host to OpenAI for transcription. Tot adds the words to the end of your editable draft and never sends the message for you. **Cancel dictation** discards the recording before upload.
-
-Desktop dictation uses the OpenAI key in **Settings › Providers › Live Voice** on the host. It does not start a call. On macOS, allow Tot to use the microphone in **System Settings › Privacy & Security › Microphone**. On Linux, Tot uses your default PipeWire or PulseAudio input, with ALSA as a fallback. The iPhone composer transcribes on the device and does not use this key.
+[On-device dictation](dictation.md) adds text to your editable draft without starting a call or sending the recording to a service. Dictation and Live Voice have separate setup.
 
 ## How Tot talks on a call
 
 Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
 
-- GPT-Live talks with you directly. A greeting, audio check, thanks, "what's my name?" and follow-ups about what was already said get an answer from the call without waking Main Tot. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
+- GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a Main Tot turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” goes straight to that registered project bot, with your words preserved in Main Tot. If the project name matches more than one checkout, Tot asks which one. Requests that need more conversation context, a lookup, or other tools still go through Main Tot. All routes keep the existing permissions and stop rules.
-- While Main Tot looks something up, the call can keep listening without filling the wait. For a direct project send, a verified receipt or result takes priority over an acknowledgment that hasn’t played.
+- GPT-Live is asked to listen without interjections and let you finish your thought. The model decides when to speak. The call says **Waiting for a reply** after it hears your words and before reply audio arrives. You can keep talking or interrupt to correct something.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Supporting detail stays in the chat. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
 - Tot asks you to use the chat only for a permission request or question that holds that request. Approvals stay in the chat; Tot never reads their controls.
@@ -37,7 +35,7 @@ On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without you
 
 - Snoozed, the host closes its GPT-Live session and the app stops capturing your microphone. The card shows **Snoozed · Mic off**. A snoozed call isn't connected to OpenAI and isn't billed.
 - Results that arrive while snoozed stay in the chat, and the card shows **Result ready**.
-- If voice can’t read a reply during the call, the reply stays in chat and is available on **Wake**. A failed readback doesn’t start another paid session on its own.
+- If Tot can’t confirm a readback, select **Try reading again** during the call or **Wake** after it snoozes. This asks Voice to speak the same verified reply without resending the task. A failed readback doesn’t start another paid session on its own.
 - **Speak when ready:** when a request from this call finishes, Tot reconnects briefly with your microphone still off, speaks the result once, and snoozes again after the audio has played out. The card shows **Speaking a result · Mic off**. That short connection is billed. Progress updates, other chats and retries never reconnect. If the result can't be spoken, it stays ready for Wake. The end of playback is estimated from the audio sent; GPT-Live reports no playback timing.
 - **Wake** starts a fresh GPT-Live session with the call's last few exchanges and any requests still in progress. It doesn't send earlier requests again, and it speaks any ready result once. Selecting Wake while a result is being announced turns that connection into the call.
 - **End** while snoozed removes the card without connecting.
@@ -81,6 +79,8 @@ The default is GPT-Live 1.1 (`gpt-live-1.1`) over the host's GPT-Live WebSocket,
 
 To roll back to the previous Realtime engine, set `TOT_OPENAI_VOICE_ENGINE=realtime` on the host and restart it. It uses `gpt-realtime-2.1` and `gpt-transcribe`, overridable with `TOT_OPENAI_VOICE_MODEL` and `TOT_OPENAI_VOICE_TRANSCRIBE_MODEL`, and behaves as in Tot 1.8.0, without snooze. A call uses one engine and one paid session at a time. Tot never falls back from one engine to the other.
 
+GPT-Live decides when to speak from continuous input audio. Its WebSocket has no per-reply completion or interruption event. Tot queues the PCM in order and uses transcript offsets for chat, not as playback markers. Realtime rollback has separate VAD, response completion, and cancellation events. OpenAI recommends WebRTC for new voice integrations. Tot's host-mediated WebSocket keeps its current native audio path and the API key on the host. [OpenAI GPT-Live migration guide](https://developers.openai.com/api/docs/guides/live-migration), [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets), [OpenAI Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations)
+
 ## Usage
 
 GPT-Live bills by call duration, per second, not by token. The active rate covers the whole connected time: speech, silence and time spent waiting for Main Tot. Muting your microphone doesn't pause billing. OpenAI's lower standby rate applies only to WebRTC sessions; Tot connects from the host over WebSocket, so it doesn't apply. That's why a quiet call snoozes on desktop and iPhone. [GPT-Live costs](https://developers.openai.com/api/docs/guides/voice-latency-cost), [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
@@ -95,6 +95,7 @@ On a development host, `TOT_HARNESS_PERFORMANCE=1` records one numeric `tot.voic
 
 - Web and PWA clients don't support Live Voice.
 - On Linux, Rune uses the current default desktop microphone and output through PipeWire's PulseAudio service or PulseAudio when available. It falls back to ALSA without a desktop audio server.
-- To interrupt Tot, start talking. GPT-Live decides whether to stop, so a brief "mm-hmm" doesn't cut Tot off. Tot's queued audio is cleared only after GPT-Live has heard at least two of your own words over it and stopped speaking. Words that repeat what Tot just said are treated as its echo. **Mute** silences only your microphone. Tot keeps speaking, and anything you said before muting is still sent. On iPhone, iOS voice processing removes Tot's voice from the microphone, so you can talk over it at any time.
+- Rune filters low-frequency rumble from call input. This does not remove nearby voices or replace hardware echo cancellation. iPhone keeps its built-in voice processing.
+- To interrupt Tot, start talking. GPT-Live decides when to yield. Any speech already in the device's queue can finish playing. Tot does not clear that queue based on late captions or a pause in audio packets. **Mute** silences only your microphone. Tot keeps speaking, and anything you said before muting is still sent. On iPhone, iOS voice processing helps keep speaker audio out of the microphone.
 - Desktop audio has no echo cancellation. While Tot speaks, Rune keeps the microphone from the host and listens locally for voiced speech. Short noises such as coughs, taps and clicks don't count. If your voice stays about 10 dB louder than Tot's echo for a fifth of a second, Rune opens the microphone with your first words, and GPT-Live decides whether to yield. Rune doesn't stop Tot on that local cue alone. On loud external speakers, Tot's echo can mask your voice and Tot keeps talking. Use headphones, lower the volume, or end the call. Desktop echo cancellation is a separate follow-up; it hasn't been added or validated.
 - The iPhone app has no settings field for the key. Set the key on the host.
