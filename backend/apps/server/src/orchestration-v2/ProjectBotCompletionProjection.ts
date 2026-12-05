@@ -1,7 +1,13 @@
-import { type MessageId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { type MessageId, type OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
 import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
+
+const maxAssignmentRuns = 256;
+const maxAssignmentInputs = 512;
+const activeAssignmentRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+  ["running", "waiting", "starting", "preparing"].includes(run.status);
 
 /** Completion ownership follows native run and task IDs, independent of transcript pagination. */
 export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompletions")(function* (
@@ -185,5 +191,63 @@ const includeActiveOrigins = Effect.fnUntraced(function* (
     messages: [...messages.values()].sort((a, b) =>
       DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id)),
     subagents: [...tasks.values()],
+  };
+});
+
+/** Assignment verification reads canonical inputs separately from the pinned UI window. */
+export const includeProjectBotAssignmentInputs = Effect.fn("includeProjectBotAssignmentInputs")(function* (
+  sql: SqlClient,
+  projection: OrchestrationV2ThreadProjection,
+  throughRunId: RunId,
+  readRecords: ThreadManagementServiceShape["getThreadRecords"],
+) {
+  const { id: threadId } = projection.thread;
+  if (!threadId.startsWith("tot-project-bot:") ||
+      !projection.runs.some((run) => run.id === throughRunId && activeAssignmentRun(run)))
+    return projection;
+
+  const rows = yield* sql<{ run_id: string }>`
+    SELECT candidate.run_id
+    FROM orchestration_v2_projection_runs AS anchor
+    JOIN orchestration_v2_projection_runs AS candidate ON candidate.thread_id = anchor.thread_id
+      AND candidate.ordinal BETWEEN anchor.ordinal - ${maxAssignmentRuns - 1} AND anchor.ordinal
+    WHERE anchor.thread_id = ${threadId} AND anchor.run_id = ${throughRunId}
+    ORDER BY candidate.ordinal ASC
+  `;
+  if (!rows.length) return projection;
+  const runIds = rows.map(({ run_id }) => RunId.make(run_id));
+  const inputs = yield* readRecords(threadId, ["runs", "messages", "turnItems"], {
+    runIds, messageRunIds: runIds, turnItemRunIds: runIds,
+    messageRoles: ["user"], turnItemTypes: ["user_message"], messageLimit: maxAssignmentInputs + 1,
+  });
+  const messages = inputs.messages.map(({ context, ...message }) => ({
+    ...message,
+    text: message.createdBy === "user" ? message.text : "",
+    attachments: [],
+    ...(context?.totProjectHandoff
+      ? { context: { version: 1 as const, records: [], totProjectHandoff: {} } }
+      : {}),
+  }));
+  const turnItems = inputs.turnItems.flatMap((item) => item.type === "user_message"
+    ? [{ ...item, text: "", attachments: [], context: undefined }]
+    : []);
+  const throughRun = inputs.runs.find((run) => run.id === throughRunId);
+  if (!throughRun || !activeAssignmentRun(throughRun) || inputs.runs.length !== rows.length ||
+      messages.length > maxAssignmentInputs || turnItems.length > maxAssignmentInputs ||
+      Buffer.byteLength(JSON.stringify([messages, turnItems])) > 512 * 1024)
+    return projection;
+  const merge = <T extends { readonly id: string }>(recent: readonly T[], canonical: readonly T[]) =>
+    [...new Map([...recent, ...canonical].map((row) => [row.id, row])).values()];
+  const window = new Set(runIds);
+  return {
+    ...projection,
+    // Do not certify older input rows retained for unrelated control/completion work.
+    runs: merge(projection.runs.filter((run) => run.ordinal > throughRun.ordinal), inputs.runs)
+      .sort((a, b) => a.ordinal - b.ordinal),
+    messages: merge(projection.messages.filter((message) =>
+      message.role !== "user" || message.runId === null || !window.has(message.runId)), messages),
+    turnItems: merge(projection.turnItems.filter((item) =>
+      item.type !== "user_message" || item.runId === null || !window.has(item.runId)), turnItems),
+    projectBotAssignmentThroughRunId: throughRunId,
   };
 });

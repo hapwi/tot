@@ -115,7 +115,7 @@ fn failed_catalog_still_reads_main_and_the_cached_project() {
                 }
             }
             let (status, body) = match first.split_whitespace().nth(1).unwrap() {
-                "/api/act-as" => ("503 Unavailable", "{}"),
+                "/api/act-as" | "/api/act-as?settledProject=project" => ("503 Unavailable", "{}"),
                 "/api/messages?limit=50&view=native" => (
                     "200 OK",
                     r#"{"messages":[{"role":"assistant","text":"Main"}]}"#,
@@ -2838,6 +2838,42 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         assert!(rt.state.refresh.is_pending(), "the blocked catalog is independent of history");
         drop(release);
     }
+}
+
+#[test]
+fn cold_project_history_retries_before_the_periodic_read() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        interrupted_history: 1,
+        catalog: Some(json!({
+            "projectBots":[{"id":"project","name":"Field Notes","threadId":"bot-thread"}],
+            "activityWorkersCurrent":true,
+            "activityWorkers":[]
+        })),
+        worker_history: vec![json!({
+            "type":"assistant_message","itemId":"cold","messageId":"cold","text":"First project reply"
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture);
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.catalog.activity_workers_current = Some(false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.load();
+    pump(&mut rt, "initial conversation backend 503", |s| {
+        matches!(s.history_error, Some(HistoryNotice::Reconnecting))
+    });
+    assert!(rt.state.messages.is_empty());
+    pump(&mut rt, "first project reply without a host event or the periodic read", |s| {
+        s.messages.iter().any(|m| m.text == "First project reply")
+    });
+    assert!(rt.state.history_error.is_none());
+    pump(&mut rt, "a fresh worker roster after reconnect", |s| {
+        s.catalog.activity_workers_current == Some(true)
+    });
 }
 
 #[test]

@@ -230,7 +230,7 @@ impl DesktopClient {
         let state: StateEnvelope = self.execute(
             self.client
                 .get(self.origin.join("/api/state").unwrap())
-                .query(&[("messages", "1")]),
+                .query(&[("native", "1"), ("messages", "1")]),
         )?;
         let owner_name = self
             .get_json::<ProfileNameEnvelope>("/api/profile/name")

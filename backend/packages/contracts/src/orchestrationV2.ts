@@ -3297,6 +3297,7 @@ export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2Dispatc
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
   projectBotMessageIds: Schema.optionalKey(Schema.Array(MessageId).check(Schema.isMaxLength(32))),
+  projectBotAssignmentRunId: Schema.optionalKey(RunId),
   recoverProjectBotCompletions: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
@@ -3714,7 +3715,10 @@ export const OrchestrationV2RpcSchemas = {
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,
-    output: OrchestrationV2ThreadProjection,
+    output: OrchestrationV2ThreadProjection.mapFields((fields) => ({
+      ...fields,
+      projectBotAssignmentThroughRunId: Schema.optionalKey(RunId),
+    })),
   },
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,

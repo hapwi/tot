@@ -177,15 +177,33 @@ export function explicitlyAssignedProject(request: string, projects: readonly Pr
   return recipient;
 }
 
-export function assignmentProjectName(subject: string, projects: readonly ProjectNames[]) {
+export function assignmentProjectName(subject: string, projects: readonly ProjectNames[], allowOneMissingLetter = false) {
   const name = tokens(subject).join(" ").replace(/^the /, "");
   const alias = name.replace(/ (?:project bot|project|bot)$/, "");
   const compact = alias.replaceAll(" ", "");
   const matches = projects.filter((project) => projectNames(project, true).some((words) =>
     words.join(" ") === name || words.join(" ") === alias ||
       (compact.length >= 5 && words.join("") === compact)));
-  return matches.length === 1 ? matches[0]!.id : undefined;
+  if (matches.length || !allowOneMissingLetter || !/^[a-z]{8,}$/.test(compact))
+    return matches.length === 1 ? matches[0]!.id : undefined;
+  const near = projects.filter((project) => projectNames(project, true).some((words) => {
+    const value = words.join("");
+    if (value.length !== compact.length + 1) return false;
+    const index = [...compact].findIndex((character, index) => character !== value[index]);
+    return index === -1 || value.slice(index + 1) === compact.slice(index);
+  }));
+  return near.length === 1 ? near[0]!.id : undefined;
 }
+
+export function mentionsAssignmentProject(text: string, project: ProjectNames) {
+  const words = tokens(text);
+  return projectNames(project, true).some((name) => {
+    const compact = name.join("");
+    return windows(words, name.length).some((part) => part.join(" ") === name.join(" ")) ||
+      (compact.length >= 5 && words.includes(compact));
+  });
+}
+
 /** "t3 tot checker" against "yogi-tot-checker": same length, one word swapped. */
 function nearName(words: string[], project: ProjectNames) {
   for (const name of projectNames(project)) {

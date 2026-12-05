@@ -8,16 +8,16 @@ import type { Store } from "../store.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { projectBotBinding, registeredProjectBotThreads } from "./project-bots.ts";
-import { assignmentProjectName, explicitlyAssignedProject, type ProjectNames } from "./specialist-routing.ts";
+import { assignmentProjectName, explicitlyAssignedProject, mentionsAssignmentProject, type ProjectNames } from "./specialist-routing.ts";
 
-const maxEvidenceTurns = 6;
+const maxEvidenceTurns = 8;
 const maxEvidenceLength = 4000;
 const evidenceTurn = { type: "string", minLength: 1, maxLength: maxEvidenceLength };
 
 export const projectBotAssignmentTool: McpTool = {
   name: "tot_project_assignment",
   description:
-    "Send work to another registered project bot only when the user explicitly assigns it there. Find its exact ID with tot_personas list. For a complete instruction in the current turn, quote that message as evidence. If the current user explicitly asks to start previously assigned work, supply the complete original instruction and every intervening user follow-up through the current message as an array of exact quotes, oldest first. Preserve the task and every limit. Do not send examples, unrelated history, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
+    "Send work to another registered project bot only when the user explicitly assigns it there. Find its exact ID with tot_personas list. For a complete instruction in the current turn, quote that message as evidence. If the current user explicitly asks to start previously assigned work, quote the complete original instruction, the actual instruction to contact the named project if it was separate, every task-related correction or limit, and the live start in order. Unrelated messages need not be quoted when the live start names the project. The host checks intervening inputs. Do not quote worker notes, examples, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -37,6 +37,7 @@ export const projectBotAssignmentTool: McpTool = {
 };
 
 type EvidenceOrigin = { workId: string; runId: string; messageId: string };
+type VerifiedEvidence = { origins: EvidenceOrigin[]; quotes: string[] };
 
 export type ProjectBotAssignment = {
   id: string;
@@ -73,13 +74,16 @@ function quotedTurns(value: unknown): string[] {
   return turns.map((text: string) => text.trim());
 }
 
-function evidenceOrigins(
+function verifyEvidence(
   chat: T3ChatCoordinator,
   projection: ChatProjection,
   runId: string,
   currentMessageId: string,
   quotes: readonly string[],
-): EvidenceOrigin[] {
+  target: ProjectNames,
+  sparse: boolean,
+  combined: boolean,
+): VerifiedEvidence {
   const { store } = chat;
   const session = chat.requireSession();
   const { id: threadId, projectId } = projection.thread;
@@ -88,11 +92,12 @@ function evidenceOrigins(
   const userItems = projection.turnItems.filter((item) => item.type === "user_message");
   const current = projection.runs.find((run) => run.id === runId && run.threadId === threadId);
   const origins: EvidenceOrigin[] = [];
+  const verified: string[] = [];
   const missing = () => new Error(quotes.length === 1
     ? "A cross-project assignment needs this run's complete, exact user instruction."
-    : "Quote the complete original user instruction and every intervening user message through this run's current instruction.");
+    : "Quote the complete original user instruction and its task-related follow-ups through this run's current instruction.");
   if (!current) throw missing();
-  const quote = (message: (typeof messages)[number], id: string, expected: string) => {
+  const evidence = (message: (typeof messages)[number]) => {
     const binding = actingFor(store, { ...exact, messageId: message.id });
     if (!binding || binding.projectId !== projectId || binding.route !== "persona" ||
         message.createdBy !== "user" || message.notification || message.scheduledTaskId ||
@@ -115,16 +120,19 @@ function evidenceOrigins(
         throw missing();
       text = chat.work(workId)?.request ?? "";
     }
-    if (text.trim() !== expected) throw missing();
-    origins.unshift({ workId, runId: id, messageId: message.id });
+    return { text: text.trim(), workId };
   };
   if (quotes.length === 1) {
     const message = messages.find((item) => item.id === currentMessageId && item.runId === runId);
     if (!message) throw missing();
-    quote(message, runId, quotes[0]!);
-    return origins;
+    const { text, workId } = evidence(message);
+    if (text !== quotes[0]) throw missing();
+    return { origins: [{ workId, runId, messageId: message.id }], quotes: [text] };
   }
+  if (projection.projectBotAssignmentThroughRunId !== runId)
+    throw new Error("Could not verify the complete assignment history on this host. No assignment was sent.");
   let ordinal = current.ordinal;
+  let index = quotes.length - 1;
   for (const run of projection.runs.filter((item) => item.threadId === threadId &&
       item.ordinal <= current.ordinal).toSorted((a, b) => b.ordinal - a.ordinal)) {
     if (run.ordinal !== ordinal-- || !run.userMessageId) throw missing();
@@ -137,39 +145,83 @@ function evidenceOrigins(
     for (const item of items.toSorted((a, b) => b.ordinal - a.ordinal)) {
       const message = byId.get(item.messageId);
       if (!message) throw missing();
-      if (message.createdBy !== "user") continue;
+      const kind = store.get(`persona-request-kind:${threadId}:${message.id}`);
+      if (message.createdBy !== "user" ||
+          (message.creationSource === "server" && (kind === "continuation" || kind === "routine"))) continue;
       if (!origins.length && (message.id !== currentMessageId || run.id !== current.id)) throw missing();
+      const { text, workId } = evidence(message);
+      if (text === quotes[index]) {
+        index--;
+      } else {
+        // A reference to "this work" in the separate contact request must bind
+        // to the immediately preceding genuine user instruction.
+        if (!origins.length || !sparse || (combined && index === 0)) throw missing();
+        if (!retainedLimit(text, target)) {
+          if (assignmentContext(text, target)) throw missing();
+          continue;
+        }
+      }
       if (["cancelled", "interrupted", "rolled_back"].includes(run.status))
         throw new Error("A source turn was stopped. No assignment was sent.");
-      quote(message, run.id, quotes[quotes.length - 1 - origins.length]!);
-      if (origins.length === quotes.length) return origins;
+      origins.unshift({ workId, runId: run.id, messageId: message.id });
+      verified.unshift(text);
+      if (index < 0) {
+        quotedTurns(verified);
+        return { origins, quotes: verified };
+      }
     }
   }
   throw missing();
 }
 
-function startInstruction(text: string, target: string, projects: readonly ProjectNames[]) {
-  const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?/i, "");
-  if (/^(?:go ahead and )?start (?:it|this|the work|the task)[.!]?$/i.test(lead)) return true;
-  const subject = lead.match(/^(?:go ahead and )?start (?:the )?(.+) (?:work|task)[.!]?$/i)?.[1] ??
+function startSubject(text: string) {
+  const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?(?:(?:can|could) (?:we|you) (?:also )?)?/i, "");
+  return lead.match(/^(?:go ahead and )?start (?:the )?(.+?) (?:work|task|changes)(?: locally)?(?:\s*[.!?]\s*t{1,2}ell the bot)?\s*[.!?]?$/i)?.[1] ??
     lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1];
-  return Boolean(subject && assignmentProjectName(subject, projects) === target);
+}
+
+function startInstruction(text: string, target: string, projects: readonly ProjectNames[]) {
+  if (/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?(?:go ahead and )?start (?:it|this|the work|the task)[.!]?$/i.test(text))
+    return true;
+  const subject = startSubject(text);
+  return subject !== undefined && assignmentProjectName(subject, projects, true) === target;
+}
+
+const preference = /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L}\p{N}.+-]* if (?:possible|feasible)[.!?]?$/iu;
+const limit = /\b(?:(?:do not|don['’]?t|never|must not|no) (?:start|resume|send|forward|share|relay|disclose|give|contact|message|publish|host|deploy|install|restart|merge)|(?:local(?:ly)?|private) only|only (?:locally|in (?:the )?(?:local|private))|keep (?:it |the .*? )?(?:private|local)|(?:until|then) we can host)\b/i;
+const stop = /(?:^|[.!?]\s+|\b(?:please|also)\s+)(?:(?:can|could) (?:we|you) )?(?:wait|stop|pause|hold|defer|cancel|forget (?:it|this|that)|put (?:it|this|that) on hold|don['’]?t (?:do|start|send|touch|work on)|do not (?:do|start|send|touch|work on))\b|\b(?:instead|not yet|not ready|leave (?:it|this|that) alone)\b/i;
+
+function retainedLimit(text: string, target: ProjectNames) {
+  return /^(?:do not|don['’]t) (?:publish|deploy|install|restart|merge)[.!]?$/i.test(text) ||
+    (mentionsAssignmentProject(text, target) && !stop.test(text) &&
+      /\b(?:is not|isn['’]?t) set ?up yet\b/i.test(text) &&
+      /\b(?:until|then) we can host there[.!?]?$/i.test(text));
+}
+
+function assignmentContext(text: string, target: ProjectNames) {
+  return mentionsAssignmentProject(text, target) || preference.test(text) ||
+    limit.test(text) || stop.test(text) || /\b(?:that (?:agent|bot|project)|this (?:assignment|task|work))\b/i.test(text);
+}
+
+function contextualHandoff(original: string, followup: string, projectId: string, projects: readonly ProjectNames[]) {
+  const host = original.match(/^(?:would we be able to|can we) host on ([a-z0-9-]+)\.[a-z]{2,} and (?:add|build|create|design) \S/i)?.[1];
+  const name = followup.match(/^(?:can|could) we use [\w.+-]+ for (?:the )?[^?.!]+? on (.+?)\s*\?\s*(?:can|could) you (?:message|tell|ask) that (?:agent|bot) to start (?:this|the) work(?: up so it works)?[.!?]?$/i)?.[1];
+  return Boolean(host && name && assignmentProjectName(host, projects) === projectId &&
+    assignmentProjectName(name, projects) === projectId);
 }
 
 function validAssignment(
   quotes: readonly string[],
-  target: string,
+  target: ProjectNames,
   projects: readonly ProjectNames[],
 ) {
-  if (explicitlyAssignedProject(quotes[0]!, projects) !== target) return false;
-  if (quotes.length === 1) return true;
-  if (!startInstruction(quotes.at(-1)!, target, projects)) return false;
-  // Only carry adjacent implementation preferences, explicit limits, or repeat start requests.
-  // A new topic, changed target, status question, or pause is not an authorization chain.
-  return quotes.slice(1, -1).every((text) =>
-    startInstruction(text, target, projects) ||
-    /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L}\p{N}.+-]* if (?:possible|feasible)[.!?]?$/iu.test(text) ||
-    /^(?:do not|don't) (?:publish|deploy|install|restart|merge)[.!]?$/i.test(text));
+  const direct = explicitlyAssignedProject(quotes[0]!, projects) === target.id;
+  if (quotes.length === 1) return direct;
+  const combined = !direct && contextualHandoff(quotes[0]!, quotes[1]!, target.id, projects);
+  if (!(direct || combined) || !startInstruction(quotes.at(-1)!, target.id, projects)) return false;
+  return quotes.slice(combined ? 2 : 1, -1).every((text) =>
+    startInstruction(text, target.id, projects) || preference.test(text) ||
+    (retainedLimit(text, target) && !explicitlyAssignedProject(text, projects)));
 }
 
 async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotAssignment) {
@@ -284,7 +336,7 @@ export async function projectBotAssignment(
       Object.keys(args).length !== 3
     )
       throw new Error("Choose a recipient and quote the exact authorized user assignment.");
-    const quotes = quotedTurns(args.evidence);
+    const requestedQuotes = quotedTurns(args.evidence);
     const bots = actAs.projectBots();
     const target = bots.find((bot) => bot.id === args.id);
     if (
@@ -297,8 +349,23 @@ export async function projectBotAssignment(
     if (!binding?.messageId || binding.stopped || binding.route !== "persona")
       throw new Error("A cross-project assignment needs this run's complete, exact user instruction.");
     const messageId = binding.messageId;
-    const origins = evidenceOrigins(chat, projection, run.id, messageId, quotes);
-    if (!validAssignment(quotes, target.id, bots.map((bot) => ({ ...bot, ...bot.projectIdentity }))))
+    const projects = bots.map((bot) => ({ ...bot, ...bot.projectIdentity }));
+    const names = projects.find((project) => project.id === target.id)!;
+    const subject = startSubject(requestedQuotes.at(-1)!);
+    const sparse = requestedQuotes.length > 1 && subject !== undefined &&
+      assignmentProjectName(subject, projects, true) === target.id;
+    const combined = requestedQuotes.length > 1 &&
+      explicitlyAssignedProject(requestedQuotes[0]!, projects) !== target.id &&
+      contextualHandoff(requestedQuotes[0]!, requestedQuotes[1]!, target.id, projects);
+    const history = requestedQuotes.length === 1 ? projection : await chat.rpc.request(
+      "orchestration.getThreadProjection", { threadId: projection.thread.id, projectBotAssignmentRunId: run.id },
+    );
+    assertCurrent();
+    if (history.thread.id !== projection.thread.id || history.thread.projectId !== senderProject)
+      throw new Error("The sending conversation changed. No assignment was sent.");
+    const verifiedEvidence = verifyEvidence(chat, history, run.id, messageId, requestedQuotes, names, sparse, combined);
+    const { origins, quotes } = verifiedEvidence;
+    if (!validAssignment(quotes, names, projects))
       throw new Error(
         "The quoted instruction must explicitly assign this task to one unambiguous registered project. A mention is not a handoff.",
       );
@@ -338,10 +405,14 @@ export async function projectBotAssignment(
         live.thread.interactionMode === "plan"
       )
         throw new Error("The sending assignment changed, is stopped or held, or is in plan mode.");
-      if (verified && (
-        JSON.stringify(evidenceOrigins(chat, verified, run.id, messageId, quotes)) !== JSON.stringify(origins) ||
-        !validAssignment(quotes, target.id, actAs.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity })))
-      )) throw new Error("The sending assignment changed. No assignment was sent.");
+      if (verified) {
+        const liveProjects = actAs.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity }));
+        const liveTarget = liveProjects.find((project) => project.id === target.id);
+        if (!liveTarget || !validAssignment(quotes, liveTarget, liveProjects) ||
+            JSON.stringify(verifyEvidence(chat, verified, run.id, messageId, requestedQuotes, liveTarget, sparse, combined)) !==
+              JSON.stringify(verifiedEvidence))
+          throw new Error("The sending assignment changed. No assignment was sent.");
+      }
       return true;
     };
     mayDispatch();
