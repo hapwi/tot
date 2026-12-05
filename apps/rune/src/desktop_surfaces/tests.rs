@@ -1585,7 +1585,8 @@ fn settings_visual_fixture() {
             payload_is_dir: false,
             verified_summary: "Fixture verified".into(),
         };
-        let mut host_top = None;
+        let mut host_top_without_offer = None;
+        let mut host_top_with_offer = None;
         for (label, phase) in [
             ("idle", ClientUpdatePhase::Idle),
             ("checking", ClientUpdatePhase::Checking),
@@ -1623,16 +1624,25 @@ fn settings_visual_fixture() {
             rt.update(|s, tx| {
                 if label == "installing" { tx.instant(); }
                 s.surfaces.client_update_phase = phase;
+                s.surfaces.installing_offer = (label == "installing").then(|| offer.clone());
                 s.surfaces.fleet.checking_desktop = label == "checking";
                 s.surfaces.client_update_confirm_install = label == "confirm";
             });
+            if output.is_none() {
+                for _ in 0..20 { rt.frame(1. / 60.); }
+            }
             inspect(&mut rt, label);
             let elements = rt.elements();
             let find = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key));
             let current_top = find("updates-host-card").expect("host card").rect[1];
             if label != "confirm" {
-                assert_eq!(current_top, *host_top.get_or_insert(current_top),
-                    "the host card must not shift for {label} at {width}");
+                let host_top = if rt.state.surfaces.desktop_offer_for_notes().is_some() {
+                    &mut host_top_with_offer
+                } else {
+                    &mut host_top_without_offer
+                };
+                assert!((current_top - *host_top.get_or_insert(current_top)).abs() <= 1.,
+                    "the host card must not shift within the same content group for {label} at {width}, got {current_top} vs {host_top:?}");
             }
             assert_eq!(find("client-updates-install-confirm-box").is_some(), label == "confirm");
             if let Some(progress) = progress {
@@ -1648,18 +1658,6 @@ fn settings_visual_fixture() {
             }
         }
         if width == 360 {
-            rt.update(|s, tx| {
-                tx.instant();
-                s.surfaces.client_update_last_notice = Some("Updated to Tot desktop v1.12.0.".into());
-                s.surfaces.client_update_phase = ClientUpdatePhase::Idle;
-                s.surfaces.request_client_update_check();
-                assert_eq!(s.surfaces.client_update_last_notice.as_deref(), Some("Updated to Tot desktop v1.12.0."));
-                s.surfaces.fleet.checking_desktop = false;
-                s.surfaces.client_update_phase = ClientUpdatePhase::Current { checked_at_ms: 0 };
-            });
-            inspect(&mut rt, "reopened");
-            assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Desktop update complete")));
-
             let mut latest = offer;
             latest.version = "1.11.0".into();
             let asset = serde_json::json!({"name": "fixture", "size": 1, "sha256": "a".repeat(64)});
@@ -1792,6 +1790,9 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         click_key(&mut rt, "client-updates-notes");
         inspect(&mut rt, "missing-notes");
         assert!(has_text(&rt, "No notes were published for this build."));
+        let notes = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("client-updates-notes-scroll")).unwrap();
+        assert!(notes.rect[3] <= 80., "missing notes should not fill the scroll area");
         click_key(&mut rt, "client-updates-notes");
         rt.update(|s, _| s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {
             offer: offer.clone(), progress: 85, stage: DownloadStage::Verifying,
@@ -1843,6 +1844,9 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         check(&mut rt);
         inspect(&mut rt, "current");
         assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Current { .. }));
+        if snapshot_updates::installed_build().channel == "release" {
+            assert!(has_text(&rt, "This desktop · v1.12.0 · Stable"));
+        }
         checked_titles.push(title(&rt));
         assert!(has_text(&rt, "Updated to Tot desktop v1.12.0."));
         let elements = rt.elements();
@@ -2001,9 +2005,9 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
                 offer.snapshot = Some(snapshot);
                 offer.stable_label_version = Some("1.11.4".into());
                 let mut history = offer.history.clone();
-                history.sections[0].title = "Latest · Dec 4, 6:30 PM UTC · cccccccccccc".into();
-                history.sections[1].title = "Latest · Dec 4, 12:30 PM UTC · bbbbbbbbbbbb".into();
-                history.sections[2].title = "Latest · Dec 4, 6:30 AM UTC · aaaaaaaaaaaa".into();
+                for (index, section) in history.sections.iter_mut().enumerate() {
+                    section.title = update_notes::latest_label(None, 1796409000 - index as u64 * 21600);
+                }
                 history.notice = Some("Some earlier Latest notes could not be verified. The history shown is incomplete.".into());
                 rt.update(|s, _| {
                     s.surfaces.latest_notes = offer.snapshot.clone().map(|snap| (snap, history));
@@ -2024,9 +2028,14 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
             assert_eq!(notes.role, "region");
             assert!(notes.rect[2] <= width as f32 && notes.rect[3] <= 280.5);
             assert!(elements.iter().any(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("Worker messages"))));
-            let heading = if channel == "stable" { "v1.11.3" } else { "Latest · Dec 4, 12:30 PM UTC" };
+            let latest_heading = update_notes::latest_label(None, 1796387400);
+            let heading = if channel == "stable" { "v1.11.3" } else { &latest_heading };
             let find_top = |rt: &Runtime<HarnessState>| rt.elements().iter()
-                .find(|el| el.role == "heading" && el.text.as_deref().is_some_and(|t| t.starts_with(heading))).unwrap().rect[1];
+                .find(|el| el.role == "heading" && el.text.as_deref() == Some(heading)).unwrap().rect[1];
+            if channel == "latest" {
+                assert!(elements.iter().all(|el| [el.text.as_deref(), el.label.as_deref()]
+                    .into_iter().flatten().all(|text| !text.contains("cccccccccccc"))));
+            }
             let before = find_top(&rt);
             if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
                 renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);

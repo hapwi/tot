@@ -7,7 +7,7 @@ draft release, and an Actions artifact on their own do not offer an update.
 
 In Rune desktop, open **Settings → Updates** and select **Stable** or **Latest**.
 The choice is local to that computer. It changes what Tot checks for, not what
-is installed. The desktop displays its installed version and commit. When a
+is installed. The desktop shows its build label instead of a commit hash. When a
 snapshot is available, download it and confirm **Install & relaunch**.
 If this desktop also runs the Tot host, the controlling desktop updates the
 bundled host through its existing update boundary. Active work, instance and
