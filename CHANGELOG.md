@@ -6,7 +6,6 @@ Candidate: 1.12.0
 
 ### Desktop
 
-- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat. Saved attention no longer waits for the next channel refresh.
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
 
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
@@ -16,6 +15,8 @@ Candidate: 1.12.0
 - Linux docks recognize a running Tot window and show its app icon.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
+
+- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat. Saved attention no longer waits for the next channel refresh.
 
 ### Maintenance
 
