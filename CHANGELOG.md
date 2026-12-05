@@ -12,6 +12,10 @@
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
+### Desktop
+
+- Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
+
 ### iPhone development build
 
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.

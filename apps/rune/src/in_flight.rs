@@ -59,10 +59,20 @@ impl Attention {
     }
 }
 
+impl State {
+    pub(crate) fn flight_activity_shown(&self) -> bool {
+        self.in_flight || self.show_flight_inspector
+    }
+}
+
 pub(crate) fn enter(s: &mut State) {
     s.surfaces.close();
     s.leave_for_surface();
     s.in_flight = true;
+    refresh_on_open(s);
+}
+
+pub(crate) fn refresh_on_open(s: &mut State) {
     s.attention.confirm = None;
     s.attention.action_error = None;
     refresh(s);
@@ -112,7 +122,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
             refresh(s);
         }
         s.attention.scope = Some(scope);
-        changed |= s.in_flight;
+        changed |= s.flight_activity_shown();
         s.attention.confirm = None;
         s.attention.action_error = None;
     }
@@ -122,18 +132,18 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         match result {
             Ok(snapshot) if s.attention.scope.as_ref().is_none_or(|scope| scope.matches(&snapshot)) => {
                 let cleared_error = s.attention.read_error.take().is_some();
-                changed |= s.in_flight && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
+                changed |= s.flight_activity_shown() && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
                 s.attention.snapshot = Some(snapshot);
             }
             Ok(_) => {
                 s.attention.snapshot = None;
                 s.attention.read_error = Some("The workspace changed. Checking its attention items again.".into());
-                changed |= s.in_flight;
+                changed |= s.flight_activity_shown();
             }
             Err(error) => {
                 let discarded = error.clear_snapshot && s.attention.snapshot.take().is_some();
                 if error.clear_snapshot { s.catalog.unfinished_work = None; }
-                changed |= s.in_flight && (discarded || s.attention.read_error.as_deref() != Some(&error.message));
+                changed |= s.flight_activity_shown() && (discarded || s.attention.read_error.as_deref() != Some(&error.message));
                 s.attention.read_error = Some(error.message);
             }
         }
@@ -149,7 +159,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 Ok(())
             }
             Ok(AttentionReceipt::ProjectChat { bot_id, thread_id, draft }) => {
-                if s.in_flight && s.can_chat {
+                if s.flight_activity_shown() && s.can_chat {
                     if s.catalog.project_bots.iter().any(|bot|
                         bot.id == bot_id && bot.thread_id.as_deref() == Some(&thread_id)) {
                         open_retry_draft(s, bot_id, &draft);
@@ -170,7 +180,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         refresh(s);
         changed = true;
     }
-    if s.in_flight && now >= s.attention.next_read {
+    if s.flight_activity_shown() && now >= s.attention.next_read {
         s.attention.next_read = now + 5.;
         refresh(s);
     }

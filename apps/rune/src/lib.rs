@@ -223,6 +223,7 @@ struct State {
     expanded_settled: HashSet<String>,
     can_operate: bool,
     in_flight: bool,
+    show_flight_inspector: bool,
     show_personas: bool,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
@@ -879,7 +880,7 @@ impl State {
         if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible
             || self.away_from_latest || !self.transcript_shown() || !self.history_loaded
             || self.transcript_opening.is_some() || self.media.viewer.is_some()
-            || self.palette.open || self.add_project.open
+            || self.palette.open || self.add_project.open || self.show_flight_inspector
             || self.history_error.is_some() || self.catalog_error.is_some() { return false; }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { .. })) { return false; }
         let Some(scroll) = self.transcript_scroll.get() else { return false; };
@@ -1133,6 +1134,7 @@ impl State {
         self.sidebar = false;
         self.show_team = false;
         self.in_flight = false;
+        self.show_flight_inspector = false;
         self.show_personas = false;
         self.show_companion_pane();
         self.changes_menu.open = false;
@@ -1569,7 +1571,7 @@ impl State {
         if self.show_personas {
             return persona_working;
         }
-        if self.in_flight {
+        if self.flight_activity_shown() {
             return persona_working || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
                 .is_some_and(|workers| !workers.is_empty())) || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
@@ -1650,6 +1652,7 @@ impl State {
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.in_flight = false;
+        self.show_flight_inspector = false;
         self.show_personas = false;
         self.show_team = false;
         self.pins.close_menu();
@@ -1706,6 +1709,7 @@ impl State {
         self.window_actions.visible
             && !self.palette.open
             && !self.add_project.open
+            && !self.show_flight_inspector
             && (!self.surfaces.is_open() || self.work_area_state.bench.split())
             && !self.surfaces.sidebar_update_open()
             && self.media.viewer.is_none()
@@ -1768,6 +1772,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !s.embedded && s.media.viewer.is_some() {
+        return false;
+    }
+    if s.show_flight_inspector {
         return false;
     }
     if ev.is_command('k') && !ev.mods.shift && !ev.mods.alt {
@@ -2198,7 +2205,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             (updates.take(MAIN), updates.take(THREADS) | scoped)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
-        if activity_changed && s.in_flight { in_flight::refresh(s); }
+        if activity_changed && s.flight_activity_shown() { in_flight::refresh(s); }
         if main || threads || projects {
             if main { s.activity.refresh_coordinator_if_idle(&s.host); }
             let visible_thread_changed = if s.page == Page::Main { main } else { threads };
@@ -2269,7 +2276,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     s.warm_recent_project();
     let ticking = s.catalog.project_bots.iter().any(|c| {
-        let visible = s.in_flight || match &s.page {
+        let visible = s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };
@@ -2536,6 +2543,7 @@ impl State {
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
             in_flight: false,
+            show_flight_inspector: false,
             show_personas: false,
             desktop_navigation: false,
             palette: Default::default(),

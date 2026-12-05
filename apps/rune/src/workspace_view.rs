@@ -1306,6 +1306,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
 }
 
 fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+    let inspector = s.show_flight_inspector;
     let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
     let mut paused = 0usize;
@@ -1364,8 +1365,24 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .gap(8.)
         .items_center();
     let has_attention = unfinished.is_some_and(|items| !items.is_empty());
-    if has_attention {
+    if inspector || has_attention {
         heading = heading.child(label("In flight", TITLE, c.text)).child(el().grow(1.));
+    }
+    heading = heading.child(summary);
+    if inspector {
+        heading = heading.child(
+            well(row().key("close-flight-inspector").h(if narrow { 44. } else { 30. })
+                .px(10.).items_center(), c, 8.)
+                .hover_fill(c.well_hover)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label("Done, back to Tot chat")
+                .help("Close · Esc")
+                .focusable(true)
+                .press_on_return()
+                .on_press_tx(close_flight_inspector)
+                .child(label("Done", LABEL, c.text)),
+        );
     }
 
     let mut top = col()
@@ -1374,14 +1391,15 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .min_h(if docked { SIDEBAR_DOCK_HEIGHT } else { 0. })
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    if s.embedded {
+    if s.embedded && !inspector {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
-    let header = if has_attention || has_summary { Some(top.child(heading.child(summary))) }
+    let header = if inspector || has_attention || has_summary { Some(top.child(heading)) }
         else if s.embedded || docked { Some(top) } else { None };
 
     let mut list = col()
+        .key("flight-list")
         .grow(1.)
         .shrink()
         .min_h(0.)
@@ -1545,7 +1563,29 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .items_center()
         .children(header)
         .child(list);
-    panel_frame(page, c)
+    if inspector { page } else { panel_frame(page, c) }
+}
+
+fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
+    s.show_flight_inspector = false;
+    let target = if activity::composer_activity(s).has_workers() { "composer-activity" } else { "message" };
+    tx.focus_when_shown(target, tx.by_keys());
+}
+
+fn flight_inspector(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], narrow: bool) -> El {
+    let [top, right, bottom, left] = safe;
+    let margin = if narrow { 12. } else { 24. };
+    let w = (size.0 - left - right - margin * 2.).clamp(0., 560.);
+    let h = (size.1 - top - bottom - margin * 2.).clamp(0., 300.);
+    let dialog = floating_surface(
+        col().key("flight-inspector").role("dialog").label("In flight")
+            .size(w, h).modal_tx(true, close_flight_inspector)
+            .child(flight_view(s, c, narrow, false)),
+        c, 14.,
+    );
+    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .fill(Color::BLACK.alpha(if c.dark { 0.40 } else { 0.23 }))
+        .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
 }
 
 fn open_channels(c: &Colors) -> El {
@@ -2068,6 +2108,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 |s: &mut State, id, pinned| {
                     s.set_project_pinned(&id, pinned);
                 },
+            ));
+        }
+        if s.show_flight_inspector {
+            window = window.child(flight_inspector(
+                s, &c, window_size, [content_y, right, bottom.max(keyboard), left], narrow,
             ));
         }
         if s.palette.open || s.add_project.open {
@@ -3246,17 +3291,22 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     match (activity.has_workers(), &s.page) {
         (true, Page::Main | Page::Project(_)) => {
             let project = matches!(s.page, Page::Project(_));
-            let action = if project { "Open project team" } else { "Open work in flight" };
+            let action = if project { "Open project team" } else { "Inspect work in flight" };
             card = card.role("button").label(format!("{status}. {action}"))
                 .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     if project {
                         open_team(s, tx);
                     } else {
-                        crate::in_flight::enter(s);
+                        s.show_flight_inspector = true;
+                        crate::in_flight::refresh_on_open(s);
+                        tx.focus_when_shown("close-flight-inspector", tx.by_keys());
                     }
                 })
-                .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden());
+                .child(glyph(if project { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_UP }, 11., c.secondary).a11y_hidden());
+            if !project {
+                card = card.has_popup(rune::HasPopup::Dialog);
+            }
         }
         _ => card = card.role("status").label(status),
     }

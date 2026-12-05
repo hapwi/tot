@@ -214,7 +214,7 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
         settle(&mut rt);
         let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting).unwrap();
-        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress, Working. Open work in flight"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress, Working. Inspect work in flight"));
         let card = find(&rt, "composer-activity").unwrap();
         assert!(card[1] + card[3] <= compose[1]);
         assert_eq!(card[0], compose[0]);
@@ -227,9 +227,9 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
             })));
             rt.frame(0.);
             assert_eq!(indicator(&rt).label.as_deref(), Some(if running {
-                "2 workers in progress, Working. Open work in flight"
+                "2 workers in progress, Working. Inspect work in flight"
             } else {
-                "2 workers in progress. Open work in flight"
+                "2 workers in progress. Inspect work in flight"
             }));
             assert_eq!(find(&rt, "project-workers-indicator").unwrap(), workers_only);
             assert_eq!(find(&rt, "composer").unwrap(), compose);
@@ -383,7 +383,7 @@ fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
 fn composer_activity_opens_workers_from_the_spinner() {
     for (page, size) in [(Page::Project("project".into()), (940., 760.)), (Page::Main, (430., 760.))] {
         let project = matches!(page, Page::Project(_));
-        let destination = if project { "project-team" } else { "flight-page" };
+        let destination = if project { "project-team" } else { "flight-inspector" };
         let mut s = state("http://127.0.0.1:1", false);
         s.page = page;
         s.rail_hidden = true;
@@ -403,22 +403,22 @@ fn composer_activity_opens_workers_from_the_spinner() {
             rt.pointer_up(hit_x, y + h / 2.);
             settle(&mut rt);
             assert!(find(&rt, destination).is_some(), "{point} should open {destination}");
-            assert!(rt.state.back());
-            rt.invalidate();
+            rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
             settle(&mut rt);
+            assert!(find(&rt, destination).is_none());
         }
         let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
         for _ in 0..24 {
+            if focused(&rt).as_deref() == Some("composer-activity") { break; }
             rt.key(tab.clone());
             rt.frame(0.);
-            if focused(&rt).as_deref() == Some("composer-activity") { break; }
         }
         assert_eq!(focused(&rt).as_deref(), Some("composer-activity"));
         rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
         settle(&mut rt);
         assert!(find(&rt, destination).is_some(), "Enter should open {destination}");
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
         rt.update(|s, _| {
-            assert!(s.back());
             s.catalog.activity_workers = Some(Vec::new());
             s.catalog.project_bots[0].working = project;
             s.activity.set_coordinator_session_for_test((!project).then(|| crate::host::CoordinatorSession {
