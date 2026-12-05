@@ -6122,10 +6122,11 @@ export type ChatInput5 = {
   [key: string]: unknown;
   threadId: string;
   projectBotMessageIds?: Array<string>;
+  projectBotAssignmentRunId?: string;
   recoverProjectBotCompletions?: boolean;
 };
 type ChatOutput5_Objects_ = ChatRecord67;
-export type ChatOutput5 = ChatRecord176;
+export type ChatOutput5 = ChatRecord176 & { projectBotAssignmentThroughRunId?: string };
 type ChatInput6_Objects_ = ChatRecord177;
 export type ChatInput6 =
   | ChatRecord179

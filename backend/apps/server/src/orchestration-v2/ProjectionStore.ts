@@ -3515,7 +3515,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ${filter?.delegatedCompletionParentRunIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.delegatedCompletion.parentRunId') IN (SELECT value FROM json_each(${encodeIdList(filter.delegatedCompletionParentRunIds)}))`}
                 ${filter?.messageLimit === undefined
                   ? sql`ORDER BY created_at ASC, message_id ASC`
-                  : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(1, Math.min(100, filter.messageLimit))}`}
+                  : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(1, Math.min(513, filter.messageLimit))}`}
               `
               : sql<PayloadRow>`
                 SELECT payload_json FROM orchestration_v2_projection_messages AS message
@@ -7064,7 +7064,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                     membership.delegatedCompletionParentRunIds.has(row.delegatedCompletion.parentRunId))) &&
                 (membership.messageRoles === undefined || membership.messageRoles.has(row.role)),
             ).sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id))
-              .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(100, filter.messageLimit))),
+              .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(513, filter.messageLimit))),
             runs: projection.runs.filter(row =>
               (membership.runIds === undefined || membership.runIds.has(row.id)) &&
               (membership.runStatuses === undefined || membership.runStatuses.has(row.status))),

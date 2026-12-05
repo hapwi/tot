@@ -117,7 +117,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import { readHandoffRuns } from "./orchestration-v2/HandoffRuns.ts";
 import { readProjectActivity } from "./orchestration-v2/ProjectActivity.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
-import { includeProjectBotCompletions } from "./orchestration-v2/ProjectBotCompletionProjection.ts";
+import { includeProjectBotAssignmentInputs, includeProjectBotCompletions } from "./orchestration-v2/ProjectBotCompletionProjection.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -1884,6 +1884,13 @@ const layerWsRpc = (
                       input.projectBotMessageIds,
                       input.recoverProjectBotCompletions,
                     ),
+                  ),
+                  Effect.flatMap((projection) =>
+                    input.projectBotAssignmentRunId === undefined
+                      ? Effect.succeed(projection)
+                      : includeProjectBotAssignmentInputs(
+                          sql, projection, input.projectBotAssignmentRunId, threadManagement.getThreadRecords,
+                        ),
                   ),
                   Effect.mapError(
                     (cause) =>
