@@ -2,21 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.14.0
-
-### Projects and workers
-
-- A project bot can hand off your original request, with its limits intact, even after the conversation moves on.
-
-### Desktop
-
-- Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
-- Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
-- Read what's new directly in Settings → Updates. Scroll the notes to see earlier releases.
-- Desktop chat opens without waiting for settings or worker status. Project chat and worker status recover sooner after reconnecting.
-- Running workers show a small spinner in Project Team, so the selected worker is easier to spot.
-- Blocked work in In flight is easier to scan, with quieter Dismiss and Draft retry controls. Dismiss shows a focus outline only when you use the keyboard.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -72,6 +57,25 @@ Candidate: 1.14.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.14.0 - 2026-12-05
+
+### Projects and workers
+
+- A project bot can hand off your original request, with its limits intact, even after the conversation moves on.
+
+### Desktop
+
+- Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
+- Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
+- Read what's new directly in Settings → Updates. Scroll the notes to see earlier releases.
+- Desktop chat opens without waiting for settings or worker status. Project chat and worker status recover sooner after reconnecting.
+- Running workers show a small spinner in Project Team, so the selected worker is easier to spot.
+- Blocked work in In flight is easier to scan, with quieter Dismiss and Draft retry controls. Dismiss shows a focus outline only when you use the keyboard.
+
+<!--
+Verified private Stable release 470038598, source f8308fc4593a94d69275f3f588c31d04b8ba6f10, 12 assets.
+-->
 
 ## 1.13.0 - 2026-12-05
 
