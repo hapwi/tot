@@ -30,6 +30,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/totResultCard.ts",
   "backend/packages/shared/src/projectScripts.ts",
   "backend/packages/shared/src/projectGitSource.ts",
+  "backend/packages/shared/src/imageDimensions.ts",
 ];
 
 /** The exact tracked source inventory copied into every released host. */
