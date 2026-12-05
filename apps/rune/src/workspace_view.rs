@@ -578,10 +578,15 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
     if !active {
         return worker_footer(s, worker, status, None, c);
     }
-    let color = if status == "Working" { c.working } else { c.secondary };
-    let lead = row().gap(5.).items_center().shrink().min_w(0.)
-        .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
-        .child(label(status, BADGE, color).shrink().min_w(0.).max_lines(1));
+    let lead = if status == "Working" {
+        activity::working_glyph(&s.activity, 12., 16., status)
+            .key(format!("team-working/{}", worker.thread_id))
+            .a11y_hidden()
+    } else {
+        row().gap(5.).items_center().shrink().min_w(0.)
+            .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
+            .child(label(status, BADGE, c.secondary).shrink().min_w(0.).max_lines(1))
+    };
     let elapsed = elapsed_text(s, worker).filter(|text| text != status);
     worker_footer_with_status(s, worker, None, lead, elapsed, c)
 }
@@ -1588,16 +1593,6 @@ impl<'a> TeamRoster<'a> {
     }
 }
 
-fn team_morph(face: El, project: &Channel, motion: bool) -> El {
-    if motion {
-        face.matched(format!("team-inset/{}", project.id))
-            .matched_in_place()
-            .matched_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT))
-    } else {
-        face
-    }
-}
-
 fn team_live_count(roster: &TeamRoster<'_>, compact: bool, c: &Colors) -> El {
     let text = if compact { roster.running.to_string() } else { roster.running_label() };
     row().h(19.).px(6.).gap(4.).items_center()
@@ -1606,18 +1601,14 @@ fn team_live_count(roster: &TeamRoster<'_>, compact: bool, c: &Colors) -> El {
         .child(label(&text, BADGE, c.working))
 }
 
-fn open_team_button(s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, motion: bool) -> El {
+fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
     let accessible = if roster.running > 0 {
         format!("Show project team, {}", roster.running_label())
     } else {
         "Show project team".to_owned()
     };
-    let face = team_morph(
-        well(el().key("team-inset-button").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c, 9.)
-            .hover_fill(c.well_hover),
-        p,
-        motion,
-    );
+    let face = well(el().key("team-inset-button").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c, 9.)
+        .hover_fill(c.well_hover);
     let mut contents = row().h(28.).px(8.).gap(6.).items_center()
         .child(face.a11y_hidden())
         .child(glyph(&icons::IN_FLIGHT, 14., c.secondary).a11y_hidden())
@@ -1628,16 +1619,30 @@ fn open_team_button(s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors,
     row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
         .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
         .role("button").label(accessible).focusable(true).press_on_return()
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-            s.show_team = true;
-            tx.focus_when_shown("close-team", tx.by_keys());
-        })
+        .on_press_tx(open_team)
         .child(contents.transition(rune::Transition::none()))
+}
+
+fn open_team(s: &mut State, tx: &mut rune::Tx) {
+    s.show_team = true;
+    tx.instant();
+    tx.focus_when_shown("close-team", tx.by_keys());
 }
 
 fn close_team(s: &mut State, tx: &mut rune::Tx) {
     s.show_team = false;
+    tx.instant();
     tx.focus_when_shown("open-team", tx.by_keys());
+}
+
+fn team_fade(pane: El, motion: bool) -> El {
+    if motion {
+        pane.transition(rune::Transition::opacity())
+            .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+            .enter_in_instant()
+    } else {
+        pane.transition(rune::Transition::none())
+    }
 }
 
 /// The split roster is permanent. Only the dismissible inset takes over the conversation.
@@ -1892,7 +1897,8 @@ fn project_team(
         list = list.child(group);
     }
     list = list.children(settled_workers::section(s, p, c));
-    if p.workers.is_empty() && p.settled_workers.is_empty() {
+    if p.workers.is_empty() && p.settled_workers().is_empty()
+        && (p.settled_workers.is_some() || p.thread_id.is_none() && s.catalog_loaded) {
         list = list.child(el().key("team-empty").pt(12.).child(empty_state(
             c,
             &icons::IN_FLIGHT,
@@ -1903,20 +1909,8 @@ fn project_team(
         el().key("team-inset-pane").pin(Some(0.), Some(0.), Some(0.), Some(0.)),
         c,
     );
-    let body = body.child(list);
-    let body = if dismiss && motion {
-        body.transition(rune::Transition::opacity())
-            .enter_delay(0.08)
-            .transition_motion(
-                rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
-                rune::Curve::tween(0.08, rune::Easing::EASE_IN),
-            )
-    } else {
-        body.transition(rune::Transition::none())
-    };
-    pane.transition(rune::Transition::none())
-        .child(team_morph(face, p, dismiss && motion).a11y_hidden())
-        .child(body)
+    team_fade(pane, dismiss && motion)
+        .child(face.a11y_hidden()).child(body.child(list).transition(rune::Transition::none()))
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2253,7 +2247,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
         let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
-            project.is_some_and(|p| p.settled_workers.iter().any(|w| &w.thread_id == thread)));
+            project.is_some_and(|p| p.settled_workers().iter().any(|w| &w.thread_id == thread)));
         let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., 24., &c)
@@ -2470,8 +2464,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !compact_actions {
         heading = heading.children(worker_actions.take());
     }
-    if !split && let Some((p, roster)) = project.zip(roster.as_ref()) {
-        heading = heading.child(open_team_button(s, p, roster, &c, team_motion));
+    if !split && let Some(roster) = roster.as_ref() {
+        heading = heading.child(open_team_button(s, roster, &c));
     }
     if matches!(s.page, Page::Project(_))
         && let Some((project, project_id)) = project.and_then(|p| p.project_id.as_ref().map(|id| (p, id)))
@@ -3089,11 +3083,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
         return finish(root, Some(float), dock);
     }
+    let chat = panel_frame(body, &c);
+    let chat = if !split && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {
-        return finish(root.child(chat_slot(panel_frame(body, &c))).child(work_space()), None, chat_dock);
+        return finish(root.child(chat_slot(chat)).child(work_space()), None, chat_dock);
     }
 
-    finish(root.child(chat_slot(panel_frame(body, &c))), None, chat_dock)
+    finish(root.child(chat_slot(chat)), None, chat_dock)
 }
 
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
@@ -3225,8 +3221,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
                 .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     if project {
-                        s.show_team = true;
-                        tx.focus_when_shown("close-team", false);
+                        open_team(s, tx);
                     } else {
                         crate::in_flight::enter(s);
                     }

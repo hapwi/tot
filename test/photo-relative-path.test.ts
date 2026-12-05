@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { T3 } from "../src/t3.ts";
 import { Store } from "../src/store.ts";
-import { photoBytes, uploadPhoto } from "../src/photos.ts";
+import { photoBytes, photoPreviewIds, uploadPhoto } from "../src/photos.ts";
 
 test("saved photos use a file name and stay readable when the data directory moves", async (t) => {
   const parent = mkdtempSync(join(tmpdir(), "tot-photo-paths-"));
@@ -57,4 +57,26 @@ test("saved photos use a file name and stay readable when the data directory mov
     uploadedAt: Date.now(),
   });
   assert.equal(photoBytes(open, "moved-legacy").bytes.toString(), "kept");
+});
+
+test("a queued native attachment can reuse only the preview of its claimed uploaded draft", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-photo-alias-"));
+  const store = new Store(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.set("message-photos:request", ["portrait", "landscape", "other", "pending"]);
+  for (const id of ["portrait", "landscape", "other", "pending"]) {
+    store.set(`photo:${id}`, {
+      id, path: `${id}.png`, name: "same-name.png", mimeType: "image/png", type: "image",
+      sizeBytes: 500, uploadedAt: 0, claimed: id === "other" ? "different-request" : "request",
+      providerSessionId: "session",
+    });
+    store.set(`chat-upload:session:${id}`, {
+      attachmentId: `native-${id}`, relativeUrl: "/fixture", expiresAt: 0,
+      phase: id === "pending" ? "prepared" : "uploaded",
+    });
+  }
+  assert.deepEqual([...photoPreviewIds(store, "request")].map(([native, photo]) => [native, photo.id]), [
+    ["native-portrait", "portrait"], ["native-landscape", "landscape"],
+  ]);
+  assert.equal(photoPreviewIds(store, "different-request").size, 0);
 });

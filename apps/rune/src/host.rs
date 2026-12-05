@@ -58,7 +58,7 @@ pub struct Channel {
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
     #[serde(default, skip_serializing)]
-    pub settled_workers: Vec<SettledWorker>,
+    pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
@@ -72,6 +72,12 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     teams: Vec<Team>,
+}
+
+impl Channel {
+    pub fn settled_workers(&self) -> &[SettledWorker] {
+        self.settled_workers.as_deref().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]

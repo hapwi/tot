@@ -713,7 +713,11 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     settle(&mut rt);
     let elements = rt.elements();
     let text = |value| elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(value));
-    assert!(text("2 running") && text("Working") && text("Paused") && text("Queued"));
+    assert!(text("2 running") && !text("Working") && text("Paused") && text("Queued"));
+    assert!(find(&rt, "team-working/build").is_some());
+    assert!(find(&rt, "elapsed/build").is_some());
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")
+        && e.label.as_deref().is_some_and(|label| label.contains("Working · Codex · 6.2 Sol"))));
     assert!(find(&rt, "team-stop/build").is_some());
     assert!(find(&rt, "team-delete/done").is_some());
     press(&mut rt, "team-delete/done");
@@ -757,7 +761,38 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
 }
 
 #[test]
-fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
+fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() {
+    for size in [(390., 740.), (1400., 860.)] {
+        let mut s = team_inset_fixture();
+        s.show_team = size.0 < 1000.;
+        s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+            thread_id: "saved".into(), title: "Verify earlier layout".into(),
+        }]);
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let expanded = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("team-settled-toggle")).unwrap().expanded;
+        assert_eq!(expanded(&rt), Some(false));
+        assert!(find(&rt, "team-settled/saved").is_none());
+        for _ in 0..64 {
+            if focused(&rt).as_deref() == Some("team-settled-toggle") { break; }
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("team-settled-toggle"));
+        for show in [true, false] {
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            settle(&mut rt);
+            assert_eq!(expanded(&rt), Some(show));
+            assert_eq!(find(&rt, "team-settled/saved").is_some(), show);
+            assert!(find(&rt, "team-working/build").is_some());
+            assert_eq!(focused(&rt).as_deref(), Some("team-settled-toggle"));
+        }
+    }
+}
+
+#[test]
+fn team_inset_fades_in_place_and_restores_keyboard_focus() {
     for (size, reduced) in [((390., 740.), false), ((1400., 860.), false), ((390., 740.), true)] {
         let mut s = team_inset_fixture();
         s.work_area = size.0 > 1000.;
@@ -765,7 +800,7 @@ fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
         rt.on_key = Some(on_key);
         rt.set_system_reduced_motion(reduced);
         settle(&mut rt);
-        let inset = find(&rt, "team-inset-button").unwrap();
+        let button = find(&rt, "team-inset-button").unwrap();
         let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
         for _ in 0..24 {
             rt.key(tab.clone());
@@ -774,31 +809,29 @@ fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
         }
         assert_eq!(focused(&rt).as_deref(), Some("open-team"));
         rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
-        rt.frame(0.);
-        let handovers = rt.matched_handovers();
-        let outward = handovers.iter().find(|h| h.from.ends_with("team-inset-button") && h.to.ends_with("team-inset-pane"));
-        assert_eq!(outward.is_some(), !reduced, "{size:?}: {handovers:?}");
-        if let Some(h) = outward { assert_eq!(h.from_rect, inset); }
-        if reduced {
-            let first = find(&rt, "team-inset-pane").unwrap();
-            settle(&mut rt);
-            assert_eq!(first, find(&rt, "team-inset-pane").unwrap());
-        } else {
-            rt.frame(0.12);
-            let mid = find(&rt, "team-inset-pane").unwrap();
-            settle(&mut rt);
-            assert!(inset[2] < mid[2] && mid[2] < find(&rt, "team-inset-pane").unwrap()[2]);
-        }
-        assert!(rt.elements().iter().any(|e|
-            e.key.as_deref() == Some("close-team") && e.focus_visible));
-        rt.key(escape());
-        rt.frame(0.);
-        let handovers = rt.matched_handovers();
-        assert_eq!(handovers.iter().any(|h| h.from.ends_with("team-inset-pane") && h.to.ends_with("team-inset-button")), !reduced, "{size:?}: {handovers:?}");
+        rt.frame(0.04);
+        assert!(rt.matched_handovers().is_empty());
+        let team = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("project-team"));
+        let open = team(&rt).unwrap();
+        assert_eq!(open.rect, open.target);
+        assert_eq!(open.scale, 1.);
+        assert_eq!(open.opacity < 1., !reduced);
+        assert!(find(&rt, "conversation-pane").is_none());
         settle(&mut rt);
-        assert!(rt.elements().iter().any(|e|
-            e.key.as_deref() == Some("open-team") && e.focus_visible));
-        assert_eq!(find(&rt, "team-inset-button"), Some(inset));
+        assert_eq!(team(&rt).unwrap().rect, open.rect);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("close-team") && e.focus_visible));
+        rt.key(escape());
+        rt.frame(0.04);
+        assert!(rt.matched_handovers().is_empty());
+        assert!(team(&rt).is_none(), "outgoing content must not overlap the returning chat");
+        let chat = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-pane")).unwrap();
+        assert_eq!(chat.rect, chat.target);
+        assert_eq!(chat.scale, 1.);
+        assert_eq!(chat.opacity < 1., !reduced);
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("open-team") && e.focus_visible));
+        assert_eq!(find(&rt, "team-inset-button"), Some(button));
     }
 }
 
@@ -814,6 +847,9 @@ fn team_inset_native_snapshots() {
             let mut s = team_inset_fixture();
             s.work_area = layout == "desktop";
             s.show_team = show_team;
+            s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+                thread_id: "saved".into(), title: "Verify earlier layout".into(),
+            }]);
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
@@ -825,5 +861,24 @@ fn team_inset_native_snapshots() {
                 .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
                 .try_run().unwrap();
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn team_fade_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_TEAM_SNAP_DIR") else { return };
+    let script = format!("{dir}/team-fade.json");
+    std::fs::write(&script, r#"[{"t":0.1,"type":"tap","key":"open-team"},{"t":0.5,"type":"tap","key":"close-team"}]"#).unwrap();
+    for (name, at) in [("opening", "0.23"), ("opened", "0.46"), ("closing", "0.63"), ("closed", "0.85")] {
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Project Team transition", (430., 740.), || unreachable!(), view)
+        };
+        let out = format!("{dir}/team-{name}.png");
+        rune::App::new(spec).init(team_inset_fixture)
+            .args(["--script", &script, "--at", at, "--snap", &out, "--size", "430x740", "--theme", "dark"].map(String::from))
+            .try_run().unwrap();
     }
 }

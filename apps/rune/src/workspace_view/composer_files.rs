@@ -74,7 +74,7 @@ pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
     )
 }
 
-/// The composer with its draft files above it, taking files dropped onto either.
+/// The composer and its inset share one drop target.
 pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) -> El {
     if !s.accepts_attachments() {
         return composer;
@@ -88,6 +88,7 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
     let mut stack = col()
         .key("composer-files")
         .w(width)
+        .items_center()
         .gap(6.)
         .on_drop_hover(|s: &mut State, over, tx| {
             s.file_hover = over.then(|| (s.page.clone(), tx.drag_paths().map_or(0, |p| p.len())));
@@ -116,28 +117,28 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         }
         stack = stack.child(chips);
     }
+    let note = note.map(|note| {
+        text(note.to_owned()).font(META).color(c.waiting).key("attachment-note").wrap()
+    });
     if !entries.is_empty() {
-        let mut chips = row()
-            .key("draft-attachments")
-            .w(width)
-            .px(DRAFT_INSET)
-            .gap(6.)
-            .flex_wrap()
-            .role("list")
-            .label("Draft attachments");
+        let drawer_width = (width - 16.).max(1.);
+        let mut chips = row().key("draft-attachments").w_full().gap(6.).flex_wrap()
+            .role("list").label("Draft attachments");
         for item in entries {
-            chips = chips.child(draft_chip(s, item, c, (width - 2. * DRAFT_INSET).clamp(1., 300.)));
+            chips = chips.child(draft_chip(s, item, c, (drawer_width - 20.).clamp(1., 300.)));
         }
-        stack = stack.child(chips);
-    }
-    if let Some(note) = note {
-        stack = stack.child(
-            text(note.to_owned())
-                .font(META)
-                .color(c.waiting)
-                .key("attachment-note")
-                .wrap(),
-        );
+        let drawer = col().key("attachment-drawer").w(drawer_width)
+            .px(10.).pt(7.).pb(13.).gap(6.).mb(-10.)
+            .radius(12.).continuous_corners()
+            .fill(c.well.mix(c.raised, 0.45))
+            .border_gradient(1., c.well_top, c.well_rim)
+            .shadow(2., 7., c.shadow.alpha(0.7))
+            .child(text("Attachments").font(META).color(c.muted))
+            .child(chips)
+            .children(note);
+        stack = stack.child(drawer);
+    } else {
+        stack = stack.children(note);
     }
     stack = stack.child(composer);
     if let Some((page, count)) = &s.file_hover && page == &s.page {
@@ -212,6 +213,7 @@ fn small_button(key: String, name: String, c: &Colors) -> El {
         .label(name.clone())
         .help(name)
         .focusable(true)
+        .press_on_return()
 }
 
 /// One draft file: images render as compact rounded thumbnail tiles with a corner remove button
@@ -268,6 +270,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
         }
         let remove = el()
             .key(format!("remove-attachment/{}", item.id))
+            .press_on_return()
             .absolute(40., 3.)
             .size(17., 17.)
             .center()

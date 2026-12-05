@@ -639,7 +639,7 @@ mod tests {
         assert!(line.contains("window=recent"));
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            if let Some(result) = s.worker_history.take() {
+            if let Some(result) = s.worker_history.take(|| panic!("history read disconnected")) {
                 s.recent_loaded(result.unwrap());
                 break;
             }

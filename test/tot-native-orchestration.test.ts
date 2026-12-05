@@ -4023,6 +4023,164 @@ test("the Built by Pete assignment has its own project-bot route", async (t) => 
     { status: "completed", result: resultText, runId: "pete-result" });
 });
 
+test("a contextual cross-project assignment uses the original request and the live start instruction", async (t) => {
+  const f = fixture(t);
+  const senderThread = "tot-project-bot:sender";
+  const targetThread = "tot-project-bot:studio";
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:3773" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { environmentId: "native", projects: [
+    { id: "sender", title: "Sender", workspaceRoot: join(f.directory, "sender") },
+    { id: "studio", title: "Studio Services", workspaceRoot: join(f.directory, "studio-services") },
+  ] });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const sender = actAs.recipient("project:sender");
+  const target = actAs.recipient("project:studio");
+  const source = nativeProjection({
+    thread: nativeThread(senderThread, { projectId: "sender", creationSource: "server" }),
+    providerThreads: [{ id: "bot-provider", providerInstanceId: "fixture-provider",
+      providerSessionId: "sender-session" } as ChatProjection["providerThreads"][number]],
+  });
+  const recipient = nativeProjection({
+    thread: nativeThread(targetThread, { projectId: "studio", creationSource: "server" }),
+  });
+  for (const [bot, projection] of [[sender, source], [target, recipient]] as const) {
+    const { id, projectId } = projection.thread;
+    actAs.bindThread(bot.id, id);
+    f.store.set(`act-as-thread-project:${id}`, projectId);
+    f.store.set(`act-as-project-thread:${bot.id}:${projectId}`, id);
+    f.projections.set(id, projection);
+  }
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [], threads: [source.thread, recipient.thread, f.parent.thread],
+  }));
+  const recipientCommands: Extract<ChatCommand, { type: "message.dispatch" }>[] = [];
+  let steerNext = false;
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    assert.equal(command.type, "message.dispatch");
+    if (command.type !== "message.dispatch") throw Error("Unexpected fixture command");
+    const outgoing = command.threadId === targetThread;
+    const projection = outgoing ? recipient : source;
+    if (outgoing) recipientCommands.push(command);
+    const steer = !outgoing && steerNext;
+    if (steer) steerNext = false;
+    const ordinal = projection.turnItems.length + 1;
+    const runId = steer ? projection.runs.at(-1)!.id : `${command.threadId}:run:${projection.runs.length + 1}`;
+    if (!steer) {
+      for (const run of projection.runs) if (run.status === "running") run.status = "completed";
+      projection.runs.push(nativeRun(runId, command.threadId, outgoing ? "queued" : "running", {
+        ordinal: projection.runs.length + 1, providerThreadId: "bot-provider", userMessageId: command.messageId,
+      }));
+    }
+    projection.messages.push(nativeMessage(command.messageId, {
+      threadId: command.threadId, runId, text: command.text, context: command.context,
+      createdBy: command.createdBy, creationSource: command.creationSource,
+    }));
+    projection.turnItems.push({
+      type: "user_message", threadId: command.threadId, runId, messageId: command.messageId,
+      ordinal, inputIntent: outgoing ? "queued_turn" : steer ? "steer" : "turn_start",
+    } as ChatProjection["turnItems"][number]);
+    return { sequence: ordinal };
+  });
+  const delivery = (actAs.delivery = new PersonaThreads(f.chat, actAs));
+  t.after(() => delivery.close());
+  const post = async (id: string, text: string) => {
+    const result = await delivery.send(sender.id, text, id, id, [], { projectConversation: true });
+    assert.equal(result.delivered, true);
+    return source.messages.at(-1)!;
+  };
+  const request = "I want the Studio Services project to create a demo download page. Keep the App Store button disabled. Do not publish.";
+  const preference = "Could we use Rune if possible?";
+  const start = "okay so the studioservices work needs to be started still";
+  const original = await post("original", request);
+  await post("preference", preference);
+  const current = await post("start", start);
+  const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
+  const send = async (evidence: string | string[], id = target.id) =>
+    (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
+  const quotes = [request, preference, start];
+  assert.match((await send(request)).content[0].text, /complete, exact user instruction/);
+  assert.match((await send(start)).content[0].text, /explicitly assign/);
+  assert.match((await send([request, start])).content[0].text, /every intervening user message/);
+  assert.match((await send([request.split(" Do not")[0]!, preference, start])).content[0].text,
+    /complete original user instruction/);
+  assert.match((await send(quotes, "unregistered")).content[0].text, /different registered project bot/);
+  for (const unauthorized of [
+    "I want the unregistered project to create a demo page.",
+    "Ask Studio Services and Sender to create a demo page.",
+    "Ask Studio Services to create a demo page and have Sender to build the rest.",
+    "Tell me whether the Studio Services project could create a demo page.",
+    `Example of what not to send: ${request}`,
+  ]) {
+    original.text = unauthorized;
+    assert.match((await send([unauthorized, preference, start])).content[0].text, /explicitly assign/);
+  }
+  original.text = request;
+  const discovery = f.store.get("discovery")!;
+  f.store.set("discovery", { ...discovery, projects: [...discovery.projects,
+    { id: "second-studio", title: "StudioServices", workspaceRoot: join(f.directory, "second-studio") },
+  ] });
+  assert.match((await send(quotes)).content[0].text, /unambiguous registered project/);
+  f.store.set("discovery", discovery);
+  for (const unauthorized of ["Is the Studio Services work started?", "Don't start the work.", "Start the Sender work."]) {
+    current.text = unauthorized;
+    assert.match((await send([request, preference, unauthorized])).content[0].text, /explicitly assign/);
+  }
+  current.text = start;
+  original.createdBy = "agent";
+  assert.match((await send(quotes)).content[0].text, /complete original user instruction/);
+  original.createdBy = "user";
+  const originalItem = source.turnItems.shift()!;
+  assert.match((await send(quotes)).content[0].text, /complete original user instruction/);
+  source.turnItems.unshift(originalItem);
+  f.store.set("stop:original", true);
+  assert.match((await send(quotes)).content[0].text, /stopped or held/);
+  f.store.delete("stop:original");
+  f.store.set("ordered-work", { items: [{ workId: "original", title: "Demo page", gate: "deferred" }] });
+  assert.match((await send(quotes)).content[0].text, /stopped or held/);
+  f.store.delete("ordered-work");
+  recipient.thread.heldQueueCount = 1;
+  assert.match((await send(quotes)).content[0].text, /stopped or has held work/);
+  recipient.thread.heldQueueCount = undefined;
+  assert.deepEqual(recipientCommands, []);
+  const first = await send(quotes);
+  assert.equal(first.structuredContent?.status, "queued", first.content[0].text);
+  const assignmentId = first.structuredContent.assignmentId;
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, assignmentId);
+  const repeat = "Please start the work.";
+  await post("retry", repeat);
+  const retried = (await send([...quotes, repeat])).structuredContent;
+  assert.equal(retried?.assignmentId, assignmentId);
+  assert.equal(retried?.status, "queued");
+  assert.deepEqual(recipientCommands.map(({ text }) => text), [quotes.join("\n\n")]);
+  recipient.runs[0]!.status = "running";
+  const read = async () => (await f.invoke("tot_project_assignment", { action: "status", assignmentId }, claims))
+    .result.structuredContent;
+  assert.equal((await read())?.status, "accepted");
+  f.store.set("stop:original", true);
+  assert.equal((await read())?.status, "stopped");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: targetThread,
+    messageId: recipientCommands[0]!.messageId })?.stopped, true);
+
+  // A brief generated by Tot can include a valid yet incomplete quote. Use the source
+  // request receipt, not the brief or its excerpt, for the authorization check.
+  const excerpt = "Ask Studio Services to design a test page.";
+  const forwarded = `${excerpt}\nDo not publish. Sender project is coordinating.`;
+  const mainWork = f.chat.work("input")!;
+  f.store.put("work", { ...mainWork, request: forwarded });
+  await actAs.command({
+    action: "send", id: sender.id, message: "Plan the test page work with Studio Services.", evidence: excerpt,
+  }, "input");
+  assert.equal(source.messages.at(-1)?.context?.totProjectHandoff?.userEvidence, excerpt);
+  assert.match((await send(excerpt)).content[0].text, /complete, exact user instruction/);
+  const forwardedStart = "Start the Studio Services work.";
+  steerNext = true;
+  await post("forwarded-start", forwardedStart);
+  const sent = await send([forwarded, forwardedStart]);
+  assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
+  assert.equal(recipientCommands[1]?.text, [forwarded, forwardedStart].join("\n\n"));
+});
+
 test("persona handoff can recover with a quote from the current user message", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));

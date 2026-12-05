@@ -2972,6 +2972,26 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
 }
 
 #[test]
+fn installed_update_labels_keep_version_and_date_without_source_identity() {
+    let scratch = ScratchDir::new("build-label");
+    let env = fleet_test_env(scratch.path().into(), "1.12.0");
+    let mut build = snapshot_updates::InstalledBuild {
+        channel: "release".into(), source_commit: "a".repeat(40), ..Default::default()
+    };
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Stable");
+
+    build.channel = "snapshot".into();
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Latest");
+    fs::write(env.channel_state_dir().join(format!("snapshot-label-{}", build.source_commit)),
+        r#"{"stable_version":"1.12.0","issued_at":1796409000}"#).unwrap();
+    let label = env.installed_build_label_for(&build);
+    assert!(label.starts_with("v1.12.0 · Latest · Dec 4"));
+    assert!(label.ends_with("6:30 PM UTC"));
+    build.source_commit = "b".repeat(40);
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Latest");
+}
+
+#[test]
 fn stable_return_offers_current_published_release_even_if_older_but_not_an_alpha() {
     let from_feed = |version: &str| serde_json::from_value(json!({
         "available": false,
