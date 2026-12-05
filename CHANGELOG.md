@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Removed unused sidebar, goal card, and worker panel code without changing the current interface.
+
 ### Host
 
 - When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
