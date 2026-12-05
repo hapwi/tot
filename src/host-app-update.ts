@@ -13,13 +13,14 @@ export type HostAppUpdateState = {
     channel?: "latest";
     installedChannel?: "latest" | "stable";
     sourceCommit?: string;
+    staging?: true;
   };
   request?: {
     id: string;
     version: string;
     sourceCommit?: string;
     returnToStable?: true;
-    phase: "queued" | "downloading" | "installing" | "completed" | "error";
+    phase: "queued" | "downloading" | "preparing" | "staging" | "prepared" | "committing" | "installing" | "completed" | "error";
     error?: string;
     detail?: string;
     /** Download percent reported by the hosting app, so every device can show a real bar. */
@@ -28,6 +29,8 @@ export type HostAppUpdateState = {
 };
 const active = (state: HostAppUpdateState) =>
   state.request && !["completed", "error"].includes(state.request.phase);
+const preparing = (phase: NonNullable<HostAppUpdateState["request"]>["phase"]) =>
+  phase === "preparing" || phase === "staging" || phase === "prepared";
 function reject(status: number, message: string): never {
   throw Object.assign(new Error(message), { status });
 }
@@ -36,7 +39,7 @@ function reject(status: number, message: string): never {
 export class HostAppUpdates {
   private store: Pick<Store, "get" | "set">;
   private version: string;
-  private latest: () => Promise<{ version: string | null }>;
+  private latest: (refresh: boolean) => Promise<{ version: string | null }>;
   private now: () => number;
   private completionReady: () => boolean;
   private sourceCommit: () => string | null;
@@ -47,7 +50,7 @@ export class HostAppUpdates {
   constructor(
     store: Pick<Store, "get" | "set">,
     version: string,
-    latest: () => Promise<{ version: string | null }>,
+    latest: (refresh: boolean) => Promise<{ version: string | null }>,
     now = Date.now,
     completionReady = () => true,
     sourceCommit: () => string | null = () => null,
@@ -93,14 +96,63 @@ export class HostAppUpdates {
       appVersion: state.controller?.version ?? null,
       available: Boolean(state.controller && state.controller.channel !== "latest" &&
         this.now() - state.controller.seenAt < 45000),
+      staging: state.controller?.staging === true,
       request: outdatedError ? null : (state.request ?? null),
     };
+  }
+  async stage(action: unknown, version: unknown, id: unknown) {
+    if (typeof version !== "string" || !releaseVersion(version))
+      reject(400, "Choose an exact Tot release.");
+    const state = this.state();
+    const request = state.request;
+    if (action === "cancel") {
+      if (!request || request.id !== id || request.version !== version || !preparing(request.phase))
+        reject(409, "This preparation changed. Check the computer again.");
+      this.store.set("host-app-update", { controller: state.controller });
+      return this.view();
+    }
+    if (!this.view().available || !state.controller?.staging)
+      reject(409, "This host cannot prepare updates remotely. Open a compatible Stable desktop on that computer.");
+    if (action === "commit") {
+      if (!request || request.id !== id || request.version !== version)
+        reject(409, "This prepared update changed. Check the computer again.");
+      if (request.phase === "prepared") {
+        this.store.set("host-app-update", {
+          ...state, request: { id: request.id, version, phase: "committing" },
+        });
+      } else if (!["committing", "installing", "completed"].includes(request.phase)) {
+        reject(409, "Wait for this update to finish preparing before installing.");
+      }
+      return this.view();
+    }
+    if (action !== "prepare") reject(400, "Unknown update staging action.");
+    if (active(state)) {
+      if (request?.version === version && preparing(request.phase)) return this.view();
+      reject(409, "Another Tot update is already in progress.");
+    }
+    const offered = await this.latest(false);
+    const current = this.state();
+    if (current.controller?.id !== state.controller.id || !this.view().available || !current.controller?.staging)
+      reject(409, "The hosting desktop changed. Check the computer again.");
+    if (active(current)) {
+      if (current.request?.version === version && preparing(current.request.phase)) return this.view();
+      reject(409, "Another Tot update is already in progress.");
+    }
+    if (offered.version !== version || !newerVersion(version, current.controller.version) ||
+      newerVersion(this.version, version))
+      reject(409, changedUpdateOffer);
+    this.store.set("host-app-update", {
+      ...current, request: { id: randomUUID(), version, phase: "preparing" },
+    });
+    return this.view();
   }
   async request(requested: unknown, latest = false): Promise<ReturnType<HostAppUpdates["view"]>> {
     if (typeof requested !== "string" || !releaseVersion(requested))
       reject(400, "Choose an exact Tot release.");
     const state = this.state();
     if (active(state)) {
+      if (preparing(state.request!.phase))
+        reject(409, "An update is being prepared. Use Tot’s prepared update controls.");
       if (state.request!.sourceCommit || (
         state.request!.version !== requested &&
         !(latest && newerVersion(state.request!.version, requested))
@@ -115,7 +167,7 @@ export class HostAppUpdates {
       reject(409, "This host tracks Latest. Choose an update on its desktop.");
     if (!this.view().available)
       reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
-    const offered = await this.latest();
+    const offered = await this.latest(true);
     const version =
       latest && offered.version && newerVersion(offered.version, requested)
         ? offered.version
@@ -131,6 +183,9 @@ export class HostAppUpdates {
     if (active(current)) return this.request(requested, latest);
     if (current.controller?.channel === "latest")
       reject(409, "This host tracks Latest. Choose an update on its desktop.");
+    if (current.controller?.id !== state.controller!.id || !this.view().available ||
+      newerVersion(current.controller.version, version))
+      reject(409, "The hosting desktop changed. Check the computer again.");
     this.store.set("host-app-update", {
       ...current,
       request: { id: randomUUID(), version, phase: "queued" },
@@ -169,7 +224,12 @@ export class HostAppUpdates {
       state.controller.id !== input.id &&
       this.now() - state.controller.seenAt >= 45000
     ) {
-      if (request.phase === "downloading") request.phase = "queued";
+      if (preparing(request.phase) || request.phase === "committing") {
+        request.phase = "error";
+        request.error = "The hosting desktop closed before the prepared update could be used. Prepare it again.";
+        delete request.detail;
+        delete request.progress;
+      } else if (request.phase === "downloading") request.phase = "queued";
       else if (request.phase === "installing" && (request.version !== input.version ||
         (request.sourceCommit && request.sourceCommit !== appCommit) ||
         (request.returnToStable && installedChannel !== "stable"))) {
@@ -214,14 +274,23 @@ export class HostAppUpdates {
       else if (request.version !== input.localTarget || request.sourceCommit !== commit ||
         Boolean(request.returnToStable) !== returning)
         reject(409, "Another Tot update is already in progress.");
+      else if (preparing(request.phase) || request.phase === "committing")
+        reject(409, "Another Tot update is already in progress.");
       else if (request.phase !== "installing")
-        request = { id: request.id, version: request.version, phase: "installing" };
+        request = { ...request, phase: "installing" };
     }
     if (
       request &&
       input.requestId === request.id &&
       !["completed", "error"].includes(request.phase)
     ) {
+      if (input.phase !== "error" && (preparing(request.phase) || request.phase === "committing") &&
+        (channel === "latest" || input.staging !== true)) {
+        request.phase = "error";
+        request.error = "The hosting desktop changed its update channel. Check this computer again.";
+        delete request.detail;
+        delete request.progress;
+      }
       if (request.returnToStable && input.phase === "installing") checkStableReturn();
       if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
       if (typeof input.progress === "number" && Number.isFinite(input.progress))
@@ -234,7 +303,13 @@ export class HostAppUpdates {
             : "The host desktop update failed.";
       } else if (input.phase === "downloading" && request.phase === "queued")
         request.phase = "downloading";
-      else if (input.phase === "installing" && request.phase === "downloading") {
+      else if (input.staging === true && input.phase === "staging" && request.phase === "preparing")
+        request.phase = "staging";
+      else if (input.staging === true && input.phase === "prepared" && request.phase === "staging") {
+        request.phase = "prepared";
+        delete request.detail;
+        delete request.progress;
+      } else if (input.phase === "installing" && (request.phase === "downloading" || request.phase === "committing")) {
         request.phase = "installing";
         delete request.detail;
         delete request.progress;
@@ -262,6 +337,7 @@ export class HostAppUpdates {
       saved.controller.channel !== channel ||
       saved.controller.installedChannel !== installedChannel ||
       saved.controller.sourceCommit !== (appCommit ?? undefined) ||
+      saved.controller.staging !== (input.staging === true ? true : undefined) ||
       JSON.stringify(saved.request) !== JSON.stringify(request)
     )
       this.store.set("host-app-update", {
@@ -272,6 +348,7 @@ export class HostAppUpdates {
           ...(channel ? { channel } : {}),
           ...(installedChannel ? { installedChannel } : {}),
           ...(appCommit ? { sourceCommit: appCommit } : {}),
+          ...(input.staging === true ? { staging: true as const } : {}),
         },
         ...(request ? { request } : {}),
       });

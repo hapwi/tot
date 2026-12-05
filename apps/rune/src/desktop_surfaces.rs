@@ -3243,8 +3243,9 @@ impl DesktopSurfacesState {
         let client = self.client.clone();
         let env = self.client_update_env.clone();
         let progress = self.client_update_progress.clone();
+        let prepare_host = self.coordinates_local_host();
         self.client_update_download.request((), move |_| {
-            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, &progress)
+            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, prepare_host, &progress)
         });
     }
 

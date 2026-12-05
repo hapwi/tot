@@ -184,6 +184,25 @@ test("host updates verify the selected instance and require a control grant to i
   await assert.rejects(reader.hostUpdate(read.id, {instanceId: read.instanceId, version: "0.83.0"}), /permissions/);
 });
 
+test("preparing a linked host never falls back to the legacy install route", async (t) => {
+  const { links } = await peer(t);
+  const { id, instanceId } = links.view().hosts[0]!;
+  const writes: string[] = [];
+  t.mock.method(links, "fetch", async (url: string, init: RequestInit) => {
+    writes.push(url);
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(String(init.body)), {
+      action: "prepare", version: "1.15.0", instanceId,
+    });
+    return Response.json({ error: "Not found" }, {
+      status: 404, headers: { "x-tot-instance": instanceId },
+    });
+  });
+  await assert.rejects(links.hostUpdate(id, { action: "prepare", version: "1.15.0", instanceId }), /compatible Tot update/);
+  await assert.rejects(links.hostUpdate(id, { action: "cancel", version: "1.15.0", instanceId: "different", requestId: "receipt" }), /permissions/);
+  assert.deepEqual(writes, [endpoint + "/api/host-app-update-stage"]);
+});
+
 test("Tot hosts pair through the supported grant flow, keep credentials off views, and exclude private threads", async (t) => {
   const { links, pairing } = await peer(t);
   const host = links.view().hosts[0]!;
