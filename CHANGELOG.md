@@ -20,6 +20,7 @@
 
 ### Desktop
 
+- Open uploaded and Tot-made documents from chat. Read text in place, view PDFs in Tot’s browser or your default browser, and save the original files.
 - Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
 - Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
 - Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.

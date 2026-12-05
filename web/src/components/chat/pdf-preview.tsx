@@ -86,7 +86,7 @@ export default function PdfPreview({ bytes, name }: { bytes: ArrayBuffer; name: 
     return () => observer.disconnect();
   }, []);
 
-  const pageWidth = Math.max(240, Math.min(width - 32, 980) * zoom);
+  const pageWidth = Math.max(1, Math.min(width - 24, 980) * zoom);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
@@ -107,7 +107,7 @@ export default function PdfPreview({ bytes, name }: { bytes: ArrayBuffer; name: 
         {error ? (
           <p className="p-6 text-center text-sm text-muted-foreground">{error}</p>
         ) : pdf && width > 0 ? (
-          <div className="flex flex-col items-center gap-3 py-4">
+          <div className="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-3 py-4">
             {Array.from({ length: Math.min(pdf.numPages, MAX_PAGES) }, (_, index) => (
               <PdfPage key={index} pdf={pdf} index={index + 1} width={pageWidth} />
             ))}
@@ -126,41 +126,45 @@ function PdfPage({ pdf, index, width }: { pdf: PDFDocumentProxy; index: number; 
   const holder = useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = useState(1.294);
   const [visible, setVisible] = useState(index <= 2);
+  const [error, setError] = useState(false);
 
   // Render only pages near the viewport; long documents stay responsive.
   useEffect(() => {
     const node = holder.current;
-    if (!node || visible) return;
+    if (!node) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.isIntersecting) setVisible(true);
+        setVisible(Boolean(entry?.isIntersecting));
       },
       { rootMargin: "800px 0px" },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
+    const node = canvas.current;
+    if (!node) return;
     let cancelled = false;
     let render: { cancel: () => void; promise: Promise<void> } | undefined;
     void pdf.getPage(index).then((page) => {
-      if (cancelled || !canvas.current) return;
+      if (cancelled) return;
       const base = page.getViewport({ scale: 1 });
       setRatio(base.height / base.width);
       const scale = width / base.width;
-      const density = Math.min(window.devicePixelRatio || 1, 3);
+      const density = Math.min(window.devicePixelRatio || 1, 3, 4096 / (width * Math.max(1, base.height / base.width)));
       const viewport = page.getViewport({ scale: scale * density });
-      const node = canvas.current;
       node.width = Math.floor(viewport.width);
       node.height = Math.floor(viewport.height);
       render = page.render({ canvas: node, viewport });
-      render.promise.catch(() => {});
-    });
+      return render.promise;
+    }).catch(() => { if (!cancelled) setError(true); });
     return () => {
       cancelled = true;
       render?.cancel();
+      node.width = 0;
+      node.height = 0;
     };
   }, [pdf, index, width, visible]);
 
@@ -170,6 +174,7 @@ function PdfPage({ pdf, index, width }: { pdf: PDFDocumentProxy; index: number; 
       className="overflow-hidden rounded-sm bg-white shadow-sm ring-1 ring-black/10"
       style={{ width, height: width * ratio }}
     >
+      {error && <p role="status" className="p-4 text-sm text-black">Page {index} couldn’t be rendered.</p>}
       <canvas ref={canvas} aria-label={`Page ${index}`} className="block size-full" />
     </div>
   );
