@@ -10,6 +10,8 @@
 
 - Tot now recognizes delivered worker reports saved through another database connection without needing to reopen the database.
 
+- Tot and project bots can recover earlier findings after the conversation is shortened. Status replies distinguish a merged fix from a published release and the version you’re actually running.
+
 - When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
 - You can send chat messages while your desktop browser reconnects. Tot keeps browsing on the original computer when it returns.
 - Project bots and personas can continue an exact tab they own. Routines keep the browser of the request that created them unless you explicitly choose the host browser.
