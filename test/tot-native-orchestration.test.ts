@@ -1410,7 +1410,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   const delegateTool = tools.find((tool: { name: string }) => tool.name === "delegate_task");
   assert.match(delegateTool?.description, /Tot worker owned by this project conversation/);
-  assert.match(delegateTool?.description, /separate checkout from an exact local commit/);
+  assert.match(delegateTool?.description, /default is a separate checkout at local HEAD/);
   assert.match(delegateTool?.description, /Send related changes to the existing owner/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));
@@ -1626,8 +1626,15 @@ test("a project bot delegates in its project and keeps authority when the native
   workerProjection.thread.lineage.parentThreadId = threadId;
   workerProjection.thread.lineage.relationshipToParent = "subagent";
   f.projections.set("prior-thread", workerProjection);
+  bindActingFor(f.store, {
+    environmentId: "native", projectId: "project", threadId: "prior-thread", originId: "prior-calendar-request",
+    route: "child", taskId: "prior-task", dispatch: "project-bot-delegate:prior-task",
+  });
   t.mock.method(f.chat.rpc, "descriptor", async () => ({
     capabilities: { totProjectBotWorktreeCleanup: true },
+  }));
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
+    capabilities: { totManagedWorktreeProvenance: true },
   }));
   let workerRunning = true;
   let sharedCheckoutBusy = false;
@@ -1675,10 +1682,9 @@ test("a project bot delegates in its project and keeps authority when the native
   }]);
   assert.equal((await f.invoke("t3_thread_wait", { threadId: "prior-thread" }, claims)).result.isError, true);
   workerRunning = false;
-  const routed = f.chat.rpc.request.bind(f.chat.rpc);
   let cleaned: unknown;
-  t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
-    if (method !== "server.runStorageCleanup") return routed(method as never, input as never);
+  t.mock.method(T3ChatClient.prototype, "request", async (method: string, input: { worktree: unknown }) => {
+    assert.equal(method, "server.runStorageCleanup");
     cleaned = input.worktree;
     return { entries: [{ path: workerPath, outcome: "removed", reason: "Integrated." }] };
   });
