@@ -159,6 +159,13 @@ test("an AppImage client install preserves existing service and state until the 
   assert.equal(f.commands.length, 0);
   assert.equal(existsSync(f.unitPath), false);
   const launcher = await readFile(installed.launcher, "utf8");
+  assert.equal(installed.entry, join(f.home, "data space/applications/tot-desktop.desktop"));
+  const entry = await readFile(installed.entry, "utf8");
+  const icon = join(installed.destination, "resources/app/icon.png");
+  assert.ok(entry.includes(`Exec="${installed.launcher}"\n`));
+  assert.ok(entry.includes(`Icon=${icon}\n`));
+  assert.match(entry, /^StartupWMClass=tot-desktop$/m);
+  assert.equal(await readFile(icon, "utf8"), "icon");
   assert.match(launcher, /APPIMAGE_EXTRACT_AND_RUN=1/);
   assert.equal(launcher.includes("TOT_DESKTOP_SERVICE="), false);
   assert.equal(

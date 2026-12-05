@@ -289,7 +289,10 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
   assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
   assert.equal(APP_RUN_SCRIPT.includes("ELECTRON_RUN_AS_NODE"), false);
   assert.ok(APP_RUN_SCRIPT.includes('exec "$APPDIR/tot" "$@"'));
-  assert.ok(linuxDesktopEntry(VERSION).includes(`X-AppImage-Version=${VERSION}`));
+  const desktopEntry = linuxDesktopEntry(VERSION);
+  assert.ok(desktopEntry.includes(`X-AppImage-Version=${VERSION}\n`));
+  assert.match(desktopEntry, /^StartupWMClass=tot-desktop$/m);
+  assert.match(desktopEntry, /^Icon=tot-desktop$/m);
 
   // Use a local stub mksquashfs + runtime to keep the unit test completely offline and fast.
   const toolsDir = await mkdtemp(join(tmpdir(), "tot-appimage-tools-"));
@@ -307,6 +310,10 @@ out=$2
 test -x "$src/AppRun"
 test -x "$src/tot"
 test -f "$src/resources/app/host/tot-host-release.json"
+test -f "$src/tot-desktop.desktop"
+test ! -e "$src/tot.desktop"
+cmp "$src/tot-desktop.png" "$src/resources/app/icon.png"
+cmp "$src/.DirIcon" "$src/tot-desktop.png"
 head -c 4096 /dev/zero > "$out"
 `,
     { mode: 0o755 },
