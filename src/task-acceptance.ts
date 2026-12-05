@@ -13,6 +13,7 @@ export type UserTaskDismissal = {
   evidence: string;
   reason: string;
   recordedAt: string;
+  attention?: { environmentId: string; revision: string };
 };
 export type UserTaskAcceptance = {
   taskId: string;

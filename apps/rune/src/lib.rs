@@ -8,6 +8,7 @@ mod decisions;
 mod dictation;
 mod desktop_surfaces;
 mod host;
+mod in_flight;
 mod hugeicons;
 mod icons;
 mod local_startup;
@@ -211,6 +212,7 @@ struct State {
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
+    attention: in_flight::Attention,
     project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
@@ -535,9 +537,8 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
-        let in_flight = self.in_flight;
         self.refresh.request(move || {
-            let catalog = host.catalog(in_flight, settled_project.as_deref())?;
+            let catalog = host.catalog(false, settled_project.as_deref())?;
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {
@@ -1755,6 +1756,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.refreshed(result);
         unread_inputs_changed = true;
     }
+    changed |= in_flight::poll(s, now);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2037,7 +2039,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
         use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
-        if !s.activity.coordinator_read_pending() && updates.take(ACTIVITY) {
+        let activity_changed = !s.activity.coordinator_read_pending() && updates.take(ACTIVITY);
+        if activity_changed {
             s.activity.refresh_coordinator_if_idle(&s.host);
             s.decisions.refresh_if_idle();
         }
@@ -2048,6 +2051,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             (updates.take(MAIN), updates.take(THREADS))
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
+        if activity_changed && s.in_flight { in_flight::refresh(s); }
         if main || threads || projects {
             if main { s.activity.refresh_coordinator_if_idle(&s.host); }
             let visible_thread_changed = if s.page == Page::Main { main } else { threads };
@@ -2202,6 +2206,7 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.earlier.set_waker(w.clone());
     s.surfaces.set_waker(w.clone());
     s.surfaces.startup_load();
+    s.attention.set_waker(w.clone());
     s.decisions.set_waker(w.clone());
     s.decisions.refresh();
     s.activity.set_waker(w.clone());
@@ -2384,6 +2389,7 @@ impl State {
             stash: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
+            attention: Default::default(),
             project_model_save: Latest::default(),
             confirm_delete_worker: None,
             worker_action_error: None,

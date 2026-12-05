@@ -133,6 +133,7 @@ const writes: Record<string, string> = {
   "/api/tasks/events": "settings:write",
   // Clearing finished tasks only hides history; the server still requires full control.
   "/api/tasks/history": "work:manage",
+  "/api/in-flight": "chat:write",
   "/api/act-as": "settings:write",
   "/api/act-as/photo-message": "chat:write",
   "/api/act-as/message": "chat:write",
@@ -222,6 +223,7 @@ const reads = new Set([
   "/api/tasks",
   "/api/tasks/events",
   "/api/tasks/review",
+  "/api/in-flight",
   "/api/act-as",
   "/api/act-as/delivery",
   "/api/act-as/picture",

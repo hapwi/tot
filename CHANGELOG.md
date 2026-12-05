@@ -20,6 +20,8 @@ Candidate: 1.12.0
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
 
+- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat. Saved attention no longer waits for the next channel refresh.
+
 ### Maintenance
 
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.

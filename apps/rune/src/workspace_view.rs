@@ -1,6 +1,7 @@
 pub(crate) mod add_project;
 pub(crate) mod project_palette;
 mod settled_workers;
+mod attention;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
 use super::{Page, State};
@@ -8,7 +9,7 @@ use crate::{
     activity,
     decisions::{self, DecisionTarget, DrawerScope},
     desktop_surfaces::{self, DesktopSurface},
-    host::{Channel, Persona, PersonaThread, UnfinishedTarget, UnfinishedWork, Worker},
+    host::{Channel, Persona, PersonaThread, Worker},
     icons, outbox, project_pin, provider_icons,
     work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
@@ -831,10 +832,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .label("Open work in flight")
         .focusable(true)
         .on_press(|s: &mut State| {
-            s.surfaces.close();
-            s.leave_for_surface();
-            s.in_flight = true;
-            if !s.refresh.is_pending() { s.refresh_catalog(); }
+            crate::in_flight::enter(s);
         })
         .child(
             rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
@@ -1306,38 +1304,8 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .child(body)), c)
 }
 
-fn unfinished_row(s: &State, work: &UnfinishedWork, c: &Colors) -> El {
-    let project = work.project_id.as_ref().and_then(|id|
-        s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)));
-    let status = project.map_or_else(|| work.status.clone(), |p| format!("{} · {}", p.name, work.status));
-    let description = format!("{}. {}. {}", work.title, status, work.reason);
-    let status_color = if work.status == "In review" { c.secondary } else { c.paused };
-    let content = col().grow(1.).min_w(0.).gap(3.)
-        .child(label(&work.title, LABEL, c.text).w_full().max_lines(2))
-        .child(label(&status, META, status_color).w_full().max_lines(2))
-        .child(label(&work.reason, META, c.secondary).w_full().wrap());
-    let item = row().key(format!("unfinished/{}", work.id)).w_full()
-        .items_center().gap(8.).px(8.).py(7.).radius(8.).child(content);
-    let item = match &work.target {
-        Some(UnfinishedTarget::PullRequest { url })
-            if reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https") => {
-            let url = url.clone();
-            item.help("Open pull request")
-                .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| { let _ = tx.open_url(&url); })
-        }
-        Some(UnfinishedTarget::Worker { thread_id }) if let Some(project) = project => {
-            let page = Page::Worker { project: project.id.clone(), thread: thread_id.clone() };
-            item.help("Open worker thread").on_press(move |s: &mut State| s.open(page.clone()))
-        }
-        _ => return item,
-    };
-    item.role("button").label(description).focusable(true).cursor(Cursor::Pointer)
-        .hover_fill(c.well_hover).child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted).a11y_hidden())
-}
-
 fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
-    let unfinished = s.catalog.unfinished_work.as_deref()
-        .filter(|items| s.catalog_error.is_none() && !items.is_empty());
+    let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
     let mut paused = 0usize;
     let mut queued = 0usize;
@@ -1394,7 +1362,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .pl(if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. })
         .gap(8.)
         .items_center();
-    if unfinished.is_some() {
+    let has_attention = unfinished.is_some_and(|items| !items.is_empty());
+    if has_attention {
         heading = heading.child(label("In flight", TITLE, c.text)).child(el().grow(1.));
     }
 
@@ -1408,7 +1377,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
-    let header = if unfinished.is_some() || has_summary { Some(top.child(heading.child(summary))) }
+    let header = if has_attention || has_summary { Some(top.child(heading.child(summary))) }
         else if s.embedded || docked { Some(top) } else { None };
 
     let mut list = col()
@@ -1439,10 +1408,23 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         list = list.child(section);
     }
     let mut groups = 0;
-    if let Some(work) = unfinished {
-        list = list.child(well(col().key("unfinished-work"), c, 12.).w_full().max_w(720.)
-            .padding(4.).gap(2.).children(work.iter().map(|item| unfinished_row(s, item, c))));
+    if let Some(work) = unfinished.filter(|items| !items.is_empty()) {
+        list = list.child(attention::section(s, work, c));
         groups += 1;
+    }
+    if let Some(error) = &s.attention.read_error {
+        let message = format!("Couldn’t refresh attention. {error}");
+        list = list.child(label(&message, META, c.waiting).key("attention-error")
+            .role("status").w_full().max_w(720.).px(12.).wrap());
+    } else if unfinished.is_none() {
+        list = list.child(label("Checking attention…", META, c.secondary).key("attention-loading")
+            .role("status").w_full().max_w(720.).px(12.));
+    }
+    if let Some((id, error)) = &s.attention.action_error
+        && !unfinished.is_some_and(|items| items.iter().any(|item| &item.id == id))
+    {
+        list = list.child(label(error, META, c.waiting).role("status")
+            .w_full().max_w(720.).px(12.).wrap());
     }
     for p in s.catalog.personas.iter().filter(|p| p.status().is_some()) {
         let mut rows = p.threads.iter().filter(|t| t.status().is_some()).peekable();
@@ -1546,8 +1528,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(err, META, c.waiting).w_full().wrap()),
         );
-    } else if groups == 0 && !has_decisions {
-        let title = if !s.catalog_loaded && s.refresh.is_pending() { "Checking activity…" } else { "No work in flight" };
+    } else if groups == 0 && !has_decisions && unfinished.is_some()
+        && s.attention.read_error.is_none() && s.attention.action_error.is_none()
+    {
+        let title = if !s.catalog_loaded { "Checking activity…" } else { "No work in flight" };
         list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
@@ -3239,10 +3223,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
                     if project {
                         open_team(s, tx);
                     } else {
-                        s.surfaces.close();
-                        s.leave_for_surface();
-                        s.in_flight = true;
-                        if !s.refresh.is_pending() { s.refresh_catalog(); }
+                        crate::in_flight::enter(s);
                     }
                 })
                 .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden());

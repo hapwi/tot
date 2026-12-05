@@ -479,15 +479,121 @@ fn unfinished_fixture() -> super::State {
         "projectBots": [{"id":"project","projectId":"repo","name":"Tot","threadId":"bot-thread",
             "workers":[{"threadId":"paused", "title":"Check the settings migration", "status":"interrupted", "paused":true}]}],
         "unfinishedWork": [
-            {"id":"held","title":"iPhone install","status":"On hold","reason":"Waiting for you to resume it."},
+            {"id":"held","title":"iPhone install","status":"On hold","reason":"Waiting for you to resume it.",
+             "category":"held","controls":{"revision":"held-v1",
+                "dismiss":{"kind":"unavailable","reason":"Use the original hold controls."},
+                "retry":{"kind":"unavailable","reason":"Use the original hold controls."}}},
             {"id":"blocked","title":"Integrate the fix","status":"Blocked","reason":"The integration branch has conflicts.",
-             "projectId":"repo","target":{"kind":"worker","threadId":"child"}},
+             "projectId":"repo","target":{"kind":"worker","threadId":"child"},"category":"blocked",
+             "controls":{"revision":"blocked-v1","dismiss":{"kind":"available"},
+                "retry":{"kind":"project-chat","botId":"project","threadId":"bot-thread"}}},
+            {"id":"workspace","title":"Find speaker software","status":"Research needs attention",
+             "reason":"The speaker model has not been confirmed.","category":"blocked",
+             "controls":{"revision":"workspace-v1","dismiss":{"kind":"available"},
+                "retry":{"kind":"unavailable","reason":"No project is recorded. Review the request in Tot chat."}}},
             {"id":"review","title":"Keyboard navigation fix","status":"In review","reason":"Waiting for the maintainer to review the pull request.",
-             "projectId":"repo","target":{"kind":"pull-request","url":"https://github.com/example/project/pull/17"}}
+             "projectId":"repo","target":{"kind":"pull-request","url":"https://github.com/example/project/pull/17"},
+             "category":"review","controls":{"revision":"review-v1",
+                "dismiss":{"kind":"unavailable","reason":"Continue the review from its pull request or worker."},
+                "retry":{"kind":"unavailable","reason":"Continue the review from its pull request or worker."}}}
         ]
     })).unwrap();
     s.in_flight = true;
+    s.can_operate = true;
     s
+}
+
+#[test]
+fn in_flight_regular_catalog_keeps_the_settled_scope_without_duplicate_attention() {
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::Duration};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, request) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut first = String::new();
+        BufReader::new(&mut socket).read_line(&mut first).unwrap();
+        arrived.send(first).unwrap();
+        let body = r#"{"projectBots":[]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.in_flight = true;
+    s.refresh_catalog();
+    assert_eq!(request.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "GET /api/act-as?settledProject=project HTTP/1.1\r\n");
+    server.join().unwrap();
+}
+
+#[test]
+fn in_flight_does_not_report_empty_while_attention_is_unresolved() {
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::{Duration, Instant}};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (response_sent, served) = std::sync::mpsc::channel();
+    let (catalog_started, started) = std::sync::mpsc::channel();
+    let (release, pending) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut catalog, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut catalog).read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/act-as "), "{request}");
+        catalog_started.send(()).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        request.clear();
+        BufReader::new(&mut socket).read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/in-flight "), "{request}");
+        let body = r#"{"environmentId":"env","projectIds":[],"items":[{"id":"proof","title":"Waiting on a fixture","status":"Blocked","reason":"A saved blocker."}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        response_sent.send(Instant::now()).unwrap();
+        let _ = pending.recv();
+        let body = r#"{"environmentId":"env","projectBots":[]}"#;
+        let _ = write!(catalog, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(serde_json::json!({
+        "environmentId":"env", "projectBots":[]
+    })).unwrap();
+    s.catalog_loaded = true;
+    s.refresh_catalog();
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let navigation = Instant::now();
+    press(&mut rt, "open-flight");
+    assert!(rt.state.refresh.is_pending());
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No work in flight")));
+    let responded = served.recv_timeout(Duration::from_secs(3)).unwrap();
+    loop {
+        rt.update(|s, _| { crate::in_flight::poll(s, 0.1); });
+        rt.frame(0.);
+        if find(&rt, "unfinished/proof").is_some() { break; }
+        assert!(navigation.elapsed() < Duration::from_secs(3), "ready data did not render: {:?}", rt.state.attention.read_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eprintln!("Fixture navigation to host response {:?}; response to rendered item {:?}",
+        responded.duration_since(navigation), responded.elapsed());
+    assert!(rt.state.refresh.is_pending(), "attention rendered before the regular catalog answered");
+    rt.update(|s, _| {
+        s.in_flight = false;
+        assert!(s.refreshed(Ok(serde_json::from_value(serde_json::json!({
+            "environmentId":"env", "projectBots":[]
+        })).unwrap())) || s.catalog_loaded);
+        crate::in_flight::enter(s);
+        crate::in_flight::poll(s, 0.2);
+    });
+    settle(&mut rt);
+    assert!(find(&rt, "unfinished/proof").is_some(), "same-scope data renders immediately on reentry");
+    rt.update(|s, _| {
+        s.catalog.environment_id = Some("another-env".into());
+        crate::in_flight::poll(s, 0.3);
+    });
+    settle(&mut rt);
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("unfinished/proof")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No work in flight")));
+    drop(release);
+    server.join().unwrap();
 }
 
 #[test]
@@ -502,9 +608,71 @@ fn in_flight_shows_saved_unfinished_work_without_a_running_worker() {
         assert!(find(&rt, "unfinished/held").is_some(), "a hold without a worker is still visible");
         assert!(find(&rt, "unfinished/review").is_some(), "the recorded review has a PR to open");
         assert!(find(&rt, "worker/paused").is_some(), "paused worker remains separate from task status");
+        assert!(find(&rt, "attention/Blocked/repo").is_some());
+        assert!(find(&rt, "attention/Blocked/workspace").is_some());
+        assert!(find(&rt, "attention-retry/held").is_none());
+        assert!(find(&rt, "attention-retry/workspace").is_none());
+        assert!(items.iter().any(|item| item.role == "button" &&
+            item.label.as_deref() == Some("Draft retry in project chat for Integrate the fix")));
+        press(&mut rt, "attention-dismiss/blocked");
+        settle(&mut rt);
+        assert!(find(&rt, "attention-confirm/blocked").is_some());
+        assert_eq!(focused(&rt).as_deref(), Some("attention-cancel/blocked"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(&mut rt);
+        assert!(find(&rt, "attention-confirm/blocked").is_none());
+        assert_eq!(focused(&rt).as_deref(), Some("attention-dismiss/blocked"));
         press(&mut rt, "unfinished/blocked");
         assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
     }
+}
+
+#[test]
+fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
+    use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, time::{Duration, Instant}};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("POST /api/in-flight "), "{line}");
+        let mut length = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() { break; }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut input = vec![0; length];
+        reader.read_exact(&mut input).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), serde_json::json!({
+            "action":"prepare-retry","id":"blocked","revision":"blocked-v1","environmentId":"env",
+        }));
+        let body = r#"{"kind":"project-chat","botId":"project","threadId":"bot-thread","draft":"Review the saved blocker before retrying."}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = unfinished_fixture();
+    s.host = state(&endpoint, false).host;
+    let project = Page::Project("project".into());
+    s.editor = rune::TextEdit::new("Main draft");
+    s.drafts.insert(project.clone(), "Existing project draft".into());
+    let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "attention-retry/blocked");
+    let started = Instant::now();
+    while rt.state.page != project {
+        rt.update(|s, _| { crate::in_flight::poll(s, -1.); });
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", rt.state.attention.action_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rt.state.editor.text, "Existing project draft\n\nReview the saved blocker before retrying.");
+    assert_eq!(rt.state.drafts.get(&Page::Main).map(String::as_str), Some("Main draft"));
+    assert!(rt.state.outbox.entries(&project).is_empty());
+    server.join().unwrap();
 }
 
 #[test]

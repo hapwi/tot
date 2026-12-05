@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
-import { unfinishedWork } from "../src/in-flight-work.ts";
+import { inFlightSnapshot, manageInFlight, unfinishedWork } from "../src/in-flight-work.ts";
 import { taskVisible } from "../src/shared/task-presentation.ts";
+import type { PendingInput } from "../web/src/lib/api.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
 test("verified full shipment stays delivered while stale verification and closeout remain separate", (t) => {
@@ -589,4 +590,80 @@ test("In flight keeps a recorded task blocker beside execution and respects dism
     recordedAt: new Date(now).toISOString(), scopeBasis: taskAcceptanceScope(store, "ordered:iphone"),
   } as never);
   assert.deepEqual(items(), []);
+});
+
+test("In flight dismisses exact idle attention durably and only drafts a retry in the recorded project chat", (t) => {
+  const { store, directory } = fixture(t);
+  store.set("provider-outcome:login", { status: "blocked", evidence: "Resolve the integration conflict." });
+  const routes = [
+    { projectId: "tot", botId: "tot-bot", threadId: "tot-chat" },
+    { projectId: "app", botId: "app-bot", threadId: "app-chat" },
+  ];
+  const pending: PendingInput[] = [];
+  const args = [pending, "regular", routes] as const;
+  const snapshot = () => inFlightSnapshot(store, ...args, now);
+  const item = snapshot().items.find((item) => item.id === "login")!;
+  assert.equal(item.category, "blocked");
+  const controls = item.controls!;
+  assert.deepEqual(controls.retry, { kind: "project-chat", botId: "app-bot", threadId: "app-chat" });
+  const cmd = { id: item.id, revision: controls.revision, environmentId: "regular" };
+  const before = store.all("work");
+  const retry = manageInFlight(store, ...args, { ...cmd, action: "prepare-retry" }, now);
+  assert.equal(retry.kind, "project-chat");
+  if (retry.kind !== "project-chat") throw new Error("Expected a project chat draft.");
+  assert.equal(retry.threadId, "app-chat");
+  assert.match(retry.draft, /Saved item: login/);
+  assert.deepEqual(store.all("work"), before);
+
+  const moved = [{ ...routes[0]! }, { ...routes[1]!, threadId: "different-app-chat" }];
+  assert.throws(() => manageInFlight(store, [], "regular", moved, { ...cmd, action: "prepare-retry" }, now), /changed/);
+  assert.throws(() => manageInFlight(store, [], "other", routes, { ...cmd, action: "dismiss" }, now), /workspace changed/);
+  assert.deepEqual(manageInFlight(store, ...args, { ...cmd, action: "dismiss" }, now), { kind: "dismissed", id: "login" });
+  assert.deepEqual(manageInFlight(store, ...args, { ...cmd, action: "dismiss" }, now), { kind: "dismissed", id: "login" });
+  const reopened = new Store(directory);
+  try {
+    assert.equal(inFlightSnapshot(reopened, ...args, now).items.some((item) => item.id === "login"), false);
+    assert.deepEqual(reopened.all("work"), before);
+    assert.equal(reopened.get("workers:login")?.[0]?.runId, "r2");
+    assert.equal(inFlightSnapshot(reopened, ...args, now).items.some((item) => item.id === "ordered:iphone"), true);
+    reopened.set("workers:login", [{
+      environmentId: "regular", projectId: "app", threadId: "login-thread", runId: "new", status: "completed", title: "Fix login",
+    }]);
+    assert.equal(inFlightSnapshot(reopened, ...args, now).items.some((item) => item.id === "login"), true);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("In flight does not retry ambiguous ownership or clear holds, stops, decisions, and live work", (t) => {
+  const { store } = fixture(t);
+  store.set("provider-outcome:login", { status: "blocked", evidence: "Resolve the integration conflict." });
+  store.set("task-status:fix", {
+    taskId: "fix", state: "blocked", recordedAt: new Date(now).toISOString(), reason: "Needs verification.",
+  } as never);
+  const routes = [
+    { projectId: "tot", botId: "tot-bot", threadId: "tot-chat" },
+    { projectId: "app", botId: "app-bot", threadId: "app-chat" },
+    { projectId: "app", botId: "other-bot", threadId: "other-chat" },
+  ];
+  const snapshot = () => inFlightSnapshot(store, [], "regular", routes, now);
+  const find = (id: string) => snapshot().items.find((item) => item.id === id)!.controls!;
+  assert.match((find("login").retry as {reason: string}).reason, /No single project chat/);
+  for (const [id, reason] of [["fix", /still active/], ["ordered:iphone", /hold or wait/]] as const) {
+    const controls = find(id);
+    for (const action of ["dismiss", "prepare-retry"] as const)
+      assert.throws(() => manageInFlight(store, [], "regular", routes, {
+        action, id, revision: controls.revision, environmentId: "regular",
+      }, now), reason);
+  }
+  const command = { id: "login", revision: find("login").revision, environmentId: "regular", action: "dismiss" } as const;
+  const decision = {
+    key: "decision", requestId: "decision", title: "Approve the merge", environmentId: "regular",
+    threadId: "login-thread", status: "pending", questions: [], firstSeenAt: new Date(now).toISOString(),
+  } as const;
+  assert.throws(() => manageInFlight(store, [{ ...decision, questions: [] }], "regular", routes, command, now), /changed/);
+  store.set("stop:login", { requestedAt: new Date(now).toISOString() } as never);
+  assert.throws(() => manageInFlight(store, [], "regular", routes, command, now), /changed/);
+  assert.ok(store.get("stop:login"));
+  assert.equal(store.get("task-dismissal:login"), null);
 });
