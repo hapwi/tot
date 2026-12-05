@@ -133,6 +133,7 @@ function verifyEvidence(
     throw new Error("Could not verify the complete assignment history on this host. No assignment was sent.");
   let ordinal = current.ordinal;
   let index = quotes.length - 1;
+  const packagingScoped = packagingSourceScope(quotes[0]!);
   for (const run of projection.runs.filter((item) => item.threadId === threadId &&
       item.ordinal <= current.ordinal).toSorted((a, b) => b.ordinal - a.ordinal)) {
     if (run.ordinal !== ordinal-- || !run.userMessageId) throw missing();
@@ -157,7 +158,7 @@ function verifyEvidence(
         // to the immediately preceding genuine user instruction.
         if (!origins.length || !sparse || (combined && index === 0)) throw missing();
         if (!retainedLimit(text, target)) {
-          if (assignmentContext(text, target)) throw missing();
+          if (assignmentContext(text, target) || (packagingScoped && packagingLimit(text))) throw missing();
           continue;
         }
       }
@@ -177,7 +178,8 @@ function verifyEvidence(
 function startSubject(text: string) {
   const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?(?:(?:can|could) (?:we|you) (?:also )?)?/i, "");
   return lead.match(/^(?:go ahead and )?start (?:the )?(.+?) (?:work|task|changes)(?: locally)?(?:\s*[.!?]\s*t{1,2}ell the bot)?\s*[.!?]?$/i)?.[1] ??
-    lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1];
+    lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1] ??
+    text.match(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?we\s*need (?:the )?(.+?) (?:work|task|changes) started[.!]?$/i)?.[1];
 }
 
 function startInstruction(text: string, target: string, projects: readonly ProjectNames[]) {
@@ -191,6 +193,18 @@ const preference = /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L
 const limit = /\b(?:(?:do not|don['’]?t|never|must not|no) (?:start|resume|send|forward|share|relay|disclose|give|contact|message|publish|host|deploy|install|restart|merge)|(?:local(?:ly)?|private) only|only (?:locally|in (?:the )?(?:local|private))|keep (?:it |the .*? )?(?:private|local)|(?:until|then) we can host)\b/i;
 const stop = /(?:^|[.!?]\s+|\b(?:please|also)\s+)(?:(?:can|could) (?:we|you) )?(?:wait|stop|pause|hold|defer|cancel|forget (?:it|this|that)|put (?:it|this|that) on hold|don['’]?t (?:do|start|send|touch|work on)|do not (?:do|start|send|touch|work on))\b|\b(?:instead|not yet|not ready|leave (?:it|this|that) alone)\b/i;
 
+function packagingLimit(text: string) {
+  const instruction = text
+    .replace(/^(?:and )?for (?:the |hte )?source (?:code|files?)(?: thing)?\.\s+/i, "")
+    .replace(/^we (?:are going to|plan to) (?:eventually )?open source (?:the project|it)(?: eventually)? but /i, "")
+    .replace(/\.\s+(?:like if we never open sourced the code )?how can we (?:make it so it['’]?s not leaked|prevent (?:a )?leak)[.!?]?$/i, "");
+  return /^(?:the )?packaged (?:apps?|builds?) (?:should|must) not (?:include|incldue|ship|expose) (?:the )?(?:original )?source (?:code|files)(?: if we don['’]?t need to)?[.!]?$/i.test(instruction);
+}
+
+function packagingSourceScope(text: string) {
+  return /\bpackag(?:e[ds]?|ing)\b/i.test(text) && /\bsource (?:code|files?)\b/i.test(text);
+}
+
 function retainedLimit(text: string, target: ProjectNames) {
   return /^(?:do not|don['’]t) (?:publish|deploy|install|restart|merge)[.!]?$/i.test(text) ||
     (mentionsAssignmentProject(text, target) && !stop.test(text) &&
@@ -199,7 +213,9 @@ function retainedLimit(text: string, target: ProjectNames) {
 }
 
 function assignmentContext(text: string, target: ProjectNames) {
-  return mentionsAssignmentProject(text, target) || preference.test(text) ||
+  const subject = startSubject(text);
+  return mentionsAssignmentProject(text, target) ||
+    (subject !== undefined && assignmentProjectName(subject, [target], true) === target.id) || preference.test(text) ||
     limit.test(text) || stop.test(text) || /\b(?:that (?:agent|bot|project)|this (?:assignment|task|work))\b/i.test(text);
 }
 
@@ -219,8 +235,10 @@ function validAssignment(
   if (quotes.length === 1) return direct;
   const combined = !direct && contextualHandoff(quotes[0]!, quotes[1]!, target.id, projects);
   if (!(direct || combined) || !startInstruction(quotes.at(-1)!, target.id, projects)) return false;
+  const packagingScoped = packagingSourceScope(quotes[0]!);
   return quotes.slice(combined ? 2 : 1, -1).every((text) =>
     startInstruction(text, target.id, projects) || preference.test(text) ||
+    (packagingScoped && packagingLimit(text)) ||
     (retainedLimit(text, target) && !explicitlyAssignedProject(text, projects)));
 }
 

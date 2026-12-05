@@ -500,7 +500,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),
   resumeRunId: Schema.optional(RunId),
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"])),
-  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
+    description:
+      "Set a stable ID before sending. If the reply is lost, reuse this ID and the same arguments in the same session. A new ID can send another message.",
+  }),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 

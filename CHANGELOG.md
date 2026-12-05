@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-### Worker threads
+### Projects and workers
 
 - Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
 ### Development and packaging
 
@@ -61,6 +62,16 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.14.1 - 2026-12-05
+
+### Projects and workers
+
+- Project bots can start work you previously handed off to another project without asking you to repeat it. The receiving bot keeps your original limits on what it can change or ship.
+
+<!--
+Verified private Stable release 470056744, source 7f163adcd099f9d4fa047c3acf82ef9e44d1b00b, 12 assets.
+-->
 
 ## 1.14.0 - 2026-12-05
 
