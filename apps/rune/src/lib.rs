@@ -249,7 +249,12 @@ impl State {
     }
 
     fn load(&mut self) {
-        let tracking = self.send_started.get(&self.page).map(|send| send.id.clone());
+        let tracking = self.send_started.get(&self.page).map(|send| send.id.clone())
+            .or_else(|| {
+                if !matches!(self.page, Page::Project(_)) { return None; }
+                self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
+                    .map(|entry| entry.id.clone())
+            });
         let host = self.host.clone();
         match self.target() {
             History::Thread(thread, false) => {
@@ -304,6 +309,10 @@ impl State {
         let mut changed = !self.history_loaded;
         self.history_loaded = true;
         changed |= std::mem::take(&mut self.worker_history_cached);
+        if let Some(receipt) = page.tracked_send.as_ref()
+            && matches!(self.page, Page::Project(_)) {
+            changed |= self.outbox.confirm_project_receipt(&self.page, &receipt.id);
+        }
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {

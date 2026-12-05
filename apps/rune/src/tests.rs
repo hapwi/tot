@@ -3759,6 +3759,7 @@ fn project_delivery_history_timeout_reconnects_without_replacing_the_transcript(
 
     rt.state.load();
     pump(&mut rt, "project history reconnect", |s| s.history_error.is_none());
+    settle(&mut rt);
     assert!(find(&rt, "history-reconnecting").is_none());
     assert!(find(&rt, "entry/cached").is_some());
     assert!(fixture.lock().unwrap().sends.is_empty());
@@ -3803,8 +3804,11 @@ fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
             fail_post(&mut rt);
             assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
         }
+        settle(&mut rt);
         assert!(find(&rt, "retry-send").is_none());
-        let (route, body) = &fixture.lock().unwrap().sends[0];
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.sends.len(), 1);
+        let (route, body) = &h.sends[0];
         assert_eq!(route, "/api/project-chat/message");
         assert_eq!(body["messageId"], id);
         assert_eq!(body["text"], "Keep the report local.");

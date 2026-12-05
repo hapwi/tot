@@ -104,7 +104,9 @@ impl Host {
                     request.query(&[("beforePosition", position)])
                 }
                 _ => return Err(HistoryError::Other("This history cursor belongs to Tot chat.".into())),
-            }.header("accept", "application/json"))?;
+            }.header("accept", "application/json")).map_err(|error| {
+                if project { HistoryError::BackendUnavailable } else { HistoryError::Other(error) }
+            })?;
             if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
                 || response.status().is_success() && !self.instance_matches(&response)) {
                 return Err(HistoryError::WorkerAccessLost);
