@@ -1229,7 +1229,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             viewport = viewport.center().child(text("Loading page…").font(NOTE).color(c.muted).role("status"));
         } else if capability() == Capability::NativeWindow {
             viewport = viewport.center().padding(16.).child(
-                text("This page is open in Tot’s native browser window.").font(NOTE).color(c.secondary).wrap());
+                text("On native Wayland, this page is open in a separate Tot Browser window.")
+                    .font(NOTE).color(c.secondary).wrap());
         }
         let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
