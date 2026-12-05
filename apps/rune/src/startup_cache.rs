@@ -151,6 +151,19 @@ impl ReadReceiptStore {
         Ok(receipts.clone())
     }
 
+    pub(crate) fn record_if_current(&self, key: &str, expected: Option<&str>, reply: &str)
+        -> io::Result<Option<HashMap<String, String>>> {
+        let _lock = self.lock()?;
+        let mut saved = self.load().unwrap_or_default();
+        if saved.get(key).map(String::as_str) != expected {
+            return Ok(Some(saved));
+        }
+        saved.insert(key.to_owned(), reply.to_owned());
+        write_atomic(&self.dir, RECEIPTS, &serde_json::to_vec(&saved)?)?;
+        Ok(None)
+    }
+
+    #[cfg(test)]
     pub(crate) fn record(&self, key: &str, reply: &str) -> io::Result<()> {
         let _lock = self.lock()?;
         // Update only the viewed chat. Another window may have read a different chat

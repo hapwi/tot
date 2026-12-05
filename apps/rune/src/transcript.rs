@@ -323,6 +323,21 @@ impl Message {
         Some((self.created_at.as_deref()?, self.position.unwrap_or(u64::MAX)))
     }
 
+    pub(crate) fn completed_reply_id(&self) -> Option<&str> {
+        if self.role != "assistant" || self.streaming || self.text.trim().is_empty() && self.photos.is_empty() {
+            return None;
+        }
+        self.id.as_deref().or(self.delivery_id.as_deref())
+    }
+
+    pub(crate) fn worker_seed_id(&self) -> Option<&str> {
+        if self.streaming || !matches!(self.role.as_str(), "user" | "agent")
+            || (self.text.trim().is_empty() && self.photos.is_empty()) {
+            return None;
+        }
+        self.id.as_deref()
+    }
+
     pub(crate) fn matches_reply(&self, id: &str) -> bool {
         self.role == "assistant" && !self.streaming
             && (self.id.as_deref() == Some(id) || self.delivery_id.as_deref() == Some(id))

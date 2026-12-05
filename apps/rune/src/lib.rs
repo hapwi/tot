@@ -106,8 +106,31 @@ struct RecentSend {
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
 enum UnreadVisit {
-    Waiting { after: Option<String>, lookback: u8, live: bool },
-    Placed { before: String, reveal: bool, live: bool },
+    Waiting { after: String, lookback: u8, live: bool },
+    Placed { before: String, live: bool },
+}
+
+struct TranscriptOpening {
+    saved_y: Option<f32>,
+    expires: std::time::Instant,
+    check_unread: bool,
+}
+
+impl TranscriptOpening {
+    fn new(saved_y: Option<f32>, check_unread: bool) -> Self {
+        Self { saved_y, check_unread, expires: std::time::Instant::now() + Duration::from_secs(8) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TranscriptScroll {
+    offset: f32,
+    end: f32,
+    reached_end_by_hand: bool,
+}
+
+impl TranscriptScroll {
+    fn at_end(self) -> bool { self.offset + 1. >= self.end }
 }
 
 struct State {
@@ -147,8 +170,8 @@ struct State {
     recent: VecDeque<CachedHistory>,
     history_prefetch_remaining: usize,
     history_loaded: bool,
-    transcript_scroll: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
-    restore_scroll: Option<Option<f32>>,
+    transcript_scroll: std::rc::Rc<std::cell::Cell<Option<TranscriptScroll>>>,
+    transcript_opening: Option<TranscriptOpening>,
     send_started: HashMap<Page, RecentSend>,
     worker_title: String,
     editor: TextEdit,
@@ -349,7 +372,7 @@ impl State {
         }
         let mut ids = HashSet::with_capacity(page.messages.len());
         page.messages.retain(|message| message.id.as_ref().is_none_or(|id| ids.insert(id.clone())));
-        if self.older_messages.is_empty() {
+        if self.older_messages.is_empty() && !(self.page.is_worker() && self.away_from_latest) {
             changed |= self.older != page.older || self.messages != page.messages;
             self.messages = page.messages;
             self.older = page.older;
@@ -444,7 +467,8 @@ impl State {
     }
     /// An earlier page goes above the shown history, keeping the first shown row in place.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
-        if let Some(first) = self.older_messages.first().or(self.messages.first()) {
+        if self.transcript_opening.is_none()
+            && let Some(first) = self.older_messages.first().or(self.messages.first()) {
             tx.keep_on_screen(workspace_view::entry_key(first, 0));
         }
         let mut shown: HashSet<_> = self
@@ -465,7 +489,8 @@ impl State {
     // Project timelines contain tool events as well as chat. Fill the first screenful of
     // conversation in the background, without delaying the first response from the host.
     fn prefetch_history(&mut self) {
-        if self.history_prefetch_remaining > 0
+        if self.transcript_opening.is_none()
+            && self.history_prefetch_remaining > 0
             && self.older.is_some()
             && self.messages.len() + self.older_messages.len() < 14
             && !self.earlier.is_pending()
@@ -596,30 +621,78 @@ impl State {
         }
     }
 
+    fn worker_receipt_key(&self) -> Option<String> {
+        match self.target() {
+            History::Thread(thread, false) | History::WorkerReference(thread, None) => {
+                Some(format!("worker:{thread}"))
+            }
+            History::WorkerReference(thread, Some(environment)) => {
+                Some(format!("external-worker:{}:{environment}:{thread}", environment.len()))
+            }
+            _ => None,
+        }
+    }
+
+    fn newest_worker_reply(&self) -> Option<&str> {
+        self.messages.iter().rev().find_map(Message::completed_reply_id)
+    }
+
+    fn matches_read_boundary(&self, message: &Message, id: &str) -> bool {
+        message.matches_reply(id) || (self.page.is_worker() && message.worker_seed_id() == Some(id))
+    }
+
+    fn transcript_reply(&self) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+        if let Some(key) = self.worker_receipt_key() {
+            if !self.history_loaded || self.worker_history_cached || self.history_error.is_some() { return None; }
+            let latest = self.newest_worker_reply()
+                .or_else(|| self.messages.iter().rev().find_map(Message::worker_seed_id))?;
+            Some((key.into(), latest))
+        } else {
+            let (key, reply) = self.sidebar_reply()?;
+            Some((key.into(), reply))
+        }
+    }
+
+    fn opening_reply(&self) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+        let (key, latest) = self.transcript_reply()?;
+        if !self.page.is_worker() && self.history_loaded && self.history_error.is_none()
+            && self.read_receipts.get(key.as_ref()).is_some_and(|after| after == latest) {
+            // History can beat the catalog. Only use it to look ahead of a known receipt.
+            let mut rows = self.older_messages.iter().chain(&self.messages);
+            if rows.any(|message| message.matches_reply(latest))
+                && let Some(newer) = rows.rev().find_map(Message::completed_reply_id) {
+                return Some((key, newer));
+            }
+        }
+        Some((key, latest))
+    }
+
     fn capture_unread_visit(&mut self) {
         if self.unread_visit.is_some() { return; }
-        let Some((key, latest)) = self.sidebar_reply() else { return; };
-        let after = self.read_receipts.get(key).cloned();
-        if self.reply_is_unread(key, latest) {
-            self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 2, live: false });
-            self.place_unread_divider();
+        let Some((key, latest)) = self.opening_reply() else { return; };
+        let Some(after) = self.read_receipts.get(key.as_ref()).filter(|&after| after != latest) else { return; };
+        if self.page.is_worker() || self.reply_is_unread(&key, latest) {
+            self.unread_visit = Some(UnreadVisit::Waiting { after: after.clone(), lookback: 2, live: false });
         }
     }
 
     fn capture_live_unread(&mut self, previous_reply: Option<String>) {
-        if self.unread_visit.is_some() || (self.editor.focused && self.window_focused) || !self.history_loaded {
+        if self.transcript_opening.is_some() || self.unread_visit.is_some()
+            || (self.editor.focused && self.window_focused && !self.away_from_latest)
+            || !self.history_loaded {
             return;
         }
-        let Some((key, latest)) = self.sidebar_reply() else { return; };
-        let after = self.read_receipts.get(key).cloned().or(previous_reply);
-        if after.as_deref().is_some_and(|id| id != latest) && self.reply_is_unread(key, latest) {
-            // A new arrival in an already open chat never jumps a reader down the history.
+        let Some((key, latest)) = self.transcript_reply() else { return; };
+        let after = self.read_receipts.get(key.as_ref()).cloned().or(previous_reply);
+        if let Some(after) = after.filter(|after| after != latest)
+            && (self.page.is_worker() || self.reply_is_unread(&key, latest)) {
             self.unread_visit = Some(UnreadVisit::Waiting { after, lookback: 0, live: true });
         }
     }
 
     fn clear_live_unread_if_active(&mut self) -> bool {
         if !self.work_area_state.inset_pulls_open && self.editor.focused && self.window_focused
+            && !self.away_from_latest
             && matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: true, .. } | UnreadVisit::Placed { live: true, .. })) {
             self.unread_visit = None;
             return true;
@@ -630,49 +703,95 @@ impl State {
     fn place_unread_divider(&mut self) -> bool {
         let Some(UnreadVisit::Waiting { after, lookback, live }) = &self.unread_visit else { return false; };
         if !self.history_loaded { return false; }
-        let Some((_, latest)) = self.sidebar_reply() else { return false; };
+        let latest = if *live { self.transcript_reply() } else { self.opening_reply() };
+        let Some((_, latest)) = latest else { return false; };
         let rows = || self.older_messages.iter().chain(&self.messages);
-        // A catalog update may reach us before the history page that contains its reply.
-        let Some(end) = rows().position(|message| message.matches_reply(latest)) else { return false; };
-        let start = match after {
-            None => Some(0),
-            Some(after) => rows().position(|message| message.matches_reply(after)).map(|i| i + 1),
-        };
-        if start.is_none() && *lookback > 0 && self.older.is_some() {
+        let Some(end) = rows().position(|message| self.matches_read_boundary(message, latest)) else { return false; };
+        let start = rows().position(|message| self.matches_read_boundary(message, after)).map(|i| i + 1);
+        if start.is_none() && (*lookback > 0 || self.earlier.is_pending()) && self.older.is_some()
+            && self.history_error.is_none()
+            && self.transcript_opening.as_ref().is_none_or(|opening| opening.expires > std::time::Instant::now()) {
             if self.earlier.is_pending() { return false; }
             if let Some(UnreadVisit::Waiting { lookback, .. }) = &mut self.unread_visit { *lookback -= 1; }
             self.load_earlier();
             return true;
         }
-        // If an old receipt can't be found, use the reply the catalog confirms is new.
-        // Don't label the whole loaded page as unread on that basis.
-        let start = start.unwrap_or(end);
-        let before = rows().take(end + 1).skip(start)
-            .filter(|message| message.role == "assistant" && !message.streaming)
-            .find_map(|message| message.id.as_ref().or(message.delivery_id.as_ref()).cloned());
+        // An opaque receipt that isn't in these pages could be ahead of this snapshot.
+        let before = start.and_then(|start| rows().take(end + 1).skip(start)
+            .find_map(Message::completed_reply_id)).map(str::to_owned);
         let live = *live;
-        self.unread_visit = before.map(|before| UnreadVisit::Placed { before, reveal: !live, live });
+        self.unread_visit = before.map(|before| UnreadVisit::Placed { before, live });
+        true
+    }
+
+    fn transcript_shown(&self) -> bool {
+        workspace_view::conversation_shown(self) && !self.work_area_state.inset_pulls_open
+            && !(self.narrow.get() && (self.sidebar || self.show_team))
+    }
+
+    fn land_transcript(&mut self, tx: &mut Tx) -> bool {
+        let Some(opening) = &self.transcript_opening else { return false; };
+        if !self.transcript_shown() { return false; }
+        let expired = std::time::Instant::now() >= opening.expires;
+        if opening.check_unread && !expired && self.history_error.is_none() {
+            let needs_live_catalog = self.read_receipt_store.is_some()
+                && !self.catalog_loaded && !self.page.is_worker();
+            let needs_worker_history = self.worker_history_cached && self.worker_receipt_key()
+                .is_some_and(|key| self.read_receipts.contains_key(&key));
+            if needs_live_catalog || needs_worker_history
+                || (!self.history_loaded && self.history_pending())
+                || matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
+                return false;
+            }
+        }
+        let Some(opening) = self.transcript_opening.take() else { return false; };
+        if expired && !self.history_loaded && self.history_pending() && self.history_error.is_none() {
+            self.history_error = Some(HistoryNotice::Reconnecting);
+        }
+        if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
+            tx.scroll_key_to("unread-divider", 16.);
+        } else if let Some(y) = opening.saved_y {
+            tx.scroll_to_y("transcript", y);
+        } else {
+            tx.scroll_to_bottom_instant("transcript");
+        }
+        if matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
+            self.unread_visit = None;
+        }
         true
     }
 
     fn mark_visible_reply_read(&mut self) -> bool {
-        if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
-            !workspace_view::conversation_shown(self) || self.work_area_state.inset_pulls_open || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
-        if matches!(self.unread_visit, Some(UnreadVisit::Waiting { .. } | UnreadVisit::Placed { reveal: true, .. })) { return false; }
-        // Scroll geometry updates before the at-bottom notification is dispatched.
-        let [offset, end] = self.transcript_scroll.get();
-        if offset + 1. < end { return false; }
-        let Some((key, last)) = self.sidebar_reply() else { return false; };
-        if !self.reply_is_unread(key, last) { return false; }
-        if !self.messages.iter().rev().any(|m| m.matches_reply(last)) { return false; }
-        let (key, last) = (key.to_owned(), last.to_owned());
-        self.read_receipts.insert(key.clone(), last.clone());
-        // Keep the legacy file usable if durable storage is unavailable or a release
-        // is rolled back, without ever importing it over a newer durable file.
-        if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
-        if let Some(store) = &self.read_receipt_store {
-            let _ = store.record(&key, &last);
+        if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible
+            || self.away_from_latest || !self.transcript_shown() || !self.history_loaded
+            || self.transcript_opening.is_some() || self.media.viewer.is_some()
+            || self.palette.open || self.add_project.open
+            || self.history_error.is_some() || self.catalog_error.is_some() { return false; }
+        if matches!(self.unread_visit, Some(UnreadVisit::Waiting { .. })) { return false; }
+        let Some(scroll) = self.transcript_scroll.get() else { return false; };
+        if !scroll.at_end() { return false; }
+        let Some((key, last)) = self.transcript_reply() else { return false; };
+        if self.read_receipts.get(key.as_ref()).is_some_and(|id| id == last)
+            || (!self.page.is_worker() && !self.reply_is_unread(&key, last)) { return false; }
+        let rows = || self.older_messages.iter().chain(&self.messages);
+        let Some(head) = rows().position(|m| self.matches_read_boundary(m, last)
+            && (m.completed_reply_id().is_some() || self.page.is_worker() && m.worker_seed_id().is_some())) else { return false; };
+        if let Some(previous) = self.read_receipts.get(key.as_ref()) {
+            match rows().position(|m| self.matches_read_boundary(m, previous)) {
+                Some(index) if index >= head => return false,
+                None if !scroll.reached_end_by_hand => return false,
+                _ => {}
+            }
         }
+        let (key, last) = (key.into_owned(), last.to_owned());
+        if let Some(store) = &self.read_receipt_store {
+            match store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last) {
+                Ok(Some(receipts)) => { self.read_receipts = receipts; return true; }
+                Ok(None) | Err(_) => {}
+            }
+        }
+        self.read_receipts.insert(key, last);
+        if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
         true
     }
 
@@ -689,6 +808,8 @@ impl State {
                 self.initialize_read_receipts();
                 if self.target() != previous_target {
                     self.unread_visit = None;
+                    self.transcript_scroll = Default::default();
+                    self.transcript_opening = Some(TranscriptOpening::new(None, true));
                     self.history_loaded = false;
                     self.worker_history_cached = false;
                     self.worker_history.cancel();
@@ -868,9 +989,8 @@ impl State {
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
-        if !workspace_view::conversation_shown(self) {
-            self.unread_visit = None;
-        }
+        let reopens = !self.transcript_shown();
+        if reopens { self.unread_visit = None; }
         if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
             self.visit_project(id);
             if !matches!(&self.page, Page::Project(current) | Page::Worker { project: current, .. } if current == id) {
@@ -886,8 +1006,17 @@ impl State {
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
+        let changes_thread = self.page != page;
+        if (changes_thread || reopens)
+            && let Some(receipts) = self.read_receipt_store.as_ref().and_then(|store| store.load()) {
+            self.read_receipts = receipts;
+        }
         self.switch_conversation(page);
+        let already_placed = self.unread_visit.is_some();
         self.capture_unread_visit();
+        if self.transcript_opening.is_none() && (reopens || (!already_placed && self.unread_visit.is_some())) {
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), true));
+        }
     }
     fn open_worker_reference(&mut self, worker: work_area_record::RecordWorker) -> Page {
         let project = self.catalog.project_bots.iter().find(|bot| {
@@ -907,9 +1036,25 @@ impl State {
         page
     }
 
+    fn saved_transcript_y(&self) -> Option<f32> {
+        if !self.away_from_latest { return None; }
+        self.transcript_scroll.get().map(|scroll| scroll.offset)
+    }
+
+    fn jump_to_latest(&mut self, tx: &mut Tx) {
+        self.away_from_latest = false;
+        if let Some(mut scroll) = self.transcript_scroll.get() {
+            scroll.reached_end_by_hand = true;
+            self.transcript_scroll.set(Some(scroll));
+        }
+        tx.scroll_to_bottom_instant("transcript");
+    }
+
     fn close_project_pulls(&mut self) {
         self.work_area_state.inset_pulls_open = false;
-        self.restore_scroll = Some(self.away_from_latest.then(|| self.transcript_scroll.get()[0]));
+        if self.transcript_opening.is_none() {
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), false));
+        }
     }
 
     fn switch_conversation(&mut self, page: Page) {
@@ -918,7 +1063,7 @@ impl State {
         }
         self.work_area_state.inset_pulls_open = false;
         self.unread_visit = None;
-        let scroll_y = self.away_from_latest.then(|| self.transcript_scroll.get()[0]);
+        let scroll_y = self.saved_transcript_y();
         self.away_from_latest = false;
         #[cfg(not(target_os = "ios"))]
         self.dictation.cancel();
@@ -976,12 +1121,12 @@ impl State {
         self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.transcript_scroll = Default::default();
-        self.restore_scroll = Some(None);
+        self.transcript_opening = Some(TranscriptOpening::new(None, true));
         self.history_error = None;
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
-            self.restore_scroll = Some(cached.scroll_y);
+            self.transcript_opening = Some(TranscriptOpening::new(cached.scroll_y, true));
             self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
@@ -1032,6 +1177,10 @@ impl State {
         if self.page == Page::Main {
             self.composer_commands.selected = None;
             self.composer_commands.reset_picker();
+        }
+        if self.transcript_opening.take().is_some() {
+            self.transcript_scroll.set(None);
+            self.unread_visit = None;
         }
         self.away_from_latest = false;
         true
@@ -1561,13 +1710,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut unread_inputs_changed = false;
-    if let Some(position) = s.restore_scroll.take() {
-        match position {
-            Some(y) => tx.scroll_to_y("transcript", y),
-            None => tx.scroll_to_bottom("transcript"),
-        }
-        changed = true;
-    }
     s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
@@ -1588,12 +1730,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = worker_page.or_else(|| s.history.take()) {
         match result {
             Ok(page) => {
+                let previous_worker_reply = (s.page.is_worker() && s.history_loaded && !s.worker_history_cached)
+                    .then(|| s.newest_worker_reply().map(str::to_owned)).flatten();
                 let updated = s.recent_loaded(page);
                 if updated { s.media.history_changed(); }
                 unread_inputs_changed = true;
                 let was_pending = s.earlier.is_pending();
                 s.prefetch_history();
                 let cleared_error = s.history_error.take().is_some();
+                if updated && previous_worker_reply.is_some() {
+                    s.capture_live_unread(previous_worker_reply);
+                }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
             }
@@ -1903,18 +2050,21 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.next_history_read = now + reply_interval;
     }
     changed |= s.clear_live_unread_if_active();
-    if unread_inputs_changed { changed |= s.place_unread_divider(); }
-    if workspace_view::conversation_shown(s)
-        && !s.work_area_state.inset_pulls_open
-        && !(s.narrow.get() && s.sidebar)
-        && let Some(UnreadVisit::Placed { reveal, .. }) = &mut s.unread_visit
-        && *reveal
-    {
-        *reveal = false;
-        tx.scroll_center_in_instant("transcript", "unread-divider");
-        changed = true;
-    } else {
+    if s.transcript_opening.as_ref().is_some_and(|opening| opening.check_unread) {
+        s.capture_unread_visit();
+    }
+    if unread_inputs_changed || s.transcript_opening.is_some() {
+        changed |= s.place_unread_divider();
+    }
+    let landed = s.land_transcript(tx);
+    changed |= landed;
+    if landed || (unread_inputs_changed && changed) {
+        tx.wake_after(Duration::from_millis(16));
+    } else if !unread_inputs_changed {
         changed |= s.mark_visible_reply_read();
+    }
+    if landed {
+        s.prefetch_history();
     }
     s.warm_recent_project();
     let ticking = s.catalog.project_bots.iter().any(|c| {
@@ -1950,6 +2100,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .orb
         .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    if let Some(opening) = &s.transcript_opening && s.transcript_shown() {
+        next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
+    }
     if s.chat_updates.as_ref().is_some_and(|updates| updates.pending()) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
@@ -2018,6 +2171,7 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
             s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
         }
     }
+    s.transcript_opening = Some(TranscriptOpening::new(None, true));
     s.refresh_catalog();
     s.load();
 }
@@ -2155,7 +2309,7 @@ impl State {
             history_prefetch_remaining: 3,
             history_loaded: false,
             transcript_scroll: Default::default(),
-            restore_scroll: None,
+            transcript_opening: None,
             send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),

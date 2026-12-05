@@ -324,6 +324,35 @@ mod tests {
     }
 
     #[test]
+    fn worker_progress_waits_for_the_unread_opening() {
+        let mut s = fixture(false);
+        s.transcript_opening = Some(crate::TranscriptOpening {
+            saved_y: None,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(5),
+            check_unread: true,
+        });
+        let mut rt = Runtime::new(s, view, (1050., 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "worker-history-loading").is_some());
+        assert!(find(&rt, GROUP).is_none());
+        assert!(find(&rt, "entry/ack").is_none());
+        assert!(find(&rt, "worker-response-status").is_none());
+
+        rt.state.unread_visit = Some(crate::UnreadVisit::Placed {
+            before: "ack".into(),
+            live: false,
+        });
+        rt.state.transcript_opening = None;
+        rt.invalidate();
+        settle(&mut rt);
+        let [_, divider, ..] = find(&rt, "unread-divider").unwrap();
+        let [_, ack, ..] = find(&rt, "entry/ack").unwrap();
+        let [_, work, ..] = find(&rt, GROUP).unwrap();
+        assert!(divider < ack && ack < work);
+        assert!(find(&rt, "worker-response-status").is_none());
+    }
+
+    #[test]
     #[ignore]
     fn worker_progress_snapshots() {
         let Ok(dir) = std::env::var("TOT_WORKER_PROGRESS_SNAP_DIR") else {
