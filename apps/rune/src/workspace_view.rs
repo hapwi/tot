@@ -1251,7 +1251,7 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
             key: "chrome-project-changes",
             label: "Project changes",
             help: "Project changes".into(),
-            glyph: &ICON_CHANGES,
+            glyph: &crate::hugeicons::DIFF,
             active: s.changes_menu.open,
             menu: true,
         }, c, State::open_project_changes))

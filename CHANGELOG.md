@@ -5,6 +5,7 @@
 ### Desktop
 
 - The Chat button and title sit closer to the left edge of the Pull requests page.
+- Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
 
 ### Development and packaging
 
