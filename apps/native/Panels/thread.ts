@@ -12,6 +12,9 @@ import { visualContent, visualKind } from "./conversation-visuals";
 import { personaSetupMessages, type SetupPersona } from "../../../web/src/lib/persona-setup";
 
 type VisibleItem = Projection["visibleTurnItems"][number]["item"];
+type VisibleRow = Projection["visibleTurnItems"][number];
+const sameRow = (a: VisibleRow, b: VisibleRow) =>
+  a.sourceThreadId === b.sourceThreadId && a.sourceItemId === b.sourceItemId;
 const visualDetails = new Map<string, ReturnType<typeof visualContent>>();
 const visualId = (thread: string, item: string) => `visual:${thread}:${item}`;
 
@@ -42,7 +45,7 @@ function applyFrame(frame: ChatThreadEvent, thread: string): boolean {
   if (frame.kind === "snapshot") {
     if (frame.projection.thread.id !== thread) return false;
     const next = frame.projection as Projection;
-    projection = frame.turnItemsOmitLocalVisible
+    const restored = frame.turnItemsOmitLocalVisible
       ? {
           ...next,
           turnItems: [
@@ -53,9 +56,20 @@ function applyFrame(frame: ChatThreadEvent, thread: string): boolean {
           ],
         }
       : next;
+    const first = restored.visibleTurnItems[0];
+    // Keep a contiguous loaded prefix. A disjoint window must page from its new boundary
+    // so the intervening rows are not skipped. An older sequence is an authoritative reset.
+    const overlap = first && frame.historyCursor && frame.snapshotSequence >= sequence
+      ? projection?.visibleTurnItems.findIndex((row) => sameRow(row, first)) ?? -1
+      : -1;
+    if (projection && overlap > 0) {
+      projection = mergeOlderHistoryIntoProjection(restored, projection.visibleTurnItems.slice(0, overlap));
+    } else {
+      projection = restored;
+      historyCursor = frame.historyCursor ?? null;
+      partialTimeline = Boolean(frame.hasMoreHistory || historyCursor);
+    }
     sequence = frame.snapshotSequence;
-    historyCursor = frame.historyCursor ?? null;
-    partialTimeline = Boolean(frame.hasMoreHistory || frame.historyCursor);
     latestLocalTurnOrdinal = frame.latestLocalTurnOrdinal ?? null;
   } else if (frame.kind === "event" && projection && frame.sequence > sequence) {
     if (typeof frame.event.threadId === "string" && frame.event.threadId !== thread) return false;
