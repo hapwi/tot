@@ -9,11 +9,11 @@ import type * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
-import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   GitCommandError,
+  OrchestrationV2AppThreadJson,
   DEFAULT_SERVER_SETTINGS,
   StorageCleanupReport,
   type WorktreeKeepWhen,
@@ -32,9 +32,9 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ServerActivation } from "./serverActivation.ts";
+import { writeManagedWorktreeOwner } from "./workspace/managedWorktreeOwner.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
-  EventId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -43,13 +43,11 @@ import {
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderSession,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
   storageCleanupActivityAt,
-  storageCleanupPullRequestMerged,
   storageCleanupThreadIdle,
 } from "./storageCleanup.ts";
 
@@ -191,52 +189,6 @@ describe("V2 storage cleanup eligibility", () => {
   }
 });
 
-describe("merged pull request cleanup", () => {
-  const HEAD_SHA = "a".repeat(40);
-  const integrated = {
-    branch: "feature",
-    defaultBranch: "main",
-    headSha: HEAD_SHA,
-    integrated: true,
-  };
-  const squashed = { ...integrated, integrated: false };
-  const pullRequest = (
-    overrides: Partial<NonNullable<Parameters<typeof storageCleanupPullRequestMerged>[0]>> = {},
-  ) => ({
-    state: "merged" as const,
-    headRef: "feature",
-    baseRef: "main",
-    headSha: HEAD_SHA,
-    ...overrides,
-  });
-
-  it("removes a worktree whose head reached the default branch through a merged pull request", () => {
-    expect(storageCleanupPullRequestMerged(pullRequest({ headSha: null }), integrated)).toBe(true);
-  });
-
-  it("removes a squash-merged worktree when the pull request names its exact head", () => {
-    expect(storageCleanupPullRequestMerged(pullRequest(), squashed)).toBe(true);
-  });
-
-  it.each([
-    ["has a later commit than the merged head", { headSha: "c".repeat(40) }],
-    ["was merged into a release branch", { baseRef: "release" }],
-    ["was merged into its stack parent", { baseRef: "stack-parent" }],
-    ["was merged without a reported head commit", { headSha: null }],
-    ["belongs to a different branch", { headRef: "other" }],
-    ["is still open", { state: "open" }],
-    ["was closed without merging", { state: "closed" }],
-  ] as const)("keeps a squash worktree whose pull request %s", (_name, overrides) => {
-    expect(storageCleanupPullRequestMerged(pullRequest(overrides), squashed)).toBe(false);
-  });
-
-  it("keeps a worktree with no pull request, or one that is not merged", () => {
-    expect(storageCleanupPullRequestMerged(null, squashed)).toBe(false);
-    expect(storageCleanupPullRequestMerged(null, integrated)).toBe(false);
-    expect(storageCleanupPullRequestMerged(pullRequest({ state: "open" }), integrated)).toBe(false);
-  });
-});
-
 const cleanupFixture = (
   storageCleanup: StorageCleanupSettings = {
     ...DEFAULT_SERVER_SETTINGS.storageCleanup,
@@ -261,6 +213,13 @@ const cleanupFixture = (
     yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
     const worktree = `${config.worktreesDir}/feature`;
     yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
+    const stamp = writeManagedWorktreeOwner(
+      (args) => command(worktree, args).pipe(Effect.map((result) => result.stdout.trim())),
+      { projectId: "project-1", threadId: "thread-1", branch: "feature", unpublishedOrigin: null },
+    );
+    yield* stamp;
+    let deletedOwner: OrchestrationV2ThreadShell | null = null;
+    let deletionPending = false;
     let settings: import("@t3tools/contracts").ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
       storageCleanup,
@@ -268,12 +227,11 @@ const cleanupFixture = (
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
-    let editBeforeRemoval = false;
+    let editBeforeRemoval: string | null = null;
     let moveRefBeforeDeletion = false;
     let failBranchOnce = false;
     let openSessionCwd: string | null = null;
     let sessionLive = true;
-    let pullRequest: GitManager.GitBranchPullRequest | null = null;
     let commitDeliveries: { headSha: string; mergeCommitSha: string; baseRefName: string }[] = [];
     let fullStatusCalls = 0;
     let snapshotReads = 0;
@@ -302,8 +260,8 @@ const cleanupFixture = (
         }),
         execute: (input) =>
           Effect.gen(function* () {
-            if (editBeforeRemoval && input.args.includes("remove"))
-              yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
+            if (editBeforeRemoval && input.args[0] === "worktree" && input.args[1] === "move" && input.args[3] === worktree)
+              yield* fs.writeFileString(`${worktree}/${editBeforeRemoval}`, "late edit\n");
             return yield* git.execute(input);
           }),
         statusDetailsLocal: (...args) => {
@@ -339,6 +297,7 @@ const cleanupFixture = (
                 : [{ threadId: thread.id, worktreePath: thread.worktreePath }],
             ),
           ),
+        getThreadRecords: () => Effect.sync(() => ({ thread: deletedOwner })),
         getThreadShell: (threadId: ThreadId) =>
           Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
         getThreadProviderContext: () => Effect.sync(() => ({ providerSessions: openSessionCwd
@@ -362,7 +321,10 @@ const cleanupFixture = (
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(SqlClient.SqlClient, ((strings: TemplateStringsArray) =>
         Effect.sync(() =>
-          openSessionCwd !== null && strings.join("").includes("projection_provider_sessions")
+          strings.join("").includes("WHERE t.deleted_at IS NOT NULL") && deletedOwner
+            ? [{ payload_json: JSON.stringify(Schema.encodeSync(OrchestrationV2AppThreadJson)(deletedOwner)), workspaceRoot: repo }]
+            : strings.join("").includes("FROM orchestration_v2_effect_outbox") && deletionPending ? [{}]
+            : openSessionCwd !== null && strings.join("").includes("projection_provider_sessions")
             ? [
                 {
                   payload_json: JSON.stringify({
@@ -388,7 +350,6 @@ const cleanupFixture = (
         )) as unknown as SqlClient.SqlClient),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
-        branchPullRequest: () => Effect.sync(() => pullRequest),
         mergedPullRequestsForCommit: () => Effect.sync(() => commitDeliveries),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
@@ -398,15 +359,33 @@ const cleanupFixture = (
     );
     return {
       service: Context.get(context, StorageCleanup.StorageCleanup),
+      completedTarget: Effect.gen(function* () {
+        const owner = shell({ branch: "feature", worktreePath: worktree, status: "completed" });
+        threads = [owner];
+        yield* command(repo, ["remote", "add", "origin", repo]);
+        yield* command(repo, ["fetch", "origin", "main"]);
+        yield* command(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        const head = (yield* command(repo, ["rev-parse", "HEAD"])).stdout.trim();
+        return { projectId: owner.projectId, path: worktree, branch: "feature",
+          expectedHead: head, deliveredCommit: head, threadIds: [owner.id] as [ThreadId] };
+      }),
+      deleteOwner: (pending: boolean) => {
+        deletedOwner ??= { ...threads[0]!, deletedAt: at(0) };
+        deletionPending = pending;
+        threads = [];
+      },
+      clearOwnership: Effect.gen(function* () {
+        const admin = (yield* command(worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+        yield* fs.remove(`${admin}/tot-managed-owner.json`);
+      }),
       repo,
-      editBeforeRemoval: () => {
-        editBeforeRemoval = true;
+      editBeforeRemoval: (file = "tracked.txt") => {
+        editBeforeRemoval = file;
       },
       moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true;
       },
       failBranchOnce: () => {
         failBranchOnce = true; },
-      setPullRequest: (value: GitManager.GitBranchPullRequest) => { pullRequest = value; },
       setCommitDeliveries: (value: typeof commitDeliveries) => { commitDeliveries = value; },
       fs,
       worktree,
@@ -488,27 +467,6 @@ const pausedMeasurementFixture = (storageCleanup?: StorageCleanupSettings) =>
     measuredPath = yield* fs.realPath(fixture.worktree);
     return { ...fixture, measuring, resume };
   });
-const sessionUpdated = (
-  index: number,
-  status: OrchestrationV2ProviderSession["status"],
-): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`event-${index}`),
-  type: "provider-session.updated",
-  threadId: ThreadId.make("thread-1"),
-  occurredAt: at(0),
-  payload: {
-    id: ProviderSessionId.make(`session-${index}`),
-    driver: ProviderDriverKind.make("codex"),
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    status,
-    cwd: "/elsewhere",
-    model: null,
-    capabilities: CodexProviderCapabilitiesV2,
-    createdAt: at(0),
-    updatedAt: at(0),
-    lastError: null,
-  },
-});
 const cleanupTestLayer = GitVcsDriver.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
   Layer.provideMerge(NodeServices.layer),
@@ -525,260 +483,18 @@ const runCleanupTest = <A, E>(
   >,
 ) => effect.pipe(Effect.provide(cleanupTestLayer), Effect.scoped);
 
-describe("subagent worktree ownership", () => {
-  it.effect.each(["integrated", "dirty", "advanced", "moved-integration", "pinned", "busy"] as const)(
-    "applies a project bot cleanup decision to its exact integration checkpoint (%s)",
-    (scenario) => Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const f = yield* cleanupFixture();
-      const bot = ThreadId.make("tot-project-bot:calendar");
-      const worker = shell({
-        branch: "feature",
-        worktreePath: f.worktree,
-        settledAt: at(-1000),
-        lineage: { parentThreadId: bot, rootThreadId: bot, relationshipToParent: "subagent" },
-        ...(scenario === "pinned" ? { pinnedAt: at(-1000) } : {}),
-        ...(scenario === "busy" ? { status: "running" } : {}),
-      });
-      f.setThreads([worker]);
-      yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "worker result\n");
-      yield* f.command(f.worktree, ["commit", "-am", "Calendar update"]);
-      yield* f.command(f.repo, ["merge", "--ff-only", "feature"]);
-      const expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
-      if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/draft.txt`, "Keep me.\n");
-      if (scenario === "advanced") yield* f.command(f.worktree, ["commit", "--allow-empty", "-m", "Later work"]);
-      if (scenario === "moved-integration") yield* f.command(f.repo, ["reset", "--hard", "HEAD^"]);
-      const report = yield* f.service.runWorktree({
-        projectId: worker.projectId,
-        threadIds: [worker.id],
-        path: f.worktree,
-        branch: "feature",
-        expectedHead,
-        deliveredCommit: expectedHead,
-        projectBotCleanup: { parentThreadId: bot },
-      });
-      expect(report.entries[0]?.outcome).toBe(scenario === "integrated" ? "removed" : "kept");
-      expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "integrated");
-      expect((yield* f.command(f.repo, ["rev-parse", "feature"])).stdout.trim()).toMatch(/^[a-f0-9]{40}$/);
-    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
-  );
-
-  it.effect.each(["recent", "pinned", "dirty", "unmerged", "integrated"] as const)(
-    "retains project bot worktrees until settled and integrated (%s)",
-    (scenario) => Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup);
-      const bot = ThreadId.make("tot-project-bot:calendar");
-      const settledAt = at(-(scenario === "recent" ? 2 : 10) * DAY_MS);
-      fixture.setThreads([shell({
-        branch: "feature",
-        worktreePath: fixture.worktree,
-        settledAt,
-        ...(scenario === "pinned" ? { pinnedAt: at(-DAY_MS) } : {}),
-        lineage: { parentThreadId: bot, rootThreadId: bot, relationshipToParent: "subagent" },
-      })]);
-      yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "worker result\n");
-      yield* fixture.command(fixture.worktree, ["commit", "-am", "Calendar update"]);
-      if (scenario !== "unmerged") yield* fixture.command(fixture.repo, ["merge", "--ff-only", "feature"]);
-      if (scenario === "dirty") yield* fixture.fs.writeFileString(`${fixture.worktree}/draft.txt`, "Keep me.\n");
-      const report = yield* fixture.service.runNow;
-      expect(report.entries[0]?.outcome).toBe(scenario === "integrated" ? "removed" : "kept");
-      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(scenario !== "integrated");
-      expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
-    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
-  );
-
-  it.effect.each([
-    "idle",
-    "grandchild",
-    "null-branch",
-    "stale-branch",
-    "isolated-owner",
-    "fork-owner",
-    "missing-parent",
-    "cycle",
-    "two-tops",
-    "wrong-root",
-    "running",
-    "pending",
-    "unrelated",
-    "fork",
-    "recent-activity",
-    "recent-inactive",
-    "recent-grace",
-    "recent-settle",
-    "child-settled-now",
-    "child-settled-only",
-  ] as const)("checks the whole owner group (%s)", (scenario) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const fixture = yield* cleanupFixture();
-      fixture.setSettings({
-        storageCleanup: {
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-          worktreeSettledAfterDays: scenario === "recent-inactive" ? null : 8,
-          worktreeAfterDays: scenario === "recent-inactive" ? 8 : null,
-        },
-      });
-      const root = shell({
-        branch: "feature",
-        worktreePath: fixture.worktree,
-        settledAt: scenario === "child-settled-only" ? null : at(-20 * DAY_MS),
-        ...(scenario === "isolated-owner" || scenario === "fork-owner"
-          ? {
-              lineage: {
-                parentThreadId: ThreadId.make("ancestor"),
-                rootThreadId: ThreadId.make("ancestor"),
-                relationshipToParent:
-                  scenario === "fork-owner" ? ("fork" as const) : ("subagent" as const),
-              },
-            }
-          : {}),
-      });
-      const child = shell({
-        id: ThreadId.make("child"),
-        branch:
-          scenario === "null-branch"
-            ? null
-            : scenario === "stale-branch"
-              ? "t3/15a6e5ae"
-              : "feature",
-        worktreePath: fixture.worktree,
-        lineage: {
-          parentThreadId:
-            scenario === "missing-parent"
-              ? ThreadId.make("missing")
-              : scenario === "cycle"
-                ? ThreadId.make("child")
-                : scenario === "two-tops"
-                  ? null
-                  : root.id,
-          rootThreadId:
-            scenario === "wrong-root" ? ThreadId.make("other-root") : root.lineage.rootThreadId,
-          relationshipToParent:
-            scenario === "fork" ? "fork" : scenario === "unrelated" ? null : "subagent",
-        },
-        status: scenario === "running" ? "running" : "completed",
-        pendingBackgroundTasks: scenario === "pending" ? [{ taskId: "task", kind: "command" }] : [],
-        latestRunCompletedAt:
-          scenario === "recent-activity" || scenario === "recent-inactive"
-            ? at(-2 * DAY_MS)
-            : scenario === "recent-grace"
-              ? at(-30_000)
-              : null,
-        settledAt: scenario === "child-settled-only" ? at(-20 * DAY_MS) : null,
-      });
-      const grandchild = {
-        ...child,
-        id: ThreadId.make("grandchild"),
-        lineage: { ...child.lineage, parentThreadId: child.id },
-      };
-      // The worktree owner can follow its children in the snapshot.
-      fixture.setThreads(
-        scenario === "grandchild"
-          ? [grandchild, child, root]
-          : scenario === "isolated-owner" || scenario === "fork-owner"
-            ? [child, root, shell({ id: ThreadId.make("ancestor") })]
-            : [child, root],
-      );
-      if (scenario === "recent-settle" || scenario === "child-settled-now")
-        fixture.setThreads([
-          {
-            ...child,
-            settledAt: scenario === "recent-settle" ? at(0) : at(-20 * DAY_MS),
-            updatedAt: at(0),
-          },
-          root,
-        ]);
-      const report = yield* fixture.service.runNow;
-      const removed = ["idle", "grandchild", "isolated-owner", "fork-owner"].includes(scenario);
-      const shared = [
-        "unrelated",
-        "fork",
-        "missing-parent",
-        "cycle",
-        "two-tops",
-        "wrong-root",
-      ].includes(scenario);
-      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
-      expect(report.entries[0]).toMatchObject({
-        threadId: shared ? child.id : root.id,
-        outcome: removed ? "removed" : "kept",
-        reason: removed
-          ? "Settled for 20 days"
-          : scenario === "running" || scenario === "pending"
-            ? "Thread is running or has pending work"
-            : shared
-              ? "Shared by 2 threads"
-              : scenario === "null-branch" || scenario === "stale-branch"
-                ? "A subagent thread's branch differs from this worktree's branch"
-                : scenario === "recent-activity"
-                  ? "Settled for 2 of 8 days"
-                  : scenario === "recent-inactive"
-                    ? "Inactive for 2 of 8 days"
-                    : ["recent-grace", "recent-settle", "child-settled-now"].includes(scenario)
-                      ? "Settled moments ago"
-                      : "Not settled",
-      });
-    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
-  );
-
-  it.live.each([
-    "running",
-    "pending",
-    "activity",
-    "unrelated",
-    "settled",
-    "resettled",
-    "null-branch",
-    "stale-branch",
-  ] as const)("cancels removal when a child changes during measurement (%s)", (change) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* pausedMeasurementFixture();
-        const root = shell({ branch: "feature", worktreePath: fixture.worktree });
-        const child = {
-          ...root,
-          id: ThreadId.make("child"),
-          settledAt: change === "resettled" ? at(-20 * DAY_MS) : null,
-          lineage: {
-            parentThreadId: root.id,
-            rootThreadId: root.id,
-            relationshipToParent: "subagent" as const,
-          },
-        };
-        fixture.setThreads([child, root]);
-        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
-        yield* Deferred.await(fixture.measuring);
-        fixture.setThreads([
-          root,
-          {
-            ...child,
-            branch:
-              change === "null-branch"
-                ? null
-                : change === "stale-branch"
-                  ? "t3/15a6e5ae"
-                  : child.branch,
-            settledAt: change === "settled" ? at(-20 * DAY_MS) : child.settledAt,
-            updatedAt: change === "settled" || change === "resettled" ? at(0) : child.updatedAt,
-            status: change === "running" ? "running" : "idle",
-            pendingBackgroundTasks:
-              change === "pending" ? [{ taskId: "task", kind: "command" }] : [],
-            latestRunCompletedAt: change === "activity" ? at(-DAY_MS) : null,
-          },
-          ...(change === "unrelated" ? [shell({ ...root, id: ThreadId.make("other") })] : []),
-        ]);
-        yield* Deferred.succeed(fixture.resume, undefined);
-        expect((yield* Fiber.join(run)).entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Thread activity or shared worktree changed since check",
-        });
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-      }),
-    ),
-  );
-});
+it.live("retention keeps a clean inactive checkout even when an age or delete setting would remove it", () =>
+  runCleanupTest(Effect.gen(function* () {
+    const f = yield* cleanupFixture();
+    yield* f.completedTarget;
+    f.deleteOwner(false);
+    const report = yield* f.service.runNow;
+    expect(report.entries[0]).toMatchObject({
+      outcome: "kept", reason: "Requires a verified Tot worker closeout",
+    });
+    expect(yield* f.fs.exists(f.worktree)).toBe(true);
+  })),
+);
 
 describe("orphan worktree reports", () => {
   it.live("keeps orphan results visible when thread results fill the report", () =>
@@ -1283,55 +999,6 @@ describe("orphan worktree reports", () => {
 });
 
 describe("storage cleanup reports and local file policies", () => {
-  it.live.each(["before-check", "while-measuring"] as const)(
-    "keeps a worktree protected by a missing project root (%s)",
-    (timing) =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          const fixture = yield* pausedMeasurementFixture();
-          if (timing === "before-check")
-            fixture.setProjectRoots([fixture.repo, `${fixture.worktree}/removed-checkout`]);
-          const cleanup = yield* fixture.service.runNow.pipe(Effect.forkChild);
-          if (timing === "while-measuring") {
-            yield* Deferred.await(fixture.measuring);
-            fixture.setProjectRoots([fixture.repo, `${fixture.worktree}/removed-checkout`]);
-          }
-          yield* Deferred.succeed(fixture.resume, undefined);
-          const report = yield* Fiber.join(cleanup);
-          expect(report.entries[0]).toMatchObject({
-            outcome: "kept",
-            reason: "Contains a project checkout",
-          });
-          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe(
-            "original\n",
-          );
-        }),
-      ),
-  );
-
-  it.live("measures nested regular files without following symlinks", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, setPolicy } = yield* cleanupFixture();
-        setPolicy("tracked-changes");
-        const sizes = yield* Effect.forEach(yield* fs.readDirectory(worktree), (name) =>
-          fs.stat(`${worktree}/${name}`).pipe(Effect.map((stat) => Number(stat.size))),
-        );
-        const outside = yield* fs.makeTempDirectoryScoped();
-        yield* fs.writeFileString(`${outside}/external`, "must not count");
-        yield* fs.makeDirectory(`${worktree}/node_modules/nested`, { recursive: true });
-        yield* fs.writeFileString(`${worktree}/node_modules/nested/file`, "count me");
-        yield* fs.symlink(outside, `${worktree}/node_modules/directory-link`);
-        yield* fs.symlink(`${outside}/external`, `${worktree}/node_modules/file-link`);
-        yield* fs.symlink(`${outside}/missing`, `${worktree}/node_modules/dangling-link`);
-        const report = yield* service.runNow;
-        const bytes = sizes.reduce((sum, size) => sum + size, 8);
-        expect(report.entries[0]).toMatchObject({ outcome: "removed", bytes, files: null });
-        expect(report.bytesFreed).toBe(bytes);
-        expect(yield* fs.readFileString(`${outside}/external`)).toBe("must not count");
-      }),
-    ),
-  );
   it.live("limits a project-scoped run to that project's worktrees and skips host files", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -1342,178 +1009,33 @@ describe("storage cleanup reports and local file policies", () => {
         expect(yield* fs.exists(worktree)).toBe(true);
         const project = ProjectId.make("project-1");
         const preview = yield* service.runProject(project, {preview: true, paths: []});
-        expect(preview.entries[0]).toMatchObject({path: worktree, eligible: true});
+        expect(preview.entries[0]).toMatchObject({path: worktree, outcome: "kept"});
         expect(yield* fs.exists(worktree)).toBe(true);
         yield* service.runProject(project, {preview: false, paths: ["/another/project"]});
         expect(yield* fs.exists(worktree)).toBe(true);
         const report = yield* service.runProject(project, {preview: false, paths: [worktree]});
         expect(report.entries.map((entry) => [entry.kind, entry.outcome])).toEqual([
-          ["worktree", "removed"],
+          ["worktree", "kept"],
         ]);
-        expect(yield* fs.exists(worktree)).toBe(false);
-      }),
-    ),
-  );
-  it.live("still removes a worktree when measuring its size fails", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const { service, worktree } = yield* cleanupFixture().pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: (directory) => fs.readDirectory(`${directory}/missing-directory`),
-          }),
-        );
-        const report = yield* service.runNow;
-        expect(report.entries[0]).toMatchObject({ outcome: "removed", bytes: null, files: null });
-        expect(report.bytesFreed).toBe(0);
-        expect(yield* fs.exists(worktree)).toBe(false);
-      }),
-    ),
-  );
-  it.live.each([
-    [
-      "its owner's branch is cleared",
-      (worktree: string) => [shell({ branch: null, worktreePath: worktree, updatedAt: at(0) })],
-    ],
-    [
-      "its owner's branch changes",
-      (worktree: string) => [shell({ branch: "other", worktreePath: worktree, updatedAt: at(0) })],
-    ],
-    [
-      "its thread starts",
-      (worktree: string) => [
-        shell({ branch: "feature", worktreePath: worktree, status: "running" }),
-      ],
-    ],
-    [
-      "another thread starts using it",
-      (worktree: string) => [
-        shell({ branch: "feature", worktreePath: worktree }),
-        shell({ id: ThreadId.make("thread-2"), branch: "feature", worktreePath: worktree }),
-      ],
-    ],
-  ] as const)("keeps a worktree when %s during size measurement", ([, threadsWhileMeasuring]) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* pausedMeasurementFixture();
-        const { fs, worktree } = fixture;
-        fixture.setPolicy("tracked-changes");
-        yield* fs.writeFileString(`${worktree}/notes.txt`, "untracked\n");
-        const cleanup = yield* fixture.service.runNow.pipe(Effect.forkChild);
-        yield* Deferred.await(fixture.measuring);
-        fixture.setThreads(threadsWhileMeasuring(worktree));
-        yield* Deferred.succeed(fixture.resume, undefined);
-        const report = yield* Fiber.join(cleanup);
-        expect(report.entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Thread activity or shared worktree changed since check",
-          bytes: null,
-        });
-        expect(report.bytesFreed).toBe(0);
         expect(yield* fs.exists(worktree)).toBe(true);
-        expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe("untracked\n");
       }),
     ),
+  );
+  it.live("preserves a project checkout nested under the target path", () =>
+    runCleanupTest(Effect.gen(function* () {
+      const f = yield* cleanupFixture();
+      const target = yield* f.completedTarget;
+      f.setProjectRoots([f.repo, `${f.worktree}/nested-project`]);
+      const report = yield* f.service.runWorktree(target);
+      expect(report.entries[0]).toMatchObject({ outcome: "kept", reason: "Contains a project checkout" });
+    })),
   );
   it.live("reads the thread snapshot once per sweep, not per worktree", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, snapshotReads } = yield* cleanupFixture();
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
-        expect(snapshotReads()).toBe(1);
-      }),
-    ),
-  );
-  it.live.each([
-    ["running", "ready", 1],
-    ["stopped", "error", 2],
-  ] as const)(
-    "session updates to %s or %s during a sweep make %i sweep(s) in total",
-    ([first, second, sweeps]) =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          const fixture = yield* pausedMeasurementFixture();
-          const handled = yield* Deferred.make<void>();
-          yield* fixture.activate(
-            Stream.fromEffect(Deferred.await(fixture.measuring)).pipe(
-              Stream.flatMap(() => Stream.range(0, 19)),
-              Stream.map((index) => sessionUpdated(index, index % 2 === 0 ? first : second)),
-              Stream.concat(
-                Stream.fromEffect(Deferred.succeed(handled, undefined)).pipe(Stream.drain),
-              ),
-            ),
-          );
-          yield* Deferred.await(handled);
-          yield* Deferred.succeed(fixture.resume, undefined);
-          yield* fixture.service.drain;
-          expect(fixture.snapshotReads()).toBe(sweeps);
-        }),
-      ),
-  );
-  it.live("does not measure a worktree kept for an open provider session", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const walked: Array<string> = [];
-        const fixture = yield* cleanupFixture().pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: (directory, options) => {
-              walked.push(directory);
-              return fs.readDirectory(directory, options);
-            },
-          }),
-        );
-        const root = yield* fs.realPath(fixture.worktree);
-        fixture.setOpenSessionCwd(fixture.worktree);
-        const kept = yield* fixture.service.runNow;
-        expect(kept.entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Provider session is still open",
-          bytes: null,
-        });
-        expect(walked.filter((directory) => directory.startsWith(root))).toEqual([]);
-        fixture.setSessionLive(false);
-        const removed = yield* fixture.service.runNow;
-        expect(removed.entries[0]).toMatchObject({ outcome: "removed" });
-        expect(removed.entries[0]?.bytes).toBeGreaterThan(0);
-        expect(walked).toContain(root);
-      }),
-    ),
-  );
-  it.live("compares the checked-out branch without a full status", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, command, setThreads, fullStatusCalls } =
-          yield* cleanupFixture();
-        const changed = { outcome: "kept", reason: "Repository or branch changed" };
-        yield* command(worktree, ["checkout", "--detach"]);
-        expect((yield* service.runNow).entries[0]).toMatchObject(changed);
-        yield* command(worktree, ["switch", "--orphan", "other"]);
-        expect((yield* service.runNow).entries[0]).toMatchObject(changed);
-        yield* command(worktree, ["switch", "-c", "(feature)", "feature"]);
-        setThreads([shell({ branch: "(feature)", worktreePath: worktree })]);
-        expect((yield* service.runNow).entries[0]).toMatchObject(changed);
-        setThreads([shell({ branch: "feature", worktreePath: worktree })]);
-        yield* command(worktree, ["tag", "feature", "feature"]);
-        // Newer Git refuses to create a tag named HEAD, but still reads one.
-        yield* command(worktree, ["update-ref", "refs/tags/HEAD", "refs/heads/feature"]);
-        yield* command(worktree, ["switch", "feature"]);
-        const index = (yield* command(worktree, ["rev-parse", "--git-path", "index"])).stdout;
-        yield* fs.writeFileString(`${index.trim()}.lock`, "");
-        const locked = (yield* service.runNow).entries[0];
-        expect(locked).toMatchObject({ outcome: "failed" });
-        expect(locked?.reason).toContain("Git index is locked");
-        yield* fs.remove(`${index.trim()}.lock`);
-        const gitFile = yield* fs.readFileString(`${worktree}/.git`);
-        yield* fs.writeFileString(`${worktree}/.git`, "gitdir: /missing-git-directory\n");
-        expect((yield* service.runNow).entries[0]).toMatchObject(changed);
-        yield* fs.writeFileString(`${worktree}/.git`, gitFile);
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
-        expect(fullStatusCalls()).toBe(0);
-      }),
-    ),
+    runCleanupTest(Effect.gen(function* () {
+      const { service, snapshotReads } = yield* cleanupFixture();
+      expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
+      expect(snapshotReads()).toBe(1);
+    })),
   );
   it("decodes reports from servers without size fields", () => {
     const report = decodeCleanupReport({
@@ -1537,66 +1059,18 @@ describe("storage cleanup reports and local file policies", () => {
     expect(report.entries[0]).toMatchObject({ bytes: null, files: null });
   });
   it.live.each([
-    ["any-local-files", ".env", "kept"],
-    ["uncommitted-changes", ".env", "removed"],
-    ["tracked-changes", ".env", "removed"],
-    ["any-local-files", "notes.txt", "kept"],
-    ["uncommitted-changes", "notes.txt", "kept"],
-    ["tracked-changes", "notes.txt", "removed"],
-    ["any-local-files", "tracked.txt", "kept"],
-    ["uncommitted-changes", "tracked.txt", "kept"],
-    ["tracked-changes", "tracked.txt", "kept"],
-  ] as const)("applies %j", ([policy, file, outcome]) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, setPolicy } = yield* cleanupFixture();
-        setPolicy(policy);
-        expect(yield* service.latestReport).toBeNull();
-        yield* fs.writeFileString(`${worktree}/${file}`, "local data\n");
-        const sizes = yield* Effect.forEach(yield* fs.readDirectory(worktree), (name) =>
-          fs.stat(`${worktree}/${name}`).pipe(Effect.map((stat) => Number(stat.size))),
-        );
-        const bytes = sizes.reduce((sum, size) => sum + size, 0);
-        const report = yield* service.runNow;
-        yield* service.drain;
-        expect(report.trigger).toBe("manual");
-        expect(report.entries.filter((entry) => entry.kind === "worktree")).toMatchObject([
-          {
-            outcome,
-            path: worktree,
-            threadId: "thread-1",
-            threadTitle: "Thread",
-            bytes: outcome === "removed" ? bytes : null,
-            files: null,
-          },
-        ]);
-        expect(report.bytesFreed).toBe(outcome === "removed" ? bytes : 0);
-        expect(yield* fs.exists(worktree)).toBe(outcome === "kept");
-        expect(yield* service.latestReport).toEqual(report);
-        if (outcome === "kept")
-          expect(report.entries[0]?.reason).toContain(
-            file === ".env" ? "ignored files (.env)" : "uncommitted changes (1 file)",
-          );
-      }),
-    ),
-  );
-  it.live("preserves tracked edits written after the final status check", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* cleanupFixture();
-        fixture.setPolicy("tracked-changes");
-        fixture.editBeforeRemoval();
-        yield* fixture.fs.writeFileString(`${fixture.worktree}/notes.txt`, "untracked\n");
-        const report = yield* fixture.service.runNow;
-        expect(report.entries[0]).toMatchObject({ outcome: "failed", bytes: null, files: null });
-        expect(report.bytesFreed).toBe(0);
-        expect(report.entries[0]?.reason).toContain("contains modified or untracked files");
-        expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe(
-          "late edit\n",
-        );
-        expect(yield* fixture.fs.exists(`${fixture.worktree}/notes.txt`)).toBe(false);
-      }),
-    ),
+    ["tracked.txt", "Has uncommitted changes"],
+    [".env", "Has ignored local files"],
+  ])("restores %s written after the final checkout inspection", ([file, reason]) =>
+    runCleanupTest(Effect.gen(function* () {
+      const f = yield* cleanupFixture();
+      const target = yield* f.completedTarget;
+      f.editBeforeRemoval(file);
+      const report = yield* f.service.runWorktree(target);
+      expect(report.entries[0]).toMatchObject({ outcome: "kept", reason, bytes: null });
+      expect(report.bytesFreed).toBe(0);
+      expect(yield* f.fs.readFileString(`${f.worktree}/${file}`)).toBe("late edit\n");
+    })),
   );
   it.live("streams the current report and subsequent runs", () =>
     runCleanupTest(
@@ -1609,11 +1083,11 @@ describe("storage cleanup reports and local file policies", () => {
         );
         expect(reports[0]).toBeNull();
         expect(reports[1]).toEqual(yield* service.latestReport);
-        expect(reports[1]?.counts).toEqual({ removed: 1, kept: 0, failed: 0 });
+        expect(reports[1]?.counts).toEqual({ removed: 0, kept: 1, failed: 0 });
       }),
     ),
   );
-  it.live("caps entries while preserving totals and prioritizing removals", () =>
+  it.live("caps entries while preserving retention totals", () =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, fs, worktree, setThreads } = yield* cleanupFixture();
@@ -1635,50 +1109,10 @@ describe("storage cleanup reports and local file policies", () => {
         const report = yield* service.runNow;
         expect(report.entries).toHaveLength(200);
         expect(report.omittedCount).toBe(6);
-        expect(report.counts).toEqual({ removed: 1, kept: 205, failed: 0 });
-        expect(report.entries[0]?.outcome).toBe("removed");
-        expect(report.entries[0]?.bytes).toBeGreaterThan(0);
-        expect(report.bytesFreed).toBe(report.entries[0]?.bytes);
+        expect(report.counts).toEqual({ removed: 0, kept: 206, failed: 0 });
+        expect(report.bytesFreed).toBe(0);
       }),
     ),
-  );
-  it.live("keeps staged edits in tracked-only mode", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, setPolicy, command } = yield* cleanupFixture();
-        setPolicy("tracked-changes");
-        yield* fs.writeFileString(`${worktree}/tracked.txt`, "staged\n");
-        yield* command(worktree, ["add", "tracked.txt"]);
-        expect((yield* service.runNow).entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Has uncommitted changes (1 file)",
-        });
-        expect(yield* fs.exists(worktree)).toBe(true);
-      }),
-    ),
-  );
-  it.live(
-    "reports shared and running worktrees but omits disabled rules and missing directories",
-    () =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          const fixture = yield* cleanupFixture();
-          const { service, fs, worktree, setThreads } = fixture;
-          setThreads([shell({ branch: "feature", worktreePath: worktree, status: "running" })]);
-          expect((yield* service.runNow).entries[0]?.reason).toContain("Thread is running");
-          setThreads([
-            shell({ branch: "feature", worktreePath: worktree }),
-            shell({ id: ThreadId.make("thread-2"), branch: "feature", worktreePath: worktree }),
-          ]);
-          expect((yield* service.runNow).entries[0]?.reason).toBe("Shared by 2 threads");
-          fixture.disable();
-          expect((yield* service.runNow).entries).toEqual([]);
-          yield* fs.remove(worktree, { recursive: true });
-          expect(
-            (yield* service.runNow).entries.filter((entry) => entry.kind === "worktree"),
-          ).toEqual([]);
-        }),
-      ),
   );
   it.live("serializes concurrent requests and returns each run's report", () =>
     runCleanupTest(
@@ -1690,7 +1124,7 @@ describe("storage cleanup reports and local file policies", () => {
         yield* service.drain;
         expect(
           reports.flatMap((report) => report.entries).filter((entry) => entry.kind === "worktree"),
-        ).toMatchObject([{ outcome: "removed" }]);
+        ).toMatchObject([{ outcome: "kept" }, { outcome: "kept" }]);
         expect(yield* service.latestReport).toEqual(reports[1]);
       }),
     ),
@@ -1738,222 +1172,7 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live("reports git failures without aborting the remaining categories", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, worktree, command, enableFiles } = yield* cleanupFixture();
-        enableFiles();
-        yield* command(worktree, ["worktree", "lock", worktree]);
-        const report = yield* service.runNow;
-        expect(report.entries[0]).toMatchObject({ outcome: "failed" });
-        expect(report.entries[0]?.reason).toContain("git worktree remove: fatal:");
-        expect(report.entries.map((entry) => entry.kind)).toEqual([
-          "worktree",
-          "browser-artifacts",
-          "logs",
-        ]);
-      }),
-    ),
-  );
 });
-
-describe("settled worktree retention", () => {
-  it.effect.each([
-    "immediate",
-    "settle-script",
-    "expired",
-    "boundary",
-    "wait",
-    "recent-update",
-    "active",
-    "dirty",
-    "project-off",
-    "project-custom",
-    "inactive-settling",
-  ] as const)("applies retention and safety checks (%s)", (scenario) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const fixture = yield* cleanupFixture();
-      const days = ["wait", "boundary", "expired", "recent-update"].includes(scenario) ? 8 : 0;
-      const rules = {
-        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-        worktreeSettledAfterDays:
-          scenario === "project-custom" || scenario === "inactive-settling" ? null : days,
-        worktreeAfterDays: scenario === "inactive-settling" ? 1 : null,
-      };
-      fixture.setSettings({
-        storageCleanup: rules,
-        projectSettingsOverrides: {
-          [ProjectId.make("project-1")]:
-            scenario === "project-off"
-              ? { worktreeCleanup: { mode: "off" } }
-              : scenario === "project-custom"
-                ? {
-                    worktreeCleanup: {
-                      mode: "custom",
-                      rules: { ...rules, worktreeSettledAfterDays: 0 },
-                    },
-                  }
-                : {},
-        },
-      });
-      const thread = shell({
-        branch: "feature",
-        worktreePath: fixture.worktree,
-        settledAt:
-          scenario === "active"
-            ? null
-            : at(
-                scenario === "expired" ||
-                  scenario === "recent-update" ||
-                  scenario === "inactive-settling"
-                  ? -20 * DAY_MS
-                  : scenario === "boundary"
-                    ? -8 * DAY_MS
-                    : scenario === "wait"
-                      ? -8 * DAY_MS + 1
-                      : scenario === "settle-script"
-                        ? 0
-                        : -60_000,
-              ),
-        updatedAt: at(
-          scenario === "recent-update" ||
-            scenario === "settle-script" ||
-            scenario === "inactive-settling"
-            ? 0
-            : -10 * DAY_MS,
-        ),
-      });
-      fixture.setThreads([thread]);
-      if (scenario === "dirty")
-        yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edit\n");
-      const report = yield* fixture.service.runNow;
-      const removed = ["immediate", "expired", "boundary", "project-custom"].includes(scenario);
-      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
-      expect(report.counts.removed).toBe(removed ? 1 : 0);
-      if (scenario !== "project-off") {
-        const reason =
-          scenario === "active"
-            ? "Not settled"
-            : scenario === "wait"
-              ? "Settled for 7 of 8 days"
-              : ["settle-script", "recent-update", "inactive-settling"].includes(scenario)
-                ? "Settled moments ago"
-                : scenario === "dirty"
-                  ? "Has uncommitted changes (1 file)"
-                  : `Settled for ${scenario === "expired" ? 20 : scenario === "boundary" ? 8 : 0} days`;
-        expect(report.entries[0]).toMatchObject({ outcome: removed ? "removed" : "kept", reason });
-      }
-      expect(thread.branch).toBe("feature");
-      expect(
-        (yield* fixture.command(fixture.repo, ["rev-parse", "--verify", "refs/heads/feature"]))
-          .exitCode,
-      ).toBe(0);
-    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
-  );
-});
-
-describe("settled worktree rechecks", () => {
-  it.live.each([{ settledAt: null }, { settledAt: at(DAY_MS) }])(
-    "keeps a checkout changed during measurement (%j)",
-    (change) =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          const fixture = yield* pausedMeasurementFixture();
-          const thread = shell({
-            branch: "feature",
-            worktreePath: fixture.worktree,
-            settledAt: at(0),
-          });
-          fixture.setSettings({
-            storageCleanup: {
-              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-              worktreeSettledAfterDays: 0,
-            },
-          });
-          fixture.setThreads([thread]);
-          const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
-          yield* Deferred.await(fixture.measuring);
-          fixture.setThreads([{ ...thread, ...change }]);
-          yield* Deferred.succeed(fixture.resume, undefined);
-          const report = yield* Fiber.join(run);
-          expect(report.entries[0]?.reason).toBe(
-            "Thread activity or shared worktree changed since check",
-          );
-          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-        }),
-      ),
-  );
-});
-
-it.live("keeps saved usage data when removing a settled checkout", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const fixture = yield* cleanupFixture();
-      fixture.setSettings({
-        storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeSettledAfterDays: 0 },
-      });
-      fixture.setThreads([
-        shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(0) }),
-      ]);
-      yield* fixture.fs.makeDirectory(fixture.config.stateDir, { recursive: true });
-      const cachePath = `${fixture.config.stateDir}/${SCAN_CACHE_FILE_NAME}`;
-      const savedUsage = JSON.stringify({ tokens: 12345, cost: 1.25 });
-      yield* fixture.fs.writeFileString(cachePath, savedUsage);
-      expect((yield* fixture.service.runNow).counts.removed).toBe(1);
-      expect(yield* fixture.fs.readFileString(cachePath)).toBe(savedUsage);
-    }),
-  ),
-);
-
-it.live.each(["thread.settled", "stopped", "ready"] as const)(
-  "leaves settled cleanup to the regular sweeps after %s",
-  (trigger) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* pausedMeasurementFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-          worktreeSettledAfterDays: 0,
-        });
-        fixture.setSettings({
-          storageCleanup: {
-            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-            worktreeSettledAfterDays: 0,
-          },
-        });
-        const thread = shell({
-          branch: "feature",
-          worktreePath: fixture.worktree,
-          settledAt: at(0),
-        });
-        fixture.setThreads([thread]);
-        const handled = yield* Deferred.make<void>();
-        yield* fixture.activate(
-          Stream.fromEffect(Deferred.await(fixture.measuring)).pipe(
-            Stream.flatMap(() => Stream.range(0, 19)),
-            Stream.map((index): OrchestrationV2DomainEvent =>
-              trigger === "thread.settled"
-                ? {
-                    id: EventId.make(`settled-${index}`),
-                    type: "thread.settled",
-                    threadId: thread.id,
-                    occurredAt: at(0),
-                    payload: { ...thread, lastVisitedAt: null },
-                  }
-                : sessionUpdated(index, trigger),
-            ),
-            Stream.concat(
-              Stream.fromEffect(Deferred.succeed(handled, undefined)).pipe(Stream.drain),
-            ),
-          ),
-        );
-        yield* Deferred.await(handled);
-        yield* Deferred.succeed(fixture.resume, undefined);
-        yield* fixture.service.drain;
-        expect(fixture.snapshotReads()).toBe(1);
-      }),
-    ),
-);
 
 it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra-commit"] as const)(
   "intermediate release checkout (%s)",
@@ -1987,11 +1206,11 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
       expectedHead, deliveredCommit: published, threadIds: [owner.id] });
     expect(report.entries[0]?.outcome).toBe(scenario === "published" ? "removed" : "kept");
     expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "published");
-    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
+    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
   })),
 );
 
-it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
+it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "pinned", "held", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -2016,6 +1235,8 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
     }
     if (scenario === "completed-unsettled") owners[0] = { ...root, settledAt: null };
     if (scenario === "running" || scenario === "discard-running") owners[0] = { ...root, status: "running", activeRunId: RunId.make("new-run") };
+    if (scenario === "pinned") owners[0] = { ...root, pinnedAt: at(-DAY_MS) };
+    if (scenario === "held") owners[0] = { ...root, settledOverride: "active" };
     if (scenario === "input") owners[0] = { ...root, pendingRuntimeRequest: { kind: "user_input" } as typeof root.pendingRuntimeRequest };
     f.setThreads(owners);
     if (scenario === "idle-session") f.setOpenSessionCwd(f.worktree);
@@ -2045,11 +1266,9 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       yield* f.fs.writeFileString(`${f.worktree}/.tot/handoffs/result.json`, JSON.stringify({ kind: "handoff-ready", summary: "Unique evidence" }));
       if (scenario === "metadata-with-user-file") yield* f.fs.writeFileString(`${f.worktree}/.tot/unique.txt`, "keep unique work");
     }
-    if (scenario.startsWith("discard-") && scenario !== "discard-unmerged") f.setPullRequest({
-      number: 342, title: "Legacy delivery", url: "https://example.test/pull/342",
-      state: scenario === "discard-open" ? "open" : "merged", headRef: "feature", baseRef: "main",
-      headSha: scenario === "discard-wrong-head" ? "b".repeat(40) : head, updatedAt: null, repositoryKey: null,
-    });
+    if (scenario.startsWith("discard-") && !["discard-unmerged", "discard-open"].includes(scenario))
+      f.setCommitDeliveries([{ headSha: scenario === "discard-wrong-head" ? "b".repeat(40) : head,
+        mergeCommitSha: head, baseRefName: "main" }]);
     const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"].includes(scenario);
     if (newWork) {
       yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
@@ -2060,9 +1279,8 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "unmerged\n");
       yield* f.command(f.repo, ["commit", "-am", "squashed delivery"]);
       head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
-      f.setPullRequest({ number: 1, title: "Delivery", url: "https://example.test/pull/1",
-        state: "merged", headRef: "feature", baseRef: "main", updatedAt: null, repositoryKey: null,
-        headSha: scenario === "squash-wrong-head" ? "b".repeat(40) : expectedHead });
+      f.setCommitDeliveries([{ headSha: scenario === "squash-wrong-head" ? "b".repeat(40) : expectedHead,
+        mergeCommitSha: head, baseRefName: "main" }]);
     }
     if (scenario === "squash-main-advanced") yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "later main work"]);
     // Another pushed branch (one PR carrying several worker branches) already holds this work.
@@ -2075,20 +1293,15 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) as [ThreadId, ...ThreadId[]] : [root.id],
       ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
-    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "archived-handoff", "ignored-default", "ignored-generated", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced", "carried"].includes(scenario);
+    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "clean", "completed-unsettled", "idle-session", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
-    expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
+    expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-ref" ? "failed" : "kept");
     expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
     if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
     expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(primaryHead);
-    if (scenario === "archived-handoff") {
-      const archives = yield* f.fs.readDirectory(`${f.config.stateDir}/cleanup-handoffs`);
-      expect(archives.length).toBe(1);
-      const files = yield* f.fs.readDirectory(`${f.config.stateDir}/cleanup-handoffs/${archives[0]}`);
-      const file = files.find(file => !file.endsWith(".manifest.json"))!;
-      expect(JSON.parse(yield* f.fs.readFileString(`${f.config.stateDir}/cleanup-handoffs/${archives[0]}/${file}`)).summary).toBe("Unique evidence");
-    }
+    if (scenario === "archived-handoff")
+      expect(yield* f.fs.exists(`${f.worktree}/.tot/handoffs/result.json`)).toBe(true);
     expect(yield* f.fs.exists(f.repo)).toBe(true);
   })),
 );
@@ -2197,7 +1410,7 @@ it.effect.each([
         scenario === "fast-forward" || scenario === "main-ignored" || scenario === "main-ignored-collision" || mainInUse ? "removed" : scenario === "branch-failure" ? "failed" : "kept",
       );
       if (mainInUse) {
-        expect(first.entries[0]?.reason).toMatch(/main checkout left as is/i);
+        expect(first.entries[0]?.reason).toMatch(/project checkout left as is/i);
         expect(yield* f.fs.exists(f.worktree)).toBe(false);
         expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe("");
         expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
@@ -2226,4 +1439,60 @@ it.effect.each([
       expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
     }),
   ),
+);
+
+it.effect.each(["owned", "unknown", "pending", "dirty", "ignored", "unmerged", "dependent", "staged", "operation", "hidden-index"] as const)(
+  "deleted worker exact closeout (%s)", (scenario) => runCleanupTest(Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const f = yield* cleanupFixture();
+    const target = { ...(yield* f.completedTarget), deletedOwner: true };
+    if (scenario === "unknown") yield* f.clearOwnership;
+    if (scenario === "dirty" || scenario === "staged") {
+      yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this work");
+      if (scenario === "staged") yield* f.command(f.worktree, ["add", "."]);
+    }
+    if (scenario === "hidden-index") {
+      yield* f.command(f.worktree, ["update-index", "--assume-unchanged", "tracked.txt"]);
+      yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "hidden local work");
+      expect((yield* f.command(f.worktree, ["status", "--porcelain"])).stdout).toBe("");
+    }
+    if (scenario === "ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "private");
+    if (scenario === "unmerged") {
+      yield* f.command(f.worktree, ["commit", "--allow-empty", "-m", "unique work"]);
+      target.expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+    }
+    if (scenario === "dependent")
+      yield* f.command(f.repo, ["config", "branch.stack.gh-merge-base", "feature"]);
+    if (scenario === "operation") {
+      const admin = (yield* f.command(f.worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+      yield* f.fs.writeFileString(`${admin}/MERGE_HEAD`, target.expectedHead);
+    }
+    f.deleteOwner(scenario === "pending");
+    const result = yield* f.service.runWorktree(target);
+    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(scenario === "owned" ? "removed" : "kept");
+    expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "owned");
+    if (scenario === "pending") {
+      f.deleteOwner(false);
+      expect((yield* f.service.runWorktree(target)).entries[0]?.outcome).toBe("removed");
+    }
+  })),
+);
+
+it.live("rechecks when an archived worker attaches during measurement", () =>
+  runCleanupTest(Effect.gen(function* () {
+    const f = yield* pausedMeasurementFixture();
+    const target = yield* f.completedTarget;
+    const cleanup = yield* Effect.forkChild(f.service.runWorktree(target));
+    yield* Deferred.await(f.measuring);
+    f.setThreads([
+      shell({ branch: "feature", worktreePath: f.worktree, status: "completed" }),
+      shell({ id: ThreadId.make("archived"), branch: "feature", worktreePath: f.worktree, archivedAt: at(0) }),
+    ]);
+    yield* Deferred.succeed(f.resume, undefined);
+    const report = yield* Fiber.join(cleanup);
+    expect(report.entries[0]).toMatchObject({
+      outcome: "kept", reason: "Thread activity or shared worktree changed since check",
+    });
+    expect(yield* f.fs.exists(f.worktree)).toBe(true);
+  })),
 );

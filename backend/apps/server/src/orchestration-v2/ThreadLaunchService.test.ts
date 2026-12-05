@@ -132,7 +132,7 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(layerReceipts),
   );
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
-  const createWorktree = vi.fn(
+  const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(
     options.createWorktree ??
       ((input) =>
         Effect.succeed({
@@ -3047,6 +3047,10 @@ it.effect.each(
           [{ cwd: parentWorktree ?? "/repo", revision: "HEAD" }],
         ]);
         assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, "parent-local-commit");
+        assert.deepEqual(harness.createWorktree.mock.calls[0]?.[1]?.managedOwner, {
+          projectId,
+          threadId: delegated.childThreadId,
+        });
         assert.equal((yield* service.delegateTask(scope, input)).taskId, delegated.taskId);
         assert.equal(harness.createWorktree.mock.calls.length, 1);
         assert.equal(resolveCommit.mock.calls.length, 1);
@@ -3057,27 +3061,13 @@ it.effect.each(
         if (cancelSetup) {
           yield* service.cancelTask(scope, { taskId: delegated.taskId });
           yield* Deferred.await(terminalClosed);
-          if (!cancelAsync) {
-            yield* threads.streamStoredEventsFrom({ threadId: delegated.childThreadId }).pipe(
-              Stream.filter(
-                (stored) =>
-                  stored.event.type === "thread.metadata-updated" &&
-                  stored.event.payload.worktreePath === null,
-              ),
-              Stream.runHead,
-            );
-          }
           assert.equal(harness.closeTerminal.mock.calls.length, 1);
-          assert.equal(harness.removeWorktree.mock.calls.length, cancelAsync ? 0 : 1);
+          assert.equal(harness.removeWorktree.mock.calls.length, 0);
           const cancelled = yield* threads.getThreadProjection(delegated.childThreadId);
           assert.equal(cancelled.runs[0]?.status, "interrupted");
-          if (cancelAsync) {
-            assert.equal(cancelled.thread.worktreePath, "/repo-worktrees/feature");
-            assert.equal(cancelled.checkpointScopes[0]?.cwd, "/repo-worktrees/feature");
-          } else {
-            assert.isNull(cancelled.thread.worktreePath);
-            assert.isEmpty(cancelled.checkpointScopes);
-          }
+          assert.equal(cancelled.thread.worktreePath, "/repo-worktrees/feature");
+          if (cancelAsync) assert.equal(cancelled.checkpointScopes[0]?.cwd, "/repo-worktrees/feature");
+          else assert.isEmpty(cancelled.checkpointScopes);
           return;
         }
         yield* Deferred.succeed(allowSetup, undefined);

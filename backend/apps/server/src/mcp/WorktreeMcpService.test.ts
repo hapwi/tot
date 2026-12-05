@@ -394,7 +394,7 @@ describe("t3_worktree_handoff", () => {
         newRefName: "feature/handoff",
         baseRefName: "dev",
         path: null,
-      });
+      }, { managedOwner: { projectId, threadId } });
       expect(harness.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
           type: "thread.metadata.update",
@@ -512,7 +512,7 @@ describe("t3_worktree_handoff", () => {
         newRefName: "feature/from-origin",
         baseRefName: "dev",
         path: null,
-      });
+      }, { managedOwner: { projectId, threadId } });
       expect(harness.localStatus).toHaveBeenCalled();
       expect(harness.runForThread).not.toHaveBeenCalled();
       expect(result.worktreePath).toBe("/worktrees/project/feature/from-origin");
@@ -818,7 +818,7 @@ describe("t3_worktree_handoff", () => {
         path: "/home/user/.ssh/checkout",
       });
       const result = yield* runHandoff(harness, input);
-      expect(harness.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ path: null }));
+      expect(harness.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ path: null }), expect.any(Object));
       expect(result.worktreePath).toBe("/worktrees/project/feature/elsewhere");
     });
   });

@@ -244,7 +244,7 @@ const make = Effect.gen(function* () {
               newRefName: input.branch,
               baseRefName: baseRef,
               path: null,
-            })
+            }, { managedOwner: { projectId: project.id, threadId: scope.thread.threadId } })
             .pipe(asOperationFailed("Unable to create the worktree")),
         );
         const worktreePath = worktree.worktree.path;

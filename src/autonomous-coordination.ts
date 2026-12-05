@@ -106,11 +106,13 @@ export function workerCheckouts(store: Store): Map<string, string> {
 interface Plan {
   items: { workId?: string; gate: string; title?: string }[];
 }
-export function continuationGate(store: ReadStore, workId: string): string | null {
+export function continuationGate(
+  store: ReadStore, workId: string, options?: { deletedWorker?: boolean },
+): string | null {
   const id = canonicalTaskId(store, workId);
   const rows = taskRows(store, id);
   if (
-    rows.some(
+    !options?.deletedWorker && rows.some(
       (work) =>
         store.get(`stop:${work.id}`) ||
         ["interrupted", "cancelled", "rolled_back"].includes(work.status) ||

@@ -12,6 +12,9 @@ for (const scenario of [
   "unmerged",
   "default",
   "dependent",
+  "protected",
+  "rules",
+  "rewritten-default",
   "local",
   "checkout",
   "stale",
@@ -25,6 +28,10 @@ for (const scenario of [
       calls.push([command, ...args]);
       if (command === "gh") {
         assert.notEqual(scenario, "absent", "a never-pushed branch needs no PR lookup");
+        if (args[0] === "api")
+          return args[1]?.includes("/rules/")
+            ? JSON.stringify(scenario === "rules" ? [{ type: "deletion" }] : [])
+            : JSON.stringify({ protected: scenario === "protected" });
         if (args.includes("merged"))
           return JSON.stringify(
             scenario === "unmerged"
@@ -35,6 +42,7 @@ for (const scenario of [
                     headRefName: "feature",
                     baseRefName: "main",
                     isCrossRepository: scenario === "fork",
+                    mergeCommit: { oid: head },
                   },
                 ],
           );
@@ -48,7 +56,9 @@ for (const scenario of [
         return "https://github.com/owner/repo.git";
       }
       if (args.includes("--symref"))
-        return `ref: refs/heads/${scenario === "default" ? "feature" : "main"}\tHEAD\n${deleted ? "" : `${scenario === "changed" ? "b".repeat(40) : head}\trefs/heads/feature`}`;
+        return `ref: refs/heads/${scenario === "default" ? "feature" : "main"}\tHEAD\n${head}\tHEAD\n${deleted ? "" : `${scenario === "changed" ? "b".repeat(40) : head}\trefs/heads/feature`}`;
+      if (args.includes("merge-base") && scenario === "rewritten-default")
+        throw Error("Merge result is not in the default branch history");
       if (args.includes("worktree"))
         return scenario === "checkout" ? "branch refs/heads/feature\0" : "";
       if (args.includes("for-each-ref")) return scenario === "local" ? "refs/heads/feature" : "";
@@ -114,9 +124,12 @@ test("a real expected-head lease preserves a remote branch changed during cleanu
               headRefName: "feature",
               baseRefName: "main",
               isCrossRepository: false,
+              mergeCommit: { oid: head },
             },
           ])
-        : "[]";
+        : args[0] === "api" && !args[1]?.includes("/rules/")
+          ? '{"protected":false}'
+          : "[]";
     if (args.includes("get-url")) return "https://github.com/owner/repo.git";
     if (args.includes("push"))
       await exec("git", ["--git-dir", remote, "update-ref", "refs/heads/feature", changed]);

@@ -309,7 +309,6 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
-    let runReleased = false;
     if (input.workspaceStrategy.type === "worktree") {
       yield* setupTracker.begin({
         threadId,
@@ -447,6 +446,7 @@ const make = Effect.gen(function* () {
               path: null,
             },
             {
+              managedOwner: { projectId: project.id, threadId },
               progress: {
                 onWorktreeClaimed: (path) =>
                   Effect.sync(() => {
@@ -655,11 +655,6 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.mapError(mapError(input, "release-run", threadId)),
-            Effect.tap(() =>
-              Effect.sync(() => {
-                runReleased = true;
-              }),
-            ),
             Effect.uninterruptible,
           );
       }
@@ -682,14 +677,14 @@ const make = Effect.gen(function* () {
           if (
             tracked &&
             createdWorktreePath &&
-            ((cancelled && !runReleased) || !workspaceRecorded)
+            !cancelled && !workspaceRecorded
           ) {
             const removedPath = createdWorktreePath;
             // The thread forgets the worktree only once it is gone; a failed
             // removal leaves the directory for the user to clean up rather than
             // reusing a checkout that may be half written.
             yield* git
-              .removeWorktree({ cwd: project.workspaceRoot, path: removedPath, force: true })
+              .removeWorktree({ cwd: project.workspaceRoot, path: removedPath })
               .pipe(
                 Effect.andThen(
                   threads

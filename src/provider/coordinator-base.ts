@@ -793,27 +793,25 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         if (!args.cleanupRemoteBranch) return cleanupManagedWorktree(this.store, args.target);
         const target = args.target;
         const receiptKey = `remote-cleanup:${hash([this.worker.connection()?.environmentId, target])}`;
-        const previous = this.store.get<{ authorized?: boolean; localRemoved?: boolean }>(
-          receiptKey,
-        );
+        const previous = this.store.get<{ authorized?: boolean; ownedRemoteRepository?: string }>(receiptKey);
         if (!previous?.authorized && !hasCleanupEvidence)
           throw new Error("Remote branch cleanup needs the explicit user's cleanup authorization.");
         assertManagedCleanupOwners(this.store, target);
         this.store.set(receiptKey, { ...previous, authorized: true });
-        if (!previous?.localRemoved) {
+        let ownedRemoteRepository = previous?.ownedRemoteRepository;
+        if (!ownedRemoteRepository) {
           const result = await cleanupManagedWorktree(this.store, target);
-          if (
-            !result.entries.some(
-              (entry) => entry.path === target.path && entry.outcome === "removed",
-            )
-          )
-            return result;
-          this.store.set(receiptKey, { authorized: true, localRemoved: true });
+          const entry = result.entries.find((entry) => entry.path === target.path && entry.outcome === "removed");
+          if (!entry) return result;
+          ownedRemoteRepository = entry.ownedRemoteRepository;
+          if (!ownedRemoteRepository)
+            return { ...result, remoteBranch: "Retained. Tot could not verify the remote ref's ownership." };
+          this.store.set(receiptKey, { authorized: true, ownedRemoteRepository });
         }
         const client = new T3ChatClient(this.store);
         try {
-          return await cleanupManagedRemoteBranch(this.store, client, target, () =>
-            authority.assertCurrent(),
+          return await cleanupManagedRemoteBranch(
+            this.store, client, target, () => authority.assertCurrent(), undefined, ownedRemoteRepository,
           );
         } finally {
           client.close();
