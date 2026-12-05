@@ -10,7 +10,10 @@ test("iPhone projects an ordered replay once and ignores replayed duplicates", a
   });
   try {
     const { output } = await bundle.generate({ format: "iife", name: "TotThread" });
-    const context: { TotThread?: { receiveBatch: (raw: string, thread: string, environment: string) => string | null } } = {};
+    const context: { TotThread?: {
+      receiveBatch: (raw: string, thread: string, environment: string) => string | null;
+      receiveHistory: (raw: string, cursor: string, environment: string) => string | null;
+    } } = {};
     runInNewContext(output[0].code, context);
     const receive = (frames: unknown[]) => {
       const result = context.TotThread!.receiveBatch(JSON.stringify(frames), "thread", "env");
@@ -70,6 +73,44 @@ test("iPhone projects an ordered replay once and ignores replayed duplicates", a
         visibleTurnItems: attachmentFrames.map(({ event }) => ({ sourceThreadId: "thread", item: event.payload })),
       },
     }])), expected);
+
+    const visible = (position: number, text = `Message ${position}`) => ({
+      position, sourceThreadId: "thread", sourceItemId: `message-${position}`,
+      item: item(0, position, `message-${position}`, text).event.payload,
+    });
+    const snapshot = (snapshotSequence: number, start: number, end: number, historyCursor: string) => ({
+      kind: "snapshot", snapshotSequence, hasMoreHistory: true, historyCursor,
+      turnItemsOmitLocalVisible: true,
+      projection: {
+        ...nativeProjection(),
+        visibleTurnItems: Array.from({ length: end - start + 1 }, (_, index) => visible(start + index)),
+      },
+    });
+    const page = (cursor: string, start: number, end: number, nextCursor: string | null) => {
+      const json = context.TotThread!.receiveHistory(JSON.stringify({
+        items: Array.from({ length: end - start + 1 }, (_, index) => visible(start + index)),
+        nextCursor, hasMoreHistory: nextCursor !== null,
+      }), cursor, "env");
+      return json === null ? null : JSON.parse(json);
+    };
+    const range = (start: number, end: number) =>
+      Array.from({ length: end - start + 1 }, (_, index) => `Message ${start + index}`);
+    assert.deepEqual(rows(receive([snapshot(500, 481, 500, "before-481")])), range(481, 500));
+    assert.deepEqual(rows(page("before-481", 461, 480, "before-461")), range(461, 500));
+    const caughtUp = snapshot(510, 491, 510, "before-491");
+    caughtUp.projection.visibleTurnItems[0] = visible(491, "Updated message 491");
+    const overlapping = receive([caughtUp]);
+    assert.equal(overlapping.historyCursor, "before-461");
+    assert.deepEqual(rows(overlapping), [...range(461, 490), "Updated message 491", ...range(492, 510)]);
+    assert.deepEqual(rows(page("before-461", 441, 460, "before-441")),
+      [...range(441, 490), "Updated message 491", ...range(492, 510)]);
+    const disjoint = receive([snapshot(560, 541, 560, "before-541")]);
+    assert.equal(disjoint.historyCursor, "before-541");
+    assert.deepEqual(rows(page("before-541", 511, 540, "before-511")), range(511, 560));
+    assert.deepEqual(rows(page("before-511", 481, 510, "before-481")), range(481, 560));
+    const reset = receive([snapshot(540, 521, 540, "reset")]);
+    assert.equal(reset.historyCursor, "reset");
+    assert.deepEqual(rows(reset), range(521, 540));
   } finally {
     await bundle.close();
   }

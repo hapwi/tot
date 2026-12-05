@@ -13,6 +13,8 @@ fi
 checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
 if [[ "${1:-}" == "--chat-readiness" ]]; then
   checks=(Tests/ChatReadinessChecks.swift)
+elif [[ "${1:-}" == "--conversation-resume" ]]; then
+  checks=(Tests/ConversationResumeChecks.swift)
 fi
 swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/EventStreamParser.swift \
