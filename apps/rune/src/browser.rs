@@ -143,6 +143,7 @@ pub(crate) struct Tab {
     zoom: usize,
     viewport: Viewport,
     artifact: Option<(String, String)>,
+    opener: Option<TabId>,
     private_sign_in: bool,
     local_id: uuid::Uuid,
     binding: Option<device::Binding>,
@@ -390,7 +391,7 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
-            artifact: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
+            artifact: None, opener: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
@@ -405,7 +406,8 @@ impl Browser {
         if index >= self.tabs.len() {
             return;
         }
-        if index == self.active {
+        let was_active = index == self.active;
+        if was_active {
             self.park();
             self.dismiss_panel();
         }
@@ -413,7 +415,11 @@ impl Browser {
         self.device.tab_closed(&tab);
         self.opened.retain(|id| *id != tab.id);
         self.send(Cmd::Close { id: tab.id });
-        if self.active > index || self.active >= self.tabs.len() {
+        let opener = tab.opener.filter(|_| was_active)
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id == id));
+        if let Some(opener) = opener {
+            self.active = opener;
+        } else if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
         if self.tabs.is_empty() {
@@ -771,6 +777,7 @@ impl Browser {
                     .is_none_or(|tab| tab.private_sign_in);
                 self.opened.push(id);
                 self.insert_tab(id, url);
+                self.tabs[self.active].opener = Some(opener);
                 self.tabs[self.active].private_sign_in = private;
                 true
             }
