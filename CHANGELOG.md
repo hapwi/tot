@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.15.0
+
 ### Live Voice
 
 - Desktop calls filter low-frequency microphone rumble and keep audio timing moving while holding back speaker echo.
