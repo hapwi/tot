@@ -1,7 +1,10 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
   MessageId,
   EventId,
   NodeId,
@@ -21,6 +24,8 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Receipts from "./CommandReceiptStore.ts";
@@ -31,6 +36,7 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -48,12 +54,138 @@ const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
   Receipts.layer.pipe(Layer.provide(layerDatabase)),
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "control-reads" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
+);
+
+it.effect("recovers only the exact failed missing worktree without replaying the message", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const workspaceRoot = yield* fs.makeTempDirectoryScoped();
+    const worktreePath = path.join(workspaceRoot, "removed");
+    const notes = path.join(workspaceRoot, "unrelated.txt");
+    yield* fs.writeFileString(notes, "user changes");
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projectId = ProjectId.make("project:workspace-recovery");
+    const threadId = ThreadId.make("thread:workspace-recovery");
+    const now = yield* DateTime.now;
+    const timestamp = DateTime.formatIso(now);
+    yield* projects.apply({
+      sequence: 1,
+      eventId: EventId.make("recovery-project"),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: timestamp,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId, title: "Recovery project", workspaceRoot, defaultModelSelection: modelSelection,
+        scripts: [], createdAt: timestamp, updatedAt: timestamp,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-workspace-recovery"),
+      projectId, threadId, modelSelection, worktreePath, branch: "chosen-branch",
+      title: "Recovery", runtimeMode: "approval-required", interactionMode: "plan",
+      createdBy: "user", creationSource: "web",
+    });
+    const message = {
+      type: "message.dispatch",
+      threadId,
+      text: "Original request",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    } as const;
+    yield* orchestrator.dispatch({
+      ...message,
+      commandId: CommandId.make("request-workspace-recovery"),
+      messageId: MessageId.make("message:workspace-recovery"),
+    });
+    const [run] = (yield* projections.getThreadProjection(threadId)).runs;
+    yield* projections.apply({
+      id: EventId.make("failed-workspace-run"),
+      type: "run.updated",
+      threadId,
+      runId: run!.id,
+      occurredAt: now,
+      payload: { ...run!, status: "failed", completedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("missing-workspace-error"),
+      type: "turn-item.updated",
+      threadId,
+      runId: run!.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("missing-workspace-error"),
+        type: "error", status: "failed", threadId, runId: run!.id, nodeId: run!.rootNodeId!,
+        providerThreadId: run!.providerThreadId, providerTurnId: null, nativeItemRef: null,
+        parentItemId: null, ordinal: 1, title: "Could not restore the worktree",
+        startedAt: null, completedAt: now, updatedAt: now,
+        failure: {
+          class: "provider_error", code: WORKSPACE_MISSING_ERROR_CODE,
+          message: missingWorkspaceMessage(worktreePath), retryable: null,
+        },
+      },
+    });
+    const recover = {
+      type: "thread.metadata.update",
+      commandId: CommandId.make("confirm-workspace-recovery"),
+      threadId,
+      expectedWorktreePath: worktreePath,
+      expectedBranch: "chosen-branch",
+      worktreePath: null,
+      branch: null,
+      recoverMissingWorktreeRunId: run!.id,
+    } as const;
+    const before = yield* projections.getThreadProjection(threadId);
+    yield* orchestrator.dispatch({
+      ...recover, commandId: CommandId.make("stale-workspace-recovery"), expectedBranch: "other-branch",
+    }).pipe(Effect.flip);
+    yield* fs.makeDirectory(worktreePath);
+    yield* orchestrator.dispatch({
+      ...recover, commandId: CommandId.make("restored-workspace-recovery"),
+    }).pipe(Effect.flip);
+    assert.deepEqual((yield* projections.getThreadProjection(threadId)).thread, before.thread);
+    yield* fs.remove(worktreePath, { recursive: true });
+
+    yield* orchestrator.dispatch(recover);
+    const after = yield* projections.getThreadProjection(threadId);
+    assert.isNull(after.thread.worktreePath);
+    assert.isNull(after.thread.branch);
+    assert.equal(after.thread.runtimeMode, "approval-required");
+    assert.equal(after.thread.interactionMode, "plan");
+    assert.deepEqual(after.thread.modelSelection, modelSelection);
+    assert.deepEqual(after.runs, before.runs);
+    assert.deepEqual(after.messages, before.messages);
+    assert.equal(yield* fs.readFileString(notes), "user changes");
+
+    yield* orchestrator.dispatch({
+      ...message,
+      commandId: CommandId.make("follow-up-after-workspace-recovery"),
+      messageId: MessageId.make("message:workspace-recovery-follow-up"),
+      text: "Continue in the project folder",
+    });
+    const continued = yield* projections.getThreadProjection(threadId);
+    const next = continued.runs.at(-1)!;
+    assert.notEqual(next.id, run!.id);
+    assert.equal(next.status, "starting");
+    assert.equal(next.userMessageId, "message:workspace-recovery-follow-up");
+  }).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
 );
 
 it.effect("rejects a late message to a settled worker without changing its history", () =>

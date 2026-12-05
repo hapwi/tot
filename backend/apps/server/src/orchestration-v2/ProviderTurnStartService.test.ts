@@ -1,8 +1,10 @@
+import { spawnSync, execFileSync } from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  GitCommandError,
   MessageId,
   NodeId,
   ProviderSessionId,
@@ -277,6 +279,7 @@ function makeLocalCommandHarness(input: {
   readonly text: string;
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
+  readonly projectRoot?: string;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly previousNativeSession?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
@@ -605,7 +608,9 @@ function makeLocalCommandHarness(input: {
     ({ thread }: Parameters<RuntimePolicy.RuntimePolicyV2Shape["resolve"]>[0]) =>
       Effect.succeed({ cwd: thread.worktreePath ?? "/tmp/native-account-command" } as never),
   );
-  const createWorktree = vi.fn(() => Effect.succeed({} as never));
+  const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(
+    () => Effect.succeed({} as never),
+  );
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>(() =>
     Effect.succeed(projection),
   );
@@ -637,7 +642,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
-            Effect.succeed(Option.some({ workspaceRoot: "/tmp/native-account-project" } as never)),
+            Effect.succeed(Option.some({ workspaceRoot: input.projectRoot ?? "/tmp/native-account-project" } as never)),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadRecords,
@@ -697,6 +702,76 @@ function makeLocalCommandHarness(input: {
     }).pipe(Effect.provide(layer)),
   };
 }
+
+effectIt.effect("offers recovery when Git cannot recreate the missing checkout", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const temp = yield* fs.makeTempDirectoryScoped();
+    const projectRoot = path.join(temp, "repo");
+    const worktreesDir = path.join(temp, "managed");
+    const worktreePath = path.join(worktreesDir, "repo", "removed");
+    const untracked = path.join(projectRoot, "user-notes.txt");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: projectRoot, encoding: "utf8" }).trim();
+    yield* fs.makeDirectory(projectRoot);
+    yield* fs.makeDirectory(path.dirname(worktreePath), { recursive: true });
+    git("init", "-b", "feature/restore");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Base");
+    yield* fs.writeFileString(untracked, "Unrelated work");
+
+    const start = () => {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        worktreePath,
+        worktreesDir,
+        projectRoot,
+        fileSystem: fs,
+        failReadsAfterRunning: true,
+      });
+      harness.createWorktree.mockImplementation(({ cwd, refName, path }) =>
+        Effect.suspend(() => {
+          const result = spawnSync("git", ["worktree", "add", path!, refName], { cwd, encoding: "utf8" });
+          if (result.status === 0) return Effect.succeed({} as never);
+          expect(result.stderr).toContain("is already used by worktree");
+          return Effect.fail(new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd,
+            detail: result.stderr.trim(),
+            reason: "branch_checked_out_in_worktree",
+          }));
+        }),
+      );
+      return harness;
+    };
+
+    const blocked = start();
+    yield* blocked.start;
+    expect(blocked.projection().runs.at(-1)?.status).toBe("failed");
+    expect(blocked.projection().turnItems).toEqual([
+      expect.objectContaining({
+        type: "error",
+        failure: expect.objectContaining({ code: "t3_workspace_missing" }),
+      }),
+    ]);
+    expect(blocked.open).not.toHaveBeenCalled();
+    expect(blocked.projection().thread.worktreePath).toBe(worktreePath);
+    expect(yield* fs.exists(worktreePath)).toBe(false);
+    expect(git("branch", "--show-current")).toBe("feature/restore");
+    expect(yield* fs.readFileString(untracked)).toBe("Unrelated work");
+
+    git("switch", "--detach");
+    const restored = start();
+    yield* restored.start;
+    expect(restored.projection().runs.at(-1)?.status).toBe("running");
+    expect(restored.startRootRun).toHaveBeenCalledWith(expect.objectContaining({
+      runtimePolicy: expect.objectContaining({ cwd: worktreePath }),
+    }));
+    expect(git("-C", worktreePath, "branch", "--show-current")).toBe("feature/restore");
+    expect(yield* fs.readFileString(untracked)).toBe("Unrelated work");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 effectIt.effect.each(["cleanup-first", "startup-first"])(
   "coordinates provider startup with %s",

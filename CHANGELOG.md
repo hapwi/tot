@@ -4,6 +4,7 @@
 
 ### Host
 
+- When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
 - You can send chat messages while your desktop browser reconnects. Tot keeps browsing on the original computer when it returns.
 - Project bots and personas can continue an exact tab they own. Routines keep the browser of the request that created them unless you explicitly choose the host browser.
 - Chat no longer shows internal browser completion markers in Codex progress updates.

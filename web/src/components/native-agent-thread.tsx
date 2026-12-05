@@ -7,8 +7,9 @@ import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { AgentElapsed } from "@/components/agent-task";
 import { LockIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { missingWorktreePath, rootProviderFailure } from "../../../src/chat/contracts.ts";
 import { ProviderIcon } from "@/components/provider-icon";
 import { activeChatRun } from "@/lib/chat/session";
 import { usePreferences } from "@/components/preferences";
@@ -202,11 +203,17 @@ export function NativeAgentThread({
   const hasPendingDecision = state.projection?.runtimeRequests.some(
     (request) => request.status === "pending" && request.responseCapability.type !== "message",
   );
+  const missingWorktree =
+    latestRun?.status === "failed" && state.projection
+      ? missingWorktreePath(state.projection.thread, rootProviderFailure(state.projection, latestRun))
+      : null;
+  const showRecovery = canControl && !run && !hasPendingDecision && missingWorktree !== null &&
+    !state.projection?.runs.some((candidate) => candidate.status === "queued");
   const tasks = state.projection?.subagents ?? [];
   const handoffRunId = state.projection?.runs.findLast((candidate) =>
     tasks.some((task) => task.origin === "app_owned" && task.runId === candidate.id))?.id;
   async function control(
-    action: "pause" | "resume" | "set-model" | "follow-up",
+    action: "pause" | "resume" | "set-model" | "follow-up" | "recover-worktree",
     selection?: WorkerSelection,
   ) {
     if (!canControl || !latestRun || controlPending) return;
@@ -219,6 +226,7 @@ export function NativeAgentThread({
         threadId: agent.threadId,
         runId: latestRun.id,
         ...(selection ? { modelSelection: selection } : {}),
+        ...(action === "recover-worktree" ? { worktreePath: missingWorktree } : {}),
         ...(action === "follow-up"
           ? {
               mode: "restart",
@@ -457,6 +465,24 @@ export function NativeAgentThread({
             )}
           </div>
         </header>
+        {showRecovery && (
+          <Alert className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
+            <AlertTitle>Worktree unavailable</AlertTitle>
+            <AlertDescription>
+              Restore the worktree to keep using it, or switch this thread to the project’s shared
+              folder. Switching won’t replay the failed message.
+            </AlertDescription>
+            <Button
+              className="mt-1 justify-self-start"
+              variant="outline"
+              size="xs"
+              disabled={controlPending}
+              onClick={() => void control("recover-worktree")}
+            >
+              Use project folder
+            </Button>
+          </Alert>
+        )}
         {controlError && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
             <AlertDescription>{controlError}</AlertDescription>

@@ -2782,6 +2782,51 @@ test("native worker controls pause, save Sol and resume the same thread without 
   ]);
 });
 
+test("missing worktree recovery requires the user and preserves worker holds and the selected binding", async (t) => {
+  const f = fixture(t);
+  const threadId = "missing-worktree-worker";
+  const worktreePath = "/managed/project/chosen";
+  const branch = "chosen";
+  const run = nativeRun("missing-worktree-run", threadId, "failed", { rootNodeId: "root" });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", worktreePath, branch }),
+    runs: [run],
+    turnItems: [{
+      id: "missing-worktree-error", type: "error", threadId, runId: run.id,
+      nodeId: run.rootNodeId, status: "failed", ordinal: 1, updatedAt: run.requestedAt,
+      failure: { class: "provider_error", code: "t3_workspace_missing",
+        message: `Worktree folder is missing: ${worktreePath}`, retryable: null },
+    } as ChatProjection["turnItems"][number]],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: run.id,
+    projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => { commands.push(command); });
+  const request = { action: "recover-worktree", environmentId: "native", threadId, runId: run.id, worktreePath };
+  const fromClient = (input = request) =>
+    controlProjectWorker(f.chat, input, undefined, undefined, undefined, { deviceId: null });
+  await assert.rejects(controlProjectWorker(f.chat, request), /from the worker thread/);
+  await assert.rejects(fromClient({ ...request, worktreePath: "/different" }), /no longer has/);
+  await assert.rejects(fromClient({ ...request, environmentId: "other" }), /current Tot host/);
+  f.store.set("stop:input", true);
+  await assert.rejects(fromClient(), /no longer has/);
+  f.store.delete("stop:input");
+  worker.runs.push(nativeRun("held-message", threadId, "queued", { queueHeld: true }));
+  await assert.rejects(fromClient(), /no longer has/);
+  worker.runs.pop();
+  assert.deepEqual(commands, []);
+
+  assert.equal((await fromClient()).status, "confirmed");
+  assert.equal(commands.length, 1);
+  const [command] = commands;
+  assert.deepEqual({ ...command, commandId: undefined }, {
+    type: "thread.metadata.update", commandId: undefined, threadId,
+    recoverMissingWorktreeRunId: run.id, expectedWorktreePath: worktreePath, expectedBranch: branch,
+    worktreePath: null, branch: null,
+  });
+});
+
 test("worker attachment follow-ups bind ordered file-only input to the exact device and run across retry", async (t) => {
   const f = fixture(t);
   const threadId = "attachment-worker";

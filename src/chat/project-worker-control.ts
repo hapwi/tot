@@ -12,7 +12,7 @@ import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
+import { coordinatorEvent, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 import { projectDecisionRunId } from "./project-reset-authority.ts";
 
@@ -186,16 +186,19 @@ export async function controlProjectWorker(
   assertCurrent = () => {},
   botThreadId?: string,
   pauseOriginId?: string,
-  attachmentAccess?: { deviceId: string | null },
+  clientAccess?: { deviceId: string | null },
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
   const photoIds = input.photos;
   if (photoIds !== undefined && (
-    !attachmentAccess || action !== "follow-up" || input.mode !== "steer" ||
+    !clientAccess || action !== "follow-up" || input.mode !== "steer" ||
     input.modelSelection !== undefined || !Array.isArray(photoIds) || !photoIds.length
   )) throw new Error("Attachments can only go to the exact worker run you are following up with.");
-  const exactControl = action === "cancel-queued" || action === "stop";
+  const recoverWorktree = action === "recover-worktree";
+  if (recoverWorktree && !clientAccess)
+    throw new Error("Choose a replacement workspace from the worker thread.");
+  const exactControl = action === "cancel-queued" || action === "stop" || recoverWorktree;
   if (exactControl ? botThreadId !== undefined :
     !["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
@@ -280,6 +283,13 @@ export async function controlProjectWorker(
   const failure = run.status === "failed" ? rootProviderFailure(projection, run) : null;
   const resetAt = failure?.class === "usage_limit" ? failure.resetAt : null;
   const recovery = thread.limitRecovery?.runId === run.id ? thread.limitRecovery : null;
+  const missingWorktree =
+    clientAccess && !activeRun && !queue.length && !stop && !owner.stopped &&
+    !continuationGate(store, owner.originId) &&
+    !(owner.taskId && continuationGate(store, owner.taskId)) &&
+    !projection.runtimeRequests.some((request) => request.status === "pending")
+      ? missingWorktreePath(thread, failure)
+      : null;
   const view = {
     ...target,
     runId: run.id,
@@ -288,9 +298,28 @@ export async function controlProjectWorker(
     modelSelection: thread.modelSelection,
     ...(failure?.class === "usage_limit" ? { usageLimit: { resetAt, autoResume: recovery?.autoResume === true } } : {}),
     ...(queue.length ? { queue } : {}),
+    ...(missingWorktree ? { missingWorktree } : {}),
   };
   if (action === "read") return view;
   if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
+
+  if (recoverWorktree) {
+    if (run.id !== runId || missingWorktree === null || input.worktreePath !== missingWorktree)
+      throw new Error("This worker no longer has the selected missing worktree.");
+    current();
+    await chat.command({
+      type: "thread.metadata.update",
+      commandId: `tot-worker-workspace-recovery:${randomUUID()}`,
+      threadId,
+      recoverMissingWorktreeRunId: runId,
+      expectedWorktreePath: missingWorktree,
+      expectedBranch: thread.branch,
+      worktreePath: null,
+      branch: null,
+    });
+    chat.notify(["agents", "work"]);
+    return { ...target, runId, status: "confirmed" as const };
+  }
 
   if (action === "cancel-queued") {
     const selected = queue.find((item) => item.runId === runId);
@@ -375,7 +404,7 @@ export async function controlProjectWorker(
     throw new Error("Choose auto, steer or restart for this follow-up.");
   const request = JSON.stringify([
     input.message, input.modelSelection, deliveryMode,
-    ...(photoIds === undefined ? [] : [session.id, session.epoch, attachmentAccess!.deviceId, photoIds]),
+    ...(photoIds === undefined ? [] : [session.id, session.epoch, clientAccess!.deviceId, photoIds]),
   ]);
   const followupCommand = `tot-worker-follow-up:${commandKey}`;
   const intakeKey = `worker-attachment-intake:${followupCommand}` as const;
@@ -633,7 +662,7 @@ export async function controlProjectWorker(
         });
       }
       const picked = pendingPhotos(store, photoIds, null, session.id);
-      if (picked.some((photo) => photo.uploadedByDeviceId !== attachmentAccess!.deviceId))
+      if (picked.some((photo) => photo.uploadedByDeviceId !== clientAccess!.deviceId))
         throw new Error("These files were uploaded by another device.");
       store.set(intakeKey, { identity: request, threadId, environmentId, clientRequestId: input.clientRequestId as string });
       for (const photo of picked)
@@ -666,7 +695,7 @@ export async function controlProjectWorker(
       ...(handoff || photoIds !== undefined ? { targetRunId: runId } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
-      ...(!attachmentAccess && thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
+      ...(!clientAccess && thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(resumeWorker
         ? {
             resumeRunId: runId,

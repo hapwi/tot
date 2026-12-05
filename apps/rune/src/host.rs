@@ -1023,7 +1023,7 @@ impl Host {
         self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({ "action": "read", "threadId": thread })))
     }
-    pub(crate) fn interrupt_turn(&self, target: &crate::workspace_view::turn_control::Target) -> Result<bool, String> {
+    pub(crate) fn send_turn_control(&self, target: &crate::workspace_view::turn_control::Target) -> Result<bool, String> {
         let (path, body) = target.request();
         let started = std::time::Instant::now();
         let result: Value = loop {
