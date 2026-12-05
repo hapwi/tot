@@ -2235,6 +2235,46 @@ test("a server question wake reads the exact worker question under the original 
   assert.equal(f.nativeCalls.length, 1);
 });
 
+test("a server question wake answers its exact pending question after worker ownership advances", async (t) => {
+  const f = workerQuestionFixture(t);
+  f.startWake();
+  const [first] = f.worker.runs;
+  first!.status = "completed";
+  f.worker.runs.push(nativeRun("worker-follow-up", f.target.threadId, "running", {
+    ordinal: 2, rootNodeId: "follow-up-root",
+  }));
+  f.question.nodeId = "follow-up-root";
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: f.target.threadId, runId: "worker-follow-up", projectId: "project",
+    originId: "separate-follow-up", route: "child", dispatch: "project-bot-delegate:worker-follow-up",
+  });
+  const answer = () => f.call("t3_pending_request_respond", {
+    ...f.target, answers: { url: "https://example.com/" },
+  });
+  const notice = f.wake.notification!;
+  f.wake.notification = { ...notice, source: { ...notice.source, childThreadId: "other-worker" } };
+  assert.equal((await answer()).result.isError, true);
+  f.wake.notification = notice;
+  const other = { ...f.question, id: "another-request" };
+  f.worker.runtimeRequests.push(other);
+  assert.equal((await f.call("t3_pending_request_respond", {
+    threadId: f.target.threadId, requestId: other.id, answers: { url: "https://example.com/" },
+  })).result.isError, true);
+  f.store.set("stop:separate-follow-up", true);
+  assert.match((await answer()).result.content[0].text, /stopped, held or unavailable/);
+  f.store.delete("stop:separate-follow-up");
+  f.question.kind = "command";
+  assert.match((await answer()).result.content[0].text, /pending user question/);
+  f.question.kind = "user_input";
+  assert.deepEqual(f.nativeCalls, []);
+  const response = (await answer()).result;
+  assert.deepEqual(response.structuredContent, { sequence: 42 }, response.content?.[0]?.text);
+  assert.deepEqual(f.nativeCalls.map(({ name, arguments: args }) => ({ name, args })), [{
+    name: "t3_pending_request_respond", args: { ...f.target, answers: { url: "https://example.com/" } },
+  }]);
+  assert.equal(other.status, "pending");
+});
+
 test("opening an asking Project team worker finds and answers its native question without a legacy work row", async (t) => {
   const f = workerQuestionFixture(t);
   const { threadId, requestId } = f.target;
@@ -2957,6 +2997,89 @@ test("an exact settled cancellation is inspectable but cannot be resumed", async
   assert.deepEqual(f.nativeCalls, []);
   const missing = await f.invoke("tot_worker_control", { action: "read", threadId, runId: "other" }, claims);
   assert.equal(missing.result.isError, true);
+});
+
+for (const status of ["completed", "interrupted"] as const)
+test(`signed worker continuation keeps its exact same-run instruction when the worker run is ${status}`, async (t) => {
+  const { f, post, source, claims, steer } = contextualAssignmentFixture(t);
+  const approval = await post("resume-approval", "Yeah, don't stop working. Fix the conflicts and keep working until it is done.");
+  const threadId = "long-history-worker";
+  const runId = "worker-ordinal-7";
+  const runs = Array.from({ length: 7 }, (_, index) => nativeRun(
+    index === 6 ? runId : `old-${index + 1}`, threadId, index === 6 ? status : "completed",
+    { ordinal: index + 1 },
+  ));
+  const held = nativeRun("held-with-pause", threadId, "queued", { ordinal: 8, queueHeld: true });
+  const neighbor = nativeRun("unrelated-held", threadId, "queued", { ordinal: 9, queueHeld: true });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: status === "interrupted" ? [...runs, held, neighbor] : runs,
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "history",
+    route: "child", dispatch: "accepted",
+  });
+  const pause = { threadId, stopMode: "pause" as const, pausedQueueRunIds: [held.id] };
+  if (status === "interrupted") f.store.set(`stopped-run:${runId}`, pause);
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId, messageId: input.messageId, runId: "continued-history", delivery: "started" };
+  });
+  const call = async (args: Record<string, unknown>) =>
+    (await f.invoke("tot_worker_control", { threadId, runId, ...args }, claims)).result;
+  const continueWork = (args?: Record<string, unknown>) => call({
+    action: status === "completed" ? "follow-up" : "resume",
+    evidence: approval.text, message: "Resolve the conflicts and verify the worker history.",
+    clientRequestId: "continue-history", ...args,
+  });
+  assert.equal((await call({ action: "read" })).structuredContent?.status, status === "completed" ? "completed" : "paused");
+  steer();
+  const later = await post("unrelated-mobile", "Yeah, for mobile we want live streams as well.");
+  assert.equal(later.runId, approval.runId);
+  if (status === "completed")
+    assert.match((await continueWork({ action: "resume" })).content[0].text, /This run completed. Use follow-up/);
+
+  assert.match((await continueWork({ evidence: "words the user never sent" })).content[0].text, /exact instruction/);
+  assert.match((await continueWork({ evidence: "Fix the conflicts" })).content[0].text, /exact instruction/);
+  assert.equal((await continueWork({ runId: runs[5]!.id })).isError, true);
+  assert.equal((await continueWork({ modelSelection: { instanceId: "other", model: "other" } })).isError, true);
+  const laterText = later.text;
+  later.text = "Wait. Keep the history worker paused.";
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  later.text = laterText;
+  approval.createdBy = "agent";
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  approval.createdBy = "user";
+  f.store.set("stop:resume-approval", true);
+  assert.match((await continueWork()).content[0].text, /exact instruction/);
+  f.store.delete("stop:resume-approval");
+  f.store.set(`stopped-run:${runId}`, { ...pause, stopMode: "stop" });
+  assert.equal((await continueWork()).isError, true);
+  if (status === "interrupted") f.store.set(`stopped-run:${runId}`, pause);
+  else f.store.delete(`stopped-run:${runId}`);
+  worker.runtimeRequests.push({ kind: "command", status: "pending" } as ChatProjection["runtimeRequests"][number]);
+  assert.match((await continueWork()).content[0].text, /pending decision/);
+  worker.runtimeRequests.pop();
+  f.store.set("ordered-work", { items: [{ workId: "history", gate: "check", title: "On hold" }] });
+  assert.match((await continueWork()).content[0].text, /request is still on hold/);
+  f.store.delete("ordered-work");
+  assert.equal(sends.length, 0);
+  const response = await continueWork();
+  assert.equal(response.structuredContent?.runId, "continued-history", response.content?.[0]?.text);
+  assert.deepEqual(sends.map(({ threadId, resumeRunId, resumeQueuedRunIds, text }) =>
+    ({ threadId, resumeRunId, resumeQueuedRunIds, text })), [
+      status === "completed"
+        ? { threadId, resumeRunId: undefined, resumeQueuedRunIds: undefined, text: "Resolve the conflicts and verify the worker history." }
+        : { threadId, resumeRunId: runId, resumeQueuedRunIds: [held.id],
+            text: "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.\n\nResolve the conflicts and verify the worker history." },
+  ]);
 });
 
 test("worker delete preserves held work and retries only after a confirmed native rejection", async (t) => {
