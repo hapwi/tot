@@ -18,6 +18,10 @@
 - Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
 - Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
 
+### Worker threads
+
+- The queued messages panel has readable previews, clear Held and Queued labels, and larger Cancel buttons.
+
 ### Desktop
 
 - Open uploaded and Tot-made documents from chat. Read text in place, view PDFs in Tot’s browser or your default browser, and save the original files.
