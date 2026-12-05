@@ -533,7 +533,8 @@ test("routine completion retains the exact outcome and retries chat delivery wit
     active: () => true,
     session: () => ({}),
     rpc: {
-      request: async () => ({
+      request: async (_tag: string, { threadId }: { threadId: string }) => ({
+        thread: { id: threadId },
         runs: [{ id: "native-run", userMessageId: "scheduled-message", status }],
         turnItems: [
           { type: "assistant_message", runId: "native-run", text: reply, streaming: false },
@@ -634,7 +635,11 @@ test("persona feed publishes preparation, reported start and completion without 
     command: async (command: Record<string, unknown>) => {
       if (command.type === "message.dispatch") run.userMessageId = String(command.messageId);
     },
-    rpc: { request: async () => ({ runs: [run], turnItems: [] }) },
+    rpc: {
+      request: async (_tag: string, { threadId }: { threadId: string }) => ({
+        thread: { id: threadId }, runs: [run], turnItems: [],
+      }),
+    },
     recordFact: async () => ({ messageId: "reply" }),
   };
   const threads = new PersonaThreads(main as never, actAs);
@@ -698,7 +703,8 @@ test("persona progress arrives during work and final delivery excludes the openi
     {
       store,
       rpc: {
-        request: async () => ({
+        request: async (_tag: string, { threadId }: { threadId: string }) => ({
+          thread: { id: threadId },
           runs: [{ id: "run", userMessageId: "input", status }],
           turnItems: items,
         }),
@@ -750,7 +756,8 @@ test("persona activity distinguishes a provider approval from active work", asyn
     {
       store,
       rpc: {
-        request: async () => ({
+        request: async (_tag: string, { threadId }: { threadId: string }) => ({
+          thread: { id: threadId },
           runs: [{ id: "run", userMessageId: "input", status: "running" }],
           turnItems: [],
           nodes: [{ id: "approval", runId: "run" }],
@@ -808,7 +815,11 @@ test("persona replies follow native update continuations without losing the orig
   const threads = new PersonaThreads(
     {
       store,
-      rpc: { request: async () => ({ runs, turnItems: items }) },
+      rpc: {
+        request: async (_tag: string, { threadId }: { threadId: string }) => ({
+          thread: { id: threadId }, runs, turnItems: items,
+        }),
+      },
       recordFact: async (fact: unknown) => {
         facts.push(fact);
         return fact;
@@ -1103,6 +1114,7 @@ test("persona attention remains attached to each active root when another reques
     store,
     rpc: {
       request: async (_tag: string, { threadId }: { threadId: string }) => ({
+        thread: { id: threadId },
         runs: pending
           .filter((item) => item.threadId === threadId)
           .map((item) => ({

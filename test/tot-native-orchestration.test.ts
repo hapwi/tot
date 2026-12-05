@@ -540,7 +540,7 @@ test("routine cleanup is advertised and callable through the signed conversation
   };
   const calls: unknown[] = [];
   t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
-    capabilities: { totManagedWorktreeCleanup: true },
+    capabilities: { totManagedWorktreeProvenance: true },
   }));
   t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => {
     calls.push(args);
