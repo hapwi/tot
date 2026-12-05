@@ -2174,7 +2174,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             ));
         }
-        window.children(composer_files::viewer(s, &c, window_size))
+        window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
     // Panels beside the rail move and resize on the rail's spring, whichever input (the
     // toggle, ⌘B, ⌘K) showed or hid it.

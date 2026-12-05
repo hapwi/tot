@@ -88,6 +88,7 @@ pub(crate) struct Viewer {
     pub size: u64,
     pub image: bool,
     pub source: ViewerSource,
+    pub thumbnail: Option<Image>,
     pub picture: Option<Image>,
     pub error: Option<String>,
 }
@@ -104,6 +105,7 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         size,
         image,
         source: ViewerSource::Draft,
+        thumbnail: None,
         picture: None,
         error: None,
     });
@@ -129,8 +131,7 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     });
 }
 
-/// Open a sent conversation attachment in the lightbox preview, showing any cached thumbnail
-/// immediately while decoding the full-resolution image in the background.
+/// Open a sent attachment and keep the cached thumbnail separate from the original.
 pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
     let name = if file.name.is_empty() {
         "Photo".to_owned()
@@ -145,7 +146,8 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         size: file.size_bytes,
         image,
         source: ViewerSource::Sent { page: s.page.clone() },
-        picture: cached,
+        thumbnail: cached,
+        picture: None,
         error: None,
     });
     if !image {
@@ -185,11 +187,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 viewer.picture = Some(image);
                 viewer.error = None;
             }
-            Err(error) => {
-                if viewer.picture.is_none() {
-                    viewer.error = Some(error);
-                }
-            }
+            Err(error) => viewer.error = Some(error),
         }
         changed = true;
     }
