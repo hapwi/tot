@@ -87,6 +87,28 @@ pub(super) fn running_snapshot() -> bool {
     build.channel == "snapshot" && !build.source_dirty && is_commit(&build.source_commit)
 }
 
+#[derive(Deserialize, Serialize)]
+struct SnapshotLabel {
+    issued_at: u64,
+    stable_version: Option<String>,
+}
+
+pub(super) fn save_label(dir: &Path, snapshot: &Snapshot, stable_version: Option<&str>) {
+    let name = format!("snapshot-label-{}", snapshot.source_commit);
+    let label = SnapshotLabel { issued_at: snapshot.issued_at, stable_version: stable_version.map(str::to_owned) };
+    if let Ok(bytes) = serde_json::to_vec(&label)
+        && fs::read(dir.join(&name)).as_deref().ok() != Some(bytes.as_slice())
+    {
+        let _ = save(dir, &name, &bytes);
+    }
+}
+
+pub(super) fn load_label(dir: &Path, commit: &str) -> Option<String> {
+    if !is_commit(commit) { return None; }
+    let label: SnapshotLabel = serde_json::from_slice(&fs::read(dir.join(format!("snapshot-label-{commit}"))).ok()?).ok()?;
+    Some(super::update_notes::latest_label(label.stable_version.as_deref(), label.issued_at))
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Snapshot {
@@ -98,7 +120,7 @@ pub(super) struct Snapshot {
     pub version: String,
     pub sequence: u64,
     target: String,
-    issued_at: u64,
+    pub(super) issued_at: u64,
     pub expires_at: u64,
     pub assets: SnapshotAssets,
 }
@@ -130,7 +152,7 @@ pub fn configured() -> bool {
     feed_base().is_ok() && verifier().is_ok()
 }
 
-fn feed_base() -> Result<Url, String> {
+pub(super) fn feed_base() -> Result<Url, String> {
     option_env!("TOT_SNAPSHOT_BASE_URL")
         .and_then(|value| Url::parse(value).ok())
         .filter(|url| {
@@ -145,7 +167,7 @@ fn feed_base() -> Result<Url, String> {
         .ok_or_else(|| "Latest is not configured in this Tot build.".into())
 }
 
-fn verifier() -> Result<VerifyingKey, String> {
+pub(super) fn verifier() -> Result<VerifyingKey, String> {
     option_env!("TOT_SNAPSHOT_PUBLIC_KEY")
         .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
         .and_then(|bytes| bytes.try_into().ok())
@@ -173,7 +195,7 @@ impl Snapshot {
         self.asset_url(&feed_base()?, name)
     }
 
-    fn asset_url(&self, base: &Url, name: &str) -> Result<Url, String> {
+    pub(super) fn asset_url(&self, base: &Url, name: &str) -> Result<Url, String> {
         base.join(&format!(
             "snapshots/{}-{}/{name}",
             self.sequence, self.source_commit

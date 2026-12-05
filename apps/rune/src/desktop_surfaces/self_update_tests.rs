@@ -901,7 +901,7 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
             snapshot: None,
             returning_to_stable: false,
             release_url: "https://github.com/hapwi/tot/releases/tag/v0.81.0".into(),
-            notes: None,
+            history: Default::default(), stable_label_version: None,
         },
         checked_at_ms: 1,
     };
@@ -1865,7 +1865,7 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
                 snapshot: None,
                 returning_to_stable: false,
                 release_url: "https://github.com/hapwi/tot/releases/tag/v1.5.1".into(),
-                notes: None,
+                history: Default::default(), stable_label_version: None,
             },
             checked_at_ms: 0,
         };
@@ -1893,7 +1893,7 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
             snapshot: None,
             returning_to_stable: false,
             release_url: format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
-            notes: None,
+            history: Default::default(), stable_label_version: None,
         },
         staged: StagedUpdate {
             version: version.into(),
@@ -2105,6 +2105,7 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2374,6 +2375,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_blocks_peer
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2517,6 +2519,7 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2765,6 +2768,7 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2891,6 +2895,7 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });

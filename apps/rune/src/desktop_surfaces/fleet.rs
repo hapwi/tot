@@ -277,6 +277,8 @@ pub(super) struct Fleet {
     pub sidebar_open: bool,
     pub feedback: Option<String>,
     pub notes_open: bool,
+    pub sidebar_notes_open: bool,
+    pub host_notes_open: Option<String>,
     pub host_read_error: Option<String>,
     pub peers_error: Option<String>,
     peers_read: Latest<Result<Vec<Peer>, String>>,
@@ -1191,6 +1193,9 @@ impl DesktopSurfacesState {
                     offer,
                     checked_at_ms: self_update::now_ms(),
                 };
+                if self.fleet.notes_open || self.fleet.sidebar_notes_open {
+                    self.open_latest_notes();
+                }
             }
             Some(Ok(None)) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
                 self.client_update_phase = ClientUpdatePhase::Current {
@@ -2629,13 +2634,6 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
 
-fn latest_sidebar_offer(s: &DesktopSurfacesState) -> Option<&ClientUpdateOffer> {
-    match &s.client_update_phase {
-        ClientUpdatePhase::Available { offer, .. } | ClientUpdatePhase::Ready { offer, .. }
-            if offer.snapshot.is_some() => Some(offer),
-        _ => None,
-    }
-}
 
 fn sidebar_offer_card<S: 'static>(
     s: &DesktopSurfacesState,
@@ -2650,7 +2648,9 @@ fn sidebar_offer_card<S: 'static>(
     let checking = s.update_check_pending();
     let local_hosted = s.coordinates_local_host();
 
-    let latest_offer = latest_sidebar_offer(s);
+    let desktop_offer = s.desktop_offer_for_notes();
+    let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
+    let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
     let lifecycle_visible = matches!(&s.client_update_phase,
         ClientUpdatePhase::Checking | ClientUpdatePhase::Downloading { .. }
         | ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Installing { .. }
@@ -2672,6 +2672,8 @@ fn sidebar_offer_card<S: 'static>(
         }
     } else if latest_offer.is_some() {
         "Latest snapshot".to_owned()
+    } else if track_offer.is_some() {
+        "Switch to Stable".to_owned()
     } else if lifecycle_visible {
         "Desktop update".to_owned()
     } else if checking {
@@ -2822,7 +2824,7 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(card_box(skipped_box, c, 8.));
     }
 
-    if let Some(offer) = latest_offer {
+    if let Some(offer) = track_offer {
         let note = if lifecycle_visible {
             "Open Update settings to continue.".to_owned()
         } else {
@@ -2831,6 +2833,18 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(txt(&note, META, c.secondary).w_full().wrap());
     } else if row_count == 0 && !checking && !lifecycle_visible && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
+    }
+    if let Some(offer) = desktop_offer {
+        details = details.child(super::settings_system::desktop_notes_disclosure(
+            s, offer, write, c, true,
+        ));
+    }
+    for target in &plan.hosts {
+        if let Some(from) = &target.from_version {
+            details = details.child(super::settings_system::host_notes_disclosure(
+                s, write, c, &format!("sidebar-notes-{}", target.instance), from, &target.version, 175.,
+            ));
+        }
     }
     // Other paired clients may not have a remote update controller.
     details = details.child(
@@ -2966,6 +2980,20 @@ fn sidebar_run_card<S: 'static>(
     }
 
     details = details.child(well_box(rows, c, 8.));
+    if let Some(offer) = s.desktop_offer_for_notes()
+        && run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version)
+    {
+        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c, true));
+    } else if let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
+        details = details.child(super::settings_system::host_notes_disclosure(
+            s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,
+        ));
+    } else if let Some(host) = &run.connected_host && let Some(from) = &host.target.from_version {
+        details = details.child(super::settings_system::host_notes_disclosure(
+            s, write, c, "sidebar-run-host", from, &host.target.version, 175.,
+        ));
+    }
+
 
     if !run.skipped.is_empty() {
         let mut skipped_box = col().w_full().gap(3.).padding(8.).child(txt(
