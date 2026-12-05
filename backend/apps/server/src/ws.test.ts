@@ -251,6 +251,88 @@ const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
+it.live("thread resume sends only useful updates after a long conversation was offline", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-01-05T00:00:00.000Z";
+    const threadId = ThreadId.make("thread:offline-replay");
+    const historyLength = 2_000;
+    const missed = Array.from({ length: 120 }, (_, index) => {
+      const ordinal = Math.floor(index / 60);
+      return {
+        id: `reply-${ordinal}`,
+        text: `${ordinal} reply update ${index} ${"content ".repeat(index % 60 * 8)}`,
+        streaming: index % 60 !== 59,
+      };
+    });
+    yield* sql`
+      WITH RECURSIVE history(version) AS (
+        SELECT 1 UNION ALL SELECT version + 1 FROM history WHERE version < ${historyLength}
+      )
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      )
+      SELECT 'history:' || version, 'thread', ${threadId}, version, 'message.updated',
+        ${now}, 'server', json_object(
+          'id', 'history-' || version, 'threadId', ${threadId}, 'runId', NULL, 'nodeId', NULL,
+          'role', 'assistant', 'createdBy', 'agent', 'creationSource', 'provider',
+          'text', 'Earlier reply ' || version, 'streaming', json('false'),
+          'attachments', json('[]'), 'createdAt', ${now}, 'updatedAt', ${now}
+        ), '{}', 2
+      FROM history
+    `;
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const cursor = yield* store.latestAgentSequence(threadId);
+    const versions = missed.map((message, index) => ({
+      ...message, version: historyLength + index + 1,
+      threadId, runId: null, nodeId: null, role: "assistant", createdBy: "agent",
+      creationSource: "provider", attachments: [], createdAt: now, updatedAt: now,
+    }));
+    yield* sql`
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      )
+      SELECT 'missed:' || key, 'thread', ${threadId}, json_extract(value, '$.version'),
+        'message.updated', ${now}, 'server', value, '{}', 2
+      FROM json_each(${JSON.stringify(versions)})
+    `;
+    const head = yield* store.latestAgentSequence(threadId);
+    const received = yield* subscribeOrchestrationV2Thread({
+      threadId, afterSequence: cursor, acceptBoundedSnapshot: true, requestCompletionMarker: true,
+    }).pipe(
+      Effect.flatMap((stream) =>
+        stream.pipe(Stream.takeUntil((item) => item.kind === "synchronized"), Stream.runCollect),
+      ),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        streamStoredEventsFrom: () => Stream.never,
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    const items = Array.from(received);
+    if (process.env.TOT_REPLAY_TIMING === "1") {
+      const bytes = Buffer.byteLength(JSON.stringify(items));
+      const started = performance.now();
+      // Approximate one transfer at 1 Mbit/s plus an 80 ms round trip, not device paint.
+      yield* Effect.sleep(Duration.millis(80 + bytes * 8 / 1_000));
+      process.stdout.write(`Replay: ${items.length - 1} updates, ${bytes} bytes, ${Math.round(performance.now() - started)} ms delayed transfer\n`);
+    }
+    assert.lengthOf(items, 5, "four surviving updates plus the sync marker");
+    assert.deepEqual(items.map((item) =>
+      item.kind === "event" && item.event.type === "message.updated"
+        ? [item.sequence, item.event.payload.id, item.event.payload.text]
+        : [item.kind],
+    ), [
+      [cursor + 59, missed[58]!.id, missed[58]!.text],
+      [cursor + 60, missed[59]!.id, missed[59]!.text],
+      [head - 1, missed[118]!.id, missed[118]!.text],
+      [head, missed[119]!.id, missed[119]!.text],
+      ["synchronized"],
+    ]);
+  }).pipe(Effect.provide(ReplayTestLayer)),
+);
+
 it.live.each(["thread", "shell"] as const)(
   "%s resume skips unknown types, synchronizes, and receives the live tail",
   (scope) =>

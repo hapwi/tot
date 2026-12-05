@@ -10,6 +10,7 @@
 ### iPhone development build
 
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
+- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
