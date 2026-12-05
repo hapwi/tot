@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdirSync,
+  readFileSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
@@ -101,16 +102,19 @@ test("Tot hands over workspace documents as file cards, never files outside its 
   const post: ProofPost = { post: async (input) => void posts.push(input) };
   const attach = (paths: string[]) =>
     attachGeneratedFiles({ paths, caption: "Your report." }, post, workspace, join(directory, "files"));
-  const result = await attach([report, table]);
+  const pdf = join(workspace, "output", "Field Notes.pdf");
+  writeFileSync(pdf, readFileSync(new URL("./fixtures/documents/field-notes.pdf", import.meta.url)));
+  const result = await attach([report, table, pdf]);
   assert.match(result.posted, /^tot-file:[0-9a-f]{40}$/);
   assert.deepEqual(
     posts[0]!.files.map((file) => [file.name, file.type, file.mimeType]),
     [
       ["Quarterly report.docx", "file", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
       ["data.csv", "file", "text/csv"],
+      ["Field Notes.pdf", "file", "application/pdf"],
     ],
   );
-  assert.equal((await attach([report, table])).posted, result.posted, "A retry posts the same message");
+  assert.equal((await attach([report, table, pdf])).posted, result.posted, "A retry posts the same message");
   const outside = join(directory, "elsewhere", "notes.md");
   writeFileSync(outside, "# private");
   await assert.rejects(attach([outside]), /outside Tot's workspace/);

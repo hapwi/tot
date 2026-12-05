@@ -3,7 +3,7 @@ use crate::{attachments::DraftStatus, transcript::{Attachment, Message}, History
 use pulldown_cmark::{Event, Parser, Tag};
 use rune::{FileDialogOptions, Image, ImageCache, Latest, Tx};
 use std::{sync::Arc, time::{Duration, Instant}};
-use super::chat_media_cache::PreviewCache;
+use super::{chat_media_cache::PreviewCache, document_preview::{self, Document}};
 
 type InlineKey = (String, String);
 
@@ -43,6 +43,8 @@ pub(crate) struct Media {
     next_check: Instant,
     pub viewer: Option<Viewer>,
     full: Latest<(String, Result<Image, String>)>,
+    pub(super) document_text: Latest<(String, Result<document_preview::TextPreview, String>)>,
+    pub(super) pdf_window: Latest<(String, bool, Result<String, String>)>,
     thumbnail: Latest<(Attachment, Result<Image, String>)>,
     pending_thumbnail: Option<Attachment>,
     download: Latest<(Page, Result<(), String>)>,
@@ -60,6 +62,8 @@ impl Default for Media {
             next_check: Instant::now(),
             viewer: None,
             full: Latest::default(),
+            document_text: Latest::default(),
+            pdf_window: Latest::default(),
             thumbnail: Latest::default(),
             pending_thumbnail: None,
             download: Latest::default(),
@@ -129,6 +133,8 @@ pub(crate) struct Viewer {
     pub thumbnail: Option<Image>,
     pub picture: Option<Image>,
     pub error: Option<String>,
+    pub(super) file: Option<Attachment>,
+    pub(super) document: Option<Document>,
 }
 
 /// Open the draft `id` on the current page in the preview, reading the uploaded copy or, while
@@ -137,6 +143,11 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     let Some(item) = s.attachments.entries(&s.page).iter().find(|i| i.id == id) else { return };
     let size = match &item.status { DraftStatus::Ready(a) => a.size_bytes, _ => item.size };
     let image = item.is_image();
+    let file = match &item.status {
+        DraftStatus::Ready(file) => Some(file.clone()),
+        _ => None,
+    };
+    let document = (!image).then(|| document_preview::classify(&item.name, file.as_ref().map_or("", |f| &f.mime_type)));
     s.media.viewer = Some(Viewer {
         id: item.id.clone(),
         name: item.name.clone(),
@@ -146,8 +157,13 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         thumbnail: None,
         picture: None,
         error: None,
+        file,
+        document,
     });
-    if !image { return; }
+    if !image {
+        document_preview::load_text(s);
+        return;
+    }
     let mime = match &item.status {
         DraftStatus::Ready(a) => a.mime_type.clone(),
         _ => crate::host::attachment_mime(&item.name).to_owned(),
@@ -187,8 +203,11 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         thumbnail: cached,
         picture: None,
         error: None,
+        file: (!image).then(|| file.clone()),
+        document: (!image).then(|| document_preview::classify(&file.name, &file.mime_type)),
     });
     if !image {
+        document_preview::load_text(s);
         return;
     }
     let host = s.host.clone();
@@ -214,6 +233,8 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
 
 pub(crate) fn close_viewer(s: &mut State) {
     s.media.viewer = None;
+    s.media.pdf_window.cancel();
+    s.media.document_text.cancel();
 }
 
 pub(crate) fn poll(s: &mut State) -> bool {
@@ -233,7 +254,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         ViewerSource::Draft => !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id),
         ViewerSource::Sent { page } => *page != s.page,
     }) {
-        s.media.viewer = None;
+        close_viewer(s);
         changed = true;
     }
     if let Some((page,result)) = s.media.download.take() {

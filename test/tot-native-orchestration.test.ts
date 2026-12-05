@@ -6008,13 +6008,39 @@ test("assistant images survive the iPhone feed and are fetched only for their pu
     assert.equal(loc.searchParams.get("messageId"), messageId);
     assert.equal(loc.searchParams.get("attachmentId"), attachment.id);
   }
-  await assert.rejects(f.chat.readThreadImage("other-message", attachment.id), /not published/);
-  await assert.rejects(f.chat.readThreadImage(id, "other-image"), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment("other-message", attachment.id), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment(id, "other-image"), /not published/);
   assert.equal(grants, 0);
-  assert.deepEqual(await f.chat.readThreadImage(id, attachment.id), {
-    bytes: png, mimeType: "image/png",
+  assert.deepEqual(await f.chat.readPublishedAttachment(id, attachment.id), {
+    bytes: png, mimeType: "image/png", name: attachment.name, declaredType: attachment.mimeType, type: "image",
   });
   assert.equal(grants, 1);
+});
+
+test("published documents survive history reload and require the exact message attachment", async (t) => {
+  const f = fixture(t);
+  const bytes = Buffer.from("Milestone,Status\nPlan,Ready\n");
+  const attachment = { id: "generated-csv", type: "file" as const, name: "notes.csv", mimeType: "text/csv", sizeBytes: bytes.length };
+  const fact = nativeMessage("published-document", {
+    threadId: "thread", runId: null, role: "assistant", text: "", attachments: [attachment],
+  });
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ messages: [fact] }));
+  const read = t.mock.method(f.chat.rpc, "readThreadAttachment", async () => ({
+    bytes, mimeType: "application/octet-stream",
+  }));
+  await f.chat.syncPublicFacts();
+  const id = "tot-chat-message:native:published-document";
+  const row = f.store.all("messages", "id=?", id)[0]!;
+  const projector = new StateProjector({ store: f.store } as never);
+  const [document] = projector.message(row).photos;
+  assert.deepEqual(document, { ...attachment, url: `/api/media?messageId=${encodeURIComponent(id)}&attachmentId=${attachment.id}` });
+  await assert.rejects(f.chat.readPublishedAttachment(id, "other-file"), /not published/);
+  await assert.rejects(f.chat.readPublishedAttachment("other-message", attachment.id), /not published/);
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await f.chat.readPublishedAttachment(id, attachment.id), {
+    bytes, mimeType: "application/octet-stream", name: attachment.name, declaredType: attachment.mimeType, type: "file",
+  });
+  assert.deepEqual(read.mock.calls[0]?.arguments, [attachment, "native"]);
 });
 
 test("an accepted browser request never follows a window that reconnects as another device instance", async (t) => {
