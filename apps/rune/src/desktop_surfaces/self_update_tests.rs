@@ -2148,6 +2148,12 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
     assert!(all_text.contains("No remote update controller running"), "must honestly report headless peer: {all_text}");
     assert!(all_text.contains("Read-only link"), "must honestly report read-only peer: {all_text}");
     assert!(all_text.contains("Other paired clients"), "must honestly note clients with no remote controller");
+    let studio = all_text.find("Studio Mac\n").expect("first linked computer is visible");
+    let build = all_text.find("Build Box\n").expect("second linked computer is visible");
+    let host = all_text.find("Hosting computer\n").expect("connected host is visible");
+    let desktop = all_text.find("This desktop\n").expect("initiating desktop is visible");
+    assert!(studio < host && build < host && host < desktop, "confirmation order: {all_text}");
+    assert!(all_text.contains("Restarts after linked computers") && all_text.contains("Restarts last"));
 
     // 2. Confirm fleet update (and click again to verify zero duplicate starts!).
     click_key(&mut rt, "sidebar-update-confirm");

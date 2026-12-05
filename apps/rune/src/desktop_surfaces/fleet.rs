@@ -2723,75 +2723,38 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(super::settings_system::desktop_update_status(s, c));
     }
 
-    // Updatable devices in exact execution order.
     let mut rows = col().w_full().gap(10.).padding(10.);
-    let mut row_count = 0usize;
+    let mut row_count = 0;
+    let has_peers = plan.hosts.iter().any(|target| target.peer.is_some());
 
-    let has_peers = plan.hosts.iter().any(|h| h.peer.is_some());
-    let has_connected_host = plan.hosts.iter().any(|h| h.peer.is_none());
-
-    if local_hosted && let Some(dver) = &plan.desktop {
+    if let Some((host, _)) = &plan.in_progress_host {
         row_count += 1;
-        let note = if has_peers {
-            "Updates first · restarts app & host; linked hosts follow"
-        } else {
-            ""
-        };
         rows = rows.child(plan_row(
-            "This desktop & host",
+            &host.name,
+            host.from_version.as_deref(),
+            &host.version,
+            "Already updating. Tot waits for it to recover.",
+            c,
+        ));
+    }
+
+    for target in plan.hosts.iter().filter(|target| target.peer.is_some()) {
+        row_count += 1;
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, "", c));
+    }
+    for target in plan.hosts.iter().filter(|target| target.peer.is_none()) {
+        row_count += 1;
+        let note = if has_peers { "Restarts after linked computers" } else { "" };
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, note, c));
+    }
+
+    if let Some(version) = &plan.desktop {
+        let note = if row_count > 0 { "Restarts last" } else { "" };
+        row_count += 1;
+        rows = rows.child(plan_row(
+            if local_hosted { "This desktop & host" } else { "This desktop" },
             Some(s.client_update_env.app_version.as_str()),
-            dver,
-            note,
-            c,
-        ));
-    }
-
-    if let Some((in_prog, _)) = &plan.in_progress_host {
-        row_count += 1;
-        rows = rows.child(plan_row(
-            &in_prog.name,
-            in_prog.from_version.as_deref(),
-            &in_prog.version,
-            "Already updating · waiting for recovery first",
-            c,
-        ));
-    }
-
-    for target in &plan.hosts {
-        row_count += 1;
-        let is_connected = target.peer.is_none();
-        let note = if is_connected && (has_peers || plan.desktop.is_some()) {
-            "Updates first · restarts host"
-        } else if is_connected {
-            ""
-        } else if has_connected_host
-            || plan.in_progress_host.is_some()
-            || (local_hosted && plan.desktop.is_some())
-        {
-            "Updates after host recovers · restarts"
-        } else {
-            ""
-        };
-        rows = rows.child(plan_row(
-            &target.name,
-            target.from_version.as_deref(),
-            &target.version,
-            note,
-            c,
-        ));
-    }
-
-    if !local_hosted && let Some(dver) = &plan.desktop {
-        row_count += 1;
-        let note = if !plan.hosts.is_empty() || plan.in_progress_host.is_some() {
-            "Restarts last"
-        } else {
-            ""
-        };
-        rows = rows.child(plan_row(
-            "This desktop",
-            Some(s.client_update_env.app_version.as_str()),
-            dver,
+            version,
             note,
             c,
         ));
@@ -2807,9 +2770,9 @@ fn sidebar_offer_card<S: 'static>(
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
         let restart_copy = if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
-                "Hosts restart in order, then Tot reopens. Eligible threads can resume."
+                "Tot reopens after the other computers restart. Eligible threads can resume."
             } else {
-                "Hosts restart in order and interrupt active runs. Tot reopens automatically."
+                "Restarting the other computers interrupts active runs. Tot reopens after they restart."
             }
         } else if restarts_any_host {
             if resumes_threads {
