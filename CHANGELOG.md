@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Live Voice
+
+- Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
+
 ### Desktop
 
 - On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.
