@@ -43,13 +43,17 @@ impl Viewport {
 }
 
 impl Browser {
-    fn private_sign_in_target(&self) -> Option<TabId> {
+    fn sign_in_page(&self) -> Option<(TabId, reqwest::Url)> {
         let tab = self.tab()?;
         let url = reqwest::Url::parse(&tab.url).ok()?;
-        (tab.shareable() && tab.committed && !tab.loading && tab.error.is_none()
+        (tab.artifact.is_none() && tab.committed && !tab.loading && tab.error.is_none()
             && !tab.floating && !tab.bot_controlled() && url.scheme() == "https"
             && url.has_host() && url.username().is_empty() && url.password().is_none())
-            .then_some(tab.id)
+            .then_some((tab.id, url))
+    }
+    fn private_sign_in_target(&self) -> Option<TabId> {
+        if !self.tab()?.shareable() { return None; }
+        self.sign_in_page().map(|(id, _)| id)
     }
     fn begin_private_sign_in(&mut self) {
         let Some(id) = self.private_sign_in_target() else { return; };
@@ -282,18 +286,20 @@ pub(super) fn favorite_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut B
 
 pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> impl IntoIterator<Item = El> {
     b.current_page().map(|page| {
+        let private = b.tab().is_some_and(|tab| tab.private_sign_in);
         let external = el().key("browser-toolbar-external").size(28., 28.).center().radius(8.).continuous_corners()
             .role("button").label("Open externally").help("Open externally").cursor(Cursor::Pointer).focusable(true)
             .hover_fill(c.well_hover).child(icon(&EXTERNAL, 15.).color(c.secondary))
             .on_press_tx(move |s: &mut S, tx| {
+                if get(s).tab().is_some_and(|tab| tab.private_sign_in) { return; }
                 if let Err(error) = tx.open_url(&page.url) { get(s).notice = Some(error.to_string()); }
             });
-        let ready = b.tab().is_some_and(|tab| tab.error.is_none() && !tab.private_sign_in);
+        let ready = !private && b.tab().is_some_and(|tab| tab.error.is_none());
         [super::tool("browser-toolbar-annotate", "Annotate page", &crate::icons::ANNOTATE, ready, c,
              move |s: &mut S| get(s).begin_annotation()),
          super::tool("browser-toolbar-screenshot", "Attach screenshot to draft", &CAMERA,
              ready && b.annotation_target.is_some() && b.annotation_pending.is_none(), c,
-             move |s: &mut S| get(s).attach_annotation()), external]
+             move |s: &mut S| get(s).attach_annotation())].into_iter().chain((!private).then_some(external))
     }).into_iter().flatten()
 }
 
@@ -510,6 +516,21 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
         .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
             b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
+        .children(b.sign_in_page().map(|(id, page)| {
+            let origin = page.origin().ascii_serialization();
+            let hint = format!("Open {origin} for passkeys, security keys, or other sign-in options. Your session stays in that browser.");
+            button("browser-sign-in-external", "Open site in default browser", true, c, move |s: &mut S, tx| {
+                if !get(s).sign_in_page().is_some_and(|(active, page)| active == id && page.origin().ascii_serialization() == origin) {
+                    return;
+                }
+                get(s).dismiss_panel();
+                if tx.open_url_then(&origin, move |s: &mut S, result, _| {
+                    if result.is_err() { get(s).notice = Some("Couldn’t open your default browser.".into()); }
+                }).is_err() {
+                    get(s).notice = Some("Couldn’t open your default browser.".into());
+                }
+            }).help(&hint)
+        }))
         .children({
             #[cfg(target_os = "linux")]
             { password_buttons(b, get, c) }
@@ -591,8 +612,8 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         }))
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod password_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::browser_engine::Event;
     use rune::{Cx, Env, Runtime};
@@ -601,6 +622,38 @@ mod password_tests {
         super::super::view(browser, |b| b, &[], &ThemeColors::new(true))
     }
 
+    #[test]
+    fn external_sign_in_opens_only_the_site_origin_from_a_human_action() {
+        let mut browser = Browser::new();
+        let url = "https://signin.example.test:8443/verify/fixture-secret?code=123456#state";
+        browser.new_tab(url);
+        let id = browser.tab().unwrap().id;
+        assert!(browser.sign_in_page().is_none());
+        browser.apply(Event::Committed { id });
+        browser.apply(Event::Loading { id, loading: false });
+        browser.begin_private_sign_in();
+        browser.toggle_menu();
+        let mut rt = Runtime::new(browser, surface, (430., 600.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert!(rt.take_url_requests().is_empty(), "showing the menu must not launch a browser");
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("browser-toolbar-external")));
+
+        let [x, y, w, h] = rt.elements().iter()
+            .find(|el| el.key.as_deref() == Some("browser-sign-in-external")).unwrap().rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.take_url_requests(), ["https://signin.example.test:8443"]);
+        assert_eq!(rt.state.tab().unwrap().url, url);
+        assert!(rt.state.tab().unwrap().private_sign_in);
+
+        for blocked in ["http://signin.example.test/", "https://user@signin.example.test/"] {
+            rt.state.apply(Event::Url { id, url: blocked.into() });
+            assert!(rt.state.sign_in_page().is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn password_menu_is_available_only_in_a_private_https_tab() {
         let keys = ["browser-password-fill", "browser-password-save", "browser-password-forget"];

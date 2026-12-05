@@ -6,6 +6,7 @@
 
 - The Chat button and title sit closer to the left edge of the Pull requests page.
 - Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
+- Verification popups return you to the Tot tab that opened them. If a site needs a passkey or security key that Tot can't use, open the site in your default browser from More browser controls.
 
 ### Development and packaging
 

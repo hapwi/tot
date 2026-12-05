@@ -28,6 +28,9 @@ mod mac_filter;
 #[cfg(target_os = "macos")]
 #[path = "browser_engine/mac_overlay.rs"]
 mod mac_overlay;
+#[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_popup.rs"]
+mod mac_popup;
 
 pub(crate) type TabId = u64;
 
@@ -1461,6 +1464,7 @@ mod imp {
                     clip_viewport(&view);
                     mac_navigation::observe(&view.webview(), id, &out);
                     let webview = view.webview().into_super();
+                    super::mac_popup::observe_close(&webview, id, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
                     out.post(Event::OpenTab { id, opener, url });
