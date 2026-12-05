@@ -2087,19 +2087,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (
       input?.runId &&
       input.runId !== run.id &&
-      input.nativeClient &&
       input.kind === "user" &&
       input.delivery === "steer" &&
+      (input.nativeClient || input.targetRunId === input.runId) &&
       input.workId === workId &&
       input.sessionId === session.id
     ) {
       const previous = this.store.get(`chat-run:${session.id}:${input.runId}`);
       const source = this.store.get(`work-source:${workId}`);
-      // V2 redispatches a too-late steer as a new run with the same user message.
-      // Observe that exact native transition; never dispatch another copy ourselves.
+      // V2 can queue a missed steer before the old run finishes its post-turn drain.
       if (
         previous &&
-        terminalRunStatuses.has(previous.status) &&
+        (terminalRunStatuses.has(previous.status) ||
+          (previous.status === "waiting" && run.status === "queued")) &&
         typeof previous.ordinal === "number" &&
         previous.userMessageId !== run.userMessageId &&
         previous.ordinal < run.ordinal &&

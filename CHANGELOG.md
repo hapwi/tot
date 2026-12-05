@@ -8,6 +8,7 @@
 
 ### Chat
 
+- Main Tot resumes queued messages after a late follow-up moves to its own turn. Already accepted messages are not sent again.
 - Follow-ups in Tot and project bot chat can steer as soon as a starting provider turn is ready. Stops and held or earlier queued messages still take precedence.
 - Project chat keeps internal Tot handoff briefs in activity while showing direct user messages and the bot’s replies in the conversation.
 
