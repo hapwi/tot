@@ -1510,6 +1510,9 @@ const make = Effect.gen(function* () {
         providerInstanceId: task.providerInstanceId,
         model: task.model,
         summary: derivedResult,
+        ...(workState === "result_available" && task.nativeFailureEvidence &&
+            canExposeTaskRunResult(taskResultRun) && task.nativeFailureEvidence.runId === taskResultRun.id
+          ? { nativeFailureEvidence: task.nativeFailureEvidence } : {}),
         ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
         resultContextTransferId: resultTransfer?.id ?? null,
         latestTerminalRunId: terminalRun?.id ?? null,

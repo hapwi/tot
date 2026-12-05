@@ -678,6 +678,29 @@ export const OrchestrationV2SubagentWorkflow = Schema.Struct({
 });
 export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWorkflow.Type;
 
+// Do not forward arbitrary tool titles, names, inputs, outputs, or provider messages.
+export const nativeFailureToolNames = [
+  "Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebSearch", "apply_patch", "functions.exec",
+] as const;
+export const NATIVE_FAILURE_EVIDENCE_LIMIT = 8;
+const NativeFailureToolName = Schema.Literals(nativeFailureToolNames);
+const NativeAttemptItem = { itemId: TurnItemId };
+export const NativeFailureEvidence = Schema.Struct({
+  runId: RunId,
+  total: PositiveInt,
+  items: Schema.Array(Schema.Union([
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("command"), exitCode: Schema.NullOr(Schema.Int) }),
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("tool"), tool: Schema.optional(NativeFailureToolName) }),
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("approval-declined"), requestId: RuntimeRequestId }),
+    Schema.Struct({
+      ...NativeAttemptItem,
+      kind: Schema.Literal("provider"),
+      status: Schema.Literals(["failed", "retry-recovered"]),
+    }),
+  ])).check(Schema.isMaxLength(NATIVE_FAILURE_EVIDENCE_LIMIT)),
+});
+export type NativeFailureEvidence = typeof NativeFailureEvidence.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -710,6 +733,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
+  nativeFailureEvidence: Schema.optional(NativeFailureEvidence),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,

@@ -32,6 +32,7 @@ import {
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   ProjectWorkerUpdate,
+  NativeFailureEvidence,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionDescriptor,
@@ -214,6 +215,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   summary: Schema.NullOr(Schema.String),
+  nativeFailureEvidence: Schema.optional(NativeFailureEvidence).annotate({
+    description: "Provider-observed attempts from the exact finished run. Their existence does not establish that the task is blocked or an individual attempt was recovered.",
+  }),
   usageLimitResetAt: Schema.optionalKey(IsoDateTime).annotate({
     description: "Provider-reported reset for this failed run. Use it to explain when work can resume.",
   }),

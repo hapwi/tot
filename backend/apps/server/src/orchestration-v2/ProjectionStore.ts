@@ -1,3 +1,4 @@
+import { projectNativeFailureEvidence } from "./nativeFailureEvidence.ts";
 import { isWorkerProgressItem } from "./workerProgress.ts";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { applyThreadPullRequestLinkUpdate } from "@t3tools/shared/threadPullRequests";
@@ -17,6 +18,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadPullRequestsOf } from "@t3tools/shared/threadPullRequests";
 import type {
+  NativeFailureEvidence,
   OrchestrationV2AppThread,
   OrchestrationV2CheckpointScope,
   OrchestrationV2ExecutionNode,
@@ -59,6 +61,8 @@ import {
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
+  nativeFailureToolNames,
+  NATIVE_FAILURE_EVIDENCE_LIMIT,
   PROJECT_UPDATE_PREFIX,
   RunId,
   MessageId,
@@ -399,6 +403,10 @@ export interface ProjectionStoreV2Shape {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  readonly getNativeFailureEvidence: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<NativeFailureEvidence | undefined, ProjectionStoreV2Error>;
   readonly getThreadAttachmentIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
@@ -5134,6 +5142,62 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError(controlReadError(threadId)),
       );
 
+    const getNativeFailureEvidence: ProjectionStoreV2Shape["getNativeFailureEvidence"] = (threadId, runId) =>
+      sql<{
+        item_id: string;
+        kind: NativeFailureEvidence["items"][number]["kind"];
+        exit_code: number | null;
+        request_id: string | null;
+        status: string;
+        tool: typeof nativeFailureToolNames[number] | null;
+        total: number;
+      }>`
+        WITH observations AS (
+          SELECT item.turn_item_id AS item_id, item.ordinal, item.status,
+            json_extract(item.payload_json, '$.exitCode') AS exit_code, request.runtime_request_id AS request_id,
+            CASE WHEN item.type = 'dynamic_tool'
+              AND json_extract(item.payload_json, '$.toolName') IN (SELECT value FROM json_each(${JSON.stringify(nativeFailureToolNames)}))
+              THEN json_extract(item.payload_json, '$.toolName') END AS tool,
+            CASE
+              WHEN item.type = 'command_execution' AND item.status IN ('failed', 'completed')
+                AND (item.status = 'failed' OR json_extract(item.payload_json, '$.exitCode') <> 0) THEN 'command'
+              WHEN item.type = 'dynamic_tool' AND item.status = 'failed' THEN 'tool'
+              WHEN item.type = 'approval_request' AND request.status = 'resolved'
+                AND json_extract(request.payload_json, '$.decision') = 'decline' THEN 'approval-declined'
+              WHEN item.type = 'error' AND (
+                item.status = 'failed' OR (item.status = 'completed' AND json_type(item.payload_json, '$.retry') = 'object')
+              ) THEN 'provider'
+            END AS kind
+          FROM orchestration_v2_projection_turn_items item
+          LEFT JOIN orchestration_v2_projection_runtime_requests request
+            ON item.type = 'approval_request' AND request.thread_id = item.thread_id
+            AND request.runtime_request_id = json_extract(item.payload_json, '$.requestId')
+          WHERE item.thread_id = ${threadId} AND item.run_id = ${runId}
+            AND item.type IN ('command_execution', 'dynamic_tool', 'approval_request', 'error')
+        )
+        SELECT item_id, kind, exit_code, request_id, status, tool, COUNT(*) OVER () AS total
+        FROM observations WHERE kind IS NOT NULL
+        ORDER BY ordinal DESC, item_id DESC LIMIT ${NATIVE_FAILURE_EVIDENCE_LIMIT}
+      `.pipe(
+        Effect.map((rows): NativeFailureEvidence | undefined => {
+          if (!rows.length) return undefined;
+          return {
+            runId,
+            total: rows[0]!.total,
+            items: rows.toReversed().map((row) => {
+              const itemId = TurnItemId.make(row.item_id);
+              switch (row.kind) {
+                case "command": return { itemId, kind: row.kind, exitCode: row.exit_code };
+                case "tool": return { itemId, kind: row.kind, ...(row.tool ? { tool: row.tool } : {}) };
+                case "approval-declined": return { itemId, kind: row.kind, requestId: RuntimeRequestId.make(row.request_id!) };
+                case "provider": return { itemId, kind: row.kind, status: row.status === "completed" ? "retry-recovered" : "failed" };
+              }
+            }),
+          };
+        }),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getThreadAttachmentIds: ProjectionStoreV2Shape["getThreadAttachmentIds"] = (threadId) =>
       Effect.all([
         sql<{ id: string }>`
@@ -6564,6 +6628,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getMessageCount,
       getNextTurnItemOrdinal,
       getTurnItem,
+      getNativeFailureEvidence,
       getThreadRecords,
       getRuntimeRequest,
       getPlan,
@@ -6866,6 +6931,11 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               state.projections.get(threadId)?.turnItems.find((item) => item.id === itemId) ?? null,
           ),
         ),
+      getNativeFailureEvidence: (threadId, runId) =>
+        Ref.get(replayState).pipe(Effect.map((state) => {
+          const projection = state.projections.get(threadId);
+          return projection && projectNativeFailureEvidence(runId, projection.turnItems, projection.runtimeRequests);
+        })),
       getThreadAttachmentIds: (threadId) =>
         service.getThreadProjection(threadId).pipe(
           Effect.map((projection) => [

@@ -304,12 +304,14 @@ export function projectWorkerReport(projection: ChatProjection, taskId: unknown)
     item.threadId === projection.thread.id && item.childThreadId,
   );
   if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
+  const hasResult = terminalRunStatuses.has(task.status);
   return {
     taskId: task.id,
     childThreadId: task.childThreadId,
     status: task.status,
-    workState: terminalRunStatuses.has(task.status) ? "result_available" : "working",
+    workState: hasResult ? "result_available" : "working",
     summary: task.result,
+    ...(hasResult && task.nativeFailureEvidence ? { nativeFailureEvidence: task.nativeFailureEvidence } : {}),
     readOnly: true,
   };
 }

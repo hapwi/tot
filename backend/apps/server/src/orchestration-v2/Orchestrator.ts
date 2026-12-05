@@ -1,3 +1,4 @@
+import { nativeFailureWakeDetail } from "./nativeFailureEvidence.ts";
 import { idleThreadDeletionAllowed } from "./IdleThreadDeletion.ts";
 import { verifyTotFactProof } from "../totFact.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -581,28 +582,32 @@ function delegatedCompletionWakeDetail(
   parentRunId: RunId,
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
 ): string {
-  if (projection.thread.id.startsWith("tot-project-bot:")) {
-    const reports = taskIds.slice(0, 6).flatMap((id) => {
-      const task = projection.subagents.find((candidate) =>
-        candidate.id === id && candidate.threadId === projection.thread.id &&
-        candidate.runId === parentRunId && candidate.origin === "app_owned" &&
-        candidate.childThreadId !== null && isTerminalDelegatedTaskStatus(candidate.status),
-      );
-      if (!task) return [];
+  const tasks = taskIds.slice(0, 6).flatMap((id) => {
+    const task = projection.subagents.find((candidate) =>
+      candidate.id === id && candidate.threadId === projection.thread.id &&
+      candidate.runId === parentRunId && candidate.origin === "app_owned" &&
+      candidate.childThreadId !== null && isTerminalDelegatedTaskStatus(candidate.status),
+    );
+    return task ? [task] : [];
+  });
+  const attemptDetails = tasks.flatMap((task) => task.nativeFailureEvidence
+    ? [`Recorded native attempts for ${task.id}: ${nativeFailureWakeDetail(task.nativeFailureEvidence)}`] : []);
+  const attempts = attemptDetails.length ? `\n\n${attemptDetails.join("\n")}` : "";
+  if (projection.thread.id.startsWith("tot-project-bot:") && tasks.length) {
+    const reports = tasks.map((task) => {
       const title = task.title?.trim().replace(/\s+/g, " ").slice(0, 100) || "Project worker";
       const result = task.result?.trim() || "No written result.";
       const excerpt = result.length > 2_000 ? `${result.slice(0, 2_000)}…` : result;
-      return [`${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`];
+      return `${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`;
     });
-    if (reports.length) {
-      const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
-      return `Worker handoff\n\n${reports.join("\n\n")}${more}`;
-    }
+    const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
+    return `Worker handoff\n\n${reports.join("\n\n")}${more}${attempts}`;
   }
   const taskList = taskIds.join(", ");
-  return taskIds.length === 1
+  const delivery = taskIds.length === 1
     ? `Delegated task ${taskList} reached a terminal state. Use task_status with taskId ${taskList} to read the result.`
     : `Delegated tasks ${taskList} reached terminal states. Use task_status with each taskId to read the results.`;
+  return delivery + attempts;
 }
 
 function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]): boolean {
@@ -10374,6 +10379,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const nativeFailureEvidence = yield* projectionStore.getNativeFailureEvidence(childThreadId, childRun.id).pipe(
+        Effect.catch(() => Effect.logWarning("Native worker failure evidence could not be projected", {
+          childThreadId, runId: childRun.id,
+        }).pipe(Effect.as(undefined))),
+      );
       const parentRun =
         task.runId === null
           ? undefined
@@ -10387,6 +10397,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        nativeFailureEvidence,
         completedAt: now,
         updatedAt: now,
       };
