@@ -21,7 +21,7 @@ import { routineRelayWake } from "./routine-relay-wake.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
-import { unfinishedWork } from "./in-flight-work.ts";
+import { inFlightSnapshot, manageInFlight, unfinishedWork } from "./in-flight-work.ts";
 import { taskInList } from "./shared/task-presentation.ts";
 import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
@@ -491,6 +491,17 @@ nativeProvider.routines = routines;
 chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
 const actAs = new ActAs(dataDir, store);
+const attentionScope = () => ({
+  environment: store.get("chat-t3-runtime")?.environmentId,
+  routes: actAs.projectBots().flatMap((bot) => {
+    if (!bot.projectId) return [];
+    const threadId = actAs.threadOf(bot.id);
+    return [{
+      projectId: bot.projectId, botId: bot.id,
+      threadId: threadId && store.get<string>(`project-bot-thread:${threadId}`) === bot.id ? threadId : null,
+    }];
+  }),
+});
 nativeProvider.actAs = chatProvider.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs);
@@ -1510,6 +1521,24 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
+      if (url.pathname === "/api/in-flight") {
+        const { action, id, revision, environmentId } = input;
+        if ((action !== "dismiss" && action !== "prepare-retry") ||
+            typeof id !== "string" || !id || id.length > 512 ||
+            typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision) ||
+            typeof environmentId !== "string" || !environmentId || environmentId.length > 512)
+          return json(res, 400, { error: "Choose a current In flight item and action." });
+        if (action === "dismiss" && !deviceControls)
+          return json(res, 403, { error: "Dismissal requires full control of Tot." });
+        if (action === "prepare-retry" && access.device && !access.device.scopes.includes("chat:write"))
+          return json(res, 403, { error: "Preparing a retry requires access to project chat." });
+        const { environment, routes } = attentionScope();
+        const result = manageInFlight(store, pendingInputs.view(), environment, routes, {
+          action, id, revision, environmentId,
+        });
+        if (result.kind === "dismissed") notify(["work"]);
+        return json(res, 200, result);
+      }
       const orderedPersona = url.pathname === "/api/persona-chat/message";
       const orderedPrivate = orderedPersona || url.pathname === "/api/project-chat/message";
       if (input.orderedDelivery === true && (url.pathname === "/api/message" || orderedPrivate)) {
@@ -3314,6 +3343,11 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         accepted: await personaThreads.deliveryAccepted(id, messageId, threadId, environmentId),
       });
+    }
+    if (req.method === "GET" && url.pathname === "/api/in-flight") {
+      const { environment, routes } = attentionScope();
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, inFlightSnapshot(store, pendingInputs.view(), environment, routes));
     }
     if (url.pathname === "/api/act-as") {
       const environment = store.get("chat-t3-runtime")?.environmentId;

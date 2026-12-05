@@ -257,6 +257,42 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   return { record: pairedClient(await response.json()), exchange };
 }
 
+test("attention API allows paired reads and requires full control for dismissal", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-attention-api-"));
+  const store = new Store(directory);
+  store.set("ordered-work", {
+    version: 1, items: [{ id: "hold", title: "Fixture hold", gate: "deferred", completion: "outcome" }],
+  });
+  store.close();
+  const host = await instance(directory, "attention");
+  t.after(async () => {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { record: reader } = await pair(host, "read");
+  const started = performance.now();
+  const read = await call(host, "/api/in-flight", { record: reader });
+  assert.equal(read.status, 200);
+  const snapshot = await read.json();
+  assert.equal(snapshot.environmentId, null);
+  assert.deepEqual(snapshot.projectIds, []);
+  assert.equal(snapshot.items.length, 1);
+  assert.equal(snapshot.items[0].title, "Fixture hold");
+  assert.equal(snapshot.items[0].controls.dismiss.kind, "unavailable");
+  t.diagnostic(`Isolated host GET /api/in-flight through payload decode: ${(performance.now() - started).toFixed(1)} ms`);
+  const command = { id: "fixture", revision: "a".repeat(64), environmentId: "attention" };
+  const send = (action: string, record?: PairedClient) =>
+    call(host, "/api/in-flight", { record, ...(record ? {} : { origin: host.endpoint }),
+      method: "POST", body: { ...command, action } });
+  const { record: control } = await pair(host, "control");
+  assert.equal((await send("dismiss", reader)).status, 403);
+  assert.equal((await send("prepare-retry", reader)).status, 403);
+  const blocked = await send("prepare-retry", control);
+  assert.equal(blocked.status, 400);
+  assert.match((await blocked.json()).error, /workspace changed/);
+  assert.equal((await send("dismiss", control)).status, 400);
+});
+
 test("authenticated event streams broadcast a host update without installer details", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-fleet-update-"));
   const host = await instance(directory, "fleet update");

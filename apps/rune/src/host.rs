@@ -378,6 +378,51 @@ pub struct UnfinishedWork {
     pub reason: String,
     pub project_id: Option<String>,
     pub target: Option<UnfinishedTarget>,
+    pub category: Option<AttentionCategory>,
+    pub controls: Option<AttentionControls>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttentionCategory { Blocked, Held, Review }
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionControls {
+    pub revision: String,
+    pub dismiss: DismissAttention,
+    pub retry: RetryAttention,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DismissAttention { Available, Unavailable { reason: String } }
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum RetryAttention {
+    ProjectChat { bot_id: String, thread_id: String },
+    Unavailable { reason: String },
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionSnapshot {
+    pub environment_id: Option<String>,
+    pub project_ids: Vec<String>,
+    pub items: Vec<UnfinishedWork>,
+}
+
+pub struct AttentionError {
+    pub message: String,
+    pub clear_snapshot: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum AttentionReceipt {
+    Dismissed { id: String },
+    ProjectChat { bot_id: String, thread_id: String, draft: String },
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -934,6 +979,35 @@ impl Host {
             channel.merge_team_runs();
         }
         Ok(catalog)
+    }
+
+    pub fn attention(&self) -> Result<AttentionSnapshot, AttentionError> {
+        let transient = |message| AttentionError { message, clear_snapshot: false };
+        let response = self.send_request(self.client.get(self.origin.join("/api/in-flight").unwrap())
+            .header("accept", "application/json")).map_err(transient)?;
+        let status = response.status().as_u16();
+        let trusted = self.instance_matches(&response);
+        if matches!(status, 403 | 404) && trusted {
+            let mut catalog = self.catalog(true, None).map_err(|message| AttentionError {
+                message, clear_snapshot: status == 403,
+            })?;
+            let items = catalog.unfinished_work.take()
+                .ok_or_else(|| transient("This Tot host does not provide saved attention items.".into()))?;
+            let mut project_ids: Vec<_> = catalog.project_bots.into_iter().filter_map(|bot| bot.project_id).collect();
+            project_ids.sort();
+            project_ids.dedup();
+            return Ok(AttentionSnapshot { environment_id: catalog.environment_id, project_ids, items });
+        }
+        let response = self.validate_response(response).map_err(|message| AttentionError {
+            message, clear_snapshot: !trusted || matches!(status, 401 | 403),
+        })?;
+        response.json().map_err(|_| transient("The host returned unreadable attention items.".into()))
+    }
+
+    pub fn manage_attention(&self, action: &str, id: &str, revision: &str, environment: &str) -> Result<AttentionReceipt, String> {
+        self.execute(self.client.post(self.origin.join("/api/in-flight").unwrap())
+            .header("x-tot-request", "1")
+            .json(&json!({ "action": action, "id": id, "revision": revision, "environmentId": environment })))
     }
 }
 

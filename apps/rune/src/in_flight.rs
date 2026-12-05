@@ -1,0 +1,188 @@
+use crate::{
+    Page, State,
+    host::{AttentionError, AttentionReceipt, AttentionSnapshot, Catalog, DismissAttention, RetryAttention, UnfinishedWork},
+};
+use rune::{Latest, Waker};
+
+#[derive(Clone, PartialEq, Eq)]
+struct Scope {
+    environment: Option<String>,
+    projects: Vec<String>,
+}
+
+impl Scope {
+    fn of(catalog: &Catalog) -> Self {
+        let mut projects: Vec<_> = catalog.project_bots.iter().filter_map(|p| p.project_id.clone()).collect();
+        projects.sort();
+        projects.dedup();
+        Self { environment: catalog.environment_id.clone(), projects }
+    }
+
+    fn matches(&self, snapshot: &AttentionSnapshot) -> bool {
+        self.environment == snapshot.environment_id && self.projects == snapshot.project_ids
+    }
+
+    fn matches_catalog(&self, catalog: &Catalog) -> bool {
+        self.environment == catalog.environment_id &&
+            self.projects.len() == catalog.project_bots.iter().filter(|p| p.project_id.is_some()).count() &&
+            catalog.project_bots.iter().filter_map(|p| p.project_id.as_ref())
+                .all(|id| self.projects.binary_search(id).is_ok())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Attention {
+    scope: Option<Scope>,
+    snapshot: Option<AttentionSnapshot>,
+    read: Latest<Result<AttentionSnapshot, AttentionError>>,
+    reading: bool,
+    write: Latest<Result<AttentionReceipt, String>>,
+    next_read: f64,
+    pub read_error: Option<String>,
+    pub action_error: Option<(String, String)>,
+    pub confirm: Option<(String, String)>,
+    pub acting: Option<(String, String)>,
+}
+
+impl Attention {
+    pub fn set_waker(&self, wake: Waker) {
+        self.read.set_waker(wake.clone());
+        self.write.set_waker(wake);
+    }
+
+    pub fn items<'a>(&'a self, catalog: &'a Catalog) -> Option<&'a [UnfinishedWork]> {
+        if let Some(snapshot) = &self.snapshot {
+            return self.scope.as_ref().filter(|scope| scope.matches_catalog(catalog) && scope.matches(snapshot))
+                .map(|_| snapshot.items.as_slice());
+        }
+        catalog.unfinished_work.as_deref()
+    }
+}
+
+pub(crate) fn enter(s: &mut State) {
+    s.surfaces.close();
+    s.leave_for_surface();
+    s.in_flight = true;
+    s.attention.confirm = None;
+    s.attention.action_error = None;
+    refresh(s);
+}
+
+pub(crate) fn refresh(s: &mut State) {
+    if !s.attention.reading {
+        s.attention.reading = true;
+        let host = s.host.clone();
+        s.attention.read.request((), move |_| host.attention());
+    }
+}
+
+pub(crate) fn manage(s: &mut State, action: &'static str, id: &str, revision: &str) {
+    if s.attention.acting.is_some() { return; }
+    let Some(environment) = s.catalog.environment_id.clone() else { return; };
+    let Some(controls) = s.attention.items(&s.catalog).and_then(|items| items.iter()
+        .find(|item| item.id == id && item.controls.as_ref().is_some_and(|c| c.revision == revision)))
+        .and_then(|item| item.controls.as_ref()) else { return; };
+    let permitted = match action {
+        "dismiss" => s.can_operate && matches!(controls.dismiss, DismissAttention::Available),
+        "prepare-retry" => s.can_chat && matches!(controls.retry, RetryAttention::ProjectChat { .. }),
+        _ => false,
+    };
+    if !permitted { return; }
+    let host = s.host.clone();
+    s.attention.acting = Some((id.into(), environment.clone()));
+    s.attention.confirm = None;
+    s.attention.action_error = None;
+    s.attention.write.request((id.to_owned(), revision.to_owned(), environment), move |(id, revision, environment)| {
+        host.manage_attention(action, &id, &revision, &environment)
+    });
+}
+
+pub(crate) fn poll(s: &mut State, now: f64) -> bool {
+    let mut changed = false;
+    if s.catalog_loaded && s.attention.scope.as_ref().is_none_or(|scope| !scope.matches_catalog(&s.catalog)) {
+        let scope = Scope::of(&s.catalog);
+        let changed_scope = s.attention.scope.is_some();
+        s.attention.next_read = now + 5.;
+        if s.attention.snapshot.as_ref().is_none_or(|snap| !scope.matches(snap)) {
+            s.attention.snapshot = None;
+            if changed_scope {
+                s.attention.read.cancel();
+                s.attention.reading = false;
+            }
+            refresh(s);
+        }
+        s.attention.scope = Some(scope);
+        changed |= s.in_flight;
+        s.attention.confirm = None;
+        s.attention.action_error = None;
+    }
+    if let Some(result) = s.attention.read.take() {
+        s.attention.reading = false;
+        s.attention.next_read = now + 5.;
+        match result {
+            Ok(snapshot) if s.attention.scope.as_ref().is_none_or(|scope| scope.matches(&snapshot)) => {
+                let cleared_error = s.attention.read_error.take().is_some();
+                changed |= s.in_flight && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
+                s.attention.snapshot = Some(snapshot);
+            }
+            Ok(_) => {
+                s.attention.snapshot = None;
+                s.attention.read_error = Some("The workspace changed. Checking its attention items again.".into());
+                changed |= s.in_flight;
+            }
+            Err(error) => {
+                let discarded = error.clear_snapshot && s.attention.snapshot.take().is_some();
+                if error.clear_snapshot { s.catalog.unfinished_work = None; }
+                changed |= s.in_flight && (discarded || s.attention.read_error.as_deref() != Some(&error.message));
+                s.attention.read_error = Some(error.message);
+            }
+        }
+    }
+    if let Some(result) = s.attention.write.take() {
+        let (id, environment) = s.attention.acting.take().unwrap_or_default();
+        let result = match result {
+            _ if s.catalog.environment_id.as_deref() != Some(environment.as_str()) => Ok(()),
+            Ok(AttentionReceipt::Dismissed { id: confirmed }) if confirmed == id => {
+                if let Some(snapshot) = &mut s.attention.snapshot {
+                    snapshot.items.retain(|item| item.id != id);
+                }
+                Ok(())
+            }
+            Ok(AttentionReceipt::ProjectChat { bot_id, thread_id, draft }) => {
+                if s.in_flight && s.can_chat {
+                    if s.catalog.project_bots.iter().any(|bot|
+                        bot.id == bot_id && bot.thread_id.as_deref() == Some(&thread_id)) {
+                        open_retry_draft(s, bot_id, &draft);
+                        Ok(())
+                    } else {
+                        Err("The project conversation changed. Refresh In flight before trying again.".into())
+                    }
+                } else { Ok(()) }
+            }
+            Ok(_) => Err("The host did not confirm which item was dismissed.".into()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            s.attention.action_error = Some((id, error));
+        }
+        s.attention.read.cancel();
+        s.attention.reading = false;
+        refresh(s);
+        changed = true;
+    }
+    if s.in_flight && now >= s.attention.next_read {
+        s.attention.next_read = now + 5.;
+        refresh(s);
+    }
+    changed
+}
+
+fn open_retry_draft(s: &mut State, bot_id: String, draft: &str) {
+    s.open(Page::Project(bot_id));
+    if s.editor.text.contains(draft) {
+        return;
+    }
+    let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
+    s.editor.set_caret(s.editor.text.len());
+    s.editor.insert(&format!("{prefix}{draft}"));
+}
