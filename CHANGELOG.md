@@ -72,27 +72,6 @@ Candidate: 1.13.0
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
 
-### Desktop
-
-- In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
-- Settings groups related controls more clearly, with stronger keyboard focus and status labels that stay readable in light and dark themes.
-- Updates keeps the page steady as Tot checks, downloads, verifies, and prepares to reopen. It shows what is happening and what to do if an update fails.
-- Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
-- The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
-- The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.
-- The Team control shows how many project workers are running and expands into the roster, where running workers are easier to spot.
-- Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
-- Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
-- In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.
-- Worker threads show Working in the header without a duplicate bar below the conversation.
-- Photo previews stay above the sidebar toggle and block navigation until you close them.
-- Photo previews keep their size while loading and wait for the original when a thumbnail would look blurry.
-- Generated images appear in desktop chat. Image tiles show when they are loading or unavailable without shifting the conversation.
-
-### Host
-
-- Tasks loads faster when Tot has a long history of scheduled follow-ups. Task history and holds stay intact.
-
 ## 1.12.0 - 2026-12-05
 
 ### Projects and workers
