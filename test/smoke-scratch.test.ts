@@ -8,9 +8,10 @@ import test from "node:test";
 
 const helper = new URL("../scripts/smoke-scratch.ts", import.meta.url).href;
 const fixture = `
+  import assert from "node:assert/strict";
   import { once } from "node:events";
   import { join } from "node:path";
-  import { writeFileSync } from "node:fs";
+  import { existsSync, writeFileSync } from "node:fs";
   import { withSmokeScratch } from ${JSON.stringify(helper)};
   const [mode, evidence] = process.argv.slice(1);
   await withSmokeScratch(async (directory, start) => {
@@ -23,6 +24,19 @@ const fixture = `
     const child = start(process.execPath, ["-e", code, mode], { stdio: ["ignore", "pipe", "inherit"] });
     child.stdout.once("data", () => console.log(directory));
     const [exit, signal] = await once(child, "close");
+    if (mode === "delayed-probe") {
+      const kill = process.kill.bind(process);
+      let probes = 0;
+      process.kill = (pid, signal) => {
+        if (pid === -child.pid && signal === 0) {
+          assert.ok(existsSync(directory));
+          if (++probes <= 2)
+            throw Object.assign(new Error("fixture liveness probe denied"), { code: "EPERM" });
+          if (probes === 3) console.error("retried the denied liveness probe");
+        }
+        return kill(pid, signal);
+      };
+    }
     if (mode === "failure" && signal === "SIGTERM") throw new Error("fixture packaged process failed");
     if (mode !== "wait" && exit !== 0) throw new Error("unexpected result");
   });
@@ -57,10 +71,12 @@ test("release smoke reaps only its own children and retains external evidence", 
   for (const [mode, expected] of [
     ["failure", 1],
     ["success", 0],
+    ["delayed-probe", 0],
   ] as const) {
     const finished = await start(mode);
-    assert.deepEqual(await finished.close, [expected, null]);
+    assert.deepEqual(await finished.close, [expected, null], finished.errors());
     if (mode === "failure") assert.match(finished.errors(), /fixture packaged process failed/);
+    if (mode === "delayed-probe") assert.match(finished.errors(), /retried the denied liveness probe/);
     assert.equal(existsSync(finished.scratch), false);
     assert.equal(existsSync(active.scratch), true);
     assert.equal(readFileSync(finished.evidence, "utf8"), "release evidence");

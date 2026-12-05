@@ -10,7 +10,10 @@ function groupExists(child: ChildProcess) {
     process.kill(-child.pid, 0);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    // A denied probe cannot confirm exit. Keep polling without releasing the scratch.
+    if (code === "EPERM") return true;
     throw error;
   }
 }
