@@ -31,6 +31,7 @@ export interface WorkClient {
   nativePreview: boolean;
   sharedBrowser?: boolean;
   browserClientId?: string;
+  pendingBrowserId?: string;
   visible: boolean;
   open: boolean;
   projectId: string | null;

@@ -333,7 +333,7 @@ export const routineTools = [
         useHostBrowser: {
           const: true,
           description:
-            "Update a persona routine only when explicitly asked to use the Tot host's browser. Bind future occurrences to the currently connected host browser. This does not move cookies, replay a run, or use a different computer if the host browser is offline.",
+            "Update a routine only when explicitly asked to use the Tot host's browser. Bind future occurrences to the currently connected host browser. This does not move cookies, replay a run, or use a different computer if the host browser is offline.",
         },
         actAs: {
           type: "string",
@@ -729,7 +729,7 @@ export class RoutineScheduler {
     validatedProject?: RoutineProjectTarget,
   ) {
     if (args.useHostBrowser !== undefined && (args.action !== "update" || args.useHostBrowser !== true))
-      throw new Error("The host browser can be selected only when updating a persona routine.");
+      throw new Error("The host browser can be selected only when updating a routine.");
     if (args.action === "list") {
       const view = this.view();
       const routines = args.id === undefined ? view.routines : view.routines.filter(r => r.id === args.id);
@@ -846,6 +846,7 @@ export class RoutineScheduler {
       const priorApps = JSON.stringify(routine.apps ?? []);
       const priorActAs = routine.actAs;
       const priorBrowser = routine.browserClientId;
+      const priorProjectId = routine.projectId;
       const priorProject = JSON.stringify(routine.projectTarget);
       if (args.title !== undefined) routine.title = text(args.title, "title", 120);
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
@@ -874,10 +875,11 @@ export class RoutineScheduler {
       }
       if (routine.actAs && routine.projectId)
         throw new Error("A routine cannot belong to both a persona and a project.");
-      if (priorActAs !== routine.actAs) delete routine.browserClientId;
+      const ownerChanged = priorActAs !== routine.actAs || priorProjectId !== routine.projectId;
+      if (ownerChanged) delete routine.browserClientId;
       if (args.useHostBrowser === true) {
-        if (!routine.actAs || routine.actAs !== priorActAs)
-          throw new Error("Keep the existing persona when selecting its routine's host browser.");
+        if (ownerChanged)
+          throw new Error("Keep the existing routine owner when selecting its host browser.");
         const clientId = this.hostBrowserClientId?.();
         if (!clientId) throw new Error("Connect the Tot desktop browser on the host before selecting it.");
         routine.browserClientId = clientId;

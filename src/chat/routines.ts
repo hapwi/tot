@@ -168,6 +168,10 @@ export class RoutineChatRunner implements RoutineRunner {
         },
       );
       this.chat.store.set(`work-kind:${run.id}`, "routine-control");
+      this.chat.store.set(`routine-browser:${run.id}`, {
+        sourceWorkId: run.sourceWorkId,
+        browserClientId: run.browserClientId,
+      });
       this.chat.store.set(`work-source:${run.id}`, {
         backend: "tot-t3",
         sessionId: session.id,

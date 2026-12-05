@@ -552,11 +552,13 @@ export interface Settings {
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
   [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];
+  [key: `routine-browser:${string}`]: { sourceWorkId?: string; browserClientId?: string };
   [key: `work-client:${string}`]: {
     clientId: string;
     bootId: string;
     environmentId?: string;
     browserClientId?: string;
+    pendingBrowser?: { id: string; deviceId: string };
     nativePreview?: boolean;
   };
   [key: `task-wake:${string}`]: DurableWake;

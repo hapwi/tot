@@ -9,7 +9,7 @@ const {
   projectId: _projectId,
   ...properties
 } = routineTools[0]!.inputSchema.properties;
-const { useHostBrowser: _useHostBrowser, ...projectProperties } = properties;
+
 export const personaRoutineTool: McpTool = {
   ...routineTools[0]!,
   description:
@@ -20,7 +20,6 @@ export const projectBotRoutineTool: McpTool = {
   ...personaRoutineTool,
   description:
     "Check or manage your own project’s routines. Use action=list to find the schedule and action=history with its id to verify when and why it ran. Runs happen separately from this chat. Reads do not need a scheduling instruction. To create, update, pause, resume or delete a routine, quote the user’s current scheduling instruction in evidence. Keep clientRequestId stable on retry. Tot derives your registered project; do not supply projectId or actAs. Project occurrences run with the saved project and its existing approvals, not in this chat.",
-  inputSchema: { ...routineTools[0]!.inputSchema, properties: projectProperties },
 };
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const result = (value: unknown): McpResult => ({
@@ -38,8 +37,7 @@ export async function personaRoutine(
   assertCurrent();
   const scheduler = chat.routines;
   if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
-  const scopeProperties = projection.thread.id.startsWith("tot-project-bot:") ? projectProperties : properties;
-  if (Object.keys(args).some((key) => !Object.hasOwn(scopeProperties, key)))
+  if (Object.keys(args).some((key) => !Object.hasOwn(properties, key)))
     throw new Error(
       "Use only the routine fields; Tot derives the owner and source request.",
     );
