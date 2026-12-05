@@ -10,6 +10,7 @@ import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
+import { PROJECT_UPDATE_PREFIX } from "../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { projectWorkerDetails } from "../src/shared/project-worker-details.ts";
 import { workerResultLinks } from "../src/worker-facts.ts";
 import { bindActingFor } from "../src/acting-for.ts";
@@ -688,7 +689,7 @@ test("internal replies and exact worker duplicates never replace a visible proje
   await check();
   assert.equal(f.store.get(key)?.id, "prior-visible");
   add("report", "report-in", "user", "Calendar access denied.", 4, "report");
-  add("report", "first-report", "assistant", "The calendar account needs read access.", 5);
+  add("report", "first-report", "assistant", PROJECT_UPDATE_PREFIX + "\nThe calendar account needs read access.", 5);
   add("report", "repeated-final", "assistant", "The calendar account needs read access.", 6);
   await check();
   assert.equal(f.store.get(key)?.id, "first-report");

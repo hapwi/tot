@@ -15,6 +15,12 @@
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
+### Desktop
+
+- Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
+- Project bot progress messages no longer show internal update markers.
+
 ### iPhone development build
 
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
