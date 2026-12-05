@@ -159,6 +159,18 @@ function SignedFilePreview({ attachment, onClose }: PreviewProps) {
   return <PreviewWindow attachment={attachment} onClose={onClose} url={inline.url} downloadUrl={download.url} urlError={inline.error} downloadError={download.error} />;
 }
 
+function OpenPdf({ bytes }: { bytes: ArrayBuffer }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const header = new TextDecoder().decode(bytes.slice(0, 1024));
+    if (!header.includes("%PDF-")) return;
+    const href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    setUrl(href);
+    return () => URL.revokeObjectURL(href);
+  }, [bytes]);
+  return url ? <Button asChild size="sm" variant="ghost"><a href={url} target="_blank" rel="noopener noreferrer">Open in browser</a></Button> : null;
+}
+
 function PreviewWindow({ attachment, onClose, url, downloadUrl, urlError, downloadError }: PreviewProps & {
   url: string | null; downloadUrl?: string | null; urlError?: string; downloadError?: string;
 }) {
@@ -181,6 +193,7 @@ function PreviewWindow({ attachment, onClose, url, downloadUrl, urlError, downlo
           </div>
           <FileDownload url={downloadUrl} name={attachment.name} />
         </div>
+        {kind === "pdf" && loaded?.data && <div className="flex shrink-0 justify-end border-b border-border px-3 py-1"><OpenPdf bytes={loaded.data.bytes} /></div>}
         {downloadError && <p role="alert" className="px-4 text-xs text-destructive">Download unavailable</p>}
         <div className="min-h-0 flex-1 bg-background">
           <PreviewBody attachment={attachment} kind={kind} url={url} urlError={urlError} loaded={loaded} />

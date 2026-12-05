@@ -435,10 +435,7 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> O
     } else if v.image {
         preview_placeholder(v, c).max_w(max_w)
     } else {
-        col().w(320f32.min(max_w)).padding(20.).gap(6.).items_center()
-            .child(el().size(44., 44.).radius(10.).fill(c.pill).center().child(icon(&FILE, 20.).color(c.secondary)))
-            .child(text("No preview for this file type").font(NAME).color(c.text))
-            .child(text("It will be sent as an attachment.").font(META).color(c.muted))
+        super::document_preview::body(s, v, v.document.as_ref()?, bounds, c)
     };
     let card = col().key("draft-preview").role("dialog").label(format!("Preview {}", v.name))
         .max_w(max_w + 24.).min_w(280f32.min(max_w)).items_center()
@@ -537,12 +534,16 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
                 .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file))
         } else {
             let file = file.clone();
-            chip_frame(tile_key, c).pr(10.)
+            let kind = super::document_preview::classify(&file.name, &file.mime_type);
+            let label = super::document_preview::label(&kind);
+            let size = file.size_label();
+            let detail = if size.is_empty() { label.into() } else { format!("{label} · {size}") };
+            chip_frame(tile_key, c).h(38.).pr(10.).focus_border(c.accent).hover_fill(c.well_hover)
                 .child(kind_icon(false, c))
-                .child(names(name, file.size_label(), c.muted, c))
-                .role("button").focusable(true).cursor(Cursor::Pointer)
-                .label(format!("Save {name}")).help(format!("Save {name}"))
-                .on_press_tx(move |s: &mut State, tx| super::chat_media::save(s, &file, tx))
+                .child(names(name, detail, c.muted, c))
+                .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .label(format!("Preview {name}")).help(format!("Preview {name}"))
+                .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file))
         };
         chips = chips.child(tile);
     }

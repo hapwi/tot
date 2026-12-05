@@ -168,6 +168,7 @@ import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
+import { DocumentPreviews, sendAttachmentDownload } from "./document-preview.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
@@ -831,6 +832,7 @@ async function body(req: IncomingMessage, limit = 100000) {
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
 }
+const documentPreviews = new DocumentPreviews();
 const server = createServer(async (req, res) => {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
@@ -940,6 +942,18 @@ const server = createServer(async (req, res) => {
         requiresPairing: pairing.remoteRequest(req),
         paired: Boolean(pairing.cookieDevice(req)),
       });
+    // The browser receives only the one PDF selected by an already authorized client.
+    if (url.pathname === "/api/document-preview/open") {
+      if (req.method !== "POST" || !requestOrigin || req.headers.origin !== requestOrigin ||
+          req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open the PDF from Tot." });
+      const input = await body(req, 512).catch(() => null);
+      const preview = documentPreviews.consume(input?.token, requestOrigin, (deviceId) =>
+        pairing.active(pairing.devices().find((device) => device.deviceId === deviceId)),
+      );
+      if (!preview) return json(res, 404, { error: "This preview has expired. Open it again from chat." });
+      return sendAttachmentDownload(res, preview.name, preview.bytes, "application/pdf");
+    }
     const access =
       url.pathname.startsWith("/api/") || url.pathname.startsWith("/pairing/")
         ? await pairing.guard(req, res, url)
@@ -3274,12 +3288,25 @@ const server = createServer(async (req, res) => {
       const workers = rows.flatMap((row) => store.get(`workers:${row.id}`, []));
       return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
+    const issuePdfPreview = (file: { name: string; bytes: Buffer }, mime: string) => {
+      if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open the PDF from Tot." });
+      const token = documentPreviews.issue({
+        name: file.name, bytes: file.bytes, origin: requestOrigin, deviceId: access.device?.deviceId ?? null,
+      }, mime);
+      return json(res, 200, { token, name: file.name });
+    };
+    const openPdf = req.headers["x-tot-document-preview"] === "1";
     if (url.pathname === "/api/media") {
       const messageId = url.searchParams.get("messageId");
       const attachmentId = url.searchParams.get("attachmentId");
-      const media = attachmentId === null
-        ? readMedia(store, messageId, url.searchParams.get("src"))
-        : await chatProvider.readThreadImage(messageId, attachmentId);
+      const published = attachmentId === null ? null : await chatProvider.readPublishedAttachment(messageId, attachmentId);
+      if (published?.type === "file")
+        return openPdf
+          ? issuePdfPreview(published, published.declaredType)
+          : sendAttachmentDownload(res, published.name, published.bytes);
+      if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
+      const media = published ?? readMedia(store, messageId, url.searchParams.get("src"));
       res.setHeader("content-type", media.mimeType);
       res.setHeader("x-content-type-options", "nosniff");
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
@@ -3306,13 +3333,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/photo") {
       const photo = photoBytes(store, url.searchParams.get("id"));
-      if (photo.type === "file") {
-        res.setHeader(
-          "content-disposition",
-          `attachment; filename*=UTF-8''${encodeURIComponent(photo.name)}`,
-        );
-        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
-      }
+      if (photo.type === "file")
+        return openPdf
+          ? issuePdfPreview(photo, photo.mimeType)
+          : sendAttachmentDownload(res, photo.name, photo.bytes, photo.mimeType);
+      if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
       res.setHeader("content-type", photo.mimeType);
       return res.end(photo.bytes);
     }
@@ -3541,12 +3566,14 @@ const server = createServer(async (req, res) => {
         if (!nativeEnvironment || !attachment)
           return json(res, 404, { error: "This attachment is not in the selected conversation message." });
         const { bytes, mimeType } = await chatProvider.rpc.readThreadAttachment(attachment, nativeEnvironment);
+        if (attachment.type === "file")
+          return openPdf
+            ? issuePdfPreview({ name: attachment.name, bytes }, attachment.mimeType)
+            : sendAttachmentDownload(res, attachment.name, bytes);
+        if (openPdf) return json(res, 404, { error: "Select a PDF attachment from chat." });
         res.setHeader("content-type", mimeType);
         res.setHeader("content-security-policy", "default-src 'none'; sandbox");
         res.setHeader("x-content-type-options", "nosniff");
-        if (attachment.type === "file") res.setHeader(
-          "content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
-        );
         return res.end(bytes);
       }
       if (nativeEnvironment) {
@@ -3701,6 +3728,7 @@ const server = createServer(async (req, res) => {
         ".html": "text/html; charset=utf-8",
         ".webmanifest": "application/manifest+json",
         ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
         ".png": "image/png",

@@ -921,6 +921,7 @@ export interface Settings {
     threadId: string;
     environmentId: string;
     images: Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes">[];
+    attachments?: (Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes"> & { type: "image" | "file" })[];
   };
   [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {

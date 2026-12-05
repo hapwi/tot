@@ -88,7 +88,7 @@ pub struct ImageDimensions {
 
 impl Attachment {
     pub fn is_image(&self) -> bool {
-        self.kind == "image" || self.mime_type.starts_with("image/")
+        self.kind == "image" || (self.kind.is_empty() && self.mime_type.starts_with("image/"))
     }
     /// A short size such as `2.4 MB`, empty when unknown.
     pub fn size_label(&self) -> String {
