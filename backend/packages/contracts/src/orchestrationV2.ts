@@ -685,6 +685,24 @@ export const nativeFailureToolNames = [
 export const NATIVE_FAILURE_EVIDENCE_LIMIT = 8;
 const NativeFailureToolName = Schema.Literals(nativeFailureToolNames);
 const NativeAttemptItem = { itemId: TurnItemId };
+export const nativeAttemptFailureSources = ["codex-completion", "claude-result", "acp-status"] as const;
+export const NativeAttemptFailureSource = Schema.Literals(nativeAttemptFailureSources);
+export const NativeAttemptReceipts = Schema.Struct({
+  runId: RunId,
+  requestMessageId: MessageId,
+  total: NonNegativeInt,
+  items: Schema.Array(Schema.Struct({
+    itemId: TurnItemId,
+    source: NativeAttemptFailureSource,
+    outcome: Schema.Literal("failed"),
+    action: Schema.Literals(["command", "tool"]),
+    tool: Schema.optional(NativeFailureToolName),
+    observedAt: IsoDateTime,
+    exitCode: Schema.optional(Schema.Int),
+  })).check(Schema.isMaxLength(NATIVE_FAILURE_EVIDENCE_LIMIT)),
+});
+export type NativeAttemptReceipts = typeof NativeAttemptReceipts.Type;
+
 export const NativeFailureEvidence = Schema.Struct({
   runId: RunId,
   total: PositiveInt,
@@ -1304,6 +1322,8 @@ export type OrchestrationV2UserMessageInputIntent =
   typeof OrchestrationV2UserMessageInputIntent.Type;
 
 const OrchestrationV2TurnItemBaseFields = {
+  // Set only on the exact native outcome frame, not on a synthesized teardown status.
+  attemptFailureSource: Schema.optional(NativeAttemptFailureSource),
   toolNonExecutionKind: Schema.optional(Schema.String),
   toolSurface: Schema.optional(ToolActivitySurface),
   toolIcon: Schema.optional(ToolActivityIcon),

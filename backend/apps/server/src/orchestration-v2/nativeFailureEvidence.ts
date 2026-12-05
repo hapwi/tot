@@ -1,5 +1,6 @@
 import { NATIVE_FAILURE_EVIDENCE_LIMIT, nativeFailureToolNames } from "@t3tools/contracts";
 import type {
+  NativeAttemptReceipts,
   NativeFailureEvidence,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
@@ -8,16 +9,36 @@ import type {
 
 type Attempt = NativeFailureEvidence["items"][number];
 
+export function nativeAttemptObservation(
+  item: OrchestrationV2TurnItem,
+  observedAt: string,
+): NativeAttemptReceipts["items"][number] | undefined {
+  if (!item.attemptFailureSource || item.nativeItemRef?.strength !== "strong") return undefined;
+  const exitCode = item.type === "command_execution" ? item.exitCode : undefined;
+  if (item.status !== "failed" && !(item.status === "completed" && exitCode !== undefined && exitCode !== 0))
+    return undefined;
+  const tool = item.type === "dynamic_tool" ? nativeFailureToolNames.find((name) => name === item.toolName) : undefined;
+  return {
+    itemId: item.id,
+    source: item.attemptFailureSource,
+    outcome: "failed",
+    action: item.type === "command_execution" ? "command" : "tool",
+    ...(tool ? { tool } : {}),
+    observedAt,
+    ...(exitCode === undefined ? {} : { exitCode }),
+  };
+}
+
 export function projectNativeFailureEvidence(
   runId: RunId,
   items: readonly OrchestrationV2TurnItem[],
   requests: readonly OrchestrationV2RuntimeRequest[],
+  receipts: readonly { readonly observation: NativeAttemptReceipts["items"][number]; readonly ordinal: number }[],
 ): NativeFailureEvidence | undefined {
   const declined = new Set(requests.filter((request) =>
     request.status === "resolved" && request.decision === "decline").map((request) => request.id));
-  const attempts = items.filter((item) => item.runId === runId)
-    .toSorted((a, b) => a.ordinal - b.ordinal || (a.id === b.id ? 0 : a.id < b.id ? -1 : 1))
-    .flatMap((item): Attempt[] => {
+  const selectedItems = items.filter((item) => item.runId === runId);
+  const attempts = selectedItems.flatMap((item): Attempt[] => {
       const itemId = item.id;
       switch (item.type) {
         case "command_execution":
@@ -39,8 +60,20 @@ export function projectNativeFailureEvidence(
           return [];
       }
     });
-  return attempts.length
-    ? { runId, total: attempts.length, items: attempts.slice(-NATIVE_FAILURE_EVIDENCE_LIMIT) }
+  const currentIds = new Set(attempts.map((attempt) => attempt.itemId));
+  const ordinalByItem = new Map(selectedItems.map((item) => [item.id, item.ordinal]));
+  for (const { observation, ordinal } of receipts) {
+    if (currentIds.has(observation.itemId)) continue;
+    ordinalByItem.set(observation.itemId, ordinal);
+    const { itemId, tool } = observation;
+    attempts.push(observation.action === "command"
+      ? { itemId, kind: "command", exitCode: observation.exitCode ?? null }
+      : { itemId, kind: "tool", ...(tool ? { tool } : {}) });
+  }
+  const ordered = attempts.sort((a, b) => (ordinalByItem.get(a.itemId) ?? 0) - (ordinalByItem.get(b.itemId) ?? 0) ||
+    (a.itemId === b.itemId ? 0 : a.itemId < b.itemId ? -1 : 1));
+  return ordered.length
+    ? { runId, total: ordered.length, items: ordered.slice(-NATIVE_FAILURE_EVIDENCE_LIMIT) }
     : undefined;
 }
 
