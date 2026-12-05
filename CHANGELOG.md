@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.12.0
+
 ### Desktop
 
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
