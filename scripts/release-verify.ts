@@ -1,3 +1,4 @@
+import { snapshotIdentity } from "./snapshot-identity.ts";
 import { releaseFeedName } from "../desktop/release-version.ts";
 import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
 import { assertReleaseSource } from "./release-source.ts";
@@ -59,6 +60,9 @@ export async function verifyReleaseAssets({
     environment.GITHUB_REF === `refs/tags/v${version}` ||
     Boolean(environment.TOT_RELEASE_TAG) ||
     Boolean(environment.TOT_LOCAL_RELEASE_TAG);
+  const snapshot = environment.TOT_BUILD_CHANNEL === "snapshot";
+  const expectedSnapshot = snapshot ? snapshotIdentity(root, manifest.sourceCommit, environment) : null;
+  if (tagged && snapshot) throw new Error("Latest snapshots do not have release tags.");
   if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit, environment);
   if (
     manifest.shell !== SHELL ||
@@ -68,7 +72,9 @@ export async function verifyReleaseAssets({
     manifest.sourceCommit !== (environment.TOT_LOCAL_RELEASE_COMMIT ?? environment.GITHUB_SHA) ||
     (tagged
       ? manifest.sourceTag !== `v${version}` || manifest.channel !== "release"
-      : manifest.channel !== "validation")
+      : expectedSnapshot
+        ? Object.entries(expectedSnapshot).some(([key, value]) => manifest[key] !== value)
+        : manifest.channel !== "validation")
   )
     throw new Error("The packaged release identity does not match the native Rune source.");
   if (hash(await readFile(artifact.archive)) !== manifest.sha256)
@@ -106,7 +112,8 @@ export async function verifyReleaseAssets({
     identity.version !== version ||
     identity.platform !== platform ||
     identity.arch !== arch ||
-    identity.sourceCommit !== manifest.sourceCommit
+    identity.sourceCommit !== manifest.sourceCommit ||
+    (snapshot && (identity.channel !== "snapshot" || identity.sequence !== manifest.sequence))
   )
     throw new Error("The installed app identity disagrees with its release manifest.");
 
@@ -180,6 +187,13 @@ export async function verifyReleaseAssets({
         execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], {
           stdio: "inherit",
         });
+        if (snapshot) {
+          if (!/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(manifest.signing) ||
+              manifest.notarization !== "Notarized and stapled")
+            throw new Error("A Latest Mac snapshot must be Developer ID signed and notarized.");
+          execFileSync("/usr/sbin/spctl", ["--assess", "--type", "execute", app], { stdio: "inherit" });
+          execFileSync("/usr/bin/xcrun", ["stapler", "validate", app], { stdio: "inherit" });
+        }
       }
     }
   } finally {

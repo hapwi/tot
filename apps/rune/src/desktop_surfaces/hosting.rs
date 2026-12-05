@@ -70,6 +70,14 @@ impl Controller {
             return Err("The local Tot host changed.".into());
         }
         let mut body = json!({"action":"controller","instanceId":self.instance,"id":self.id,"version":self.env.app_version});
+        use super::snapshot_updates::UpdateChannel;
+        if UpdateChannel::load(&self.env.channel_state_dir()) == UpdateChannel::Latest {
+            body["channel"] = json!("latest");
+        }
+        let build = super::snapshot_updates::installed_build();
+        if !build.source_dirty && super::snapshot_updates::is_commit(&build.source_commit) {
+            body["sourceCommit"] = json!(build.source_commit);
+        }
         if let Some(fields) = fields.as_object() {
             for (key, value) in fields {
                 body[key] = value.clone();
@@ -228,10 +236,10 @@ pub fn start_host_update_controller(
                     if active.is_none()
                         && !relaunch_requested()
                         && let Some(request) = view.request.filter(|r| {
-                            r.phase == "queued"
+                            r.source_commit.is_none() && (r.phase == "queued"
                                 || (r.phase == "installing"
                                     && r.version == controller.env.app_version
-                                    && view.backend_version != r.version)
+                                    && view.backend_version != r.version))
                         })
                     {
                         let progress = DownloadProgressTracker::default();
@@ -275,11 +283,16 @@ pub fn start_host_update_controller(
                     continue;
                 }
                 let version = &local.staged.version;
+                let mut target = json!({"localTarget":version});
+                if let Some(commit) = &local.staged.snapshot_commit {
+                    target["localTargetCommit"] = json!(commit);
+                }
                 let claimed = controller
-                    .report(json!({"localTarget":version}))
+                    .report(target)
                     .and_then(|view| {
                         view.request
-                            .filter(|r| r.version == *version && r.phase == "installing")
+                            .filter(|r| r.version == *version && r.phase == "installing"
+                                && r.source_commit == local.staged.snapshot_commit)
                             .ok_or_else(|| {
                                 "The host did not accept this desktop update.".to_owned()
                             })

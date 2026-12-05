@@ -356,7 +356,9 @@ pub fn install_update(bundle: &Path, version: &str, instance: &str) -> Result<()
     set_up(bundle, &current.base.join("supervisor/host-update.log"))?;
     let installed: serde_json::Value = std::fs::read(current.base.join("installation.json")).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Could not verify the updated host receipt.")?;
-    if installed["version"] != version || installed["instanceId"] != instance || installed["origin"] != current.origin {
+    if installed["version"] != version || installed["instanceId"] != instance
+        || installed["origin"] != current.origin || installed["sourceCommit"] != metadata["sourceCommit"]
+    {
         return Err("The host restarted without the requested version and identity.".into());
     }
     Ok(())

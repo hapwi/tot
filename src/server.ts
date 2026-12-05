@@ -645,6 +645,7 @@ const servicePackage = objectJson(
 if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
+const serviceIdentity = sourceIdentity();
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(
   store,
@@ -655,6 +656,7 @@ const hostAppUpdates = new HostAppUpdates(
     const runtime = store.get("chat-t3-runtime");
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
+  () => serviceIdentity.sourceCommit,
 );
 const hostUpdateFrame = (view: ReturnType<HostAppUpdates["view"]>) =>
   `event: host-update\ndata: ${JSON.stringify(hostUpdateNotice(view))}\n\n`;
@@ -667,7 +669,6 @@ function publishHostUpdate(view: ReturnType<HostAppUpdates["view"]>) {
   }
   return view;
 }
-const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
 const appleIconPaths = new Set([

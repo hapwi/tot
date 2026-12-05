@@ -10,6 +10,7 @@
 
 use super::client::DesktopClient;
 use super::models::{DesktopReleaseCheck, DownloadTicket};
+use super::snapshot_updates::{self, Snapshot, UpdateChannel};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,7 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const BUNDLE_ID: &str = "com.hapwi.tot";
+pub const BUNDLE_ID: &str = "com.hapwi.tot.rune";
 pub const SOURCE_REPOSITORY: &str = "hapwi/tot";
 pub const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 pub const MAX_METADATA_BYTES: u64 = 64 * 1024; // 64 KiB
@@ -416,6 +417,22 @@ impl ClientUpdateEnvironment {
         }
     }
 
+    pub fn installed_build_label(&self) -> String {
+        let build = snapshot_updates::installed_build();
+        let label = format!("v{}", self.app_version);
+        if snapshot_updates::is_commit(&build.source_commit) {
+            let kind = match (build.channel.as_str(), build.source_dirty) {
+                ("release", _) => "Stable",
+                ("snapshot", _) => "Latest",
+                (_, true) => "Local changes",
+                _ => "Build",
+            };
+            format!("{label} · {kind} {}", &build.source_commit[..12])
+        } else {
+            label
+        }
+    }
+
     pub fn badge_label(&self) -> String {
         match &self.target {
             InstallTarget::MacApp {
@@ -447,6 +464,26 @@ fn default_work_dir() -> PathBuf {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".cache"))
             .join("tot-rune/updates")
+    }
+}
+
+impl ClientUpdateEnvironment {
+    pub(super) fn channel_state_dir(&self) -> PathBuf {
+        if cfg!(test) {
+            return self.work_dir.clone();
+        }
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return self.work_dir.clone();
+        };
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/tot-rune/updates")
+        } else {
+            std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".local/state"))
+                .join("tot-rune/updates")
+        }
     }
 }
 
@@ -927,6 +964,21 @@ pub struct ClientUpdateOffer {
     pub version: String,
     pub release_url: String,
     pub notes: Option<SanitizedNotes>,
+    pub(super) snapshot: Option<Snapshot>,
+}
+
+impl ClientUpdateOffer {
+    pub fn display_version(&self) -> String {
+        match &self.snapshot {
+            Some(snapshot) => format!("{} · Latest {}", self.version, &snapshot.source_commit[..12]),
+            None => self.version.clone(),
+        }
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        self.version == other.version && self.snapshot.as_ref().map(|s| (&s.source_commit, s.sequence, &s.assets))
+            == other.snapshot.as_ref().map(|s| (&s.source_commit, s.sequence, &s.assets))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -990,6 +1042,7 @@ impl ErrorContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedUpdate {
     pub version: String,
+    pub snapshot_commit: Option<String>,
     /// Temporary staging directory beside the installed target.
     pub stage_dir: PathBuf,
     /// The staged `.app` bundle, bundle directory, or executable file to swap into place.
@@ -1119,7 +1172,7 @@ fn parse_sha256_digest(digest: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(hex.to_owned()))
 }
 
-fn direct_cdn_client() -> Result<Client, String> {
+pub(super) fn direct_cdn_client() -> Result<Client, String> {
     // Separate unauthenticated client: Policy::none() ensures zero redirects and
     // zero credential leakage; no cookies or Authorization headers are ever sent.
     Client::builder()
@@ -1151,6 +1204,7 @@ fn sanitize_error_urls(msg: &str) -> String {
 fn download_asset_to_file(
     client: &DesktopClient,
     version: &str,
+    snapshot: Option<&Snapshot>,
     name: &str,
     destination: &Path,
     max_bytes: u64,
@@ -1159,14 +1213,27 @@ fn download_asset_to_file(
 ) -> Result<(String, u64), String> {
     let cdn = direct_cdn_client()?;
     for attempt in 0..2 {
-        let ticket: DownloadTicket = client.resolve_desktop_update_ticket(version, name)?;
+        let ticket: DownloadTicket = if let Some(snapshot) = snapshot {
+            let asset = snapshot.asset(name).ok_or("The signed snapshot does not name this asset.")?;
+            DownloadTicket {
+                name: asset.name.clone(),
+                size: asset.size,
+                digest: Some(format!("sha256:{}", asset.sha256)),
+                url: snapshot.url(name)?.into(),
+            }
+        } else {
+            client.resolve_desktop_update_ticket(version, name)?
+        };
         if ticket.name != name || ticket.size == 0 || ticket.size > MAX_ARCHIVE_BYTES {
             return Err("The release download ticket does not match this asset.".into());
         }
         if ticket.size > max_bytes {
             return Err(format!("{name} is larger than Tot allows for an update."));
         }
-        let url = validate_release_download_url(&ticket.url, test_cdn_origin)?;
+        let url = match snapshot {
+            Some(_) => Url::parse(&ticket.url).map_err(|_| "Invalid snapshot asset URL.")?,
+            None => validate_release_download_url(&ticket.url, test_cdn_origin)?,
+        };
         let ticket_digest = parse_sha256_digest(ticket.digest.as_deref())?;
 
         let response = cdn
@@ -1174,22 +1241,23 @@ fn download_asset_to_file(
             .header("cache-control", "no-store")
             .send()
             .map_err(|_| {
-                "The direct GitHub update download failed. Check this computer's connection and retry."
+                "The update download failed. Check this computer's connection and retry."
                     .to_owned()
             })?;
 
         let status = response.status();
-        if matches!(status.as_u16(), 401 | 403) && attempt == 0 {
+        if snapshot.is_none() && matches!(status.as_u16(), 401 | 403) && attempt == 0 {
             continue;
         }
         if status.is_redirection() {
             return Err("The direct update download attempted an unexpected redirect.".into());
         }
         if !status.is_success() {
-            return Err(
-                "GitHub could not deliver this update. Retry to obtain a fresh download URL."
-                    .into(),
-            );
+            return Err(if snapshot.is_some() {
+                "The verified Latest package could not be downloaded. Check for updates again.".into()
+            } else {
+                "GitHub could not deliver this update. Retry to obtain a fresh download URL.".into()
+            });
         }
 
         if let Some(content_len) = response.content_length()
@@ -1336,6 +1404,10 @@ pub struct ReleaseManifest {
     pub source_tag: Option<String>,
     #[serde(default)]
     pub source_commit: Option<String>,
+    #[serde(default)]
+    pub source_branch: Option<String>,
+    #[serde(default)]
+    pub sequence: Option<u64>,
     pub sha256: String,
     #[serde(default)]
     pub archive_size: Option<u64>,
@@ -1355,7 +1427,7 @@ pub struct ReleaseManifest {
     pub app_image_size: Option<u64>,
 }
 
-fn is_sha256_hex(value: &str) -> bool {
+pub(super) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -1389,6 +1461,18 @@ pub fn verify_manifest(
     expected_archive_sha256: &str,
     require_developer_id: bool,
 ) -> Result<(), String> {
+    verify_package_manifest(manifest, expected_version, platform, names, expected_archive_sha256, require_developer_id, None)
+}
+
+fn verify_package_manifest(
+    manifest: &ReleaseManifest,
+    expected_version: &str,
+    platform: TargetPlatform,
+    names: &AssetNames,
+    expected_archive_sha256: &str,
+    require_developer_id: bool,
+    snapshot: Option<&Snapshot>,
+) -> Result<(), String> {
     let want_platform = platform.platform_str().ok_or("Unsupported platform.")?;
     let want_arch = platform.arch_str().ok_or("Unsupported architecture.")?;
     let want_tag = format!("v{expected_version}");
@@ -1402,9 +1486,16 @@ pub fn verify_manifest(
         || manifest.platform != want_platform
         || manifest.arch != want_arch
         || manifest.archive != names.archive
-        || manifest.channel.as_deref() != Some("release")
         || manifest.source_repository.as_deref() != Some(SOURCE_REPOSITORY)
-        || manifest.source_tag.as_deref() != Some(want_tag.as_str())
+        || !match snapshot {
+            Some(snapshot) => manifest.channel.as_deref() == Some("snapshot")
+                && manifest.source_tag.is_none()
+                && manifest.source_branch.as_deref() == Some("main")
+                && manifest.source_commit.as_deref() == Some(snapshot.source_commit.as_str())
+                && manifest.sequence == Some(snapshot.sequence),
+            None => manifest.channel.as_deref() == Some("release")
+                && manifest.source_tag.as_deref() == Some(want_tag.as_str()),
+        }
         || manifest.sha256 != expected_archive_sha256
     {
         return Err("The update manifest does not match the selected Tot release.".into());
@@ -1642,6 +1733,28 @@ fn verify_release_metadata_if_present(
     Ok(())
 }
 
+fn verify_snapshot_payload(
+    resources: &Path,
+    host: &Path,
+    snapshot: &Snapshot,
+) -> Result<(), String> {
+    let read = |path: &Path| -> Result<serde_json::Value, String> {
+        let bytes = fs::read(path).map_err(|_| "Snapshot build metadata is missing.")?;
+        serde_json::from_slice(&bytes).map_err(|_| "Snapshot build metadata is invalid.".into())
+    };
+    let app = read(&resources.join("tot-release.json"))?;
+    let host = read(&host.join("tot-host-release.json"))?;
+    if app["channel"] != "snapshot" || app["sequence"].as_u64() != Some(snapshot.sequence)
+        || [app, host].iter().any(|m| {
+            m["version"].as_str() != Some(snapshot.version.as_str())
+                || m["sourceCommit"].as_str() != Some(snapshot.source_commit.as_str())
+        })
+    {
+        return Err("The packaged desktop and host do not match the verified Latest commit.".into());
+    }
+    Ok(())
+}
+
 fn locate_linux_staged_payload(
     stage_dir: &Path,
     manifest: &ReleaseManifest,
@@ -1832,10 +1945,38 @@ pub fn check_client_update(
         version,
         release_url: expected_url,
         notes,
+        snapshot: None,
     }))
 }
 
-fn create_private_dir(path: &Path) -> Result<(), String> {
+pub(super) fn check_desktop_channel(
+    client: &DesktopClient,
+    env: &ClientUpdateEnvironment,
+    channel: UpdateChannel,
+    refresh: bool,
+) -> Result<Option<ClientUpdateOffer>, String> {
+    if channel == UpdateChannel::Stable {
+        return check_client_update(client, &env.app_version, refresh);
+    }
+    if let Some(reason) = &env.manual_reason {
+        return Err(reason.clone());
+    }
+    if matches!(env.target, InstallTarget::MacApp { developer_id_signed: false, .. }) {
+        return Err("Latest requires a Developer ID-signed installation of Tot on this Mac.".into());
+    }
+    let snapshot = snapshot_updates::check(
+        env.platform, matches!(env.target, InstallTarget::LinuxAppImage { .. }),
+        &env.channel_state_dir(), &env.app_version,
+    )?;
+    Ok(snapshot.map(|snapshot| ClientUpdateOffer {
+        version: snapshot.version.clone(),
+        release_url: String::new(),
+        notes: None,
+        snapshot: Some(snapshot),
+    }))
+}
+
+pub(super) fn create_private_dir(path: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -1863,12 +2004,30 @@ pub fn stage_client_update(
     version: &str,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
+    stage_desktop_update(client, env, version, None, progress)
+}
+
+pub(super) fn stage_desktop_update(
+    client: &DesktopClient,
+    env: &ClientUpdateEnvironment,
+    version: &str,
+    snapshot: Option<&Snapshot>,
+    progress: &DownloadProgressTracker,
+) -> Result<StagedUpdate, String> {
     if let Some(reason) = &env.manual_reason {
         return Err(reason.clone());
     }
-    if !is_release_version(version) || !is_newer_version(version, &env.app_version) {
+    if let Some(snapshot) = snapshot {
+        if snapshot.version != version || snapshot.expires_at <= snapshot_updates::now_seconds()
+            || !snapshot.newer_than(&snapshot_updates::installed_build(), &env.app_version)
+        {
+            return Err("The verified Latest offer changed or expired. Check again.".into());
+        }
+        snapshot_updates::record_snapshot(&env.channel_state_dir(), snapshot)?;
+    } else if !is_release_version(version) || !is_newer_version(version, &env.app_version) {
         return Err("The selected release is not newer than this Tot version.".into());
     }
+    let snapshot_commit = snapshot.map(|s| s.source_commit.clone());
     progress.set(0, DownloadStage::Authorizing);
 
     let names = asset_names(version, env.platform)?;
@@ -1887,25 +2046,27 @@ pub fn stage_client_update(
         let (manifest_sha256, _) = download_asset_to_file(
             client,
             version,
+            snapshot,
             &names.manifest,
             &manifest_path,
             MAX_METADATA_BYTES,
             env.test_cdn_origin.as_deref(),
             None,
         )?;
-        let _ = download_asset_to_file(
-            client,
-            version,
-            &names.checksums,
-            &checksums_path,
-            MAX_METADATA_BYTES,
-            env.test_cdn_origin.as_deref(),
-            None,
-        )?;
-
-        let checksums_text = fs::read_to_string(&checksums_path)
-            .map_err(|_| "Could not read downloaded update checksums.".to_owned())?;
-        let expected = parse_checksums(&checksums_text, &names)?;
+        let expected = if let Some(snapshot) = snapshot {
+            ParsedChecksums {
+                manifest: snapshot.assets.manifest.sha256.clone(),
+                archive: snapshot.assets.archive.sha256.clone(),
+            }
+        } else {
+            download_asset_to_file(
+                client, version, None, &names.checksums, &checksums_path,
+                MAX_METADATA_BYTES, env.test_cdn_origin.as_deref(), None,
+            )?;
+            let checksums_text = fs::read_to_string(&checksums_path)
+                .map_err(|_| "Could not read downloaded update checksums.".to_owned())?;
+            parse_checksums(&checksums_text, &names)?
+        };
         if manifest_sha256 != expected.manifest {
             return Err("The downloaded update manifest failed its integrity check.".into());
         }
@@ -1924,26 +2085,33 @@ pub fn stage_client_update(
             })?),
             _ => None,
         };
-        verify_manifest(
+        if snapshot.is_some() && env.platform == TargetPlatform::DarwinArm64
+            && installed_mac_identity.is_none()
+        {
+            return Err("Latest requires a Developer ID-signed installation of Tot.".into());
+        }
+        verify_package_manifest(
             &manifest,
             version,
             env.platform,
             &names,
             &expected.archive,
             installed_mac_identity.is_some(),
+            snapshot,
         )?;
         if let Some(installed) = &installed_mac_identity {
             verify_mac_release_provenance(&manifest, installed)?;
         }
 
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, &manifest, &work, &parent_dir, &stage_dir, progress);
+            return stage_appimage(client, env, version, snapshot, &manifest, &work, &parent_dir, &stage_dir, progress);
         }
 
         progress.set(0, DownloadStage::Downloading);
         let (archive_sha256, archive_size) = download_asset_to_file(
             client,
             version,
+            snapshot,
             &names.archive,
             &archive_path,
             MAX_ARCHIVE_BYTES,
@@ -2018,8 +2186,13 @@ pub fn stage_client_update(
                     expected_exe_sha,
                     installed_mac_identity.as_ref(),
                 )?;
+                if let Some(snapshot) = snapshot {
+                    let resources = staged_app.join("Contents/Resources");
+                    verify_snapshot_payload(&resources, &resources.join("app/host"), snapshot)?;
+                }
                 Ok(StagedUpdate {
                     version: version.to_owned(),
+                    snapshot_commit: snapshot_commit.clone(),
                     stage_dir: stage_dir.clone(),
                     staged_payload: staged_app,
                     payload_is_dir: true,
@@ -2042,9 +2215,14 @@ pub fn stage_client_update(
                         version,
                     )?;
                 }
+                if let Some(snapshot) = snapshot {
+                    let root = stage_dir.join("Tot-linux-x64");
+                    verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
+                }
                 verify_linux_executable_version(&staged_exe, version)?;
                 Ok(StagedUpdate {
                     version: version.to_owned(),
+                    snapshot_commit: snapshot_commit.clone(),
                     stage_dir: stage_dir.clone(),
                     staged_payload,
                     payload_is_dir,
@@ -2073,6 +2251,7 @@ fn stage_appimage(
     client: &DesktopClient,
     env: &ClientUpdateEnvironment,
     version: &str,
+    snapshot: Option<&Snapshot>,
     manifest: &ReleaseManifest,
     work: &Path,
     parent_dir: &Path,
@@ -2092,6 +2271,7 @@ fn stage_appimage(
     let (actual_sha256, actual_size) = download_asset_to_file(
         client,
         version,
+        snapshot,
         &name,
         &staged,
         MAX_ARCHIVE_BYTES,
@@ -2150,11 +2330,15 @@ fn stage_appimage(
         return Err("The AppImage's Tot executable failed its SHA-256 integrity check.".into());
     }
     verify_release_metadata_if_present(&root.join("resources"), version)?;
+    if let Some(snapshot) = snapshot {
+        verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
+    }
     verify_linux_executable_version(&exe, version)?;
     let _ = fs::remove_dir_all(&unpack);
 
     Ok(StagedUpdate {
         version: version.to_owned(),
+        snapshot_commit: snapshot.map(|s| s.source_commit.clone()),
         stage_dir: stage_dir.to_path_buf(),
         staged_payload: staged,
         payload_is_dir: false,

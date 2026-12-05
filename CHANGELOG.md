@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Desktop
+
+- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
+
 ### Maintenance
 
 - Removed unused sidebar, goal card, and worker panel code without changing the current interface.

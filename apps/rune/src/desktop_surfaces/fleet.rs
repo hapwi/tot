@@ -1148,11 +1148,12 @@ impl DesktopSurfacesState {
                     ..
                 }
         );
-        let version = desktop.then(|| self.client_update_env.app_version.clone());
+        let env = desktop.then(|| self.client_update_env.clone());
+        let channel = self.desktop_update_channel;
         let client = self.client.clone();
         self.fleet.discovery.request((), move |_| Discovery {
             updates: client.fetch_updates(),
-            desktop: version.map(|v| self_update::check_client_update(&client, &v, false)),
+            desktop: env.map(|env| self_update::check_desktop_channel(&client, &env, channel, false)),
         });
         self.read_peers();
     }
@@ -1200,7 +1201,7 @@ impl DesktopSurfacesState {
                 .as_ref()
                 .and_then(|d| d.host_update.as_ref())
                 .is_some_and(|v| v.available);
-        let desktop = if delegated_local {
+        let desktop = if delegated_local || self.desktop_update_channel == super::snapshot_updates::UpdateChannel::Latest {
             // A background hosting desktop on this exact computer owns updating both host & app.
             None
         } else {
@@ -2617,6 +2618,14 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
 
+fn latest_sidebar_offer(s: &DesktopSurfacesState) -> Option<&ClientUpdateOffer> {
+    match &s.client_update_phase {
+        ClientUpdatePhase::Available { offer, .. } | ClientUpdatePhase::Ready { offer, .. }
+            if offer.snapshot.is_some() => Some(offer),
+        _ => None,
+    }
+}
+
 fn sidebar_offer_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -2630,6 +2639,7 @@ fn sidebar_offer_card<S: 'static>(
     let checking = s.update_check_pending();
     let local_hosted = s.coordinates_local_host();
 
+    let latest_offer = latest_sidebar_offer(s);
     let title = if count > 1 {
         format!("Update {count} devices?")
     } else if count == 1 {
@@ -2645,6 +2655,8 @@ fn sidebar_offer_card<S: 'static>(
                     .map_or("host", |h| h.name.as_str())
             )
         }
+    } else if latest_offer.is_some() {
+        "Latest snapshot available".to_owned()
     } else if checking {
         "Checking for updates…".to_owned()
     } else {
@@ -2798,7 +2810,12 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(card_box(skipped_box, c, 8.));
     }
 
-    if row_count == 0 && !checking && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
+    if let Some(offer) = latest_offer {
+        details = details.child(txt(
+            &format!("Tot {}. Open Update settings to continue.", offer.display_version()),
+            META, c.secondary,
+        ).w_full().wrap());
+    } else if row_count == 0 && !checking && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
     }
     // Other paired clients may not have a remote update controller.

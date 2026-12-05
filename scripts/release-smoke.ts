@@ -113,6 +113,12 @@ try {
   });
   if (!help.stdout.includes("Usage: tot-rune"))
     throw new Error("The packaged native Tot executable did not answer --help.");
+  const version = await exec(executable, ["--version"], {
+    env: { ...environment, HOME: temporary },
+    timeout: 15000,
+  });
+  if (version.stdout.trim() !== `tot-rune ${artifact.version}`)
+    throw new Error("The packaged native Tot executable reported a different version.");
   let refusedPairingArg = false;
   try {
     await exec(executable, ["https://host.ts.net/#tot-pair=%7B%7D"], {

@@ -1119,6 +1119,40 @@ fn own_device_pairing_panel<S: 'static>(
 // Updates
 // ---------------------------------------------------------------------------
 
+fn desktop_update_channel_row<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> El {
+    use super::{self_update::ClientUpdatePhase, snapshot_updates::UpdateChannel};
+    let configured = super::snapshot_updates::configured();
+    let blocked = s.update_check_pending() || s.fleet_busy() || s.fleet.confirm.is_some()
+        || s.client_update_confirm_install
+        || matches!(s.client_update_phase, ClientUpdatePhase::Downloading { .. } | ClientUpdatePhase::Installing { .. });
+    let mut picker = row().w_full().gap(8.).items_center()
+        .child(txt("Update channel", LABEL, c.text));
+    for (channel, key, label) in [
+        (UpdateChannel::Stable, "updates-channel-stable", "Stable"),
+        (UpdateChannel::Latest, "updates-channel-latest", "Latest"),
+    ] {
+        picker = picker.child(secondary_button(
+            key.into(), label, s.desktop_update_channel == channel,
+            blocked || (channel == UpdateChannel::Latest && !configured), c,
+            move |root: &mut S| write(root).change_desktop_update_channel(channel),
+        ));
+    }
+    col().w_full().gap(4.).child(picker).child(
+        txt(
+            match s.desktop_update_channel {
+                _ if !configured => "Latest is not configured in this build. Stable tracks published versions.",
+                UpdateChannel::Stable => "Published versions. Returning from Latest waits for a newer stable version.",
+                UpdateChannel::Latest => "Signed snapshots of main. Tot installs only when you confirm.",
+            },
+            META, c.secondary,
+        ).w_full().wrap()
+    )
+}
+
 fn client_self_update_section<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -1131,11 +1165,12 @@ fn client_self_update_section<S: 'static>(
     let can_read = s.client.scopes().can_read;
     // Cached results stay visible during a re-check, but nothing acts on them until it lands.
     let checking = s.update_check_pending();
-    let mut section = col().w_full().gap(8.);
+    let section = col().w_full().gap(8.);
+    let installed = env.installed_build_label();
     let heading = if s.coordinates_local_host() {
-        format!("{} · v{}", s.host_display_name(), env.app_version)
+        format!("{} · {installed}", s.host_display_name())
     } else {
-        format!("This desktop · v{}", env.app_version)
+        format!("This desktop · {installed}")
     };
     let (status_line, is_error) = match phase {
         ClientUpdatePhase::Idle => {
@@ -1159,14 +1194,14 @@ fn client_self_update_section<S: 'static>(
         ClientUpdatePhase::Available { offer, .. } => {
             if let Some(reason) = &env.manual_reason {
                 (
-                    format!("Version v{} is available. {reason}", offer.version),
+                    format!("Version v{} is available. {reason}", offer.display_version()),
                     false,
                 )
             } else {
                 (
                     format!(
                         "Version {} is available.",
-                        offer.version
+                        offer.display_version()
                     ),
                     false,
                 )
@@ -1179,14 +1214,14 @@ fn client_self_update_section<S: 'static>(
         } => (
             format!(
                 "Version {} · {} · {}%",
-                offer.version,
+                offer.display_version(),
                 stage.label(),
                 progress
             ),
             false,
         ),
         ClientUpdatePhase::Ready { offer, .. } => (
-            format!("Version {} is ready to install.", offer.version),
+            format!("Version {} is ready to install.", offer.display_version()),
             false,
         ),
         ClientUpdatePhase::Installing { version } => (
@@ -1277,7 +1312,8 @@ fn client_self_update_section<S: 'static>(
         .w_full()
         .padding(12.)
         .gap(10.)
-        .child(header_row);
+        .child(header_row)
+        .child(desktop_update_channel_row(s, write, c));
 
     if let ClientUpdatePhase::Downloading { progress, .. } = phase {
         card = card.child(super::fleet::update_progress("client-updates-progress-track", *progress, c));
@@ -1285,12 +1321,13 @@ fn client_self_update_section<S: 'static>(
 
     // Explicit install confirmation bar (preserves user control before quit & swap).
     let confirm_version = match phase {
-        ClientUpdatePhase::Ready { staged, .. } => Some(staged.version.as_str()),
+        ClientUpdatePhase::Ready { offer, .. } => Some(offer.display_version()),
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
-            retained_staged: Some(staged),
+            retained_offer: Some(offer),
+            retained_staged: Some(_),
             ..
-        } => Some(staged.version.as_str()),
+        } => Some(offer.display_version()),
         _ => None,
     };
     if s.client_update_confirm_install
@@ -1326,7 +1363,7 @@ fn client_self_update_section<S: 'static>(
         && let Some(notes) = &offer.notes
     {
         card = card.child(secondary_button("client-updates-notes".into(),
-            &format!("What’s new in {}", offer.version), s.fleet.notes_open, false, c,
+            &format!("What’s new in {}", offer.display_version()), s.fleet.notes_open, false, c,
             move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; }));
         if s.fleet.notes_open {
             let mut items = col().w_full().gap(5.).padding(10.);
@@ -1337,8 +1374,7 @@ fn client_self_update_section<S: 'static>(
         }
     }
 
-    section = section.child(card_box(card, c, 10.));
-    section
+    section.child(card_box(card, c, 10.))
 }
 
 pub(super) fn settings_updates_actions<S: 'static>(

@@ -8,6 +8,10 @@ on:
         description: 'Explicitly publish this version from main after all gates pass (for example v0.5.2). Leave blank for validation only.'
         required: false
         type: string
+      snapshot:
+        description: Prepare signed Latest snapshot artifacts from main without publishing
+        type: boolean
+        default: false
       verifyMacVersion:
         description: Only verify update staging for this exact published release version
         required: false
@@ -21,10 +25,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  invalid-inputs:
+    if: inputs.snapshot && (inputs.releaseTag != '' || inputs.verifyMacVersion != '')
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "Latest snapshot staging cannot be combined with release publication or Mac update verification."
+          exit 1
+
   prepare:
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.releaseTag != '')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.releaseTag != '' && !inputs.snapshot)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -70,7 +82,9 @@ jobs:
     env:
       NODE_OPTIONS: --max-old-space-size=4096
       TOT_RELEASE_TAG: ${{ needs.prepare.result == 'success' && (inputs.releaseTag || github.ref_name) || '' }}
-      TOT_BUILD_CHANNEL: ${{ needs.prepare.result == 'success' && 'release' || 'validation' }}
+      TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
+      TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
+      TOT_BUILD_CHANNEL: ${{ needs.prepare.result == 'success' && 'release' || (inputs.snapshot && 'snapshot' || 'validation') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -84,6 +98,12 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
+      - name: Verify Latest input
+        if: inputs.snapshot
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$TOT_SNAPSHOT_PUBLIC_KEY"
+          test -n "$TOT_SNAPSHOT_BASE_URL"
       - name: Verify exact release version and main ancestry
         shell: bash
         run: |
@@ -116,8 +136,7 @@ jobs:
           npm run build
           npm run chat:build
       - name: Load the Developer ID signing identity and notarization key
-        # Mac releases are signed and notarized so installed apps update through Squirrel.Mac.
-        if: matrix.target == 'darwin-arm64' && env.TOT_BUILD_CHANNEL == 'release'
+        if: matrix.target == 'darwin-arm64' && (env.TOT_BUILD_CHANNEL == 'release' || inputs.snapshot)
         env:
           CERTIFICATE_P12: ${{ secrets.TOT_MAC_CERTIFICATE_P12 }}
           CERTIFICATE_PASSWORD: ${{ secrets.TOT_MAC_CERTIFICATE_PASSWORD }}
@@ -167,14 +186,31 @@ jobs:
         if: matrix.target == 'linux-x64'
         run: node scripts/release-build.ts
       - name: Verify packaged assets
+        if: '!inputs.snapshot'
         env:
           TARGET: ${{ matrix.target }}
         run: node scripts/release-verify.ts "$TARGET"
       - name: Start the packaged host and native backend with isolated state
+        if: '!inputs.snapshot'
         timeout-minutes: 5
         env:
           TARGET: ${{ matrix.target }}
         run: node scripts/release-smoke.ts "$TARGET"
+      - name: Verify, smoke test and assemble signed Latest assets
+        timeout-minutes: 8
+        if: inputs.snapshot
+        env:
+          TARGET: ${{ matrix.target }}
+          TOT_SNAPSHOT_SIGNING_KEY: ${{ secrets.TOT_SNAPSHOT_SIGNING_KEY }}
+        run: node scripts/desktop-snapshot.ts "$TARGET" "$RUNNER_TEMP/latest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.snapshot
+        with:
+          name: latest-${{ github.sha }}-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/latest/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Remove the signing keychain and notarization key
         if: always() && matrix.target == 'darwin-arm64'
         shell: bash
@@ -182,7 +218,7 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/tot-signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/tot-notary.p8" "$RUNNER_TEMP/tot-signing.p12"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag
+        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag && !inputs.snapshot
         with:
           name: release-${{ github.sha }}-${{ matrix.target }}
           path: out/install/${{ matrix.target }}/Tot-*
@@ -190,7 +226,7 @@ jobs:
           retention-days: 2
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag && matrix.target == 'linux-x64'
+        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag && !inputs.snapshot && matrix.target == 'linux-x64'
         with:
           name: release-${{ github.sha }}-feed
           path: out/install/linux-x64/*-linux.yml
@@ -205,7 +241,7 @@ jobs:
         run: node scripts/release-draft.ts upload "$TOT_RELEASE_TAG" "$GITHUB_SHA" "$TARGET"
 
   verify-published-mac:
-    if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != '' && !inputs.releaseTag
+    if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != '' && !inputs.releaseTag && !inputs.snapshot
     strategy:
       fail-fast: false
       matrix:

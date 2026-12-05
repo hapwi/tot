@@ -213,7 +213,7 @@ fn sample_manifest_json(
         "sourceRepository": "hapwi/tot",
         "sourceTag": format!("v{version}"),
         "sourceCommit": valid_commit(),
-        "bundleId": if platform == "darwin" { json!("com.hapwi.tot") } else { json!(null) },
+        "bundleId": if platform == "darwin" { json!(BUNDLE_ID) } else { json!(null) },
         "executable": "tot",
         "executableSha256": exe_sha,
         "archive": archive,
@@ -811,6 +811,7 @@ fn update_helper_rolls_back_on_relaunch_failure_and_reports_honestly() {
     };
     let staged = StagedUpdate {
         version: "0.81.0".into(),
+        snapshot_commit: None,
         stage_dir,
         staged_payload: staged_app,
         payload_is_dir: true,
@@ -896,6 +897,7 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
     surfaces.client_update_phase = ClientUpdatePhase::Available {
         offer: ClientUpdateOffer {
             version: "0.81.0".into(),
+            snapshot: None,
             release_url: "https://github.com/hapwi/tot/releases/tag/v0.81.0".into(),
             notes: None,
         },
@@ -946,6 +948,7 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
     };
     let staged = StagedUpdate {
         version: "0.81.0".into(),
+        snapshot_commit: None,
         stage_dir,
         staged_payload: staged_app,
         payload_is_dir: true,
@@ -1574,7 +1577,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
 
 #[test]
 fn mac_developer_id_team_identity_and_provenance() {
-    let out = "Executable=/Applications/Tot.app/Contents/MacOS/tot\nIdentifier=com.hapwi.tot\nAuthority=Developer ID Application: Example Dev (ABCDE12345)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\nTeamIdentifier=ABCDE12345\n";
+    let out = "Executable=/Applications/Tot.app/Contents/MacOS/tot\nIdentifier=com.hapwi.tot.rune\nAuthority=Developer ID Application: Example Dev (ABCDE12345)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\nTeamIdentifier=ABCDE12345\n";
     let id = parse_mac_signing_identity(out).unwrap();
     assert_eq!(id.team_id, "ABCDE12345");
     assert!(parse_mac_signing_identity("Signature=adhoc\nTeamIdentifier=not set\n").is_none());
@@ -1593,7 +1596,7 @@ fn mac_developer_id_team_identity_and_provenance() {
     assert!(verify_mac_release_provenance(&manifest("Developer ID Application: Example Dev (ABCDE12345)", "Not performed"), &id).is_err());
     let requirement = mac_requirement_argument(&id.team_id);
     assert!(requirement.starts_with("-R=anchor apple generic "));
-    assert!(requirement.contains("identifier \"com.hapwi.tot\""));
+    assert!(requirement.contains("identifier \"com.hapwi.tot.rune\""));
     assert!(requirement.contains("certificate leaf[subject.OU] = \"ABCDE12345\""));
 }
 
@@ -1856,6 +1859,7 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
         s.client_update_phase = ClientUpdatePhase::Available {
             offer: ClientUpdateOffer {
                 version: "1.5.1".into(),
+                snapshot: None,
                 release_url: "https://github.com/hapwi/tot/releases/tag/v1.5.1".into(),
                 notes: None,
             },
@@ -1882,11 +1886,13 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
     ClientUpdatePhase::Ready {
         offer: ClientUpdateOffer {
             version: version.into(),
+            snapshot: None,
             release_url: format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
             notes: None,
         },
         staged: StagedUpdate {
             version: version.into(),
+            snapshot_commit: None,
             stage_dir: stage_dir.clone(),
             staged_payload: stage_dir.join("Tot-linux-x64"),
             payload_is_dir: true,

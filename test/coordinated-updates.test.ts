@@ -444,3 +444,35 @@ test("a latest-release request pins the fresh host offer while an exact request 
   assert.equal(accepted.request?.version, target);
   assert.equal((await f.host.request(old, true)).request?.id, accepted.request?.id);
 });
+
+test("a same-version Latest update completes only when both installed commits match", async (t) => {
+  const { store } = await fixture(t);
+  const version = "1.11.4";
+  const installed = "a".repeat(40);
+  const candidate = "b".repeat(40);
+  let hostCommit = installed;
+  const makeHost = () =>
+    new HostAppUpdates(store, version, async () => ({ version }), Date.now, () => true, () => hostCommit);
+  const host = makeHost();
+  const controller = { id: "desktop", instanceId: "same-host", version, sourceCommit: installed };
+  assert.throws(() => host.controller({
+    ...controller, localTarget: version, localTargetCommit: candidate,
+  }), /newer exact Tot build/);
+  const tracking = { ...controller, channel: "latest" };
+  host.controller(tracking);
+  await assert.rejects(host.request(version), /tracks Latest/);
+  const next = { ...tracking, localTarget: version, localTargetCommit: candidate };
+  const failed = host.controller(next).request;
+  host.controller({ ...tracking, requestId: failed?.id, phase: "error", error: "Could not restart" });
+  assert.equal(host.view().request?.error, "Could not restart");
+  const request = host.controller(next).request;
+  assert.equal(request?.phase, "installing");
+  assert.equal(request?.sourceCommit, candidate);
+  assert.equal(host.controller(tracking).request?.phase, "installing");
+  await assert.rejects(host.request(version), /already in progress/);
+  assert.throws(() => host.controller({ ...tracking, id: "wrong-app" }), /owns the updater/);
+  const newDesktop = { ...tracking, id: "reopened", sourceCommit: candidate };
+  assert.equal(host.controller(newDesktop).request?.phase, "installing");
+  hostCommit = candidate;
+  assert.equal(makeHost().controller(newDesktop).request?.phase, "completed");
+});
