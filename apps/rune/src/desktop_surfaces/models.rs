@@ -1713,7 +1713,6 @@ pub struct HostUpdatePolicy {
 pub struct UpdatesSnapshot {
     pub host_update: Option<HostUpdateView>,
     pub release_check: Option<DesktopReleaseCheck>,
-    pub policy: Option<HostUpdatePolicy>,
 }
 
 #[cfg(test)]

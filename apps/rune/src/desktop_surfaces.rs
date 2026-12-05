@@ -30,8 +30,14 @@ pub use models::DesktopSurface;
 pub(crate) use models::SettingsTab;
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
+use crate::worker_history::ForegroundRead;
 use models::*;
 use rune::{El, Latest, TextEdit, el};
+
+struct DesktopCheck {
+    channel: snapshot_updates::UpdateChannel,
+    refresh: bool,
+}
 
 /// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
 pub(crate) enum MutationOutcome {
@@ -223,6 +229,7 @@ pub struct DesktopSurfacesState {
     // Updates (host + local desktop client self-updater)
     fleet: fleet::Fleet,
     pub(crate) updates_data: Option<UpdatesSnapshot>,
+    update_policy: Option<HostUpdatePolicy>,
     pub(crate) updates_confirm_install: bool,
     pub(super) desktop_update_channel: snapshot_updates::UpdateChannel,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
@@ -259,8 +266,11 @@ pub struct DesktopSurfacesState {
     pub(crate) plugins_load: Latest<Result<PluginManagerView, String>>,
     pub(crate) apps_load: Latest<Result<AppConnectionsView, String>>,
     pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
-    pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
-    pub(crate) client_update_check: Latest<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    updates_load: ForegroundRead<Result<UpdatesSnapshot, String>>,
+    update_policy_load: Latest<Result<HostUpdatePolicy, String>>,
+    client_update_check: ForegroundRead<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    desktop_check: Option<DesktopCheck>,
+    update_check_waker: Option<rune::Waker>,
     host_notes_load: Latest<(String, update_notes::UpdateHistory)>,
     host_notes: Option<(String, update_notes::UpdateHistory)>,
     latest_notes_load: Latest<(snapshot_updates::Snapshot, update_notes::UpdateHistory)>,
@@ -439,6 +449,7 @@ impl DesktopSurfacesState {
             network_port_dirty: false,
             fleet,
             updates_data: None,
+            update_policy: None,
             updates_confirm_install: false,
             desktop_update_channel: snapshot_updates::UpdateChannel::load(&client_update_env.channel_state_dir()),
             client_update_env,
@@ -470,8 +481,11 @@ impl DesktopSurfacesState {
             plugins_load: Latest::default(),
             apps_load: Latest::default(),
             host_devices_load: Latest::default(),
-            updates_load: Latest::default(),
-            client_update_check: Latest::default(),
+            updates_load: ForegroundRead::default(),
+            update_policy_load: Latest::default(),
+            client_update_check: ForegroundRead::default(),
+            desktop_check: None,
+            update_check_waker: None,
             host_notes_load: Latest::default(),
             host_notes: None,
             latest_notes_load: Latest::default(),
@@ -504,8 +518,8 @@ impl DesktopSurfacesState {
         self.apps_load.set_waker(waker.clone());
         self.host_devices_load.set_waker(waker.clone());
         self.pairing_watch.set_waker(waker.clone());
-        self.updates_load.set_waker(waker.clone());
-        self.client_update_check.set_waker(waker.clone());
+        self.update_check_waker = Some(waker.clone());
+        self.update_policy_load.set_waker(waker.clone());
         self.host_notes_load.set_waker(waker.clone());
         self.latest_notes_load.set_waker(waker.clone());
         self.client_update_download.set_waker(waker.clone());
@@ -918,7 +932,7 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
-        if let Some(result) = self.updates_load.take() {
+        if let Some(result) = self.updates_load.take(|| Err("Could not read host update status.".into())) {
             self.fleet.checking_host = false;
             match result {
                 Ok(data) => {
@@ -931,6 +945,11 @@ impl DesktopSurfacesState {
                     self.fleet.host_read_error = Some(error);
                 }
             }
+            changed = true;
+        }
+
+        if let Some(Ok(policy)) = self.update_policy_load.take() {
+            self.update_policy = Some(policy);
             changed = true;
         }
 
@@ -958,7 +977,24 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
-        if let Some(result) = self.client_update_check.take() {
+        let desktop_check_result = self.client_update_check
+            .take(|| Err("Could not check for desktop updates.".into()))
+            .and_then(|result| {
+                let check = self.desktop_check.take()?;
+                changed = true;
+                if self.fleet.checking_desktop
+                    && (!check.refresh || check.channel != self.desktop_update_channel)
+                {
+                    // Drain the old read before starting the check for the current selection.
+                    self.start_desktop_check(true);
+                } else if !check.refresh {
+                    self.apply_background_desktop_check(result);
+                } else {
+                    return Some(result);
+                }
+                None
+            });
+        if let Some(result) = desktop_check_result {
             self.fleet.checking_desktop = false;
             if result.is_ok() {
                 self.clear_check_feedback();
@@ -1028,11 +1064,8 @@ impl DesktopSurfacesState {
                         retained_staged: None,
                     };
                 }
-                Err(message) if self.client_update_has_result() => {
-                    // Keep the last confirmed answer rather than dropping its offer and notes.
-                    if !fleet::disconnected(&message) {
-                        self.fleet.feedback = Some(fleet::CHECK_FAILED.into());
-                    }
+                Err(_) if self.client_update_has_result() => {
+                    self.fleet.feedback = Some(fleet::CHECK_FAILED.into());
                 }
                 Err(message) => {
                     self.client_update_phase = self_update::ClientUpdatePhase::Error {
@@ -1046,7 +1079,6 @@ impl DesktopSurfacesState {
             if self.fleet.notes_open || self.fleet.sidebar_notes_open {
                 self.open_latest_notes();
             }
-            changed = true;
         }
 
         if let Some(result) = self.client_update_install.take() {
@@ -1229,9 +1261,7 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                 }
                 Ok(MutationOutcome::HostUpdatePolicy(policy, msg)) => {
-                    if let Some(data) = &mut self.updates_data {
-                        data.policy = Some(policy);
-                    }
+                    self.update_policy = Some(policy);
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
                 }
@@ -1387,11 +1417,21 @@ impl DesktopSurfacesState {
             .request((), move |_| client.fetch_host_devices());
     }
 
-    pub(crate) fn request_updates_load(&mut self) {
+    fn request_updates_load(&mut self) {
+        if self.fleet.checking_host {
+            return;
+        }
         let client = self.client.clone();
         self.fleet.checking_host = true;
         self.updates_load
-            .request((), move |_| client.fetch_updates());
+            .request(move || client.fetch_updates(), self.update_check_waker.clone());
+    }
+
+    fn request_update_policy(&mut self) {
+        if self.scopes().can_read && !self.mutation.is_pending() && !self.update_policy_load.is_pending() {
+            let client = self.client.clone();
+            self.update_policy_load.request((), move |_| client.fetch_host_update_policy());
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2973,6 +3013,7 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn toggle_host_update_policy(&mut self, instance_id: String, enabled: bool) {
+        self.update_policy_load.cancel();
         self.settings_error = None;
         self.settings_notice = Some("Updating recovery policy…".into());
         let client = self.client.clone();
@@ -2989,11 +3030,20 @@ impl DesktopSurfacesState {
     // Local desktop client self-update actions (explicit user control)
     // -----------------------------------------------------------------------
 
-    pub(super) fn change_desktop_update_channel(&mut self, channel: snapshot_updates::UpdateChannel) {
-        if self.desktop_update_channel == channel || self.update_check_pending() || self.fleet_busy()
-            || self.fleet.confirm.is_some() || self.client_update_confirm_install
+    fn desktop_update_transfer_active(&self) -> bool {
+        self.client_download_after_check.is_some()
             || matches!(self.client_update_phase, self_update::ClientUpdatePhase::Downloading { .. }
                 | self_update::ClientUpdatePhase::Installing { .. })
+    }
+
+    fn update_controls_locked(&self) -> bool {
+        self.desktop_update_transfer_active() || self.fleet_busy()
+            || self.fleet.confirm.is_some() || self.client_update_confirm_install
+    }
+
+    pub(super) fn change_desktop_update_channel(&mut self, channel: snapshot_updates::UpdateChannel) {
+        if self.desktop_update_channel == channel || self.update_controls_locked()
+            || (channel == snapshot_updates::UpdateChannel::Latest && !snapshot_updates::configured())
         {
             return;
         }
@@ -3015,41 +3065,40 @@ impl DesktopSurfacesState {
         self.latest_notes = None;
         self.client_update_phase = self_update::ClientUpdatePhase::Idle;
         self.client_update_last_notice = None;
+        self.clear_check_feedback();
         self.request_client_update_check();
     }
 
     pub(crate) fn request_client_update_check(&mut self) {
         if matches!(
             self.client_update_phase,
-            self_update::ClientUpdatePhase::Checking
-                | self_update::ClientUpdatePhase::Downloading { .. }
+            self_update::ClientUpdatePhase::Downloading { .. }
                 | self_update::ClientUpdatePhase::Installing { .. }
         ) {
             return;
         }
-        if self.fleet.checking_desktop {
+        self.fleet.checking_desktop = true;
+        self.start_desktop_check(true);
+    }
+
+    fn start_desktop_check(&mut self, refresh: bool) {
+        if self.desktop_check.is_some() {
             return;
-        }
-        self.client_update_confirm_install = false;
-        // A confirmed result stays on screen, and in the sidebar, until the new answer lands.
-        if matches!(
-            self.client_update_phase,
-            self_update::ClientUpdatePhase::Idle
-                | self_update::ClientUpdatePhase::Error { context: self_update::ErrorContext::Check, .. }
-        ) {
-            self.client_update_phase = self_update::ClientUpdatePhase::Checking;
         }
         let client = self.client.clone();
         let env = self.client_update_env.clone();
         let channel = self.desktop_update_channel;
-        self.fleet.checking_desktop = true;
-        self.client_update_check.request((), move |_| {
-            self_update::check_desktop_channel(&client, &env, channel, true)
-        });
+        self.desktop_check = Some(DesktopCheck { channel, refresh });
+        self.client_update_check.request(
+            move || self_update::check_desktop_channel(&client, &env, channel, refresh),
+            self.update_check_waker.clone(),
+        );
     }
 
     pub(crate) fn request_client_update_download(&mut self) {
-        self.check_before_client_update_download(false);
+        if !self.update_controls_locked() {
+            self.check_before_client_update_download(false);
+        }
     }
 
     fn check_before_client_update_download(&mut self, exact_fleet_version: bool) {

@@ -578,12 +578,12 @@ fn populated_settings() -> DesktopSurfacesState {
             notes: None,
             ..Default::default()
         }),
-        policy: Some(HostUpdatePolicy {
-            instance_id: "inst-1".into(),
-            available: true,
-            enabled: false,
-            reason: None,
-        }),
+    });
+    surfaces.update_policy = Some(HostUpdatePolicy {
+        instance_id: "inst-1".into(),
+        available: true,
+        enabled: false,
+        reason: None,
     });
 
     surfaces
@@ -1605,7 +1605,7 @@ fn settings_visual_fixture() {
         let mut host_top_with_offer = None;
         for (label, phase) in [
             ("idle", ClientUpdatePhase::Idle),
-            ("checking", ClientUpdatePhase::Checking),
+            ("checking", ClientUpdatePhase::Idle),
             ("available", ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 }),
             ("download-start", ClientUpdatePhase::Downloading {
                 offer: offer.clone(), progress: 0, stage: DownloadStage::Authorizing,
@@ -1727,10 +1727,13 @@ fn held_update_check_keeps_settings_responsive() {
     use std::time::Instant;
 
     let held = Arc::new(AtomicBool::new(true));
+    let failing = Arc::new(AtomicBool::new(false));
     let pending = Arc::new(AtomicUsize::new(0));
     let desktop_checks = Arc::new(AtomicUsize::new(0));
     let (origin, fixture) = spawn_disposable_http_with_concurrency(true, {
         let (held, pending, desktop_checks) = (held.clone(), pending.clone(), desktop_checks.clone());
+        let failing = failing.clone();
+        let recovery = AtomicBool::new(false);
         move |method, path, body| match (method, path) {
             ("GET", "/api/desktop-updates?current=1.11.0&refresh=1" | "/api/desktop-updates?current=1.12.0") => {
                 if path.ends_with("refresh=1") {
@@ -1741,12 +1744,19 @@ fn held_update_check_keeps_settings_responsive() {
                 while held.load(Ordering::SeqCst) && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(5));
                 }
-                (200, r#"{"available":false}"#.into())
+                if path.ends_with("refresh=1") && failing.load(Ordering::SeqCst) {
+                    (500, r#"{"error":"Fixture release lookup failed"}"#.into())
+                } else {
+                    (200, r#"{"available":false}"#.into())
+                }
             }
             ("GET", "/api/host-app-update") => (200, r#"{"instanceId":"inst-1","backendVersion":"1.12.0"}"#.into()),
-            ("GET", "/api/host-app-update-policy") => (200, r#"{"instanceId":"inst-1","available":true,"enabled":false}"#.into()),
+            ("GET", "/api/host-app-update-policy") => (200, serde_json::json!({
+                "instanceId": "inst-1", "available": true, "enabled": recovery.load(Ordering::SeqCst),
+            }).to_string()),
             ("POST", "/api/host-app-update-policy") => {
                 assert_eq!(serde_json::from_str::<Value>(body).unwrap()["enabled"], true);
+                recovery.store(true, Ordering::SeqCst);
                 (200, r#"{"instanceId":"inst-1","available":true,"enabled":true}"#.into())
             }
             ("GET", "/api/linked-host-updates") => (200, "[]".into()),
@@ -1757,6 +1767,7 @@ fn held_update_check_keeps_settings_responsive() {
     let mut surfaces = populated_settings();
     surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
     surfaces.updates_data = None;
+    surfaces.update_policy = None;
     surfaces.settings_tab = SettingsTab::Updates;
     let work_dir = surfaces.client_update_env.work_dir.clone();
     let mut rt = Runtime::new(
@@ -1781,14 +1792,15 @@ fn held_update_check_keeps_settings_responsive() {
     rt.frame(0.);
     click_key(&mut rt, "client-updates-check");
     pump(&mut rt, &|_| pending.load(Ordering::SeqCst) == 2, "both release lookups should be held");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Idle));
     click_key(&mut rt, "client-updates-check");
     click_key(&mut rt, "settings-tab-appearance");
     assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Appearance);
     click_key(&mut rt, "settings-tab-updates");
-    pump(&mut rt, &|s| s.updates_data.as_ref().and_then(|d| d.policy.as_ref()).is_some(),
+    pump(&mut rt, &|s| s.update_policy.is_some(),
         "recovery policy did not load while both release lookups were held");
     click_key(&mut rt, "updates-recovery-toggle");
-    let recovery_enabled = |s: &DesktopSurfacesState| s.updates_data.as_ref().and_then(|d| d.policy.as_ref()).is_some_and(|p| p.enabled);
+    let recovery_enabled = |s: &DesktopSurfacesState| s.update_policy.as_ref().is_some_and(|p| p.enabled);
     pump(&mut rt, &recovery_enabled, "recovery toggle did not save while both release lookups were held");
     assert!(rt.state.surfaces.update_check_pending());
     assert_eq!(desktop_checks.load(Ordering::SeqCst), 1, "duplicate clicks and navigation must not start another desktop check");
@@ -1796,6 +1808,34 @@ fn held_update_check_keeps_settings_responsive() {
     pump(&mut rt, &|s| !s.update_check_pending(), "the held check did not settle");
     assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Current { .. }));
     assert!(recovery_enabled(&rt.state.surfaces), "the release response must not undo a saved recovery toggle");
+
+    use snapshot_updates::UpdateChannel;
+    let (finish_latest, latest_result) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        let s = &mut s.surfaces;
+        s.desktop_update_channel = UpdateChannel::Latest;
+        s.desktop_check = Some(DesktopCheck { channel: UpdateChannel::Latest, refresh: true });
+        s.fleet.checking_desktop = true;
+        s.client_update_check.request(move || {
+            latest_result.recv_timeout(Duration::from_secs(8)).unwrap();
+            Err("Stale Latest error".into())
+        }, None);
+    });
+    rt.frame(1. / 60.);
+    held.store(true, Ordering::SeqCst);
+    failing.store(true, Ordering::SeqCst);
+    click_key(&mut rt, "updates-channel-stable");
+    assert_eq!(rt.state.surfaces.desktop_update_channel, UpdateChannel::Stable);
+    assert_eq!(snapshot_updates::UpdateChannel::load(&work_dir), UpdateChannel::Stable);
+    assert_eq!(desktop_checks.load(Ordering::SeqCst), 1, "channel change must not start a competing check");
+    finish_latest.send(()).unwrap();
+    pump(&mut rt, &|_| desktop_checks.load(Ordering::SeqCst) == 2, "the selected channel was not checked after the old one finished");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Idle), "the old channel error must not appear");
+    held.store(false, Ordering::SeqCst);
+    pump(&mut rt, &|s| !s.update_check_pending(), "the selected channel check did not settle");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Fixture release lookup failed")));
+    assert!(!rt.state.surfaces.pending_quit);
+
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     fixture.join().unwrap();
     if work_dir.exists() { std::fs::remove_dir_all(work_dir).unwrap(); }

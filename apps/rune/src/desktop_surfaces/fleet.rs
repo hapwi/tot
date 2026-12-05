@@ -286,7 +286,7 @@ pub(super) struct Fleet {
     host_start: Latest<(Target, Result<HostUpdateView, String>)>,
     peer_starts: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
     next: f64,
-    discovery: Latest<Discovery>,
+    discovery: Latest<Result<UpdatesSnapshot, String>>,
     discover_at: Option<f64>,
     offline_long: bool,
     pub disconnected_since: Option<f64>,
@@ -311,12 +311,6 @@ impl Fleet {
             ..Default::default()
         }
     }
-}
-
-/// A quiet background read of what can be updated, using the host's cached release check.
-struct Discovery {
-    updates: Result<UpdatesSnapshot, String>,
-    desktop: Option<Result<Option<ClientUpdateOffer>, String>>,
 }
 
 /// How often updates are looked for away from Settings › Updates. The host caches its own
@@ -1119,11 +1113,14 @@ impl DesktopSurfacesState {
         match action {
             SidebarCapsuleAction::Retry => self.request_client_update_download(),
             SidebarCapsuleAction::RestartDesktop => {
+                if self.update_check_pending() || self.update_controls_locked() {
+                    return;
+                }
                 if matches!(&self.client_update_phase, self_update::ClientUpdatePhase::Ready { offer, .. }
                     if offer.returning_to_stable)
                 {
-                    self.open_updates();
                     self.client_update_confirm_install = true;
+                    self.open_updates();
                 } else {
                     self.confirm_client_update_install();
                 }
@@ -1159,23 +1156,16 @@ impl DesktopSurfacesState {
                     ..
                 }
         );
-        let env = desktop.then(|| self.client_update_env.clone());
-        let channel = self.desktop_update_channel;
+        if desktop {
+            self.start_desktop_check(false);
+        }
         let client = self.client.clone();
-        self.fleet.discovery.request((), move |_| Discovery {
-            updates: client.fetch_updates(),
-            desktop: env.map(|env| self_update::check_desktop_channel(&client, &env, channel, false)),
-        });
+        self.fleet.discovery.request((), move |_| client.fetch_updates());
+        self.request_update_policy();
         self.read_peers();
     }
 
-    fn apply_discovery(&mut self, found: Discovery) {
-        if self.update_check_pending() {
-            return;
-        }
-        if let Ok(data) = found.updates {
-            self.updates_data = Some(data);
-        }
+    pub(super) fn apply_background_desktop_check(&mut self, result: Result<Option<ClientUpdateOffer>, String>) {
         // Only a settled phase takes a background answer; a check, download or install the
         // user started keeps its own state, and background failures stay quiet.
         let settled = matches!(
@@ -1187,8 +1177,8 @@ impl DesktopSurfacesState {
                     ..
                 }
         );
-        match found.desktop {
-            Some(Ok(Some(offer))) if settled => {
+        match result {
+            Ok(Some(offer)) if settled => {
                 self.client_update_phase = ClientUpdatePhase::Available {
                     offer,
                     checked_at_ms: self_update::now_ms(),
@@ -1197,7 +1187,7 @@ impl DesktopSurfacesState {
                     self.open_latest_notes();
                 }
             }
-            Some(Ok(None)) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
+            Ok(None) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
                 self.client_update_phase = ClientUpdatePhase::Current {
                     checked_at_ms: self_update::now_ms(),
                 };
@@ -1407,7 +1397,7 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn confirm_sidebar_fleet_update(&mut self) {
-        if self.update_check_pending() || self.fleet_busy() {
+        if self.update_check_pending() || self.update_controls_locked() {
             return;
         }
         let plan = self.update_plan();
@@ -1426,7 +1416,7 @@ impl DesktopSurfacesState {
             return;
         };
         let current = self.update_plan();
-        if self.fleet_busy()
+        if self.update_controls_locked()
             || plan.count() == 0
             || !plan.hosts.iter().all(|t| current.hosts.contains(t))
             || (plan.desktop.is_some() && plan.desktop != current.desktop)
@@ -1445,7 +1435,7 @@ impl DesktopSurfacesState {
     }
 
     fn start_fleet_run(&mut self, plan: Plan) {
-        if self.fleet_busy() || plan.count() == 0 {
+        if self.update_controls_locked() || plan.count() == 0 {
             return;
         }
         self.fleet.feedback = None;
@@ -1568,7 +1558,7 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn retry_failed_fleet_updates(&mut self) {
-        if self.fleet_busy() {
+        if self.update_check_pending() || self.update_controls_locked() {
             return;
         }
         let now_ms = self_update::now_ms();
@@ -2321,7 +2311,8 @@ impl DesktopSurfacesState {
     /// Settings › Updates › Check for updates. The last confirmed results stay in place until
     /// fresh ones land, so the page, its cards and the sidebar indicator never blink.
     pub(super) fn refresh_update_page(&mut self) {
-        if self.update_check_pending() {
+        self.request_update_policy();
+        if self.update_check_pending() || self.update_controls_locked() || !self.scopes().can_read {
             return;
         }
         // The manual check supersedes a background read, whose older answer must not land after it.
@@ -2521,8 +2512,10 @@ impl DesktopSurfacesState {
             changed |= self.advance_fleet_run(now_ms);
         }
 
-        if let Some(found) = self.fleet.discovery.take() {
-            self.apply_discovery(found);
+        if let Some(Ok(data)) = self.fleet.discovery.take()
+            && !self.fleet.checking_host
+        {
+            self.updates_data = Some(data);
             changed = true;
         }
 
@@ -2652,7 +2645,7 @@ fn sidebar_offer_card<S: 'static>(
     let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
     let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
     let lifecycle_visible = matches!(&s.client_update_phase,
-        ClientUpdatePhase::Checking | ClientUpdatePhase::Downloading { .. }
+        ClientUpdatePhase::Downloading { .. }
         | ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Installing { .. }
         | ClientUpdatePhase::Error { context: ErrorContext::Download | ErrorContext::Install, .. });
     let title = if count > 1 {
@@ -2772,11 +2765,7 @@ fn sidebar_offer_card<S: 'static>(
 
     // Clear restart confirmation copy.
     if count > 0 {
-        let resumes_threads = s
-            .updates_data
-            .as_ref()
-            .and_then(|d| d.policy.as_ref())
-            .is_some_and(|p| p.enabled);
+        let resumes_threads = s.update_policy.as_ref().is_some_and(|p| p.enabled);
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
         let restart_copy = if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
@@ -2872,7 +2861,7 @@ fn sidebar_offer_card<S: 'static>(
         footer = footer.child(primary_button(
             "sidebar-update-confirm",
             "Update & restart",
-            checking || s.fleet_busy(),
+            checking || s.update_controls_locked(),
             c,
             move |root: &mut S| {
                 write(root).confirm_sidebar_fleet_update();

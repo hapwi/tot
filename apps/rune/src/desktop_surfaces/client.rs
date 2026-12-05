@@ -1053,17 +1053,14 @@ impl DesktopClient {
                 )
                 .ok()
             });
-        let policy = self
-            .get_json::<HostUpdatePolicy>("/api/host-app-update-policy")
-            .ok();
-        if host_update.is_none() && policy.is_none() {
-            return Err("Could not read host update status.".into());
-        }
         Ok(UpdatesSnapshot {
             host_update,
             release_check,
-            policy,
         })
+    }
+
+    pub(super) fn fetch_host_update_policy(&self) -> Result<HostUpdatePolicy, String> {
+        self.get_json("/api/host-app-update-policy")
     }
 
     pub fn start_host_update(

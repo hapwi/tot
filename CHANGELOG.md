@@ -14,6 +14,7 @@ Candidate: 1.13.0
 ### Desktop
 
 - Settings → Updates returns to Up to date after an install and stays compact when there are no notes. Stable and Latest show build labels without commit hashes.
+- Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
 - Draft files appear in a drawer attached to the composer.
 
 ### Development and packaging

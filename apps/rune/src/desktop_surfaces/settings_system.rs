@@ -1123,11 +1123,9 @@ fn desktop_update_channel_row<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> El {
-    use super::{self_update::ClientUpdatePhase, snapshot_updates::UpdateChannel};
+    use super::snapshot_updates::UpdateChannel;
     let configured = super::snapshot_updates::configured();
-    let blocked = s.update_check_pending() || s.fleet_busy() || s.fleet.confirm.is_some()
-        || s.client_update_confirm_install
-        || matches!(s.client_update_phase, ClientUpdatePhase::Downloading { .. } | ClientUpdatePhase::Installing { .. });
+    let blocked = s.update_controls_locked();
     let mut picker = super::ui::segment_track("desktop-update-channel", c).label("Update channel");
     for (channel, key, label) in [
         (UpdateChannel::Stable, "updates-channel-stable", "Stable"),
@@ -1177,12 +1175,6 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
                 None,
             ),
         },
-        ClientUpdatePhase::Checking => (
-            "Checking for updates",
-            notice.unwrap_or("Looking for a new desktop version on the selected update channel.").into(),
-            c.secondary,
-            None,
-        ),
         ClientUpdatePhase::Current { .. } => (
             "Up to date",
             notice.unwrap_or("This desktop is running the latest version on its update track.").into(),
@@ -1521,21 +1513,20 @@ pub(super) fn settings_updates_actions<S: 'static>(
     c: &ThemeColors,
 ) -> El {
     let checking = s.update_check_pending();
-    let busy = checking || s.mutation.is_pending();
+    let busy = checking || s.update_controls_locked();
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
-    let working = s.fleet_busy();
     let update_all = (plan.count() > 1 && !confirming).then(|| {
-        primary_button("updates-all", "Update all", working || busy, c,
+        primary_button("updates-all", "Update all", busy || s.mutation.is_pending(), c,
             move |root: &mut S| {
                 let s = write(root);
-                if !s.update_check_pending() { s.fleet.confirm = Some(plan.clone()); }
+                if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
             })
     });
     row().key("settings-update-tools").gap(8.).items_center().instant_changes()
         .children(update_all)
         .child(secondary_button("client-updates-check".into(), if checking { "Checking…" } else { "Check for updates" },
-            false, busy || working || confirming || !s.scopes().can_read, c,
+            false, busy || !s.scopes().can_read, c,
             move |root: &mut S| write(root).refresh_update_page()).w(140.))
 }
 
@@ -1616,7 +1607,7 @@ pub fn settings_updates_body<S: 'static>(
                 run_actions = run_actions.child(primary_button(
                     "updates-fleet-retry",
                     "Retry failed",
-                    false,
+                    checking || s.update_controls_locked(),
                     c,
                     move |root: &mut S| write(root).retry_failed_fleet_updates(),
                 ));
@@ -1694,8 +1685,8 @@ pub fn settings_updates_body<S: 'static>(
                 .child(txt(&message, META, c.secondary).w_full().wrap().role("status")));
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
-            top = top.child(primary_button(key, "Update", working || checking, c,
-                move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(one.clone()); } }));
+            top = top.child(primary_button(key, "Update", checking || s.update_controls_locked(), c,
+                move |root: &mut S| { let s = write(root); if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(one.clone()); } }));
         }
         let progress = status.and_then(|view| view.request.as_ref().filter(|_| view.updating()))
             .and_then(|request| request.progress)
@@ -1727,47 +1718,46 @@ pub fn settings_updates_body<S: 'static>(
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
         body = body.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(), peer.version.as_deref(), peer.error.as_deref(), target, !peer.control));
     }
-    if let Some(data) = &s.updates_data {
-        if let Some(policy) = &data.policy {
-            let enabled = policy.enabled;
-            let inst_id = policy.instance_id.clone();
-            let desc = policy.reason.as_deref();
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(8.)
-                    .child(txt("Update recovery", SECTION_TITLE, c.text))
-                    .child(card_box(
-                        row()
-                            .w_full()
-                            .padding(12.)
-                            .gap(10.)
-                            .items_center()
-                            .child(
-                                col()
-                                    .grow(1.)
-                                    .shrink()
-                                    .min_w(0.)
-                                    .gap(2.)
-                                    .child(txt("Resume threads after updates", LABEL, c.text))
-                                    .children(desc.map(|copy| txt(copy, META, c.secondary).w_full().wrap())),
-                            )
-                            .child(toggle_pill(
-                                "updates-recovery-toggle",
-                                "Resume threads after updates",
-                                enabled,
-                                !can_manage || mutating || !policy.available,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).toggle_host_update_policy(inst_id.clone(), !enabled);
-                                },
-                            )),
-                        c,
-                        10.,
-                    )),
-            );
-        }
-    } else if busy {
+    if let Some(policy) = &s.update_policy {
+        let enabled = policy.enabled;
+        let inst_id = policy.instance_id.clone();
+        let desc = policy.reason.as_deref();
+        body = body.child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(txt("Update recovery", SECTION_TITLE, c.text))
+                .child(card_box(
+                    row()
+                        .w_full()
+                        .padding(12.)
+                        .gap(10.)
+                        .items_center()
+                        .child(
+                            col()
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .gap(2.)
+                                .child(txt("Resume threads after updates", LABEL, c.text))
+                                .children(desc.map(|copy| txt(copy, META, c.secondary).w_full().wrap())),
+                        )
+                        .child(toggle_pill(
+                            "updates-recovery-toggle",
+                            "Resume threads after updates",
+                            enabled,
+                            !can_manage || mutating || !policy.available,
+                            c,
+                            move |root: &mut S| {
+                                write(root).toggle_host_update_policy(inst_id.clone(), !enabled);
+                            },
+                        )),
+                    c,
+                    10.,
+                )),
+        );
+    }
+    if s.updates_data.is_none() && busy {
         body = body.child(txt("Reading host update status…", BODY, c.secondary));
     }
 

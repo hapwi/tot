@@ -1683,6 +1683,7 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     pump_until(&mut rt, |s| {
         matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Available { .. })
             && s.surfaces.updates_data.is_some()
+            && s.surfaces.update_policy.is_some()
             && !s.surfaces.update_check_pending()
     });
     click_key(&mut rt, "client-updates-notes");
@@ -2107,7 +2108,6 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
             notes: None,
             ..Default::default()
         }),
-        policy: None,
     });
     surfaces.fleet.peers = serde_json::from_value(state.lock().unwrap().peers.clone()).unwrap();
     surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "0.81.0");
@@ -2377,7 +2377,6 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_blocks_peer
             notes: None,
             ..Default::default()
         }),
-        policy: None,
     });
     surfaces.fleet.peers = vec![super::fleet::Peer {
         id: "p1".into(),
@@ -2521,7 +2520,6 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
             notes: None,
             ..Default::default()
         }),
-        policy: None,
     });
     surfaces.fleet.peers = vec![super::fleet::Peer {
         id: "peer-rem".into(),
@@ -2770,7 +2768,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             notes: None,
             ..Default::default()
         }),
-        policy: None,
     });
     surfaces.fleet.peers = vec![
         super::fleet::Peer {
@@ -2897,7 +2894,6 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
             notes: None,
             ..Default::default()
         }),
-        policy: None,
     });
 
     let mut rt = Runtime::new(st, crate::workspace_view::view, (1180., 760.), Env::new(true, 1.));
