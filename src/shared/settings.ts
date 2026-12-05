@@ -213,6 +213,7 @@ export interface InputReceipt {
   }[];
 }
 export type StoredPhoto = Omit<Photo, "url"> & {
+  imageDimensions?: { width: number; height: number };
   path: string;
   uploadedAt: number;
   claimed?: string;
