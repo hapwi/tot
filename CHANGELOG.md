@@ -4,6 +4,8 @@
 
 ### Projects and workers
 
+- Browser tools in project chats, workers, and personas wait briefly for the sending computer’s browser details, just like Main Tot. Scheduled work stays on its original browser unless you explicitly switch it.
+- Project workers can use the same shared skills as the request that started their work.
 - Tot gives private workers shorter instructions focused on their assignment and carries existing merge approval to the worker who owns the PR. Required checks, approvals and holds still apply.
 
 ### Development and packaging
