@@ -318,21 +318,22 @@ impl State {
             });
         let host = self.host.clone();
         match self.target() {
-            target @ (History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
+            History::Main if self.embedded || self.history_loaded => {
+                self.history.request((), move |_| host.history_with_receipt(None, false, None, None, tracking.as_deref()));
+            }
+            target @ (History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
                     let (thread, project, environment) = match target {
-                        History::Thread(thread) => (thread, true, None),
-                        History::OwnedWorker { thread, .. } => (thread, false, None),
-                        History::WorkerReference(thread, environment) => (thread, false, environment),
+                        History::Main => (None, false, None),
+                        History::Thread(thread) => (Some(thread), true, None),
+                        History::OwnedWorker { thread, .. } => (Some(thread), false, None),
+                        History::WorkerReference(thread, environment) => (Some(thread), false, environment),
                         _ => unreachable!(),
                     };
                     self.worker_history.request(move || {
-                        host.history_with_receipt(Some(&thread), project, None, environment.as_deref(), tracking.as_deref())
+                        host.history_with_receipt(thread.as_deref(), project, None, environment.as_deref(), tracking.as_deref())
                     }, self.wake.clone());
                 }
-            }
-            History::Main => {
-                self.history.request((), move |_| host.history_with_receipt(None, false, None, None, tracking.as_deref()));
             }
             target => {
                 self.history.cancel();
@@ -677,7 +678,30 @@ impl State {
         }
     }
 
+    fn cold_channel_receipt_key(&self) -> Option<&str> {
+        if self.catalog_loaded || self.read_receipt_store.is_none() || !self.read_receipts_initialized {
+            return None;
+        }
+        match &self.page {
+            Page::Main => Some("main"),
+            Page::Project(id) | Page::Persona { id, thread: None } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn history_reply_after_receipt(&self, key: &str) -> Option<&str> {
+        if !self.history_loaded { return None; }
+        let after = self.read_receipts.get(key)?;
+        let mut rows = self.older_messages.iter().chain(&self.messages);
+        // A live history window can prove order only if it contains the saved boundary.
+        rows.find(|message| message.matches_reply(after))?;
+        Some(rows.rev().find_map(Message::completed_reply_id).unwrap_or(after))
+    }
+
     fn opening_reply(&self) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+        if let Some(key) = self.cold_channel_receipt_key() {
+            return Some((key.into(), self.history_reply_after_receipt(key)?));
+        }
         let (key, latest) = self.transcript_reply()?;
         if !self.page.is_worker() && self.history_loaded && self.history_error.is_none()
             && self.read_receipts.get(key.as_ref()).is_some_and(|after| after == latest) {
@@ -695,7 +719,7 @@ impl State {
         if self.unread_visit.is_some() { return; }
         let Some((key, latest)) = self.opening_reply() else { return; };
         let Some(after) = self.read_receipts.get(key.as_ref()).filter(|&after| after != latest) else { return; };
-        if self.page.is_worker() || self.reply_is_unread(&key, latest) {
+        if self.page.is_worker() || self.cold_channel_receipt_key().is_some() || self.reply_is_unread(&key, latest) {
             self.unread_visit = Some(UnreadVisit::Waiting { after: after.clone(), lookback: 2, live: false });
         }
     }
@@ -759,7 +783,10 @@ impl State {
         let expired = std::time::Instant::now() >= opening.expires;
         if opening.check_unread && !expired && self.history_error.is_none() {
             let needs_live_catalog = self.read_receipt_store.is_some()
-                && !self.catalog_loaded && !self.page.is_worker();
+                && !self.catalog_loaded && !self.page.is_worker()
+                && self.cold_channel_receipt_key().is_none_or(|key| {
+                    self.read_receipts.contains_key(key) && self.history_reply_after_receipt(key).is_none()
+                });
             let needs_worker_history = self.worker_history_cached && self.worker_receipt_key()
                 .and_then(|key| self.read_receipts.get(&key))
                 .is_some_and(|after| {
@@ -2736,5 +2763,7 @@ enum ChatLink { InApp, System(String), Blocked }
 mod project_pin_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod cold_open_tests;
 #[cfg(test)]
 mod work_area_tests;
