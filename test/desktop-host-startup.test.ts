@@ -28,6 +28,7 @@ test("released host source loads host links without the development checkout", a
     "scripts/routine-webhook-relay.ts",
     "backend/packages/contracts/src/projectWorkerUpdate.ts",
     "backend/packages/shared/src/idleThreadDeletion.ts",
+    "backend/packages/shared/src/projectWorkerQuestion.ts",
     "vendor/hapstack/LICENSE",
   ])
     assert.ok(files.includes(name), name);

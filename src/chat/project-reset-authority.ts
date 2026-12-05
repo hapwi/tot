@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAsyncUserQuestion, isProjectWorkerThread } from "../../backend/packages/shared/src/projectWorkerQuestion.ts";
 import { actingFor, type ActingFor } from "../acting-for.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
@@ -100,8 +101,12 @@ export function projectDecisionRunId(
   const turn = request.providerTurnId &&
     projection.providerTurns?.find((item) => item.id === request.providerTurnId);
   const attempt = turn && projection.attempts?.find((item) => item.id === turn.runAttemptId);
+  const question = isAsyncUserQuestion(request) && isProjectWorkerThread(projection.thread) &&
+    projection.turnItems?.find((item) =>
+      item.type === "user_input_request" && item.requestId === request.id && item.nodeId === request.nodeId);
   return node?.runId ?? projection.runs?.find((run) =>
     run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
+    (question ? question.runId : null) ??
     (attempt ? attempt.runId : null) ??
     (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
 }

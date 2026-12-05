@@ -2406,6 +2406,51 @@ test("the project bot can answer its pending worker question without exposing ra
   assert.equal(f.nativeCalls.length, 3);
 });
 
+test("an earlier completed run's coordination question does not block an authorized worker follow-up", async (t) => {
+  const f = workerQuestionFixture(t);
+  const [first] = f.worker.runs;
+  first!.status = "completed";
+  first!.completedAt = "2026-10-20T00:01:00Z";
+  const latest = nativeRun("continued-worker", f.target.threadId, "completed", {
+    ordinal: 2, rootNodeId: "continued-root", completedAt: "2026-10-20T00:02:00Z",
+  });
+  f.worker.runs.push(latest);
+  const input = {
+    action: "follow-up", threadId: f.target.threadId, runId: latest.id,
+    message: "Continue the worker's existing assignment.",
+    evidence: "Ask Grok to research this", clientRequestId: "continue-existing",
+  };
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: unknown[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, args: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, args as never);
+    sends.push(args.text);
+    return { threadId: args.threadId, messageId: args.messageId, runId: "follow-up-run", delivery: "started" };
+  });
+  const answer = await f.call("t3_pending_request_respond", {
+    ...f.target, answers: { url: "https://example.com/" },
+  });
+  assert.equal(answer.result.content[0].text, "Choose a pending user question on the worker's current run.");
+  for (const [kind, nodeId] of [
+    ["user_input", "continued-root"], ["permission", "worker-root"], ["user_input", "unknown"],
+  ] as const) {
+    Object.assign(f.question, { kind, nodeId });
+    const blocked = await f.call("tot_worker_control", input);
+    assert.match(blocked.result.content[0].text, /pending decision/);
+  }
+  Object.assign(f.question, { kind: "user_input", nodeId: "earlier-question-node" });
+  f.worker.turnItems.push({
+    type: "user_input_request", requestId: f.question.id, runId: first!.id, nodeId: f.question.nodeId,
+  } as ChatProjection["turnItems"][number]);
+  const sent = await f.call("t3_thread_send", {
+    threadId: input.threadId, message: input.message, clientRequestId: "send-existing",
+  });
+  assert.equal(sent.result.structuredContent?.delivery, "started", sent.result.content?.[0]?.text);
+  const continued = await f.call("tot_worker_control", input);
+  assert.equal(continued.result.structuredContent?.runId, "follow-up-run", continued.result.content?.[0]?.text);
+  assert.deepEqual(sends, [input.message]);
+});
+
 test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
   const f = signedWorkerFixture(t);
   const bot = f.projections.get(f.botId)!;
