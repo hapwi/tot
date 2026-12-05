@@ -909,6 +909,23 @@ test("empty project follow-through is silent, but direct empty replies and follo
   assert.equal(f.threads.working(bot.id), false);
 });
 
+test("a silent worker wake does not hide a missing answer to a user who steered it", async (t) => {
+  const f = fixture(t);
+  const { bot, threadId } = await seedWorkerCompletion(f);
+  const [parent, wake] = f.projection.runs;
+  const followup = await f.threads.send(bot.id, "Where is the report?", "report", "report");
+  f.projection.messages.push(nativeMessage(followup.messageId!, { threadId, runId: wake!.id }));
+  wake!.status = "completed";
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+
+  assert.deepEqual([...f.replies], [[
+    "act-as-reply:handoff", `[[act-as:${bot.id}]]\n\nCalendar finished without a reply.`,
+  ]]);
+  assert.equal(f.store.get(`act-as-result:${parent!.userMessageId}`), null);
+  assert.equal(f.store.get(`act-as-outcome:${parent!.userMessageId}`), "completed");
+  assert.equal(f.store.get(`act-as-outcome:${followup.messageId}`), "empty-reply");
+});
+
 test("the project bot delivers its worker assessment and a later steered reply separately", async (t) => {
   const f = fixture(t);
   const { bot, threadId } = await seedWorkerCompletion(f);
