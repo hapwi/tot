@@ -818,7 +818,7 @@ impl Host {
                 let has = |key: &str, value: &str| query.iter().any(|(k, v)| k == key && v == value);
                 let supported = match url.path() {
                     "/api/photo" => query.len() == 1 && has("id", &item.id),
-                    "/api/media" => item.is_image() && query.len() == 2 && has("attachmentId", &item.id)
+                    "/api/media" => query.len() == 2 && has("attachmentId", &item.id)
                         && query.iter().any(|(key, value)| key == "messageId" && !value.is_empty()),
                     _ => false,
                 };
@@ -830,14 +830,28 @@ impl Host {
             _ => Err(invalid()),
         }
     }
+    pub(crate) fn pdf_preview_url(&self, item: &Attachment) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Ticket { token: String }
+        let url = self.attachment_url(item)?;
+        let ticket: Ticket = self.execute(self.client.get(url)
+            .header("x-tot-request", "1").header("x-tot-document-preview", "1"))?;
+        if ticket.token.len() != 43 || !ticket.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err("Tot returned an invalid preview address.".into());
+        }
+        let mut url = self.origin.clone();
+        url.set_query(Some("pdf-preview"));
+        url.set_fragment(Some(&ticket.token));
+        Ok(url.to_string())
+    }
     pub(crate) fn attachment_bytes(&self, item: &Attachment) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let limit = if item.is_image() { 10 * 1024 * 1024 } else { 50 * 1024 * 1024 };
         if item.size_bytes > limit { return Err("This attachment exceeds the download limit.".into()); }
         let url = self.attachment_url(item)?;
-        let published = url.path() == "/api/media";
+        let published_image = url.path() == "/api/media" && item.is_image();
         let response = self.response(self.client.get(url))?;
-        if published {
+        if published_image {
             let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok())
                 .and_then(|value| value.split(';').next());
             if !matches!(mime, Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))

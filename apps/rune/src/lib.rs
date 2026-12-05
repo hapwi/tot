@@ -2015,6 +2015,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     { changed |= workspace_view::composer_dictation::poll(s, tx); }
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
+    changed |= workspace_view::document_preview::poll(s, tx);
     if changed || s.media.check_due() { changed |= workspace_view::chat_media::load_visible(s); }
     changed |= browser_chrome && browser_changed;
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());

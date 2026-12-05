@@ -289,9 +289,8 @@ export class StateProjector {
     const request = row.role === "user" && row.work_id
       ? store.get(`work-source:${row.work_id}`)
       : null;
-    const threadImages = row.role === "assistant"
-      ? store.get(`message-thread-images:${row.id}`)?.images ?? []
-      : [];
+    const published = row.role === "assistant" ? store.get(`message-thread-images:${row.id}`) : null;
+    const threadAttachments = published?.attachments ?? published?.images.map((image) => ({ ...image, type: "image" as const })) ?? [];
     return {
       ...row,
       ...(row.role === "assistant" && row.id.includes(":act-as-reply:") && {
@@ -310,10 +309,9 @@ export class StateProjector {
           .map((id) => store.get(`photo:${id}`))
           .filter((photo): photo is NonNullable<typeof photo> => photo !== null)
           .map(photoView),
-        ...threadImages.map((image) => ({
-          ...image,
-          type: "image" as const,
-          url: `/api/media?${new URLSearchParams({ messageId: row.id, attachmentId: image.id })}`,
+        ...threadAttachments.map((attachment) => ({
+          ...attachment,
+          url: `/api/media?${new URLSearchParams({ messageId: row.id, attachmentId: attachment.id })}`,
         })),
       ],
     };
