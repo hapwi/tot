@@ -17,6 +17,7 @@ Candidate: 1.12.0
 - Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
 - Settings → Updates shows when your desktop is up to date after an install and keeps the card compact when there are no notes to show. Stable and Latest show build labels without commit hashes, and What’s new groups notes by release.
 - Linux docks recognize a running Tot window and show its app icon.
+- Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
 

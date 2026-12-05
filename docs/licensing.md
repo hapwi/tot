@@ -13,6 +13,9 @@ The root [MIT license](../LICENSE) covers Tot-owned code. It does not replace th
 
 These paths describe the packaging rules, not a complete third-party inventory or a release clearance.
 
+Optional local Linux browser-media AppImages carry their own notices and corresponding source.
+See [Linux browser media](linux-browser-media.md#distribution) for the codec rights boundary.
+
 ## Provider SDKs
 
 Tot obtains both SDKs from the frozen backend pnpm graph. The T3 reference at `c7de676dea6b165ea863fb12762c8cee9ca5f966` uses newer versions and installs production externals into its desktop staging areas. T3 also patches its Cursor SDK. Neither T3's packaging nor its patch establishes rights for Tot.

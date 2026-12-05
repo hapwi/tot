@@ -159,17 +159,14 @@ The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser is 
 
 If an X post or another site cannot play video in Tot on Linux, run
 `tot-desktop --check-browser-media`, or pass the same flag directly to the AppImage.
-The check uses `gst-inspect-1.0` and a temporary registry. It reports reference H.264/AAC
-components without launching Tot or installing anything. If the inspector is missing on
-Debian or Ubuntu, it is in `gstreamer1.0-tools`.
+The check uses a temporary registry and reports reference H.264/AAC components without
+launching Tot or installing anything. AppImages that include the media payload use their own
+probe. Other AppImages use the distro's `gst-inspect-1.0` (`gstreamer1.0-tools` on Debian or Ubuntu).
 
-Use your distro's matching package versions. On Arch, `gst-plugins-good` and `gst-libav`
-restored playback in an isolated WebKitGTK test against a public X post. On Debian or Ubuntu,
-the corresponding packages are `gstreamer1.0-plugins-good` and `gstreamer1.0-libav`.
-The AppImage uses the host's GStreamer and does not bundle codec libraries.
-If you already have trusted, ABI-compatible plugins in a private directory, you
-can pass that directory in `GST_PLUGIN_PATH` for a one-off launch without changing the system
-registry or search path.
+AppImages without the optional media payload use host codecs. In that case, use your distro's
+matching versions of `gst-plugins-good` and `gst-libav` on Arch, or
+`gstreamer1.0-plugins-good` and `gstreamer1.0-libav` on Debian or Ubuntu. For local packaging
+and the support boundary, see [Linux browser media](linux-browser-media.md).
 
 The check does not guarantee playback. Compare a known local H.264/AAC MP4, or use
 **Open externally** on the Browser toolbar for the same post. Site format, network access,
