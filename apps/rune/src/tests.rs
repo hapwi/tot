@@ -2460,10 +2460,11 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
                 }
                 assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
-                assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));
+                let mut previews = elements.iter().filter(|e| !e.exiting && e.label.as_deref() == Some("Preview plan.txt"));
+                let attachment = previews.next().expect("sent document preview");
+                assert!(previews.next().is_none(), "one document preview per message");
                 let [x, y, w, h] = find(rt, &key).expect("stable message key");
                 let h = if matches!(page, Page::Project(_)) {
-                    let attachment = elements.iter().find(|e| e.label.as_deref() == Some("Save plan.txt")).unwrap();
                     attachment.rect[1] + attachment.rect[3] - y
                 } else { h };
                 let [_, prev_y, _, prev_h] = find(rt, "entry/previous").unwrap();
