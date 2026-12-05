@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Worker threads
+
+- Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

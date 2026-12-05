@@ -442,6 +442,7 @@ it("readThread and sendToThread reach threads in other projects", async () => {
   ];
   const foreignProjectId = ProjectId.make("project-mcp-orchestrator-foreign");
   const foreignThreadId = ThreadId.make("thread-mcp-orchestrator-foreign");
+  const projectBotId = ThreadId.make("tot-project-bot:fixture");
   const parentProjection = {
     thread: baseThread({
       threadId: parentThreadId,
@@ -502,12 +503,13 @@ it("readThread and sendToThread reach threads in other projects", async () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) => {
             if (threadId === parentThreadId) return Effect.succeed(parentProjection);
-            if (threadId === foreignThreadId) return Effect.succeed(foreignProjection(threadId));
+            if (threadId === foreignThreadId || threadId === projectBotId)
+              return Effect.succeed(foreignProjection(threadId));
             return Effect.die(`unexpected thread ${threadId}`);
           },
           getThreadShell: (threadId) =>
             Effect.succeed(
-              threadId === foreignThreadId
+              threadId === foreignThreadId || threadId === projectBotId
                 ? (foreignProjection(threadId).thread as unknown as OrchestrationV2ThreadShell)
                 : threadId === parentThreadId
                   ? parentShell
@@ -524,7 +526,8 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                     type: "command_execution" as const, id: TurnItemId.make("command-1"), threadId,
                     runId: null, ordinal: 1, status: "failed" as const, nodeId: null, nativeItemRef: null,
                     providerThreadId: null, providerTurnId: null, parentItemId: null,
-                    title: "SECRET_TITLE", input: "SECRET_INPUT", output: "SECRET_OUTPUT", exitCode: 1,
+                    title: "SECRET_TITLE", input: "node --test test/worker.test.ts SECRET_INPUT",
+                    output: "SECRET_OUTPUT", exitCode: 1,
                     startedAt: now, completedAt: now, updatedAt: now,
                   },
                 },
@@ -533,7 +536,8 @@ it("readThread and sendToThread reach threads in other projects", async () => {
               hasMore: false,
             }),
           getProjectThreadRecords: (input) =>
-            input.threadId === foreignThreadId && input.projectId === foreignProjectId
+            (input.threadId === foreignThreadId || input.threadId === projectBotId) &&
+            input.projectId === foreignProjectId
               ? Effect.succeed(foreignProjection(input.threadId))
               : Effect.fail(
                   new ThreadManagementService.ThreadManagementThreadNotFoundError({
@@ -582,9 +586,16 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
     const progress = yield* service.readThread(makeScope(), { threadId: foreignThreadId, view: "worker-progress" });
     expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1"]);
-    expect(progress.items[1]).toMatchObject({ title: "Command", workerProgress: true, status: "failed" });
+    expect(progress.items[1]).toMatchObject({
+      title: "Run script", workerProgress: true, status: "failed",
+      workerContext: { preview: "node --test worker.test.ts …" },
+    });
     expect(JSON.stringify(progress)).not.toContain("SECRET_");
-
+    expect(foreign.items.every((item) => item.workerContext === undefined)).toBe(true);
+    const conversation = yield* service.readThread(makeScope(), {
+      threadId: projectBotId, view: "worker-progress",
+    }).pipe(Effect.flip);
+    expect(conversation.code).toBe("invalid_request");
 
     const sent = yield* service.sendToThread(makeScope(), {
       threadId: foreignThreadId,
