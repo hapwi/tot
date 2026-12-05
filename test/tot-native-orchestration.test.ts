@@ -4268,6 +4268,50 @@ test("a named cross-project start recovers old verified inputs without forwardin
 });
 
 
+test("a named request to get work started preserves the local handoff and its packaging limit", async (t) => {
+  const { f, post, send, recipientCommands, steer } = contextualAssignmentFixture(t);
+  const request = "Can we host on studioservices.com and create a download page? Keep source files out of packaged builds. Add an App Store button but leave it disabled.";
+  const contact = "Can we use Rune for downloads on Studio Services? Can you tell that bot to start this work?";
+  const packaging = "And for the source files. We plan to open source the project eventually but the packaged apps should not incldue the source code if we dont need to. How can we make it so it's not leaked?";
+  const deferral = "Studio Services isn't set up yet. Then we can host there.";
+  const local = "Can we also start the Studo Services changes locally? Tell the bot.";
+  const start = "okay weneed the Studio Services work started";
+  await post("original", request);
+  steer();
+  await post("contact", contact);
+  const constraint = await post("packaging", packaging);
+  await post("deferral", deferral);
+  await post("local", local);
+  await post("other-project", "Ship and release everything.");
+  const current = await post("start", start);
+  const quotes = [request, contact, packaging, local, start];
+  assert.match((await send([request, packaging, contact, local, start])).content[0].text,
+    /complete original user instruction/);
+  assert.match((await send([request, contact, packaging, start])).content[0].text,
+    /task-related follow-ups/);
+  assert.match((await send([request, contact, local, start])).content[0].text,
+    /task-related follow-ups/);
+  f.store.set("stop:packaging", true);
+  const stopped = await send(quotes);
+  f.store.delete("stop:packaging");
+  constraint.text = "Packaged apps must not include source code. Pause the Studio Services work.";
+  const mixed = await send([request, contact, constraint.text, local, start]);
+  constraint.text = packaging;
+  current.text = "Do we need the Studio Services work started?";
+  const question = await send([request, contact, packaging, local, current.text]);
+  current.text = start;
+  assert.deepEqual(recipientCommands, []);
+
+  const result = await send(quotes);
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.match(stopped.content[0].text, /stopped or held/);
+  assert.match(mixed.content[0].text, /explicitly assign/);
+  assert.equal(question.isError, true);
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, contact, packaging, deferral, local, start].join("\n\n")]);
+});
+
 test("persona handoff can recover with a quote from the current user message", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
