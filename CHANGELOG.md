@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 1.14.1
+
+### Projects and workers
+
+- Project bots can start work you previously handed off to another project without asking you to repeat it. The receiving bot keeps your original limits on what it can change or ship.
+
 ### Desktop
 
 - Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
