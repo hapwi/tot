@@ -2,27 +2,10 @@
 
 ## Unreleased
 
-Candidate: 1.15.1
-
-### Chat
-
-- Main Tot keeps queued user messages in order when a new message arrives during a reply.
-- Main and project chat check less saved state before starting a reply.
-
-### Projects and workers
-
-- Cross-project starts keep their verified scope when unrelated messages arrive in the same conversation turn.
-- Worker Delete reports held messages or decisions without stopping or clearing work, and can be retried after the blocker is resolved.
-- Cancel confirms removal of the selected queued or held message and shows a failure if Tot cannot confirm it. It leaves the rest of the queue alone.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
-
-### Desktop
-
-- Tot chat loads even when background work is busy. Tot and project conversations can show their messages and unread marker while the channel list is still refreshing.
 
 ### iPhone development build
 
@@ -76,6 +59,27 @@ Candidate: 1.15.1
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.15.1 - 2026-12-05
+
+### Chat
+
+- Main Tot keeps queued user messages in order when a new message arrives during a reply.
+- Main and project chat check less saved state before starting a reply.
+
+### Projects and workers
+
+- Cross-project starts keep their verified scope when unrelated messages arrive in the same conversation turn.
+- Worker Delete reports held messages or decisions without stopping or clearing work, and can be retried after the blocker is resolved.
+- Cancel confirms removal of the selected queued or held message and shows a failure if Tot cannot confirm it. It leaves the rest of the queue alone.
+
+### Desktop
+
+- Tot chat loads even when background work is busy. Tot and project conversations can show their messages and unread marker while the channel list is still refreshing.
+
+<!--
+Verified private Stable release 470155565, source 6dffd540b071d53abf95766516af35fd02e537e8, 12 assets.
+-->
 
 ## 1.15.0 - 2026-12-05
 
