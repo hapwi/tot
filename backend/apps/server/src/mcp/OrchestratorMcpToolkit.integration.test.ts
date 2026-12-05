@@ -541,6 +541,8 @@ describe("orchestrator MCP toolkit", () => {
           const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
           const parentTerminalGates = new Map<ThreadId, Deferred.Deferred<void>>();
           const deliveryTerminalGates = new Map<ThreadId, Deferred.Deferred<void>>();
+          const ownerTerminalGate = yield* Deferred.make<void>();
+          const ownerPrompt = "Check the owned implementation before handoff.";
           const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
             makeDeterministicAdapter({
               instanceId: codexInstanceId,
@@ -553,7 +555,9 @@ describe("orchestrator MCP toolkit", () => {
               shouldComplete: (turn) =>
                 turn.threadId !== parentThreadId && turn.message.text !== cancellationPrompt,
               terminalGate: (turn) =>
-                turn.message.text.startsWith("Delegated task") ||
+                turn.message.text === ownerPrompt
+                  ? ownerTerminalGate
+                  : turn.message.text.startsWith("Delegated task") ||
                 turn.message.text.startsWith("Delegated tasks")
                   ? deliveryTerminalGates.get(turn.threadId)
                   : parentTerminalGates.get(turn.threadId),
@@ -3807,15 +3811,16 @@ describe("orchestrator MCP toolkit", () => {
             const teamChildren = yield* Effect.forEach(teamKeys, (clientRequestId) =>
               Effect.gen(function* () {
                 const launched = yield* invokeAs(botScope, "delegate_task", {
-                  task: "Read the shared project state.", mode: "async", isolation: "shared", clientRequestId,
+                  task: clientRequestId === teamKeys[0] ? ownerPrompt : "Read the shared project state.",
+                  mode: "async", isolation: "shared", clientRequestId,
                 });
                 const child = yield* decodeDelegateTaskResult(launched.structuredContent).pipe(Effect.orDie);
                 const projection = yield* orchestrator.getThreadProjection(child.childThreadId);
                 expect(projection.thread.worktreePath).toBe(predecessorCheckout);
                 expect(projection.thread.lineage.parentThreadId).toBe(projectBot);
-                return child.childThreadId;
+                return child;
               }), { concurrency: 2 });
-            expect(new Set(teamChildren).size).toBe(2);
+            expect(new Set(teamChildren.map((child) => child.childThreadId)).size).toBe(2);
             expect(readFileSync(teamDraft, "utf8")).toBe("Existing local edit");
             rmSync(teamDraft);
             writeFileSync(teamDraft, "Leave the in-progress edit in the registered checkout.");
@@ -3831,6 +3836,42 @@ describe("orchestrator MCP toolkit", () => {
             expect(snapshotThread.runs[0]?.workspacePreparation).toMatchObject({
               type: "worktree", baseRef: localHead, startFromOrigin: false,
             });
+            const originalOwner = teamChildren[0]!;
+            const owner = yield* waitForProjection(orchestrator, originalOwner.childThreadId,
+              (projection) => projection.providerTurns.some((turn) => turn.status === "running"));
+            const queuedMerge = {
+              threadId: owner.thread.id, mode: "queue", clientRequestId: "authorized-fixture-merge",
+              message: "Finish the required checks and merge fixture PR 42 as authorized.",
+            };
+            const merge = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
+            const receipt = yield* decodeThreadSendResult(merge.structuredContent).pipe(Effect.orDie);
+            expect(receipt).toMatchObject({ threadId: owner.thread.id, status: "queued", delivery: "queued" });
+            expect(receipt.taskId).not.toBe(originalOwner.taskId);
+            const replay = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
+            expect(replay.structuredContent).toEqual(merge.structuredContent);
+            const queuedOwner = yield* orchestrator.getThreadProjection(owner.thread.id);
+            expect(queuedOwner.thread.worktreePath).toBe(owner.thread.worktreePath);
+            expect(queuedOwner.runs.find((run) => run.id === receipt.runId)?.delegatedTaskId).toBe(receipt.taskId);
+            expect((yield* orchestrator.getThreadProjection(projectBot)).subagents.find((task) =>
+              task.id === receipt.taskId)?.childThreadId).toBe(owner.thread.id);
+            yield* Deferred.succeed(ownerTerminalGate, undefined);
+            const finished = yield* waitForProjection(orchestrator, owner.thread.id,
+              (projection) => projection.runs.find((run) => run.id === receipt.runId)?.status === "completed");
+            expect(finished.thread.worktreePath).toBe(owner.thread.worktreePath);
+            const pinnedWorker = yield* invokeAs(botScope, "t3_thread_organize", { action: "pin", threadId: owner.thread.id });
+            expect(pinnedWorker.isError).toBe(false);
+            yield* orchestrator.dispatch({
+              type: "thread.settle", threadId: owner.thread.id, commandId: CommandId.make("command:settle-source-owner"),
+            });
+            const rejected = yield* invokeAs(botScope, "t3_thread_send", { ...queuedMerge, clientRequestId: "late-merge" });
+            expect(declaredFailure(rejected)?.code).toBe("orchestration_error");
+            for (const action of ["pin", "unsettle"]) {
+              const reopened = yield* invokeAs(botScope, "t3_thread_organize", { action, threadId: owner.thread.id });
+              expect(reopened.isError, action).toBe(true);
+            }
+            const settled = yield* orchestrator.getThreadProjection(owner.thread.id);
+            expect(settled.thread.settledOverride).toBe("settled");
+            expect(settled.runs.map((run) => run.id)).toEqual(finished.runs.map((run) => run.id));
             expect(readFileSync(teamDraft, "utf8")).toBe("Leave the in-progress edit in the registered checkout.");
             rmSync(teamDraft);
             const first = yield* invokeAs(botScope, "delegate_task", {

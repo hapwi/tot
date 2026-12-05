@@ -291,6 +291,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      const projectWorker = caller?.id.startsWith("tot-project-bot:") &&
+        projection.thread.lineage.parentThreadId === caller.id &&
+        projection.thread.lineage.relationshipToParent === "subagent";
       if (input.action === "settle") {
         return yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
@@ -308,8 +311,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
           break;
         case "unsnooze":
-        case "unsettle":
           command = { ...common, type: `thread.${input.action}`, reason: "user" };
+          break;
+        case "unsettle":
+          if (projectWorker)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "A project bot cannot reopen its settled worker.",
+            });
+          command = { ...common, type: "thread.unsettle", reason: "user" };
+          break;
+        case "pin":
+          command = { ...common, type: "thread.pin", ...(projectWorker ? { requireOpen: true } : {}) };
           break;
         case "mark_unread":
           command = { ...common, type: "thread.mark-unread" };

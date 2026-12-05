@@ -9,6 +9,7 @@ import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { effectiveWorkflow } from "../src/hapstack-context.ts";
 import { HapstackUpdates } from "../src/hapstack-updates.ts";
+import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
@@ -1401,7 +1402,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /Steer the current unfinished worker/);
   assert.match(instructions, /delegate_task with a stable clientRequestId and its own model selection/);
   assert.match(instructions, /After dispatching all ready assignments/);
-  assert.match(instructions, /A settled or merged worker is read-only history/);
+  assert.match(instructions, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
+  assert.match(instructions, /Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker/);
   assert.match(instructions, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
@@ -1843,9 +1845,9 @@ test("a project bot delegates in its project and keeps authority when the native
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.match(independent.result.structuredContent.task, /source differs from the brief/);
+  assert.match(independent.result.structuredContent.task, /Flag checkout mismatches before writing/);
   assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
-  assert.match(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
+  assert.doesNotMatch(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
   assert.match(
     independent.result.structuredContent.task,
     /name the Hapmode playbook or skill you actually used/,
@@ -1950,6 +1952,190 @@ function signedWorkerFixture(t: test.TestContext) {
     f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
   return { ...f, botId, call };
 }
+
+test("project implementation and multi-result integration preserve native isolation defaults", async (t) => {
+  const f = signedWorkerFixture(t);
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
+    { id: "project", workspaceRoot: f.directory },
+  ]);
+  const task = "Implement, verify, and merge the authorized fixture PR.";
+  const implementation = await f.call("delegate_task", { role: "implementation", task });
+  assert.ok(!implementation.result.isError, JSON.stringify(implementation.result));
+  assert.equal(implementation.result.structuredContent.isolation, undefined);
+  assert.ok(implementation.result.structuredContent.task.startsWith(task));
+  assert.match(implementation.result.structuredContent.task, /explicitly authorized.*merge/i);
+  assert.doesNotMatch(implementation.result.structuredContent.task, /The bot owns integration/);
+
+  const integrationTaskIds = ["worker-a", "worker-b"];
+  const integration = await f.call("delegate_task", {
+    role: "implementation", task: "Combine the checked commits locally.", integrationTaskIds,
+  });
+  assert.ok(!integration.result.isError, JSON.stringify(integration.result));
+  assert.deepEqual(integration.result.structuredContent.integrationTaskIds, integrationTaskIds);
+  assert.equal(integration.result.structuredContent.isolation, undefined);
+
+  const shared = await f.call("delegate_task", { role: "implementation", task, isolation: "shared" });
+  assert.equal(shared.result.structuredContent.isolation, "shared");
+});
+
+test("project worker dispatch keeps the exact PR, verification, authority and holds without saved release notes", async (t) => {
+  const f = signedWorkerFixture(t);
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
+    { id: "project", workspaceRoot: f.directory },
+  ]);
+  for (const [key, value] of [
+    ["release.rollout", "Release 0.4.0 queued PR integration on a backstage branch. Verify the old publication notes before any merge and restart the archived host once the release is live."],
+    ["release.readme", "Keep the old README PR outside the December release. Integration belongs to the historical worker until release checks and the changelog are verified."],
+    ["release.bootstrap", "PR merge approval for the retired bootstrap was a one-time release exception. Restart that backend after its source integration."],
+  ] as const) {
+    const saved = rememberFact(f.store, { key, value, projectId: "project", category: "decision",
+      source: { kind: "user", reference: "synthetic-historical-request" } });
+    assert.equal(saved.saved, true);
+  }
+  const briefs = [
+    "Finish PR #42. Run the fixture check. The user explicitly authorized merging this PR after checks pass. No release or restart.",
+    "Update PR #57. Run the fixture check. Keep this PR open until the user lifts the merge hold. No release or restart.",
+  ];
+  const prompts = [];
+  for (const [index, task] of briefs.entries()) {
+    const result = await f.call("delegate_task", {
+      role: "implementation", task, clientRequestId: `compact-fixture-${index}`,
+    });
+    assert.equal(result.result.isError, undefined, JSON.stringify(result.result));
+    const forwarded = result.result.structuredContent.task;
+    assert.equal(typeof forwarded, "string");
+    prompts.push(forwarded);
+    t.diagnostic(`PR fixture ${index + 1}: ${Buffer.byteLength(forwarded)} UTF-8 bytes`);
+  }
+  for (const [index, prompt] of prompts.entries()) {
+    assert.equal(prompt.split("\n\n", 1)[0], briefs[index]);
+    assert.doesNotMatch(prompt, /0\.4\.0|old README|retired bootstrap|The bot owns integration|Relevant saved context/);
+    assert.match(prompt, /Hapstack is ON.*hap-mode\/SKILL\.md.*references\/runtime\.md/);
+    assert.match(prompt, /explicitly authorized.*merge/i);
+    assert.match(prompt, /Opening or updating a PR does not authorize merging it/);
+    assert.match(prompt, /reproducible bugs, failed tests and real blockers/);
+    assert.match(prompt, /request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker/);
+    assert.match(prompt, /Omit secrets and unverified causes/);
+    assert.match(prompt, /"report".*"coordination" for logistics the lead must act on, and "note" for record-only logistics or verified recovery/);
+    assert.match(prompt, /An unknown outcome still needs a report/);
+    assert.equal(prompt.match(/Hapstack is ON/g)?.length, 1);
+  }
+});
+
+test("an authorized merge queues on its current owner and settles only after that task finishes", async (t) => {
+  const f = signedWorkerFixture(t);
+  const projectBot = f.projections.get(f.botId)!;
+  const threadId = "source-owner";
+  const run = nativeRun("implementation-run", threadId, "running", { delegatedTaskId: "implementation" });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+      worktreePath: "/fixture/source-owner",
+    }),
+    runs: [run],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, projectId: "project",
+    originId: "implementation-request", route: "child", taskId: "implementation", dispatch: "original",
+  });
+  projectBot.subagents.push({
+    id: "implementation", origin: "app_owned", threadId: f.botId, childThreadId: threadId,
+    runId: "earlier-bot-run", status: "running",
+  } as ChatSubagent);
+  const merge = () => f.call("t3_thread_send", {
+    threadId, message: "The user authorized merging PR 42 after its required checks pass.",
+    afterCurrent: true, clientRequestId: "fixture-pr-42",
+  });
+  f.store.set("ordered-work", { items: [{ workId: "implementation-request", gate: "check" }] });
+  assert.match((await merge()).result.content[0].text, /held/);
+  f.store.delete("ordered-work");
+  const receipt = (await merge()).result.structuredContent;
+  assert.equal(receipt.delivery, "queued");
+  assert.equal(receipt.threadId, threadId);
+  assert.equal(f.nativeCalls.length, 1);
+  assert.equal(f.nativeCalls[0]?.name, "t3_thread_send");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: receipt.runId })?.originId, "input");
+
+  const task = {
+    id: receipt.taskId, origin: "app_owned", threadId: f.botId, childThreadId: threadId,
+    runId: "bot-run", status: "pending",
+  } as ChatSubagent;
+  projectBot.subagents[0]!.status = "completed";
+  projectBot.subagents.push(task);
+  run.status = "completed";
+  const mergeRun = nativeRun(receipt.runId, threadId, "queued", { ordinal: 2, delegatedTaskId: task.id });
+  worker.runs.push(mergeRun);
+  const organize = (action: string) => f.call("t3_thread_organize", { action, threadId });
+  const settle = () => organize("settle");
+  assert.equal((await settle()).result.isError, true);
+  task.status = "completed";
+  mergeRun.status = "completed";
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    assert.equal(command.type, "thread.auto-settle");
+    worker.thread.settledAt = new Date().toISOString();
+    return { sequence: 1 };
+  });
+  assert.equal((await settle()).result.structuredContent.status, "settled");
+  assert.match((await merge()).result.content[0].text, /settled or unavailable/);
+  assert.match((await organize("pin")).result.content[0].text, /read-only history/);
+  worker.thread.settledAt = null;
+  f.store.set(`closed-worker:native:${threadId}`, { dismissedByUser: true });
+  assert.match((await merge()).result.content[0].text, /stopped or unavailable/);
+  assert.match((await organize("pin")).result.content[0].text, /dismissed/);
+  assert.equal(f.nativeCalls.length, 1);
+});
+
+test("local integration applies the existing owner's latest verified task, not its first result", async (t) => {
+  const f = signedWorkerFixture(t);
+  const bot = f.projections.get(f.botId)!;
+  bot.thread.runtimeMode = "full-access";
+  const root = join(f.directory, "source-project");
+  const workerPath = join(f.directory, "source-worktree");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  git(f.directory, "init", "-b", "main", root);
+  git(root, "config", "user.name", "Fixture");
+  git(root, "config", "user.email", "fixture@example.com");
+  git(root, "config", "commit.gpgsign", "false");
+  git(root, "commit", "--allow-empty", "-m", "Base");
+  const expectedHead = git(root, "rev-parse", "HEAD");
+  git(root, "worktree", "add", "-b", "source-owner", workerPath);
+  writeFileSync(join(workerPath, "verified.txt"), "Verified in the original worktree\n");
+  git(workerPath, "add", "verified.txt");
+  git(workerPath, "commit", "-m", "Owner result");
+  const workerCommit = git(workerPath, "rev-parse", "HEAD");
+  const threadId = "source-owner";
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+      worktreePath: workerPath,
+    }),
+    runs: [
+      nativeRun("first", threadId, "completed", { delegatedTaskId: "first-task" }),
+      nativeRun("verified", threadId, "completed", { ordinal: 2, delegatedTaskId: "verified-task" }),
+    ],
+  }));
+  for (const id of ["first-task", "verified-task"])
+    bot.subagents.push({
+      id, origin: "app_owned", threadId: f.botId, childThreadId: threadId, runId: "bot-run", status: "completed",
+    } as ChatSubagent);
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [{ id: "project", workspaceRoot: root }], threads: [],
+  }));
+  const apply = () => f.call("tot_project_apply_worker", {
+    threadId, expectedBranch: "refs/heads/main", expectedHead, workerCommit,
+  });
+  f.store.set("ordered-work", { items: [{ workId: "input", gate: "check" }] });
+  assert.equal((await apply()).result.isError, true);
+  assert.equal(git(root, "rev-parse", "HEAD"), expectedHead);
+  f.store.delete("ordered-work");
+  const accepted = await apply();
+  assert.equal(accepted.result.structuredContent?.status, "applied", JSON.stringify(accepted.result));
+  assert.equal(git(root, "rev-parse", "HEAD"), workerCommit);
+  assert.equal(readFileSync(join(root, "verified.txt"), "utf8"), "Verified in the original worktree\n");
+});
 
 function workerQuestionFixture(t: test.TestContext) {
   const f = signedWorkerFixture(t);
