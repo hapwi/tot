@@ -170,6 +170,59 @@ const delegate = (parentThreadId: ThreadId, task: string) =>
     return projection.subagents.find((candidate) => candidate.prompt === task)!.childThreadId!;
   });
 
+it.effect.each(["stop", "approval", "held queue"] as const)(
+  "rejects a project-bot follow-up when a worker %s wins before dispatch",
+  (gate) => Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const parentThreadId = ThreadId.make("tot-project-bot:worker-control");
+    yield* createWatchingThread(parentThreadId, 72);
+    yield* send(parentThreadId, "first", "start_immediately");
+    const threadId = yield* delegate(parentThreadId, "Own the local fixture");
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const run = runs[0]!;
+    if (gate === "stop") {
+      yield* orchestrator.dispatch({
+        type: "thread.stop", threadId, commandId: CommandId.make("stop-owned-worker"),
+      });
+    } else if (gate === "held queue") {
+      yield* send(threadId, "a retained step", "queue_after_active");
+      yield* orchestrator.dispatch({
+        type: "queue.hold", threadId, commandId: CommandId.make("hold-owned-worker"),
+      });
+    } else {
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:worker-control:approval"),
+        type: "runtime-request.updated",
+        threadId, runId: run.id, occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:worker-control:approval"),
+          nodeId: run.rootNodeId!, providerTurnId: null, nativeRequestRef: null,
+          kind: "permission", status: "pending", responseCapability: { type: "message" },
+          createdAt: now, resolvedAt: null,
+        },
+      });
+    }
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const error = yield* Effect.flip(orchestrator.dispatch({
+      type: "message.dispatch",
+      threadId, commandId: CommandId.make("late-project-worker-follow-up"),
+      messageId: MessageId.make("late-project-worker-follow-up"),
+      text: "Keep the current checkout.",
+      attachments: [], deliveryIntent: "auto",
+      dispatchMode: { type: "start_immediately" },
+      senderThreadId: parentThreadId, createdBy: "agent", creationSource: "mcp",
+    }));
+    assert.include(String(error.cause), gate === "stop" ? "worker was stopped" :
+      gate === "approval" ? "pending decision" : "held work");
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(after.runs, before.runs);
+    assert.deepEqual(after.runtimeRequests, before.runtimeRequests);
+    assert.deepEqual(after.messages, before.messages);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const threadState = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

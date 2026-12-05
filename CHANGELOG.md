@@ -5,6 +5,8 @@
 ### Host
 
 - Chat no longer shows internal browser completion markers in Codex progress updates.
+- Follow-ups can reach a project bot while it handles a worker update. They still queue when the provider cannot accept a live correction or a decision is pending.
+- Project bots can recover the original request behind older worker updates. They still cannot continue a stopped worker or bypass a pending approval.
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
