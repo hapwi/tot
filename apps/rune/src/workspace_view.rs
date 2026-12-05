@@ -2555,10 +2555,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
     let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
+    if in_worker || s.transcript_opening.is_some() {
+        // A removed transcript row must not fade out over a different worker's history.
+        transcript = transcript.instant_changes();
+    }
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,
     };
+    if !opening && in_worker && s.older.is_some()
+        && let Some((speaker, body)) = s.worker_earlier_conversation.as_ref()
+            .and_then(|message| message.presentation(&s.catalog, assistant))
+    {
+        transcript = transcript.child(col().key("worker-history-context").w(column).gap(5.)
+            .child(label(&format!("Earlier message from {speaker}"), META, c.secondary))
+            .child(label(body, BODY, c.prose).wrap().max_lines(3)));
+    }
     if !opening && s.older.is_some() {
         let loading = s.earlier.is_pending();
         transcript = transcript.child(
@@ -2586,7 +2598,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
             Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
         } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
-            Some(("worker-history-empty", "No visible messages yet."))
+            if s.older.is_some() {
+                Some(("worker-history-filtered", "No visible messages in this page. Load earlier to keep looking."))
+            } else {
+                Some(("worker-history-empty", "No visible messages yet."))
+            }
         } else { None };
         if let Some((key, text)) = notice {
             transcript = transcript.child(label(text, META, c.secondary).key(key)
@@ -2604,6 +2620,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let mut activity = vec![first];
             while run.is_some() && entries.peek().is_some_and(|(_, next)| {
                 next.thread_run() == run && next.worker_activity.is_some()
+                    && !next.id.as_ref().is_some_and(|id| s.worker_page_seams.contains(id))
             }) {
                 activity.push(entries.next().unwrap().1.worker_activity.as_ref().unwrap());
             }
@@ -2852,7 +2869,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
             .key("history-reconnecting").role("status").w(column).py(6.));
     }
-    if !compact && let Some(super::HistoryNotice::Failed(error)) = &s.history_error {
+    if !compact && let Some(super::HistoryNotice::Failed(error) | super::HistoryNotice::EarlierFailed(error)) = &s.history_error {
         body = body.child(
             row()
                 .w(column)

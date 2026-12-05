@@ -1374,7 +1374,7 @@ fn a_clock_only_catalog_refresh_does_not_repaint() {
 #[test]
 fn identical_history_polls_do_not_invalidate_the_transcript() {
     let mut s = state("http://127.0.0.1:1", false);
-    let page = || HistoryPage { tracked_send: None, messages: vec![reply("reply")], older: None };
+    let page = || HistoryPage { earlier_conversation: None, tracked_send: None, messages: vec![reply("reply")], older: None };
     assert!(s.recent_loaded(page()), "the initial page is visible work");
     assert!(!s.recent_loaded(page()), "an unchanged snapshot is not visible work");
     let mut streaming = page();
@@ -1388,7 +1388,7 @@ fn identical_history_polls_do_not_invalidate_the_transcript() {
 fn duplicate_host_rows_do_not_grow_retained_history() {
     let mut s = state("http://127.0.0.1:1", false);
     s.older_messages = vec![reply("older")];
-    let page = || HistoryPage { tracked_send: None, messages: vec![reply("a"), reply("a")], older: None };
+    let page = || HistoryPage { earlier_conversation: None, tracked_send: None, messages: vec![reply("a"), reply("a")], older: None };
     assert!(s.recent_loaded(page()));
     assert!(!s.recent_loaded(page()));
     assert_eq!(s.messages.len(), 1);
@@ -1400,6 +1400,7 @@ fn first_working_receipt_invalidates_an_unchanged_snapshot() {
     s.history_loaded = true;
     s.track_send("sent".into());
     let page = || HistoryPage {
+        earlier_conversation: None,
         tracked_send: Some(serde_json::from_value(json!({"id":"sent","working":true})).unwrap()),
         messages: vec![], older: None,
     };
@@ -1421,7 +1422,7 @@ fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
     let update = |streaming| message("early-progress", "assistant", "first-run", 3, 5, streaming);
     let early_reply = || message("early-reply", "assistant", "first-run", 4, 3, false);
     let later_reply = || message("later-reply", "assistant", "later-run", 5, 4, false);
-    let page = |messages| HistoryPage { messages, older: None, tracked_send: None };
+    let page = |messages| HistoryPage { earlier_conversation: None, messages, older: None, tracked_send: None };
     let mut s = state("http://127.0.0.1:1", false);
     s.older_messages = vec![first()];
     s.messages = vec![later(), early_reply(), later_reply()];
@@ -1470,7 +1471,7 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     assert!(find(&rt, "load-earlier").is_some_and(|r| r[1] >= y && r[1] < y + 60.), "not at the top");
     let before = find(&rt, "entry/m10").unwrap()[1];
     rt.state.earlier.request((), |_| {
-        Ok(HistoryPage { tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
+        Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
     });
     let start = Instant::now();
     while rt.state.older_messages.is_empty() {
@@ -1483,7 +1484,7 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let after = find(&rt, "entry/m10").unwrap()[1];
     assert!((after - before).abs() <= 2., "first message moved from {before} to {after}");
     // The recent window slides forward; the shown conversation stays continuous.
-    rt.state.recent_loaded(HistoryPage { tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
+    rt.state.recent_loaded(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();
     assert_eq!(ids, (0..41).map(|i| format!("m{i}")).collect::<Vec<_>>());
     rt.state.older = Some(HistoryCursor::Main("earlier".into()));
@@ -1930,6 +1931,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_none(), "commentary does not prove native execution");
     let receipt = |id: &str, working: bool| HistoryPage {
+        earlier_conversation: None,
         tracked_send: Some(serde_json::from_value(json!({ "id": id, "working": working })).unwrap()),
         messages: vec![], older: None,
     };
@@ -1945,6 +1947,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
             (id2.as_str(), "working", Some("Working")),
         ] {
             rt.state.recent_loaded(HistoryPage {
+                earlier_conversation: None,
                 tracked_send: Some(serde_json::from_value(json!({
                     "id": receipt_id, "working": true, "phase": phase,
                 })).unwrap()),
@@ -2013,6 +2016,7 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     rt.update(|s, _| {
                         s.outbox.apply_result(&page, &id, Ok(()), &s.host.clone(), None);
                         s.recent_loaded(HistoryPage {
+                            earlier_conversation: None,
                             messages: vec![serde_json::from_value(json!({
                                 "role": "user", "id": id, "text": "One prompt",
                             })).unwrap()],
@@ -2441,7 +2445,7 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             let mut s = state("http://127.0.0.1:1", false);
             s.page = page.clone();
             let prior = || reply("previous");
-            s.recent_loaded(HistoryPage { messages: vec![prior()], tracked_send: None, older: None });
+            s.recent_loaded(HistoryPage { earlier_conversation: None, messages: vec![prior()], tracked_send: None, older: None });
             let body = (1..=10).map(|n| format!("Check item {n} in the conversation.")).collect::<Vec<_>>().join("\n");
             let attachment = json!({"id":"file", "name":"plan.txt", "type":"file", "sizeBytes":42});
             s.attachments.restore(page.clone(), vec![serde_json::from_value(attachment.clone()).unwrap()]);
@@ -2478,7 +2482,7 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             settle(&mut rt);
             assert_eq!(snapshot(&rt), optimistic, "acknowledgment must not change the row");
             rt.update(|s, _| {
-                s.recent_loaded(HistoryPage { messages: vec![prior()], tracked_send: None, older: None });
+                s.recent_loaded(HistoryPage { earlier_conversation: None, messages: vec![prior()], tracked_send: None, older: None });
                 s.reconcile();
             });
             settle(&mut rt);
@@ -2492,7 +2496,7 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             };
             for _ in 0..2 {
                 rt.update(|s, _| {
-                    s.recent_loaded(HistoryPage { messages: vec![prior(), echo()], tracked_send: None, older: None });
+                    s.recent_loaded(HistoryPage { earlier_conversation: None, messages: vec![prior(), echo()], tracked_send: None, older: None });
                     s.reconcile();
                 });
                 settle(&mut rt);
@@ -2548,6 +2552,7 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     })).unwrap();
     rt.update(|s, _| {
         s.recent_loaded(HistoryPage {
+            earlier_conversation: None,
             messages: vec![read(Some("held")), reply()], tracked_send: None, older: None,
         });
     });
@@ -2557,7 +2562,7 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     assert!(find(&rt, "entry/message").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
 
     rt.update(|s, _| {
-        s.recent_loaded(HistoryPage { messages: vec![read(None), reply()], tracked_send: None, older: None });
+        s.recent_loaded(HistoryPage { earlier_conversation: None, messages: vec![read(None), reply()], tracked_send: None, older: None });
     });
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
@@ -3661,6 +3666,7 @@ fn unread_worker_return_lands_on_the_first_unseen_reply() {
     s.worker_history.cancel();
     s.next_read = f64::MAX;
     s.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         messages: numbered_replies(0, 40), tracked_send: None, older: None,
     });
     let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
@@ -3692,7 +3698,7 @@ fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
     s.worker_history.cancel();
     let mut messages = vec![assignment()];
     messages.extend(numbered_replies(0, 30));
-    s.recent_loaded(HistoryPage { messages, tracked_send: None, older: None });
+    s.recent_loaded(HistoryPage { earlier_conversation: None, messages, tracked_send: None, older: None });
     s.history_error = None;
     s.next_read = f64::MAX;
     let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
@@ -3712,13 +3718,14 @@ fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
     s.next_read = f64::MAX;
     s.open(Page::Main);
     s.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         messages: numbered_replies(20, 50), tracked_send: None,
         older: Some(HistoryCursor::Main("earlier".into())),
     });
     let (release, wait) = std::sync::mpsc::channel();
     s.earlier.request((), move |_| {
         wait.recv().unwrap();
-        Ok(HistoryPage { messages: numbered_replies(0, 20), older: None, tracked_send: None })
+        Ok(HistoryPage { earlier_conversation: None, messages: numbered_replies(0, 20), older: None, tracked_send: None })
     });
     let mut rt = Runtime::new(s, view, (1120., 700.), Env::new(true, 1.));
     rt.poll = Some(poll);
@@ -3793,7 +3800,7 @@ fn unread_opening_reconnects_without_a_late_jump_after_timeout() {
     });
     settle(&mut rt);
     rt.update(|s, _| {
-        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.recent_loaded(HistoryPage { earlier_conversation: None, messages: numbered_replies(0, 40), older: None, tracked_send: None });
         s.history_error = None;
     });
     settle(&mut rt);
@@ -3825,7 +3832,7 @@ fn unread_opening_without_a_boundary_restores_the_saved_offset_or_latest() {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog.latest_reply_id = Some("reply-39".into());
         s.transcript_opening = Some(TranscriptOpening::new(saved, true));
-        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.recent_loaded(HistoryPage { earlier_conversation: None, messages: numbered_replies(0, 40), older: None, tracked_send: None });
         s.next_read = f64::MAX;
         let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
         rt.poll = Some(poll);
@@ -3864,11 +3871,11 @@ fn unread_worker_native_snapshots() {
             let mut rows = numbered_replies(0, 45);
             rows[11].text = "First unread reply. The transcript opened here without showing the latest message first.".into();
             rows[12].text = "This is the next reply. Scroll down to continue reading the thread.".into();
-            s.recent_loaded(HistoryPage { messages: rows, older: None, tracked_send: None });
+            s.recent_loaded(HistoryPage { earlier_conversation: None, messages: rows, older: None, tracked_send: None });
         } else {
             s.worker_history.request(move || {
                 let _ = wait.recv();
-                Ok(HistoryPage { messages: vec![], older: None, tracked_send: None })
+                Ok(HistoryPage { earlier_conversation: None, messages: vec![], older: None, tracked_send: None })
             }, None);
         }
         let spec = rune::AppSpec {
@@ -3914,6 +3921,7 @@ fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
     s.open(Page::Project("project".into()));
     assert!(matches!(s.unread_visit, Some(UnreadVisit::Waiting { .. })));
     s.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         tracked_send: None,
         older: None,
         messages: serde_json::from_value(json!([
@@ -4425,7 +4433,7 @@ fn worker_history_states_are_distinct_from_the_run_status() {
     let (release, wait) = std::sync::mpsc::channel::<()>();
     s.history.request((), move |_| {
         let _ = wait.recv();
-        Ok(HistoryPage { tracked_send: None, messages: vec![], older: None })
+        Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: vec![], older: None })
     });
     let mut rt = Runtime::new(s, view, (1180., 700.), Env::new(true, 1.));
     settle(&mut rt);
@@ -4433,13 +4441,14 @@ fn worker_history_states_are_distinct_from_the_run_status() {
     drop(release);
     assert!(loading, "Working alone does not say whether the transcript is loading");
     rt.state.history.cancel();
-    rt.state.recent_loaded(HistoryPage { tracked_send: None, messages: vec![], older: None });
+    rt.state.recent_loaded(HistoryPage { earlier_conversation: None, tracked_send: None, messages: vec![], older: None });
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "worker-history-empty").is_some());
     assert!(find(&rt, "worker-history-loading").is_none());
 
     rt.state.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         tracked_send: None, messages: vec![reply("cached")], older: None,
     });
     rt.state.history_error = Some(HistoryNotice::Reconnecting);
@@ -4448,6 +4457,29 @@ fn worker_history_states_are_distinct_from_the_run_status() {
     assert!(find(&rt, "entry/cached").is_some());
     assert!(find(&rt, "history-reconnecting").is_some());
     assert!(find(&rt, "worker-history-empty").is_none());
+}
+
+#[test]
+fn worker_history_older_access_loss_clears_visible_and_cached_history() {
+    let endpoint = serve_attachment_host(std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost {
+        history_access_denied: true, ..Default::default()
+    })));
+    let mut s = state(&endpoint, false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.next_read = f64::MAX;
+    s.recent_loaded(HistoryPage {
+        earlier_conversation: Some(reply("earlier-context")), tracked_send: None,
+        messages: vec![reply("visible")], older: Some(HistoryCursor::Thread(50)),
+    });
+    s.load_earlier();
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "worker paging denial", |s| matches!(s.history_error, Some(HistoryNotice::Failed(_))));
+    assert!(rt.state.messages.is_empty());
+    assert!(rt.state.worker_earlier_conversation.is_none());
+    assert!(rt.state.older.is_none());
+    assert!(find(&rt, "entry/visible").is_none());
+    assert!(find(&rt, "worker-history-context").is_none());
 }
 
 #[test]
@@ -4462,6 +4494,7 @@ fn worker_history_reconciles_stream_updates_and_window_jumps() {
     streaming.streaming = true;
     streaming.text = "a".repeat(10_000);
     assert!(s.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         tracked_send: None, messages: vec![streaming, reply("new")], older: Some(HistoryCursor::Thread(10)),
     }));
     assert_eq!(s.messages.iter().map(|m| m.id.as_deref().unwrap()).collect::<Vec<_>>(), ["prefix", "shared", "new"]);
@@ -4471,6 +4504,7 @@ fn worker_history_reconciles_stream_updates_and_window_jumps() {
 
     s.worker_history_cached = true;
     assert!(s.recent_loaded(HistoryPage {
+        earlier_conversation: None,
         tracked_send: None, messages: vec![reply("after a burst")], older: Some(HistoryCursor::Thread(200)),
     }));
     assert!(!s.worker_history_cached);
@@ -5012,6 +5046,79 @@ fn image_generation_status_requires_current_running_evidence_for_this_thread() {
 
 #[test]
 #[ignore]
+fn worker_history_loopback_navigation() {
+    let Ok(endpoint) = std::env::var("TOT_WORKER_HISTORY_FIXTURE_URL") else { return };
+    let baseline = std::env::var_os("TOT_WORKER_HISTORY_BASELINE").is_some();
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(json!({"projectBots":[{
+        "id":"project", "name":"Fixture project", "threadId":"bot-thread", "workers":[
+            {"threadId":"child", "title":"Long worker", "status":"running"},
+            {"threadId":"other", "title":"Short worker", "status":"running"},
+            {"threadId":"empty", "title":"Empty worker", "status":"running"}
+        ]
+    }]})).unwrap();
+    s.page = Page::Project("project".into());
+    s.show_team = true;
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let read = |rt: &mut Runtime<State>, id: &str| {
+        let start = Instant::now();
+        press(rt, &format!("team/{id}"));
+        let first_frame = rt.state.history_loaded && rt.state.transcript_opening.is_none();
+        let frame_ms = start.elapsed().as_secs_f64() * 1000.;
+        pump(rt, id, |s| s.history_loaded && !s.history_pending() && s.transcript_opening.is_none());
+        assert!(rt.state.history_error.is_none());
+        eprintln!("navigation {id} {:.2} ms first_frame={frame_ms:.2} ms cached={first_frame}",
+            start.elapsed().as_secs_f64() * 1000.);
+    };
+    read(&mut rt, "child");
+    assert_eq!(rt.state.messages.len(), 50);
+    assert!(rt.state.messages.iter().all(|m| m.worker_activity.is_some()));
+    assert_eq!(find(&rt, "worker-history-context").is_some(), !baseline);
+    assert!(find(&rt, "load-earlier").is_some());
+    let first = workspace_view::entry_key(&rt.state.messages[0], 0);
+    let group = format!("worker-details/{first}");
+    assert!(find(&rt, &group).is_some());
+    let before = Instant::now();
+    press(&mut rt, "load-earlier");
+    pump(&mut rt, "earlier worker messages", |s| !s.older_messages.is_empty());
+    assert!(rt.state.older_messages.iter().any(|m| m.text.starts_with("Visible fixture message")));
+    assert!(find(&rt, "worker-history-context").is_none());
+    if !baseline { assert!(rt.state.worker_page_seams.contains(&rt.state.messages[0].id.clone().unwrap())); }
+    eprintln!("earlier {:.2} ms", before.elapsed().as_secs_f64() * 1000.);
+    read(&mut rt, "other");
+    assert!(find(&rt, "entry/other-reply").is_some());
+    read(&mut rt, "child");
+    assert!(!rt.state.older_messages.is_empty());
+    assert!(find(&rt, "entry/other-reply").is_none());
+    read(&mut rt, "empty");
+    assert!(find(&rt, "worker-history-empty").is_some());
+
+    if let Ok(dir) = std::env::var("TOT_WORKER_HISTORY_SNAP_DIR") {
+        let mut s = state(&endpoint, false);
+        s.catalog = rt.state.catalog;
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.show_team = true;
+        s.recent_loaded(s.host.history_with_receipt(Some("child"), false, None, None, None).unwrap());
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Worker history fixture", (1100., 734.), || unreachable!(), view)
+        };
+        let side = if baseline { "before" } else { "after" };
+        let path = format!("{dir}/worker-history-{side}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &path, "--size", "1100x734", "--theme", "dark", "--settle"].map(String::from))
+            .try_run().unwrap();
+    }
+}
+
+#[test]
+#[ignore]
 fn worker_history_fixture_snapshots() {
     let Ok(dir) = std::env::var("TOT_WORKER_SNAP_DIR") else { return };
     for (name, size, loaded) in [("loading", "1420x823", false), ("loaded", "1050x734", true)] {
@@ -5021,12 +5128,13 @@ fn worker_history_fixture_snapshots() {
         let (release, wait) = std::sync::mpsc::channel::<()>();
         if loaded {
             s.recent_loaded(HistoryPage {
+                earlier_conversation: None,
                 tracked_send: None, messages: vec![reply("fixture reply")], older: None,
             });
         } else {
             s.worker_history.request(move || {
                 let _ = wait.recv();
-                Ok(HistoryPage { tracked_send: None, messages: vec![], older: None })
+                Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: vec![], older: None })
             }, None);
         }
         let spec = rune::AppSpec {

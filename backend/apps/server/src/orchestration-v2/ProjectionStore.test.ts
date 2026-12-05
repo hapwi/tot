@@ -1049,6 +1049,86 @@ it.effect("memory shell snapshots scope to one project", () =>
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("pages long mixed worker histories without losing the conversation", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("long-worker-history");
+      // Bulk insert canonical fixture rows so the test measures reads, not provider ingest.
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
+      const fallback = (enabled: boolean) => {
+        const status = enabled ? "rolled_back" : "completed";
+        return sql`UPDATE orchestration_v2_projection_runs SET status = ${status},
+          payload_json = json_set(payload_json, '$.status', ${status}) WHERE thread_id = ${threadId}`;
+      };
+      const count = Number(process.env.TOT_WORKER_HISTORY_ROWS ?? 600);
+      const stamped = "2026-12-05T03:00:00.000Z";
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count}),
+        fixture AS (SELECT n, 'long-worker-item-' || n AS id,
+          CASE WHEN n = 1 THEN 'user_message'
+               WHEN n < ${count} - 90 AND n % 17 = 0 THEN 'assistant_message'
+               WHEN n % 7 = 0 THEN 'dynamic_tool'
+               WHEN n % 5 = 0 THEN 'reasoning'
+               ELSE 'command_execution' END AS type FROM seq)
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        SELECT id, ${threadId}, 'fixture-run', n, type, 'completed', ${stamped}, json_object(
+          'id', id, 'threadId', ${threadId}, 'ordinal', n, 'type', type, 'status', 'completed',
+          'runId', 'fixture-run', 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
+          'nativeItemRef', NULL, 'parentItemId', NULL, 'title', NULL, 'startedAt', ${stamped},
+          'updatedAt', ${stamped}, 'completedAt', ${stamped}, 'streaming', json('false'),
+          'messageId', id, 'text', 'Visible fixture message ' || n, 'attachments', json('[]'),
+          'createdBy', 'user', 'creationSource', 'web', 'inputIntent', 'turn_start',
+          'input', 'git status', 'toolName', 'mcp__tot__worker_t3_thread_read', 'output', ${"x".repeat(4096)}
+        ) FROM fixture`;
+      const read = (beforePosition?: number) => store.getTimelinePage(threadId, {
+        view: "worker-progress", recent: true, limit: 50,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      const timed = <A, E, R>(name: string, job: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+        const start = performance.now();
+        const result = yield* job;
+        if (process.env.TOT_WORKER_HISTORY_ROWS) console.log(`${name} ${(performance.now() - start).toFixed(2)} ms`);
+        return result;
+      });
+      const rune = process.env.TOT_WORKER_HISTORY_RUNE_BIN;
+      const loopback = rune ? (yield* Effect.promise(() => import("../testUtils/workerHistoryLoopback.ts"))).runWorkerHistoryLoopback : undefined;
+      for (let i = 0; i < (process.env.TOT_WORKER_HISTORY_ROWS ? 6 : 1); ++i) {
+        let reference: { latest: ProjectionStore.ProjectionTimelinePage; earlier: ProjectionStore.ProjectionTimelinePage } | undefined;
+        for (const baseline of [true, false]) {
+          yield* fallback(baseline);
+          const label = baseline ? "full index" : "indexed tail";
+          const latest = yield* timed(`${label} recent`, read());
+          assert.lengthOf(latest.items, 50);
+          assert.isTrue(latest.items.every(({ item }) => item.type === "command_execution"));
+          assert.equal(latest.totalItems, count);
+          assert.isTrue(latest.hasMore);
+          assert.equal(latest.earlierConversation?.item.type, "assistant_message");
+          const earlier = yield* timed(`${label} earlier`, read(latest.items[0]?.position));
+          assert.lengthOf(earlier.items, 50);
+          assert.isTrue(earlier.items.some(({ item }) => item.type === "assistant_message"));
+          assert.isBelow(earlier.items.at(-1)!.position, latest.items[0]!.position);
+          assert.isTrue(earlier.items.some(({ sourceItemId }) => sourceItemId === latest.earlierConversation?.sourceItemId));
+          if (baseline) reference = { latest, earlier };
+          else assert.deepEqual({ latest, earlier }, reference);
+          if (rune && loopback) yield* Effect.promise(() => loopback(rune, store, threadId, baseline));
+          if (!process.env.TOT_WORKER_HISTORY_ROWS) {
+            let page = latest;
+            const chunks = [page.items];
+            while (page.hasMore) {
+              page = yield* read(page.items[0]!.position);
+              assert.isAbove(page.items.length, 0);
+              chunks.unshift(page.items);
+            }
+            const expected = Array.from({ length: count }, (_, i) => i + 1).filter((n) =>
+              n === 1 || (n < count - 90 && n % 17 === 0) || (n % 7 !== 0 && n % 5 !== 0));
+            assert.deepEqual(chunks.flat().map(({ position }) => position), expected.map((n) => n - 1));
+          }
+        }
+      }
+    }),
+  );
+
   it.effect("worker progress skips private and coordination rows before paging and replaces live items", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

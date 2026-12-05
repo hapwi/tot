@@ -97,6 +97,7 @@ mod tests {
         }))
         .unwrap();
         Ok(HistoryPage {
+            earlier_conversation: None,
             tracked_send: None,
             messages: vec![message],
             older: None,

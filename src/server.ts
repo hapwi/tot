@@ -134,7 +134,7 @@ import { ShipmentSettlement } from "./shipment-settlement.ts";
 import { ShipmentCleanup } from "./shipment-cleanup.ts";
 import { TaskLifecycle, taskRows } from "./task-lifecycle.ts";
 import { recordReleaseCoverage } from "./release-coverage.ts";
-import { localExecutables, TotProjectBackendUnavailable } from "./t3.ts";
+import { localExecutables, T3Error, TotProjectBackendUnavailable } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
@@ -3481,7 +3481,7 @@ const server = createServer(async (req, res) => {
       if (url.searchParams.has("attachmentId") && (!attachmentId || !itemId || itemId.length > 1000 || attachmentId.length > 256))
         throw new Error("Select the exact conversation attachment.");
       const client = environmentId ? connections.workerEnvironmentClient(environmentId) : t3;
-      if (!client) throw new Error("This worker computer is no longer connected.");
+      if (!client) return json(res, 403, { error: "This worker computer is no longer connected." });
       if (
         !threadId ||
         threadId.length > 1000 ||
@@ -3539,16 +3539,23 @@ const server = createServer(async (req, res) => {
         ...window, projectConversation, workerProgress,
         messagesOnly: url.searchParams.get("view") === "messages" || workerProgressRequested,
       }).catch((error: unknown) => {
+        if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
         if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
         return null;
       });
+      if (data === false) return json(res, 404, { error: "This thread is no longer available." });
       if (!data)
         return json(res, 503, {
           code: "conversation-backend-unavailable",
           error: "Tot’s conversation backend is temporarily unavailable.",
         });
-      if (data.thread.threadId !== threadId || !canRead(data.thread.projectId))
+      if (data.thread.threadId !== threadId || !canRead(data.thread.projectId)) {
+        if (data.thread.threadId === threadId && !client.catalog()) return json(res, 503, {
+          code: "conversation-backend-unavailable", error: "Tot is reconnecting to the worker’s project catalog.",
+        });
         return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
+      }
+      if (!workerProgress) delete data.earlierConversation;
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
           ?.find((file) => file.id === attachmentId);
