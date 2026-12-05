@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
