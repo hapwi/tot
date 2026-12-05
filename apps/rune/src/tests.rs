@@ -479,7 +479,7 @@ fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
 }
 
 #[test]
-fn conversation_heading_messages_and_composer_share_one_centered_column() {
+fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
     for width in [390., 820., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Project("project".into());
@@ -498,13 +498,19 @@ fn conversation_heading_messages_and_composer_share_one_centered_column() {
                 .rect
         };
         let [x, y, w, h] = rect("composer");
-        for name in ["conversation-heading", "entry/0"] {
-            let [left, _, size, _] = rect(name);
-            assert!(
-                (left - x).abs() <= 1. && (size - w).abs() <= 1.,
-                "{width}: {name} {left} {size}, composer {x} {w}"
-            );
-        }
+        let [left, _, size, _] = rect("entry/0");
+        assert!(
+            (left - x).abs() <= 1. && (size - w).abs() <= 1.,
+            "{width}: message column {left} {size}, composer {x} {w}"
+        );
+        let [heading_x, heading_y, heading_w, heading_h] = rect("conversation-heading");
+        let heading_start = find(&rt, "sidebar-toggle")
+            .filter(|toggle| overlaps(*toggle, [x, heading_y, w, heading_h]))
+            .map_or(x, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
+        assert!(
+            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w).abs() <= 1.,
+            "{width}: heading {heading_x} {heading_w}, expected {heading_start} to {}", x + w
+        );
         let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
         assert!(sx >= x && sx + sw <= x + w && ((sy + sh / 2.) - (y + h / 2.)).abs() <= 1.);
         assert_eq!(
@@ -2898,8 +2904,16 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     rt.state.attach(Page::Main, std::slice::from_ref(&extra));
     pump(&mut rt, "third upload", |s| s.attachments.all_ready(&Page::Main));
     let third = rt.state.attachments.entries(&Page::Main)[2].id.clone();
-    press(&mut rt, &format!("remove-attachment/{third}"));
-    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2, "{:?}", rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("attachment") || k.starts_with("composer"))).map(|e| (e.key.clone(), e.rect)).collect::<Vec<_>>());
+    settle(&mut rt);
+    let remove_key = format!("remove-attachment/{third}");
+    let remove = find(&rt, &remove_key).unwrap();
+    let composer = find(&rt, "composer").unwrap();
+    assert!(!overlaps(remove, composer), "Remove {remove:?} overlaps composer {composer:?}");
+    press(&mut rt, &remove_key);
+    assert_eq!(
+        rt.state.attachments.entries(&Page::Main).iter().map(|item| &item.id).collect::<Vec<_>>(),
+        chips.iter().collect::<Vec<_>>()
+    );
     let start = Instant::now();
     while fixture.lock().unwrap().discards.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(5));
