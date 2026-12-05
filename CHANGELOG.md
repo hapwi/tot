@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.17.0
+
 ### Live Voice
 
 - Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
