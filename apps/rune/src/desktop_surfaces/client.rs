@@ -1041,29 +1041,17 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let host_update = Some(self.update_status()?);
-        let release_check = host_update
-            .as_ref()
-            .filter(|v| !v.backend_version.is_empty())
-            .and_then(|v| {
-                self.execute::<DesktopReleaseCheck>(
-                    self.client
-                        .get(self.origin.join("/api/desktop-updates").unwrap())
-                        .query(&[("current", v.backend_version.as_str())]),
-                )
-                .ok()
-            });
-        let policy = self
-            .get_json::<HostUpdatePolicy>("/api/host-app-update-policy")
-            .ok();
-        if host_update.is_none() && policy.is_none() {
-            return Err("Could not read host update status.".into());
-        }
+        let host_update = self.update_status()?;
+        let release_check = (!host_update.backend_version.is_empty())
+            .then(|| self.fetch_desktop_update_check(&host_update.backend_version, false));
         Ok(UpdatesSnapshot {
-            host_update,
+            host_update: Some(host_update),
             release_check,
-            policy,
         })
+    }
+
+    pub(super) fn fetch_host_update_policy(&self) -> Result<HostUpdatePolicy, String> {
+        self.get_json("/api/host-app-update-policy")
     }
 
     pub fn start_host_update(

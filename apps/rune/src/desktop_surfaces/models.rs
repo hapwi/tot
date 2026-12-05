@@ -1712,8 +1712,13 @@ pub struct HostUpdatePolicy {
 #[derive(Clone, Debug, Default)]
 pub struct UpdatesSnapshot {
     pub host_update: Option<HostUpdateView>,
-    pub release_check: Option<DesktopReleaseCheck>,
-    pub policy: Option<HostUpdatePolicy>,
+    pub release_check: Option<Result<DesktopReleaseCheck, String>>,
+}
+
+impl UpdatesSnapshot {
+    pub(super) fn checked_release(&self) -> Option<&DesktopReleaseCheck> {
+        self.release_check.as_ref()?.as_ref().ok()
+    }
 }
 
 #[cfg(test)]

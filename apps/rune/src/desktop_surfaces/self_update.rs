@@ -1103,7 +1103,6 @@ pub struct StagedUpdate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientUpdatePhase {
     Idle,
-    Checking,
     Current {
         checked_at_ms: u64,
     },

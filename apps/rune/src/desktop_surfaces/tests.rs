@@ -339,7 +339,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
     assert_eq!(conns.connections.len(), 1);
     let updates = client.fetch_updates().unwrap();
     assert_eq!(
-        updates.release_check.as_ref().and_then(|r| r.version.as_deref()),
+        updates.checked_release().and_then(|r| r.version.as_deref()),
         Some("0.4.3")
     );
     fixture.join().unwrap();
@@ -571,19 +571,19 @@ fn populated_settings() -> DesktopSurfacesState {
             available: true,
             ..HostUpdateView::default()
         }),
-        release_check: Some(DesktopReleaseCheck {
+        release_check: Some(Ok(DesktopReleaseCheck {
             available: true,
             version: Some("0.4.3".into()),
             release_url: None,
             notes: None,
             ..Default::default()
-        }),
-        policy: Some(HostUpdatePolicy {
-            instance_id: "inst-1".into(),
-            available: true,
-            enabled: false,
-            reason: None,
-        }),
+        })),
+    });
+    surfaces.update_policy = Some(HostUpdatePolicy {
+        instance_id: "inst-1".into(),
+        available: true,
+        enabled: false,
+        reason: None,
     });
 
     surfaces
@@ -733,11 +733,18 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
 pub(super) fn spawn_disposable_http(
     handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
 ) -> (String, thread::JoinHandle<()>) {
+    spawn_disposable_http_with_concurrency(false, handler)
+}
+
+fn spawn_disposable_http_with_concurrency(
+    concurrent: bool,
+    handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(false).unwrap();
     let addr = listener.local_addr().unwrap();
     let handler = Arc::new(handler);
-    let handle = thread::spawn(move || {
+    let handle = thread::spawn(move || thread::scope(|scope| {
         for stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -765,19 +772,28 @@ pub(super) fn spawn_disposable_http(
                 let _ = reader.read_exact(&mut body_bytes);
             }
             let body_str = String::from_utf8_lossy(&body_bytes).into_owned();
-            let (status, resp_body) = handler(&method, &path, &body_str);
-            let mut stream = stream;
-            let resp = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                resp_body.len(),
-                resp_body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            if path == "/__shutdown" {
+            let shutdown = path == "/__shutdown";
+            let handler = handler.clone();
+            let respond = move || {
+                let (status, resp_body) = handler(&method, &path, &body_str);
+                let mut stream = stream;
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            };
+            if concurrent && !shutdown {
+                scope.spawn(respond);
+            } else {
+                respond();
+            }
+            if shutdown {
                 break;
             }
         }
-    });
+    }));
     (format!("http://{addr}"), handle)
 }
 
@@ -1589,7 +1605,7 @@ fn settings_visual_fixture() {
         let mut host_top_with_offer = None;
         for (label, phase) in [
             ("idle", ClientUpdatePhase::Idle),
-            ("checking", ClientUpdatePhase::Checking),
+            ("checking", ClientUpdatePhase::Idle),
             ("available", ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 }),
             ("download-start", ClientUpdatePhase::Downloading {
                 offer: offer.clone(), progress: 0, stage: DownloadStage::Authorizing,
@@ -1706,6 +1722,134 @@ fn settings_visual_fixture() {
 }
 
 #[test]
+fn held_update_check_keeps_settings_responsive() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    let held = Arc::new(AtomicBool::new(true));
+    let failing = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(AtomicUsize::new(0));
+    let desktop_checks = Arc::new(AtomicUsize::new(0));
+    let (origin, fixture) = spawn_disposable_http_with_concurrency(true, {
+        let (held, pending, desktop_checks) = (held.clone(), pending.clone(), desktop_checks.clone());
+        let failing = failing.clone();
+        let recovery = AtomicBool::new(false);
+        move |method, path, body| match (method, path) {
+            ("GET", "/api/desktop-updates?current=1.11.0&refresh=1" | "/api/desktop-updates?current=1.12.0") => {
+                if path.ends_with("refresh=1") {
+                    desktop_checks.fetch_add(1, Ordering::SeqCst);
+                }
+                pending.fetch_add(1, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while held.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if path.ends_with("refresh=1") && failing.load(Ordering::SeqCst) {
+                    (500, r#"{"error":"Fixture release lookup failed"}"#.into())
+                } else {
+                    (200, r#"{"available":false}"#.into())
+                }
+            }
+            ("GET", "/api/host-app-update") => (200, r#"{"instanceId":"inst-1","backendVersion":"1.12.0"}"#.into()),
+            ("GET", "/api/host-app-update-policy") => (200, serde_json::json!({
+                "instanceId": "inst-1", "available": true, "enabled": recovery.load(Ordering::SeqCst),
+            }).to_string()),
+            ("POST", "/api/host-app-update-policy") => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap()["enabled"], true);
+                recovery.store(true, Ordering::SeqCst);
+                (200, r#"{"instanceId":"inst-1","available":true,"enabled":true}"#.into())
+            }
+            ("GET", "/api/linked-host-updates") => (200, "[]".into()),
+            ("GET", "/__shutdown") => (200, "{}".into()),
+            _ => (404, "{}".into()),
+        }
+    });
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(HostUpdateView {
+            instance_id: "inst-1".into(),
+            backend_version: "1.12.0".into(),
+            ..Default::default()
+        }),
+        release_check: None,
+    });
+    surfaces.update_policy = None;
+    surfaces.settings_tab = SettingsTab::Updates;
+    let work_dir = surfaces.client_update_env.work_dir.clone();
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, false, &Default::default(), 0.)
+        },
+        (1100., 900.),
+        Env::new(true, 1.),
+    );
+    let pump = |rt: &mut Runtime<HarnessState>, pred: &dyn Fn(&DesktopSurfacesState) -> bool, message: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            rt.update(|s, _| { s.surfaces.poll(-1.); });
+            rt.frame(1. / 60.);
+            if pred(&rt.state.surfaces) { break; }
+            assert!(Instant::now() < until, "{message}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    rt.frame(0.);
+    click_key(&mut rt, "client-updates-check");
+    pump(&mut rt, &|_| pending.load(Ordering::SeqCst) == 2, "both release lookups should be held");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Idle));
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("No host release result yet.")));
+    click_key(&mut rt, "client-updates-check");
+    click_key(&mut rt, "settings-tab-appearance");
+    assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Appearance);
+    click_key(&mut rt, "settings-tab-updates");
+    pump(&mut rt, &|s| s.update_policy.is_some(),
+        "recovery policy did not load while both release lookups were held");
+    click_key(&mut rt, "updates-recovery-toggle");
+    let recovery_enabled = |s: &DesktopSurfacesState| s.update_policy.as_ref().is_some_and(|p| p.enabled);
+    pump(&mut rt, &recovery_enabled, "recovery toggle did not save while both release lookups were held");
+    assert!(rt.state.surfaces.update_check_pending());
+    assert_eq!(desktop_checks.load(Ordering::SeqCst), 1, "duplicate clicks and navigation must not start another desktop check");
+    held.store(false, Ordering::SeqCst);
+    pump(&mut rt, &|s| !s.update_check_pending(), "the held check did not settle");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Current { .. }));
+    assert!(recovery_enabled(&rt.state.surfaces), "the release response must not undo a saved recovery toggle");
+
+    use snapshot_updates::UpdateChannel;
+    let (finish_latest, latest_result) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        let s = &mut s.surfaces;
+        s.desktop_update_channel = UpdateChannel::Latest;
+        s.desktop_check = Some(DesktopCheck { channel: UpdateChannel::Latest, refresh: true });
+        s.fleet.checking_desktop = true;
+        s.client_update_check.request(move || {
+            latest_result.recv_timeout(Duration::from_secs(8)).unwrap();
+            Err("Stale Latest error".into())
+        }, None);
+    });
+    rt.frame(1. / 60.);
+    held.store(true, Ordering::SeqCst);
+    failing.store(true, Ordering::SeqCst);
+    click_key(&mut rt, "updates-channel-stable");
+    assert_eq!(rt.state.surfaces.desktop_update_channel, UpdateChannel::Stable);
+    assert_eq!(snapshot_updates::UpdateChannel::load(&work_dir), UpdateChannel::Stable);
+    assert_eq!(desktop_checks.load(Ordering::SeqCst), 1, "channel change must not start a competing check");
+    finish_latest.send(()).unwrap();
+    pump(&mut rt, &|_| desktop_checks.load(Ordering::SeqCst) == 2, "the selected channel was not checked after the old one finished");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Idle), "the old channel error must not appear");
+    held.store(false, Ordering::SeqCst);
+    pump(&mut rt, &|s| !s.update_check_pending(), "the selected channel check did not settle");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Fixture release lookup failed")));
+    assert!(!rt.state.surfaces.pending_quit);
+
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    fixture.join().unwrap();
+    if work_dir.exists() { std::fs::remove_dir_all(work_dir).unwrap(); }
+}
+
+#[test]
 fn updates_reopen_after_install_and_report_the_latest_check() {
     use self_update::{ClientUpdatePhase, DownloadStage, StagedUpdate};
 
@@ -1738,7 +1882,7 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
             host.available = false;
         }
         if let Some(data) = surfaces.updates_data.as_mut() {
-            data.release_check = Some(DesktopReleaseCheck::default());
+            data.release_check = Some(Ok(DesktopReleaseCheck::default()));
         }
         let updates_data = surfaces.updates_data.clone();
         let mut rt = Runtime::new(

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Desktop
+
+- Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
