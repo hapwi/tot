@@ -779,12 +779,6 @@ struct PhoneChannelView: View {
             pickedPhotos = []
             Task { await attachPhotos(photos) }
         }
-        .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil },
-                                                set: { if !$0 { dictation.notice = nil } })) {
-            Button("OK") { dictation.notice = nil }
-        } message: {
-            Text(dictation.notice ?? "")
-        }
     }
 
     private var channelComposerDock: some View {

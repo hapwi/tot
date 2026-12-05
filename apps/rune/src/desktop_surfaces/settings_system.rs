@@ -1164,7 +1164,6 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
         else { format!("Version {}", offer.display_version()) }
     };
     let notice = s.client_update_last_notice.as_deref();
-    let has_offer = s.desktop_offer_for_notes().is_some();
     let (title, detail, tone, progress) = match &s.client_update_phase {
         ClientUpdatePhase::Idle => match notice {
             Some(notice) => ("Desktop update complete", notice.to_owned(), c.working, None),
@@ -1202,9 +1201,9 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             c.secondary,
             Some(*progress),
         ),
-        ClientUpdatePhase::Ready { offer, .. } => (
+        ClientUpdatePhase::Ready { offer, staged } => (
             "Ready to install",
-            format!("{} is verified. Tot will quit and reopen when you install it.", label(offer)),
+            format!("{}. {}", label(offer), staged.verified_summary),
             c.working,
             None,
         ),
@@ -1235,7 +1234,7 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
     col().key("client-updates-status").w_full().gap(6.).min_w(0.)
         .instant_changes()
         .child(row().w_full().gap(8.).items_start()
-            .child(col().grow(1.).min_w(0.).min_h(if has_offer { 56. } else { 44. }).gap(3.)
+            .child(col().grow(1.).min_w(0.).gap(3.)
                 .child(txt(title, PAGE_TITLE, if is_error { c.error } else { c.text }).w_full().wrap()
                     .role(if is_error { "alert" } else { "status" })
                     .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() }))
@@ -1243,11 +1242,9 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             .children(progress.map(|pct| {
                 txt(&format!("{}%", pct.min(100)), META, c.text).w(42.).align(rune::Align::End)
             })))
-        .children(match progress {
-            Some(percent) => Some(super::fleet::update_progress("client-updates-progress-track", percent, c).animated_changes()),
-            None if has_offer => Some(el().h(super::fleet::PROGRESS_HEIGHT)),
-            None => None,
-        })
+        .children(progress.map(|percent| {
+            super::fleet::update_progress("client-updates-progress-track", percent, c).animated_changes()
+        }))
 }
 
 fn client_self_update_section<S: 'static>(
@@ -1260,78 +1257,79 @@ fn client_self_update_section<S: 'static>(
     let env = &s.client_update_env;
     let phase = &s.client_update_phase;
     let can_read = s.client.scopes().can_read;
-    // Cached results stay visible during a re-check, but nothing acts on them until it lands.
     let checking = s.update_check_pending();
+    let checking_download = s.client_download_after_check.is_some();
     let installed = env.installed_build_label();
     let heading = if s.coordinates_local_host() {
         format!("{} · {installed}", s.host_display_name())
     } else {
         format!("This desktop · {installed}")
     };
-    let mut actions = row().key("client-updates-actions").w_full().flex_wrap().instant_changes()
-        .min_h(34.).gap(8.).items_center().justify_end();
-    // Explicit primary action control: never auto-downloads or auto-installs.
-    match phase {
+    let action = match phase {
         ClientUpdatePhase::Available { offer, .. } if !s.fleet_busy() && s.fleet.confirm.is_none() => {
             if env.manual_reason.is_some() {
-                actions = actions.child(external_url_button(
+                Some(external_url_button(
                     "client-updates-open-release".into(),
                     "Open release",
                     &offer.release_url,
                     c,
                     move |root: &mut S, res| write(root).record_settings_url_open(res),
-                ));
+                ))
             } else {
-                actions = actions.child(primary_button(
+                Some(primary_button(
                     "client-updates-download",
-                    if offer.returning_to_stable { "Download Stable" } else { "Download update" },
+                    if checking_download { "Checking release…" }
+                    else if offer.returning_to_stable { "Download Stable" }
+                    else { "Download update" },
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
-                ));
+                ).w(156.))
             }
         }
         ClientUpdatePhase::Ready { .. } if !s.client_update_confirm_install && s.fleet.confirm.is_none() && !s.fleet_busy() => {
-            actions = actions.child(primary_button("client-updates-install", "Install & relaunch", checking, c,
-                move |root: &mut S| { let s = write(root); s.client_update_confirm_install = !s.update_check_pending(); }));
+            Some(primary_button("client-updates-install", "Install & relaunch", checking, c,
+                move |root: &mut S| { let s = write(root); s.client_update_confirm_install = !s.update_check_pending(); }))
         }
         ClientUpdatePhase::Error {
             context: ErrorContext::Download,
             retained_offer: Some(_),
             ..
         } if env.manual_reason.is_none() => {
-            actions = actions.child(primary_button(
+            Some(primary_button(
                 "client-updates-retry-download",
-                "Retry download",
+                if checking_download { "Checking release…" } else { "Retry download" },
                 !can_read || checking,
                 c,
                 move |root: &mut S| write(root).request_client_update_download(),
-            ));
+            ).w(156.))
         }
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
             retained_staged: Some(_),
             ..
         } if !s.client_update_confirm_install => {
-            actions = actions.child(primary_button(
+            Some(primary_button(
                 "client-updates-retry-install", "Retry install", checking,
                 c,
                 move |root: &mut S| {
                     let s = write(root);
                     s.client_update_confirm_install = !s.update_check_pending();
                 },
-            ));
+            ))
         }
-        _ => {}
-    }
+        _ => None,
+    };
 
     let mut card = col()
         .key("client-updates-card")
         .w_full()
         .padding(14.)
-        .gap(8.)
+        .gap(12.)
         .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
-        .child(desktop_update_status(s, c));
+        .child(row().w_full().flex_wrap().gap(10.).items_center().instant_changes()
+            .child(desktop_update_status(s, c).grow(1.).min_w(160.))
+            .children(action));
 
     let confirm_offer = match phase {
         ClientUpdatePhase::Ready { offer, .. } => Some(offer),
@@ -1372,17 +1370,17 @@ fn client_self_update_section<S: 'static>(
         && matches!(phase, ClientUpdatePhase::Error { retained_offer: Some(offer), .. }
             if offer.returning_to_stable)
     {
-        actions = actions.child(external_url_button(
+        card = card.child(row().child(external_url_button(
             "client-stable-recovery".into(),
             "Recovery steps",
             "https://github.com/hapwi/tot/blob/main/docs/desktop-update-channels.md#recover-a-host-that-cannot-switch",
             c,
             move |root: &mut S, res| write(root).record_settings_url_open(res),
-        ));
+        )));
     }
 
     let offer = s.desktop_offer_for_notes();
-    card = card.children(offer.map(|_| actions)).children(confirmation)
+    card = card.children(confirmation)
         .children(offer.and_then(|offer| desktop_notes_inset(s, offer, write, c)))
         .child(desktop_update_channel_row(s, write, c));
     card_box(card, c, 10.)
@@ -1513,26 +1511,39 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     offer: &super::self_update::ClientUpdateOffer,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
-) -> El {
+) -> Option<El> {
     let open = s.fleet.sidebar_notes_open;
     let key = "sidebar-update-notes";
-    let button = secondary_button(key.into(), "What’s new", open, false, c,
-        move |root: &mut S| {
+    let history = s.offer_history(offer);
+    if history.is_some_and(|history| history.continuation.is_none() && history.notice.is_none()
+        && !history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some()))
+    {
+        return None;
+    }
+    let button = super::ui::neutral_focus(row(), c).key(key).w_full().min_h(34.)
+        .px(10.).gap(8.).items_center().justify_between().radius(8.)
+        .role("button").label("What’s new").expanded(open).focusable(true)
+        .hover_fill(c.hover).cursor(Cursor::Pointer)
+        .child(txt("What’s new", LABEL, c.text))
+        .child(rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 14.)
+            .color(c.secondary).a11y_hidden())
+        .on_press(move |root: &mut S| {
             let s = write(root);
             s.fleet.sidebar_notes_open = !open;
             if !open { s.open_latest_notes(); }
-        }).expanded(open);
+        });
     let panel = open.then(|| update_notes_panel::<S>(
-        format!("{key}-scroll"), s.offer_history(offer), 175., c, write,
-    ).border(1., c.edge_soft));
-    let earlier = open.then(|| earlier_desktop_notes(key, s, s.offer_history(offer), write, c)).flatten();
+        format!("{key}-scroll"), history, 175., c, write,
+    ).border_sides([1., 0., 0., 0.], c.edge_soft));
+    let earlier = open.then(|| earlier_desktop_notes(key, s, history, write, c)).flatten();
     let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
-    col().w_full().gap(6.).children(stable_version_unavailable.then(||
+    Some(col().w_full().gap(6.).children(stable_version_unavailable.then(||
         txt("Current Stable version unavailable", META, c.secondary).w_full().wrap()
     ))
-        .child(row().w_full().child(button))
-        .children(panel)
-        .children(earlier)
+        .child(well_box(col().w_full().child(button)
+            .children(panel)
+            .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
+            .fill(c.card.mix(c.well, 0.45))))
 }
 
 pub(super) fn host_notes_disclosure<S: 'static>(

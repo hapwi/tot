@@ -2420,7 +2420,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             has_meta = true;
         }
-    } else if let Some(st) = live_status.filter(|status| *status != "Working") {
+    } else if let Some(st) = live_status.filter(|status| {
+        *status != "Working" && !(project.is_some() && *status == "Queued")
+    }) {
         // Needing a response is an icon here; the drawer below holds the actual prompt.
         meta = meta.child(if Colors::needs_attention(st) {
             status_glyph(st, 15., &c).label(st.to_owned())
