@@ -1,4 +1,4 @@
-use super::tests::{find, state};
+use super::tests::{find, press, state};
 use super::*;
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
@@ -48,13 +48,22 @@ fn fixture_response(path: &str) -> (&'static str, String) {
 type Observation = (&'static str, Instant, Instant, usize);
 
 fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
+    serve_with(catalog_delay, fixture_response)
+}
+
+fn serve_with(
+    catalog_delay: Duration,
+    response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
+) -> (String, mpsc::Receiver<Observation>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, observed) = mpsc::channel();
+    let response = Arc::new(response);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let sent = sent.clone();
+            let response = response.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -76,7 +85,7 @@ fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
                 } else {
                     "other"
                 };
-                let (status, body) = fixture_response(path);
+                let (status, body) = response(path);
                 if write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).is_ok() && status == "200 OK" {
                     let _ = sent.send((family, received, Instant::now(), body.len()));
                 }
@@ -84,6 +93,73 @@ fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
         }
     });
     (endpoint, observed)
+}
+
+#[test]
+fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reply = |id: &str, n| format!("{id}-reply-{n}");
+    let catalog = move |head| json!({
+        "projectBots": (["orchard", "river"].map(|id| json!({
+            "id": id, "name": id, "threadId": id, "latestReplyId": reply(id, head)
+        })))
+    });
+    let head = Arc::new(AtomicUsize::new(1799));
+    let server_head = head.clone();
+    let (endpoint, _) = serve_with(Duration::ZERO, move |path| {
+        let end = server_head.load(Ordering::Relaxed);
+        if path.starts_with("/api/act-as") { return ("200 OK", catalog(end).to_string()); }
+        let Some(id) = ["orchard", "river"].into_iter()
+            .find(|id| path.starts_with(&format!("/api/agent?threadId={id}&"))) else {
+            return ("404 Not Found", "{}".into());
+        };
+        if end > 1799 { thread::sleep(Duration::from_millis(400)); }
+        let items: Vec<_> = (end - 49..=end).flat_map(|index| [
+            json!({"type":"user_message","itemId":format!("{id}-ask-{index}"),"text":"How did the validation go?"}),
+            json!({"type":"assistant_message","itemId":reply(id,index),"messageId":reply(id,index),
+                "text": format!("**{id} report {index}.**\n\n{}", "Checked the boundary and recorded follow-up work. ".repeat(8))}),
+        ]).collect();
+        ("200 OK", json!({"items":items,"historyBefore":2*(end-49)}).to_string())
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(catalog(1799)).unwrap()));
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    s.read_receipts = ["orchard", "river"].map(|id| (id.to_owned(), reply(id, 1799))).into();
+    let mut rt = Runtime::new(s, view, (860., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let open = |rt: &mut Runtime<State>, id: &str| {
+        press(rt, &format!("project/{id}"));
+    };
+    for id in ["orchard", "river"] {
+        open(&mut rt, id);
+        drive(&mut rt, Instant::now(), id, |rt| find(rt, &format!("entry/{}", reply(id,1799))).is_some());
+        assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    }
+    for round in 1..=3 {
+        let latest = 1799 + round;
+        head.store(latest, Ordering::Relaxed);
+        rt.update(|s, _| { s.refreshed(Ok(serde_json::from_value(catalog(latest)).unwrap())); });
+        for (id, other) in [("orchard", "river"), ("river", "orchard")] {
+            let start = Instant::now();
+            open(&mut rt, id);
+            let loading = find(&rt, "transcript-opening").is_some();
+            let cache = find(&rt, &format!("entry/{}", reply(id,latest-1))).is_some();
+            let first_frame_ms = start.elapsed().as_millis();
+            assert!(!loading && cache, "warm {id} first frame at {first_frame_ms} ms: loading={loading}, cached_tail={cache}");
+            assert!(find(&rt, &format!("entry/{}", reply(other,latest-1))).is_none());
+            assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+            let fresh = drive(&mut rt, start, "fresh project reply", |rt|
+                find(rt, &format!("entry/{}", reply(id,latest))).is_some());
+            let [_, top, ..] = find(&rt, "transcript").unwrap();
+            let [_, divider, ..] = find(&rt, "unread-divider").unwrap();
+            assert!((divider - top - 16.).abs() < 2.);
+            println!("round {round} {id}: cached first frame {first_frame_ms} ms, fresh unread reply {} ms", fresh.duration_since(start).as_millis());
+            rt.update(|s, tx| s.jump_to_latest(tx));
+            drive(&mut rt, start, "read receipt", |rt| rt.state.read_receipts[id] == reply(id,latest));
+        }
+    }
 }
 
 fn drive(
