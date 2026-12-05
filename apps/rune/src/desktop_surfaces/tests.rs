@@ -1932,13 +1932,8 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         let offer = offer.clone();
         inspect(&mut rt, "available");
         assert!(has_text(&rt, "Update available"));
-        click_key(&mut rt, "client-updates-notes");
-        inspect(&mut rt, "missing-notes");
-        assert!(has_text(&rt, "No notes were published for this build."));
-        let notes = rt.elements().into_iter()
-            .find(|el| el.key.as_deref() == Some("client-updates-notes-scroll")).unwrap();
-        assert!(notes.rect[3] <= 80., "missing notes should not fill the scroll area");
-        click_key(&mut rt, "client-updates-notes");
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("client-updates-notes-scroll")),
+            "an offer without notes must not render an empty inset");
         rt.update(|s, _| s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {
             offer: offer.clone(), progress: 85, stage: DownloadStage::Verifying,
         });
@@ -2135,7 +2130,6 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
             rune::render::Offscreen::new(&gpu.device, width, height),
         ));
         rt.frame(0.);
-        click_key(&mut rt, "client-updates-notes");
         for channel in ["stable", "latest"] {
             if channel == "latest" {
                 let snapshot = serde_json::from_value(serde_json::json!({
@@ -2172,25 +2166,37 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
             let notes = elements.iter().find(|el| el.key.as_deref() == Some("client-updates-notes-scroll")).unwrap();
             assert_eq!(notes.role, "region");
             assert!(notes.rect[2] <= width as f32 && notes.rect[3] <= 280.5);
+            assert!(elements.iter().any(|el| el.role == "heading" && el.text.as_deref() == Some("What’s new")));
+            assert!(!elements.iter().any(|el| el.role == "button" && el.label.as_deref() == Some("What’s new")
+                && el.key.as_deref() == Some("client-updates-notes")));
             assert!(elements.iter().any(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("Worker messages"))));
             let latest_heading = update_notes::latest_label(None, 1796387400);
             let heading = if channel == "stable" { "v1.11.3" } else { &latest_heading };
-            let find_top = |rt: &Runtime<HarnessState>| rt.elements().iter()
-                .find(|el| el.role == "heading" && el.text.as_deref() == Some(heading)).unwrap().rect[1];
+            let find_top = |rt: &Runtime<HarnessState>| {
+                let elements = rt.elements();
+                let viewport = elements.iter().find(|el| el.key.as_deref() == Some("client-updates-notes-scroll")).unwrap();
+                let heading = elements.iter().find(|el| el.role == "heading" && el.text.as_deref() == Some(heading)).unwrap();
+                heading.rect[1] - viewport.rect[1]
+            };
             if channel == "latest" {
                 assert!(elements.iter().all(|el| [el.text.as_deref(), el.label.as_deref()]
                     .into_iter().flatten().all(|text| !text.contains("cccccccccccc"))));
             }
-            let before = find_top(&rt);
             if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
                 renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
                 rune::render::write_png(&output.join(format!("{width}-{channel}-notes.png")), width, height, &target.read(&gpu.device)).unwrap();
             }
             rt.update(|_, tx| tx.focus("client-updates-notes-scroll", true));
-            rt.frame(0.);
+            for _ in 0..20 { rt.frame(1. / 60.); }
+            let before = find_top(&rt);
             rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
             rt.frame(1. / 60.);
             assert!(find_top(&rt) < before, "Page Down must scroll the {channel} notes at {width}");
+            rt.key(rune::KeyEvent { key: rune::Key::Home, mods: Default::default() });
+            for _ in 0..20 { rt.frame(1. / 60.); }
+            let after_home = find_top(&rt);
+            assert!((after_home - before).abs() < 0.5,
+                "Home must return to the start of the {channel} notes at {width}: {before} → {after_home}");
         }
     }
 }
