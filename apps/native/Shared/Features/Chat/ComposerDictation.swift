@@ -8,6 +8,25 @@ import UIKit
 @MainActor @Observable
 final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
     enum Phase { case idle, preparing, recording, transcribing }
+
+    enum Notice {
+        case missingModel
+        case message(String)
+
+        var text: String {
+            switch self {
+            case .missingModel:
+                "Download the speech model from Apple before dictating. Dictation audio stays on this iPhone."
+            case .message(let text):
+                text
+            }
+        }
+
+        var offersDownload: Bool {
+            if case .missingModel = self { return true }
+            return false
+        }
+    }
     private(set) var phase = Phase.idle {
         didSet { updateDisplay() }
     }
@@ -18,7 +37,7 @@ final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
     @ObservationIgnored private lazy var wakeLock = DictationWakeLock(timer: Self.idleTimer)
     private var sceneIsActive = false
     private var audioObservers: [NSObjectProtocol] = []
-    var notice: String?
+    var notice: Notice?
     private var operation: Task<Void, Never>?
     private var sessionID: UUID?
     private var recorder: AVAudioRecorder?
@@ -46,28 +65,23 @@ final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
         phase = .preparing
         operation = Task { [weak self] in
             do {
-                guard SpeechTranscriber.isAvailable else {
-                    throw TotError.message("On-device dictation is unavailable on this iPhone.")
-                }
-                var language: Locale?
-                for identifier in Locale.preferredLanguages {
-                    if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier)) {
-                        language = supported
-                        break
-                    }
-                }
-                guard let language else { throw TotError.message("On-device dictation is unavailable for your preferred languages.") }
+                let module = try await Self.speechModule()
+                let status = await AssetInventory.status(forModules: [module])
                 try Task.checkCancellation()
+                guard let self, sessionID == id else { return }
+                if status == .unsupported {
+                    throw TotError.message("On-device dictation is unavailable for your preferred languages.")
+                }
+                guard status == .installed else {
+                    cancel()
+                    notice = .missingModel
+                    return
+                }
                 guard await AVAudioApplication.requestRecordPermission() else {
                     throw TotError.message("Allow microphone access for Tot in iPhone Settings to dictate.")
                 }
                 try Task.checkCancellation()
-                let module = SpeechTranscriber(locale: language, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
-                if let download = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    try await download.downloadAndInstall()
-                }
-                try Task.checkCancellation()
-                guard let self, sessionID == id else { return }
+                guard sessionID == id else { return }
                 let session = AVAudioSession.sharedInstance()
                 // Interrupt media while recording and let iOS route the microphone, including Bluetooth hands-free.
                 try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
@@ -98,6 +112,46 @@ final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
                 fail(error.localizedDescription)
             }
         }
+    }
+
+    func prepareSpeechModel() {
+        guard phase == .idle else { return }
+        let id = UUID()
+        sessionID = id
+        notice = nil
+        phase = .preparing
+        operation = Task { [weak self] in
+            do {
+                let module = try await Self.speechModule()
+                try Task.checkCancellation()
+                if let download = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                    try Task.checkCancellation()
+                    try await download.downloadAndInstall()
+                }
+                let status = await AssetInventory.status(forModules: [module])
+                try Task.checkCancellation()
+                guard let self, sessionID == id else { return }
+                cancel()
+                notice = status == .installed
+                    ? .message("The speech model is ready. Tap Dictate to start recording.")
+                    : .message("The speech model isn’t ready yet. Try again in a moment.")
+            } catch {
+                guard let self, sessionID == id, !Task.isCancelled else { return }
+                fail("Couldn’t prepare the speech model. Check your connection and try again.")
+            }
+        }
+    }
+
+    private static func speechModule() async throws -> SpeechTranscriber {
+        guard SpeechTranscriber.isAvailable else {
+            throw TotError.message("On-device dictation is unavailable on this iPhone.")
+        }
+        for identifier in Locale.preferredLanguages {
+            if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier)) {
+                return SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+            }
+        }
+        throw TotError.message("On-device dictation is unavailable for your preferred languages.")
     }
 
     func sceneChanged(_ phase: ScenePhase) {
@@ -181,7 +235,7 @@ final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
                 let text = try await Self.transcribe(url, with: module)
                 guard let self, sessionID == id else { return }
                 complete(text)
-                if text.isEmpty { notice = emptyMessage }
+                if text.isEmpty { notice = .message(emptyMessage) }
             } catch {
                 guard let self, sessionID == id, !Task.isCancelled else { return }
                 fail(error.localizedDescription)
@@ -221,10 +275,11 @@ final class ComposerDictation: NSObject, AVAudioRecorderDelegate {
 
     private func fail(_ message: String) {
         cancel()
-        notice = message
+        notice = .message(message)
     }
 
     func cancel() {
+        notice = nil
         phase = .idle
         sessionID = nil
         operation?.cancel()
@@ -273,5 +328,22 @@ struct ComposerDictationLifecycle: ViewModifier {
             .onChange(of: scene, initial: true) { _, phase in dictation.sceneChanged(phase) }
             .onChange(of: covered || chatCovered) { _, hidden in if hidden { dictation.cancel() } }
             .onDisappear { dictation.cancel() }
+            .alert(
+                "Dictation",
+                isPresented: Binding(
+                    get: { dictation.notice != nil },
+                    set: { if !$0 { dictation.notice = nil } }
+                ),
+                presenting: dictation.notice
+            ) { notice in
+                if notice.offersDownload {
+                    Button("Download speech model") { dictation.prepareSpeechModel() }
+                    Button("Not now", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            } message: { notice in
+                Text(notice.text)
+            }
     }
 }
