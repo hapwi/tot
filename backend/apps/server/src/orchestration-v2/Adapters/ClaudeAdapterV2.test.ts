@@ -2896,6 +2896,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           [...latest.values()].map((item) => item.text),
           ["Authoritative first thought", "Second thought", "Completion only", "Partial thought"],
         );
+        assert.deepEqual(
+          [...latest.values()].map((item) => item.status),
+          ["completed", "completed", "completed", status],
+        );
         assert.equal(new Set([...latest.values()].map((item) => item.ordinal)).size, 4);
         for (const item of latest.values()) {
           assert.equal(item.streaming, false);
