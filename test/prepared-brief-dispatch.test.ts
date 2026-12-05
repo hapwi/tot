@@ -915,15 +915,29 @@ for (const status of ["running", "completed"] as const) {
           },
     );
     t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
-    const args = { threadId: "worker-A", message: "Make the button blue instead." };
+    const withEvidence = status === "completed";
+    const scope = "Deploy the checked build to opted-in beta users only.";
     const binding = { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" };
+    if (withEvidence) {
+      f.store.put("work", { ...f.chat.work("B"), request: scope });
+      await assert.rejects(f.bridge.call(binding, "t3_thread_send", {
+        threadId: "worker-A", message: "Deploy everywhere.", userEvidence: ["Deploy everywhere."],
+      }, f.projection), /exact.*selected user/i);
+      assert.equal(f.calls.length, 1);
+      assert.equal(f.store.get("chat-retained-request:B")?.pendingWorkerDelivery, undefined);
+    }
+    const args = withEvidence
+      ? { threadId: "worker-A", message: "Complete the staged beta rollout.", userEvidence: [scope] }
+      : { threadId: "worker-A", message: "Make the button blue instead." };
     await f.bridge.call(binding, "t3_thread_send", args, f.projection);
     assert.equal(f.calls.length, 2);
     const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
     assert.equal(sent.threadId, "worker-A");
     assert.equal(sent.mode, "auto");
-    assert.ok(typeof sent.message === "string");
-    assert.equal(sent.message, args.message);
+    assert.equal(sent.userEvidence, undefined);
+    assert.equal(sent.message, withEvidence
+      ? `${args.message}\n\nUser instructions (verbatim)\n${JSON.stringify(scope)}`
+      : args.message);
     assert.equal(ownerRequestId(f.store, "B"), "A");
     assert.equal(f.store.get("work-goal:B"), null, "no mapping row is written");
     // The follow-up's accepted run acts for the follow-up request, on the existing owner's task.

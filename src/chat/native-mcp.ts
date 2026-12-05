@@ -1261,7 +1261,7 @@ export class NativeMcp {
       let workspace: string | undefined;
       let projectRoot: string | undefined;
       // Let V2 resolve exact committed inputs and its Git/non-Git default for implementation.
-      const nativeIsolation = args.role === "implementation" ||
+      const nativeIsolation = args.role === "implementation" || args.worktreeBase !== undefined ||
         args.predecessorTaskId !== undefined || args.integrationTaskIds !== undefined;
       if (writing && (isolation === "shared" || (isolation === undefined && !nativeIsolation))) {
         const project = (await this.chat.rpc.projectSnapshot()).find(

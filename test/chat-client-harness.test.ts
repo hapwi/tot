@@ -173,11 +173,17 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
   for (const name of ["orchestrator_capabilities", "delegate_task", "task_status", "task_cancel"])
     assert.equal(available.filter((tool) => tool.name === name).length, 1);
   assert.ok(!available.some((tool) => tool.name === "t3_thread_launch"));
+  const schema = available.find((tool) => tool.name === "delegate_task")?.inputSchema;
+  assert.ok(schema?.properties?.worktreeBase);
+  assert.ok(schema?.properties?.userEvidence);
   assert.equal(lists, 1);
   const invocation = { claims, projection, assertCurrent: () => {} };
   const target = { providerInstanceId: "judge", model: "judge-model", options: { effort: "medium" } };
   const args = { task: "Grade these anonymized diffs", role: "review", isolation: "worktree",
-    clientRequestId: "blinded-judge-evaluation", target };
+    clientRequestId: "blinded-judge-evaluation", target,
+    worktreeBase: { type: "origin", ref: "main" },
+    userEvidence: ["Grade these anonymized diffs."],
+  };
   await bridge.childCall(claims, "orchestrator_capabilities", {}, invocation);
   const result = await bridge.childCall(claims, "delegate_task", args, invocation);
   assert.equal((result.structuredContent as { taskId: string }).taskId, "eval-task");
@@ -186,6 +192,8 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
   assert.equal(forwarded.isolation, "worktree");
   assert.equal(forwarded.clientRequestId, args.clientRequestId);
   assert.deepEqual(forwarded.target, target);
+  assert.deepEqual(forwarded.worktreeBase, args.worktreeBase);
+  assert.deepEqual(forwarded.userEvidence, args.userEvidence);
   assert.equal(lists, 1, "calling built-ins must not depend on rediscovery");
   store.set("stopped-run:run", true);
   await assert.rejects(bridge.childCall(claims, "delegate_task", args, invocation), /no longer active/);
@@ -366,10 +374,10 @@ test("a brief tracks the user's questions apart from the change and returns them
   const brief = prepareDeveloperBrief(store, source, { ...input, questions });
   // The worker answers current behavior first and reports answers while it implements.
   assert.match(brief.message, /^Classes use a two-hour cancellation window\./);
-  assert.match(brief.message, /Check these before changing anything\n- Can an admin change the fee amount\?/);
+  assert.match(brief.message, /Questions about current behavior\n- Can an admin change the fee amount\?/);
   assert.match(
     brief.message,
-    /Send the answers with the file or check that supports them in this thread as soon as you have them\. Then continue the work/,
+    /Report evidence for each answer as you find it\. Continue independent work while checking/,
   );
   assert.deepEqual(store.get("task-questions:policy")?.questions, questions);
   assert.throws(

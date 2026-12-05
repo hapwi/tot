@@ -6,6 +6,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  GitCommandError,
   IsoDateTime,
   isProviderNativeSubagentThread,
   MessageId,
@@ -95,6 +96,14 @@ const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
     resolveCommit: ({ cwd, revision }) => Effect.sync(() => ({
       commitSha: execFileSync("git", ["rev-parse", "--verify", revision], { cwd, encoding: "utf8" }).trim(),
     })),
+    fetchRemoteTrackingBranch: ({ cwd, remoteName, remoteBranch }) => Effect.try({
+      try: () => {
+        execFileSync("git", ["fetch", "--quiet", "--no-tags", "--", remoteName,
+          `+refs/heads/${remoteBranch}:refs/remotes/${remoteName}/${remoteBranch}`,
+        ], { cwd, stdio: "pipe" });
+      },
+      catch: () => new GitCommandError({ operation: "fixture fetch", command: "git fetch", cwd, detail: "Branch not fetched." }),
+    }),
   })),
 );
 
@@ -3778,6 +3787,16 @@ describe("orchestrator MCP toolkit", () => {
             writeFileSync(`${predecessorCheckout}/predecessor.txt`, "Dependency from the predecessor.");
             execFileSync("git", ["add", "predecessor.txt"], { cwd: predecessorCheckout });
             execFileSync("git", ["commit", "-m", "Predecessor change"], { cwd: predecessorCheckout });
+            const origin = `${ownedWorkspace}/origin.git`;
+            execFileSync("git", ["clone", "--bare", cwd, origin]);
+            execFileSync("git", ["branch", "fixture-release", "HEAD"], { cwd: origin });
+            execFileSync("git", ["remote", "add", "origin", origin], { cwd });
+            const originHead = execFileSync("git", ["rev-parse", "fixture-release"], {
+              cwd: origin, encoding: "utf8",
+            }).trim();
+            const deployScope = "Deploy build 42 to production for opted-in beta users. Keep the automatic version record.";
+            const hold = "Do not send real transactions or modify customer records.";
+            const widenedScope = "Deploy build 42 to production for all users.";
             const projectBot = ThreadId.make("tot-project-bot:predecessor-fixture");
             parentTerminalGates.set(projectBot, yield* Deferred.make<void>());
             yield* orchestrator.dispatch({
@@ -3790,7 +3809,9 @@ describe("orchestrator MCP toolkit", () => {
             yield* orchestrator.dispatch({
               type: "message.dispatch", createdBy: "user", creationSource: "server",
               commandId: CommandId.make("command:predecessor-bot:start"), threadId: projectBot,
-              messageId: MessageId.make("message:predecessor-bot:start"), text: "Build a dependent feature.",
+              messageId: MessageId.make("message:predecessor-bot:start"),
+              text: `${widenedScope}\nUnrelated discussion about a different ticket.`,
+              context: { version: 1, records: [], totProjectHandoff: { userEvidence: `${deployScope}\n${hold}` } },
               attachments: [], modelSelection: codexSelection, dispatchMode: { type: "start_immediately" },
             });
             const bot = yield* waitForProjection(orchestrator, projectBot,
@@ -3836,6 +3857,42 @@ describe("orchestrator MCP toolkit", () => {
             expect(snapshotThread.runs[0]?.workspacePreparation).toMatchObject({
               type: "worktree", baseRef: localHead, startFromOrigin: false,
             });
+            const releaseArgs = {
+              task: "Finish the staged build. Verify the version through the read-only endpoint.",
+              role: "implementation",
+              clientRequestId: "fixture-release-base",
+              worktreeBase: { type: "origin", ref: "fixture-release" },
+              userEvidence: [deployScope, hold],
+            };
+            expect(originHead).not.toBe(localHead);
+            const release = yield* invokeAs(botScope, "delegate_task", releaseArgs);
+            const releaseTask = yield* decodeDelegateTaskResult(release.structuredContent).pipe(Effect.orDie);
+            const releaseThread = yield* orchestrator.getThreadProjection(releaseTask.childThreadId);
+            expect(releaseThread.runs[0]?.workspacePreparation).toMatchObject({
+              type: "worktree", baseRef: originHead, startFromOrigin: false,
+            });
+            const workerBrief = releaseThread.messages.find((message) => message.role === "user")!.text;
+            expect(workerBrief).toContain(deployScope);
+            expect(workerBrief).toContain(hold);
+            expect(workerBrief).not.toContain("Unrelated discussion");
+            expect(workerBrief.length).toBeLessThan(600);
+
+            execFileSync("git", ["update-ref", "refs/remotes/origin/missing-branch", originHead], { cwd });
+            expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
+              ...releaseArgs, clientRequestId: "missing-origin-base",
+              worktreeBase: { type: "origin", ref: "missing-branch" },
+            }))?.message).toMatch(/missing-branch.*origin/);
+            expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
+              ...releaseArgs, clientRequestId: "widened-deploy-scope",
+              userEvidence: [widenedScope],
+            }))?.message).toMatch(/exact.*user/i);
+            const localBase = yield* invokeAs(botScope, "delegate_task", {
+              task: "Build from the exact checkpoint.", role: "implementation",
+              clientRequestId: "fixture-local-base", worktreeBase: { type: "local", ref: originHead },
+            });
+            const localTask = yield* decodeDelegateTaskResult(localBase.structuredContent).pipe(Effect.orDie);
+            expect((yield* orchestrator.getThreadProjection(localTask.childThreadId)).runs[0]?.workspacePreparation)
+              .toMatchObject({ type: "worktree", baseRef: originHead, startFromOrigin: false });
             const originalOwner = teamChildren[0]!;
             const owner = yield* waitForProjection(orchestrator, originalOwner.childThreadId,
               (projection) => projection.providerTurns.some((turn) => turn.status === "running"));
@@ -3874,6 +3931,7 @@ describe("orchestrator MCP toolkit", () => {
             const queuedMerge = {
               threadId: owner.thread.id, mode: "queue", clientRequestId: "authorized-fixture-merge",
               message: "Finish the required checks and merge fixture PR 42 as authorized.",
+              userEvidence: [hold],
             };
             const merge = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
             const receipt = yield* decodeThreadSendResult(merge.structuredContent).pipe(Effect.orDie);
@@ -3882,6 +3940,7 @@ describe("orchestrator MCP toolkit", () => {
             const replay = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
             expect(replay.structuredContent).toEqual(merge.structuredContent);
             const queuedOwner = yield* orchestrator.getThreadProjection(owner.thread.id);
+            expect(queuedOwner.messages.find((message) => message.id === receipt.messageId)?.text).toContain(hold);
             expect(queuedOwner.thread.worktreePath).toBe(owner.thread.worktreePath);
             expect(queuedOwner.runs.find((run) => run.id === receipt.runId)?.delegatedTaskId).toBe(receipt.taskId);
             expect((yield* orchestrator.getThreadProjection(projectBot)).subagents.find((task) =>

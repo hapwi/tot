@@ -40,6 +40,8 @@
 
 ### Project chat
 
+- Project worker briefs keep your exact approvals and limits. An approved rollout can record its version without asking again, and a new worker can start from the branch or commit you requested.
+
 - Rune opens a centered palette for finding and adding projects. Open it from the sidebar or with Command+K on Mac or Ctrl+K on other desktops. Project Team now lists settled worker threads so you can reopen their transcripts.
 
 - The worker implementing a change now keeps its checks and any explicitly authorized PR merge. It can continue in the same checkout after a turn ends. New briefs keep the current PR and its limits without replaying unrelated saved release notes.

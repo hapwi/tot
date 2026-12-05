@@ -7,7 +7,7 @@ const object = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 
 export const projectDelegateDescription =
-  "Start a Tot worker owned by this project conversation. For role implementation in Git, the default is a separate checkout from an exact local commit. Give the owner the full authorized outcome, including checks and explicit PR or merge limits. Send related changes to the existing owner. Use predecessorTaskId for distinct dependent work or an authorized replacement when the owner is genuinely unavailable. Reserve integrationTaskIds for combining multiple independent committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.";
+  "Start a Tot worker owned by this project conversation. For role implementation in Git, the default is a separate checkout at local HEAD. Set worktreeBase for a requested remote branch, local branch or commit. Give the owner the approved outcome and checks. Use userEvidence for exact approvals and limits. Send related changes to the existing owner. Use predecessorTaskId for distinct dependent work or an authorized replacement when the owner is genuinely unavailable. Reserve integrationTaskIds for combining multiple independent committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.";
 
 const projectWorkerDeliveryGuidance =
   "Follow the repository rules. Complete the focused checks and any explicitly authorized source integration yourself. For a merge, confirm the exact PR, required checks and all approvals and holds. Opening or updating a PR does not authorize merging it. Source integration does not authorize release, deployment, installation or restart.";
@@ -41,6 +41,8 @@ export const projectOrchestrationTools: readonly McpTool[] = [
       title: string,
       role: choices("implementation", "research", "review", "design", "test", "general"),
       isolation: choices("shared", "worktree"),
+      worktreeBase: object({ type: choices("origin", "local"), ref: string }, ["type", "ref"]),
+      userEvidence: { type: "array", items: { ...string, maxLength: 1000 }, minItems: 1, maxItems: 4 },
       predecessorTaskId: string,
       integrationTaskIds: { type: "array", items: string, minItems: 2, maxItems: 8 },
       mode: choices("async"),
