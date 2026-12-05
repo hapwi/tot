@@ -391,6 +391,7 @@ export async function packageDesktop({
               "build",
               "--locked",
               "--release",
+              ...(platform === "linux" ? ["--features", "bundled-desktop"] : []),
               "--target",
               rust,
               "--manifest-path",

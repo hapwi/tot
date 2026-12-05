@@ -950,7 +950,7 @@ export async function installRune({
   const stagedEntry = `${entry}.next-${suffix}`;
   await writeFile(
     stagedEntry,
-    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your persistent head developer\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "share/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nX-Tot-Managed=true\n`,
+    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your persistent head developer\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "share/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-rune\nX-Tot-Managed=true\n`,
     { mode: 0o644 },
   );
   await rename(stagedEntry, entry);

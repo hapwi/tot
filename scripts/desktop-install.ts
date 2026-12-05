@@ -1,4 +1,4 @@
-import { appImageLauncher } from "../desktop/appimage-launcher.ts";
+import { appImageLauncher, LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { DesktopServiceOptions } from "./desktop-service.ts";
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from "node:fs/promises";
@@ -35,12 +35,12 @@ export async function installDesktop({
   const appImage = typeof artifact.appImage === "string" ? artifact.appImage : null;
   if (appImage) await access(appImage);
   const data = environment.XDG_DATA_HOME ?? join(home, ".local/share");
-  const base = join(data, "tot-desktop");
+  const base = join(data, LINUX_DESKTOP_ID);
   const suffix = `${Date.now()}-${randomUUID()}`;
   const destination = join(base, `app-${suffix}`);
   const bins = join(home, ".local/bin"),
     applications = join(data, "applications");
-  const launcher = join(bins, "tot-desktop");
+  const launcher = join(bins, LINUX_DESKTOP_ID);
   let previous = null;
   try {
     previous = await readFile(launcher, "utf8");
@@ -51,7 +51,7 @@ export async function installDesktop({
     throw new Error(
       "An unrelated tot-desktop launcher already exists. Preserve it before installing.",
     );
-  const entry = join(applications, "tot-desktop.desktop");
+  const entry = join(applications, `${LINUX_DESKTOP_ID}.desktop`);
   let oldEntry;
   try {
     oldEntry = await readFile(entry, "utf8");
@@ -112,7 +112,7 @@ export async function installDesktop({
       .replaceAll("%", "%%");
   await writeFile(
     `${entry}.next-${suffix}`,
-    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your local developer workbench\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "resources/app/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-desktop\nX-Tot-Managed=true\n`,
+    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your local developer workbench\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "resources/app/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=${LINUX_DESKTOP_ID}\nX-Tot-Managed=true\n`,
     { mode: 0o644 },
   );
   await rename(`${entry}.next-${suffix}`, entry);

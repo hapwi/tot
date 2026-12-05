@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 
+export const LINUX_DESKTOP_ID = "tot-desktop";
+
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 export function legacyAppImageLauncher(image: string) {
   return `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE APPIMAGE_EXTRACT_AND_RUN=1 ${quote(image)} "$@"\n`;
@@ -76,11 +78,11 @@ export function refreshAppImageLauncherIcon(image: string, source: string, dataH
   if (
     basename(image) !== "Tot.AppImage" ||
     !basename(installation).startsWith("app-") ||
-    dirname(installation) !== resolve(dataHome, "tot-desktop")
+    dirname(installation) !== resolve(dataHome, LINUX_DESKTOP_ID)
   )
     return false;
 
-  const entry = join(dataHome, "applications", "tot-desktop.desktop");
+  const entry = join(dataHome, "applications", `${LINUX_DESKTOP_ID}.desktop`);
   const icon = join(installation, "resources/app/icon.png");
   const readIfPresent = (path: string) => {
     try {
