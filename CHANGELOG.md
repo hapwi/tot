@@ -14,6 +14,8 @@
 
 ### iPhone development build
 
+- If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
+
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
