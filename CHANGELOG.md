@@ -2,17 +2,19 @@
 
 ## Unreleased
 
+Candidate: 1.14.0
+
 ### Projects and workers
 
-- A local project handoff can pick up the original request and its limits after unrelated conversation without asking you to repeat the task.
+- A project bot can hand off your original request, with its limits intact, even after the conversation moves on.
 
 ### Desktop
 
 - Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
-- What's new appears directly in Settings → Updates when release notes are available. Scroll the inset to read earlier versions.
-- Desktop chat can load while settings and worker status are still being checked. Project chat and worker status recover sooner when the conversation backend becomes available.
-- Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
+- Read what's new directly in Settings → Updates. Scroll the notes to see earlier releases.
+- Desktop chat opens without waiting for settings or worker status. Project chat and worker status recover sooner after reconnecting.
+- Running workers show a small spinner in Project Team, so the selected worker is easier to spot.
 - Blocked work in In flight is easier to scan, with quieter Dismiss and Draft retry controls. Dismiss shows a focus outline only when you use the keyboard.
 
 ### Development and packaging
