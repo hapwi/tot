@@ -611,8 +611,18 @@ function makeLocalCommandHarness(input: {
   const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(
     () => Effect.succeed({} as never),
   );
-  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>(() =>
-    Effect.succeed(projection),
+  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((_, fields) =>
+    Effect.as(fields.includes("runs") ? failReadIfRunning : Effect.void, projection),
+  );
+  const getRuntimeRecoveryProjection = vi.fn(() =>
+    Effect.as(failReadIfRunning, {
+      ...projection,
+      hasConversation: projection.messages.some(
+        (m) =>
+          m.role === "user" &&
+          (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
+      ),
+    }),
   );
   const getTurnStartContext = vi.fn(() =>
     Effect.succeed({
@@ -647,15 +657,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadRecords,
           getTurnStartContext,
-          getRuntimeRecoveryProjection: () =>
-            Effect.as(failReadIfRunning, {
-              ...projection,
-              hasConversation: projection.messages.some(
-                (m) =>
-                  m.role === "user" &&
-                  (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
-              ),
-            }),
+          getRuntimeRecoveryProjection,
           getTurnStartHistory: () =>
             Effect.fail(
               new ProjectionStore.ProjectionStoreReadError({
@@ -676,6 +678,7 @@ function makeLocalCommandHarness(input: {
   return {
     getThreadRecords,
     getTurnStartContext,
+    getRuntimeRecoveryProjection,
     setProjection: (next: OrchestrationV2ThreadProjection) => {
       projection = next;
     },
@@ -1127,6 +1130,29 @@ effectIt.effect("does not mistake a failed state read for a superseded run", () 
     const finalizeCheck = yield* Effect.flip(controls.shouldFinalizeRun!());
     expect(startCheck._tag).toBe("ProjectionStoreReadError");
     expect(finalizeCheck._tag).toBe("ProjectionStoreReadError");
+  }),
+);
+
+effectIt.effect("checks the target attempt without rebuilding the recovery projection", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
+    yield* harness.start;
+    const projection = harness.projection();
+    const current = projection.runs.at(-1)!;
+    const controls = harness.startRootRun.mock.calls[0]![0];
+    expect(harness.getRuntimeRecoveryProjection).toHaveBeenCalledTimes(1);
+    harness.getThreadRecords.mockImplementation(() => Effect.succeed(harness.projection()));
+    expect(yield* controls.shouldStartProviderTurn!()).toBe(true);
+    expect(yield* controls.shouldFinalizeRun!()).toBe(true);
+    for (const run of [
+      { ...current, activeAttemptId: RunAttemptId.make("superseded-attempt") },
+      { ...current, status: "interrupted" as const },
+    ]) {
+      harness.setProjection({ ...projection, runs: [run] });
+      expect(yield* controls.shouldStartProviderTurn!()).toBe(false);
+      expect(yield* controls.shouldFinalizeRun!()).toBe(false);
+    }
+    expect(harness.getRuntimeRecoveryProjection).toHaveBeenCalledTimes(1);
   }),
 );
 

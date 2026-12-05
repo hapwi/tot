@@ -4970,9 +4970,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.createdBy,
       );
       const projectConversation = command.threadId.startsWith("tot-project-bot:");
-      const directProjectSend = projectConversation && command.createdBy === "user" &&
+      const directTotSend = (projectConversation || command.threadId.startsWith("tot-chat:")) &&
+        command.createdBy === "user" &&
         command.deliveryIntent === "auto";
-      const queuedProjectInput = directProjectSend ? (() => {
+      const queuedUserInput = directTotSend ? (() => {
         const userMessages = new Set(projection.messages.filter((message) => message.createdBy === "user")
           .map((message) => message.id));
         return projection.runs.find((run) =>
@@ -5010,7 +5011,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (isNativeMaintenanceCommand(command) ||
             isGoalCommand(command) ||
             turn?.status !== "running" ||
-            (directProjectSend && (queuedProjectInput !== undefined ||
+            (directTotSend && (queuedUserInput !== undefined ||
               (yield* stopReachedRun(command, command.threadId, targetRunId)))) ||
             (projectConversation && (yield* hasSteeringDecision)) ||
             projection.turnItems.some(
@@ -5224,7 +5225,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.worktreePath === null
           ? latestRun
           : undefined;
-      const queueBehindRun = activeRun ?? worktreeMissingRun ?? queuedProjectInput;
+      const queueBehindRun = activeRun ?? worktreeMissingRun ?? queuedUserInput;
       const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
       const shouldQueue =
         queueBehindRun !== undefined &&

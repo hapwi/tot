@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Chat
+
+- Main Tot keeps queued user messages in order when a new message arrives during a reply.
+- Main and project chat check less saved state before starting a reply.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
