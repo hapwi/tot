@@ -2,11 +2,11 @@
 //! pane below the tab strip and scrolling from the top once the pane is too short or narrow.
 //! The project list is searchable in place, most recent first.
 
-use super::{BADGE, BODY, ICON_PHONE, LABEL, META, SECTION, txt};
+use super::{BADGE, BODY, ICON_PHONE, LABEL, SECTION, txt};
 use crate::{
     appearance::ThemeColors,
     browser, icons,
-    work_area::{LAUNCHER_SEARCH_KEY as SEARCH_KEY, PickerKind, WorkAreaState},
+    work_area::{LAUNCHER_SEARCH_KEY as SEARCH_KEY, WorkAreaState},
     workspace_view::identity_mark,
 };
 use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row, text_input};
@@ -92,11 +92,9 @@ fn row_base<S: 'static>(key: &str, label: &str, on_press: impl Fn(&mut S, &mut T
         .on_press_tx(on_press)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn action_row<S: 'static>(
     key: &str,
     title: &str,
-    detail: &str,
     shortcut: &str,
     glyph: &'static Icon,
     narrow: bool,
@@ -112,9 +110,7 @@ fn action_row<S: 'static>(
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
-                .gap(1.)
-                .child(txt(title, LABEL, c.text).wrap())
-                .children((!detail.is_empty()).then(|| txt(detail, META, c.muted).wrap())),
+                .child(txt(title, LABEL, c.text).wrap()),
         );
     if !narrow {
         r = r.child(keycap(shortcut, c));
@@ -143,13 +139,6 @@ pub(super) fn launcher_view<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let projects = wa.available_projects();
-    let agent_count = wa.catalog_agents.len();
-    let agent_detail = match agent_count {
-        0 => "No active workers".to_string(),
-        1 => "1 project worker".to_string(),
-        n => format!("{n} project workers"),
-    };
-
     let actions = well(col().key("work-area-launcher-actions"), c)
         .w_full()
         .gap(2.)
@@ -157,7 +146,6 @@ pub(super) fn launcher_view<S: 'static>(
         .child(action_row(
             "launcher-browser",
             "New browser tab",
-            "",
             "B",
             &browser::GLOBE,
             narrow,
@@ -165,19 +153,8 @@ pub(super) fn launcher_view<S: 'static>(
             move |s: &mut S, _: &mut Tx| get_mut(s).open_browser(),
         ))
         .child(action_row(
-            "launcher-agent",
-            "Agent tabs",
-            &agent_detail,
-            "A",
-            &icons::IN_FLIGHT,
-            narrow,
-            c,
-            move |s: &mut S, _: &mut Tx| get_mut(s).open_picker(PickerKind::Agent),
-        ))
-        .child(action_row(
             "launcher-simulator",
             "iOS Simulator",
-            "",
             "S",
             &ICON_PHONE,
             narrow,

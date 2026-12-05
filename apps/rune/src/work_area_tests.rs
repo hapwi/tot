@@ -269,12 +269,6 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool, native_simu
             ],
             "incomplete": false
         })),
-        ("GET", "/api/agent") => json_ok(json!({
-            "items": [
-                { "id": "m1", "type": "user_message", "text": "Fix the header alignment" },
-                { "id": "m2", "type": "assistant_message", "text": "Updated the header spacing and verified." }
-            ]
-        })),
         ("GET", "/api/workbench/simulator") if native_simulator => json_ok(json!({
             "devices":[{"hostId":"mac-fixture","id":"sim-fixture","platform":"ios","physical":false,
                 "name":"iPhone fixture","version":"18.3","booted":true}],
@@ -383,24 +377,6 @@ fn make_state(endpoint: &str) -> WorkAreaState {
 }
 
 #[test]
-fn quickly_opened_agent_tabs_each_keep_their_own_history_request() {
-    let server = MockWorkbenchServer::start(true);
-    let catalog = sample_catalog();
-    let mut wa = make_state(&server.endpoint);
-    for id in ["slow-first", "second"] {
-        wa.open_agent(&crate::work_area::AgentCandidate {
-            project_bot_id: "bot".into(), project_name: "Field Notes".into(),
-            thread_id: id.into(), title: id.into(), role: None,
-            status: "Finished".into(), attention: None,
-        });
-    }
-    wait_until(&mut wa, &catalog, |wa| {
-        wa.tabs.iter().all(|tab| matches!(&tab.kind, WorkTabKind::Agent(agent)
-            if !agent.loading && !agent.messages.is_empty()))
-    });
-}
-
-#[test]
 fn workbench_project_tools_roundtrip_with_disposable_fixture() {
     let server = MockWorkbenchServer::start(true);
     let catalog = sample_catalog();
@@ -450,15 +426,6 @@ fn workbench_project_tools_roundtrip_with_disposable_fixture() {
     wait_until(&mut wa, &catalog, |s| {
         matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p)) if p.changelog_content.as_ref().and_then(|f| f.text.as_deref()).is_some_and(|t| t.contains("Restored native project tools")))
     });
-
-    // Open Agent tab and verify transcript loads + Open in chat target.
-    let cand = wa.catalog_agents[0].clone();
-    wa.open_agent(&cand);
-    wait_until(&mut wa, &catalog, |s| {
-        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Agent(a)) if a.messages.len() == 2)
-    });
-    wa.request_open_in_chat(cand.project_bot_id.clone(), cand.thread_id.clone());
-    assert_eq!(wa.take_open_page().unwrap().thread_id, "thr-worker-1");
 }
 
 #[test]
@@ -511,6 +478,10 @@ fn browser_webview_visibility_and_shortcuts_preserved() {
 
     // Initially on Launcher -> browser webview MUST be hidden.
     assert!(!wa.is_browser_visible());
+
+    let a_key = KeyEvent { key: Key::Text("a".into()), mods: Mods::default() };
+    assert!(!wa.on_key(&a_key, &mut tx));
+    assert!(wa.picker.is_none() && wa.active_tab().is_none());
 
     // Launcher shortcut 'b' opens Browser -> browser webview becomes visible.
     let b_key = KeyEvent {
@@ -682,15 +653,6 @@ fn narrow_and_desktop_layouts_render_all_work_area_surfaces() {
     rt.invalidate();
     rt.frame(0.);
     assert!(has_key(&rt, "changelog-body"));
-
-    let cand = rt.state.wa.catalog_agents[0].clone();
-    rt.state.wa.open_agent(&cand);
-    wait_until(&mut rt.state.wa, &catalog, |s| {
-        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Agent(a)) if !a.messages.is_empty())
-    });
-    rt.invalidate();
-    rt.frame(0.);
-    assert!(has_key(&rt, "agent-tab-transcript"));
 
     rt.state.wa.open_simulator();
     wait_until(&mut rt.state.wa, &catalog, |s| {

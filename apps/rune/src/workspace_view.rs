@@ -456,7 +456,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
         Page::Persona { id, .. } => format!("persona/{id}"),
-        Page::Worker { thread, .. } => format!("worker/{thread}"),
+        Page::Worker { thread, .. } | Page::WorkerReference { thread, .. } => format!("worker/{thread}"),
     };
     let selected = conversation_shown(s) && page == s.page;
     let button = row()
@@ -2154,7 +2154,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         (s.persona(id), thread.as_deref())
     } else { (None, None) };
     let project = match &s.page {
-        Page::Main | Page::Persona { .. } => None,
+        Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
@@ -2181,14 +2181,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(slot(project_team(s, p, &c, team_width, false, docked)));
         }
     }
-    let in_worker = matches!(s.page, Page::Worker { .. });
+    let in_worker = s.page.is_worker();
     let worker = match &s.page {
         Page::Worker { thread, .. } => {
             project.and_then(|p| p.workers.iter().find(|w| &w.thread_id == thread))
         }
         _ => None,
     };
-    let worker_status = || in_worker.then(|| {
+    let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
         let status = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., 24., &c)
@@ -2199,7 +2199,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Main => "Tot",
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
-        Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
+        Page::Worker { .. } | Page::WorkerReference { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
 
     let pip = mini.then(|| s.work_area_state.mini_chat.frame(work_area_size));
@@ -2273,11 +2273,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
-    if !split
-        && in_worker
-        && let Some(p) = project
-    {
-        let target = Page::Project(p.id.clone());
+    if !split && in_worker {
+        let (target, name) = project.map_or((Page::Main, "Tot"), |p| (Page::Project(p.id.clone()), p.name.as_str()));
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
@@ -2285,13 +2282,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .min_w(0.)
                 .role("button")
-                .label(format!("Open project {}", p.name))
+                .label(project.map_or_else(|| "Back to Tot".into(), |p| format!("Open project {}", p.name)))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.open(target.clone()))
                 .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15))
                 .child(mark(s, project, 16., &c))
                 .child(
-                    label(&p.name, META, c.secondary)
+                    label(name, META, c.secondary)
                         .shrink()
                         .min_w(0.)
                         .max_lines(1),
@@ -2821,6 +2818,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
         Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
+        Page::WorkerReference { .. } => None,
         Page::Persona { .. } => persona_thread.map(str::to_owned)
             .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
         Page::Project(_) => project.and_then(|p| p.project_id.clone()).map(|project_id| DrawerScope::Project {

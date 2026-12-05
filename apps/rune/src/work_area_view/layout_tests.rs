@@ -192,7 +192,7 @@ fn press_link(rt: &mut Runtime<Fixture>, url: &str) {
 }
 
 #[test]
-fn changelog_and_agent_transcript_web_links_open_in_the_work_area_browser() {
+fn changelog_web_links_open_in_the_work_area_browser() {
     const BODY: &str = "See [the release](https://example.com/releases/1.8.0), [bad](javascript:alert(1)) and https://example.org/notes";
     fn changelog() -> WorkAreaState {
         let mut wa = state(1);
@@ -203,27 +203,14 @@ fn changelog_and_agent_transcript_web_links_open_in_the_work_area_browser() {
         p.changelog_content = Some(crate::work_area_client::FileResponse { kind: "text".into(), text: Some(BODY.into()), ..Default::default() });
         wa
     }
-    fn agent() -> WorkAreaState {
-        let mut wa = state(0);
-        wa.open_agent(&crate::work_area::AgentCandidate {
-            project_bot_id: "bot".into(), project_name: "Field Notes".into(), thread_id: "t".into(),
-            title: "t".into(), role: None, status: "Finished".into(), attention: None,
-        });
-        let Some(WorkTabKind::Agent(a)) = wa.tabs.last_mut().map(|t| &mut t.kind) else { panic!("agent tab") };
-        (a.loading, a.error) = (false, None);
-        a.messages = vec![serde_json::from_value(serde_json::json!({"id": "m", "role": "assistant", "text": BODY})).unwrap()];
-        wa
+    for url in ["https://example.com/releases/1.8.0", "https://example.org/notes"] {
+        let mut rt = runtime(changelog(), false, (900., 720.));
+        assert!(!rt.state.wa.is_browser_visible());
+        press_link(&mut rt, url);
+        assert!(rt.state.wa.is_browser_visible(), "{url} must show the browser");
+        assert_eq!(rt.state.wa.take_open_url().as_deref(), Some(url));
     }
-    for (surface, make) in [("changelog", changelog as fn() -> WorkAreaState), ("agent", agent)] {
-        for url in ["https://example.com/releases/1.8.0", "https://example.org/notes"] {
-            let mut rt = runtime(make(), false, (900., 720.));
-            assert!(!rt.state.wa.is_browser_visible(), "{surface}");
-            press_link(&mut rt, url);
-            assert!(rt.state.wa.is_browser_visible(), "{surface}: {url} must show the browser");
-            assert_eq!(rt.state.wa.take_open_url().as_deref(), Some(url), "{surface}");
-        }
-        let mut rt = runtime(make(), false, (900., 720.));
-        press_link(&mut rt, "javascript:alert(1)");
-        assert!(rt.state.wa.take_open_url().is_none(), "{surface}: unsafe schemes stay inert");
-    }
+    let mut rt = runtime(changelog(), false, (900., 720.));
+    press_link(&mut rt, "javascript:alert(1)");
+    assert!(rt.state.wa.take_open_url().is_none(), "unsafe schemes stay inert");
 }

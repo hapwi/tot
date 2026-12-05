@@ -78,6 +78,7 @@
 
 ### Desktop
 
+- The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
 - In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.
