@@ -11,13 +11,14 @@ import UIKit
 @MainActor @Observable
 final class LiveVoice {
     enum Phase: String {
-        case connecting, listening, hearing, thinking, needsInput = "needs-input", speaking, snoozed, announcing, closing
+        case connecting, listening, hearing, waiting, thinking, needsInput = "needs-input", speaking, snoozed, announcing, closing
 
         func label(muted: Bool) -> String {
             switch self {
             case .connecting: "Connecting…"
             case .listening: muted ? "Muted" : "Listening"
             case .hearing: "Hearing you"
+            case .waiting: "Waiting for a reply"
             case .thinking: "Tot is working"
             case .needsInput: "Tot needs your input in the chat"
             case .speaking: "Tot is speaking"
@@ -39,6 +40,7 @@ final class LiveVoice {
     private(set) var notice: String?
     private(set) var muted = false
     private(set) var resultReady = false
+    private(set) var retryReplyAvailable = false
     var isSnoozed: Bool { phase == .snoozed || phase == .announcing }
     /// Why the last call ended on its own, until dismissed or another call starts.
     var endedReason: String?
@@ -64,6 +66,7 @@ final class LiveVoice {
         call = id
         active = true
         phase = .connecting
+        retryReplyAvailable = false
         caption = nil
         notice = nil
         muted = false
@@ -127,6 +130,11 @@ final class LiveVoice {
         send(["type": "wake"])
     }
 
+    func retryReply() {
+        guard active, phase != .closing, retryReplyAvailable else { return }
+        send(["type": "retry-reply"])
+    }
+
     /// Ends the call after the host finishes any request the caller had just spoken.
     func end() {
         guard active, phase != .closing else { return }
@@ -185,6 +193,7 @@ final class LiveVoice {
                 if caption != nextCaption { caption = nextCaption }
                 notice = event["notice"] as? String
                 resultReady = event["ready"] as? Bool == true
+                retryReplyAvailable = event["retryReply"] as? Bool == true
                 if phase == .snoozed { stopAudio() }
             case "mic":
                 guard phase != .closing, let on = event["on"] as? Bool else { return }

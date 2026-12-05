@@ -4146,7 +4146,7 @@ function contextualAssignmentFixture(t: test.TestContext) {
   const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
   const send = async (evidence: string | string[], id = target.id) =>
     (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
-  return { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims,
+  return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
 
@@ -4357,6 +4357,146 @@ test("a named request to get work started preserves the local handoff and its pa
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
     [[request, contact, packaging, deferral, local, start].join("\n\n")]);
+});
+
+test("a coordinator reply resumes only its verified cross-project handoff", async (t) => {
+  const { f, sender, target, post, send, source, recipient, recipientCommands,
+    targetThread, claims, steer, delivery } = contextualAssignmentFixture(t);
+  const request = "Can we host on studioservices.com and create a download page? Keep source files out of packaged builds. Add an App Store button but leave it disabled.";
+  const contact = "Can we use Rune for downloads on Studio Services? Can you tell that bot to start this work?";
+  const packaging = "Packaged apps must not include source code.";
+  const deferral = "Studio Services isn't set up yet. Then we can host there.";
+  const earlier = "Okay so the Studio Services work needs to be started still";
+  const local = "Can we also start the Studio Services changes locally? Tell the bot.";
+  const repeat = "Okay we need the Studio Services work started";
+  const start = "Okay so can you have the Studio Services stuff start talk to the bot about what we need and trying to do";
+  await post("original", request);
+  steer();
+  await post("contact", contact);
+  await post("packaging", packaging);
+  await post("deferral", deferral);
+  await post("earlier", earlier);
+  await post("local", local);
+  await post("repeat", repeat);
+  await post("other-ui", "Move the attachment counter. What if we put it in the composer instead?");
+  const releaseQuestion = "Also I really need the next version shipped and released so I can start the work in Studio Services. Did you test this to make sure project bots can message other bots?";
+  await post("release-question", releaseQuestion);
+  await post("start", start);
+  const quotes = [request, contact, packaging, earlier, local, repeat, start];
+  const note = await f.invoke("tot_message_tot", { kind: "handoff", message: "Help the project bot resume this handoff." }, claims);
+  const id = note.result.structuredContent?.id;
+  assert.equal(note.result.structuredContent?.queued, true, note.result.content?.[0]?.text);
+  await post("unrelated", "The send button is slow.");
+
+  t.mock.method(f.chat, "dispatch", async (work) => {
+    f.store.set("chat-session:session", { ...f.session, activeInputId: work.id });
+    f.store.set(`provider-input:${work.id}`, {
+      ...f.store.get("provider-input:input"), id: work.id, workId: work.id, messageId: work.id, kind: "notification",
+    });
+    f.store.set(`chat-message-input:session:${work.id}`, work.id);
+    f.store.set(`chat-message-work:session:${work.id}`, work.id);
+    f.parent.runs[0]!.userMessageId = work.id;
+    f.parent.messages.push(nativeMessage(work.id, { role: "user", createdBy: "agent", runId: "run" }));
+  });
+  assert.equal(f.chat.personaTot.deliverNext(), true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const reply = "Retry the verified handoff and report the actual receipt.";
+  const answered = await f.invoke("tot_act_as", { action: "send", id: sender.id, threadId: source.thread.id, message: reply });
+  assert.equal(JSON.parse(answered.result.content[0].text).delivered, true);
+  const wake = source.messages.at(-1)!;
+  assert.equal(wake.text, reply);
+  assert.equal(wake.createdBy, "user", "the transport uses a user-role envelope for Tot's reply");
+  assert.equal(f.store.get(`persona-request-kind:${source.thread.id}:${wake.id}`), "continuation");
+  assert.match((await send([request, contact, reply])).content[0].text, /complete original user instruction/);
+  const noteKey = `persona-tot-message:${id}`;
+  const saved = f.store.get<PersonaTotMessage>(noteKey)!;
+  assert.equal(saved.sourceWorkId, "start");
+  f.store.set(noteKey, { ...saved, sourceWorkId: "unrelated" });
+  assert.equal((await send(quotes)).isError, true);
+  f.store.set(noteKey, saved);
+  const replyReceipt = `act-as-delivered:persona-continuation:${id}`;
+  const receipt = f.store.get(replyReceipt);
+  f.store.delete(replyReceipt);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.set(replyReceipt, receipt);
+  f.store.set(`stop:persona-message-${id}`, true);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.delete(`stop:persona-message-${id}`);
+  f.store.set(`stopped-run:${saved.runId}`, true);
+  assert.equal((await send(quotes)).isError, true);
+  f.store.delete(`stopped-run:${saved.runId}`);
+  const other = source.messages.find((message) => message.text === "The send button is slow.")!;
+  for (const changed of ["Pause the Studio Services work.", "What if we deploy instead?", releaseQuestion]) {
+    other.text = changed;
+    assert.equal((await send(quotes)).isError, true);
+  }
+  other.text = "The send button is slow.";
+  assert.deepEqual(recipientCommands, []);
+  const sent = await send(quotes);
+  assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
+  const { assignmentId } = sent.structuredContent;
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, contact, packaging, deferral, earlier, local, repeat, start].join("\n\n")]);
+
+  const recipientRun = recipient.runs[0]!;
+  recipientRun.status = "running";
+  recipient.providerThreads.push({ id: "bot-provider", providerInstanceId: "fixture-provider",
+    providerSessionId: "recipient-session" } as ChatProjection["providerThreads"][number]);
+  const recipientClaims = { threadId: targetThread, runtimeProviderSessionId: "recipient-session" };
+  const status = async () =>
+    (await f.invoke("tot_project_assignment", { action: "status", assignmentId }, claims)).result.structuredContent;
+  assert.equal((await status())?.status, "accepted");
+  const task = { role: "implementation",
+    task: "Build a local Rune download page with the App Store button disabled. Defer hosting." };
+  f.store.set(`stopped-run:${saved.runId}`, true);
+  assert.equal((await status())?.status, "stopped");
+  const stopped = await f.invoke("delegate_task", task, recipientClaims);
+  assert.match(stopped.result.content?.[0]?.text ?? "", /assignment.*stopped/);
+  f.store.delete(`stopped-run:${saved.runId}`);
+  const child = await f.invoke("delegate_task", task, recipientClaims);
+  assert.equal(child.result.structuredContent?.childThreadId, "child", child.result.content?.[0]?.text);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.projectId, "studio");
+  recipient.subagents.push({
+    id: "task", origin: "app_owned", threadId: targetThread, childThreadId: "child",
+    runId: recipientRun.id, title: "Local page", status: "running",
+  } as ChatSubagent);
+  f.projections.set("child", nativeProjection({
+    thread: nativeThread("child", { projectId: "studio",
+      lineage: { parentThreadId: targetThread, relationshipToParent: "subagent", rootThreadId: targetThread } }),
+    runs: [nativeRun("child-run", "child", "running", { delegatedTaskId: "task" })],
+  }));
+  const followup = { threadId: "child", message: "Keep hosting deferred." };
+  assert.equal((await f.invoke("t3_thread_send", followup, claims)).result.isError, true);
+  f.store.set("stop:packaging", true);
+  const held = await f.invoke("t3_thread_send", followup, recipientClaims);
+  assert.match(held.result.content?.[0]?.text ?? "", /assignment.*stopped or held/);
+  f.store.delete("stop:packaging");
+  assert.equal((await f.invoke("t3_thread_send", followup, recipientClaims)).result.structuredContent?.delivery, "started");
+  recipientRun.status = "completed";
+  const reports: string[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact: { text: string; messageId: string }, guard?: () => void, threadId?: string) => {
+    guard?.();
+    assert.equal(threadId, source.thread.id);
+    reports.push(fact.text);
+    return { messageId: fact.messageId };
+  });
+  const check = () => (delivery as unknown as { check: () => Promise<void> }).check();
+  await check();
+  assert.deepEqual(reports, []);
+  recipient.subagents[0]!.status = "completed";
+  recipient.runs.push(nativeRun("recipient-result", targetThread, "completed", { ordinal: 2, userMessageId: "wake" }));
+  const outcome = "The local download page is ready. The App Store button is disabled. Nothing was hosted.";
+  recipient.messages.push(nativeMessage("wake", {
+    threadId: targetThread, runId: "recipient-result", createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: recipientRun.id, generation: 1, taskIds: ["task"] },
+  }), nativeMessage("outcome", {
+    threadId: targetThread, runId: "recipient-result", role: "assistant", text: outcome,
+  }));
+  await check();
+  await check();
+  assert.deepEqual(reports, [`[[act-as:${target.id}]]\n\nProject assignment report from Studio Services.\n\n${outcome}`]);
+  assert.equal((await status())?.result, outcome);
 });
 
 test("persona handoff can recover with a quote from the current user message", async (t) => {

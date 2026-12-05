@@ -1102,6 +1102,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         view: "worker-progress", limit: 1, itemId: TurnItemId.make("worker-thought"),
       });
       assert.lengthOf(privateRead.items, 0);
+      const retry = {
+        type: "error",
+        failure: { class: "transport_error", message: "fixture", code: null, retryable: true },
+        retry: { attempt: 2, maxAttempts: 5, retryDelayMs: null },
+      };
+      yield* put("worker-retry", 160, { ...retry, status: "running" });
+      const retrying = (yield* recent()).items.at(-1)!;
+      assert.equal(retrying.item.status, "running");
+      yield* put("worker-retry", 160, { ...retry, status: "completed" });
+      const recovered = (yield* recent()).items.at(-1)!;
+      assert.equal(recovered.sourceItemId, "worker-retry");
+      assert.equal(recovered.position, retrying.position);
+      assert.equal(recovered.item.status, "completed");
+      const messages = yield* store.getTimelinePage(threadId, { view: "messages", recent: true, limit: 10 });
+      assert.notInclude(messages.items.map((row) => row.sourceItemId), "worker-retry");
     }),
   );
 

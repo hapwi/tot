@@ -95,6 +95,7 @@ export type VoicePhase =
   | "connecting"
   | "listening"
   | "hearing"
+  | "waiting"
   | "thinking"
   | "needs-input"
   | "speaking"
@@ -110,6 +111,7 @@ export type VoiceState = {
   notice: string | null;
   /** Snoozed with a verified result waiting to be heard. */
   ready?: boolean;
+  retryReply?: boolean;
 };
 /**
  * A question or permission request that holds this exact turn. `voice` is true when the caller can
@@ -946,7 +948,9 @@ export class VoiceCall {
                 ? "needs-input"
                 : this.turns.length
                   ? "thinking"
-                  : "listening";
+                  : this.awaitingCommit || this.input.unfinished
+                    ? "waiting"
+                    : "listening";
     return { type: "state", phase, caption: this.caption, notice: this.notice };
   }
 

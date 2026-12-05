@@ -82,6 +82,30 @@ export function personaTotReplyTarget(store: Store, workId: string, args: Record
   return message;
 }
 
+export function projectAssignmentReply(
+  store: Store,
+  session: ChatProviderSession,
+  target: { threadId: string; messageId: string; sourceWorkId: string },
+) {
+  const rows = store.statement(
+    `SELECT note.value FROM settings AS note JOIN settings AS receipt
+      ON receipt.key = 'act-as-delivered:persona-continuation:' || json_extract(note.value,'$.id')
+      WHERE note.key GLOB 'persona-tot-message:*'
+        AND json_extract(receipt.value,'$.messageId') = ?
+        AND json_extract(receipt.value,'$.threadId') = ?
+        AND json_extract(note.value,'$.threadId') = ?
+        AND json_extract(note.value,'$.sourceWorkId') = ? LIMIT 2`,
+  ).all(target.messageId, target.threadId, target.threadId, target.sourceWorkId);
+  if (rows.length !== 1) return;
+  const note = JSON.parse(String(rows[0]!.value)) as PersonaTotMessage;
+  if (
+    note.environmentId === session.environmentId && note.sessionId === session.id &&
+    note.epoch === session.epoch && note.phase === "sent" &&
+    (note.kind === "handoff" || note.kind === "blocked") &&
+    !store.get(`stop:${workId(note)}`) && !continuationGate(store, workId(note))
+  ) return note;
+}
+
 /**
  * A reply that ends on a promise, a plan, an offer or an admission that the work is not done.
  * Host-side and deterministic, so the check reflects the actual reply, not model bookkeeping.

@@ -77,6 +77,13 @@ pub struct Attachment {
     pub item_id: Option<String>,
     pub url: Option<String>,
     pub preview_photo_id: Option<String>,
+    pub image_dimensions: Option<ImageDimensions>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ImageDimensions {
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Attachment {
@@ -100,10 +107,29 @@ pub fn size_label(bytes: u64) -> String {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct WorkerActivity {
+    pub id: String,
     pub title: &'static str,
     pub status: &'static str,
     pub active: bool,
     pub exit_code: Option<i32>,
+    pub context: WorkerContext,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+pub(crate) struct WorkerContext {
+    pub preview: Option<String>,
+    pub detail: Option<String>,
+    outcome: Option<WorkerOutcome>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum WorkerOutcome {
+    NoMatches,
+    Recovered,
+    Declined,
+    #[serde(other)]
+    Unknown,
 }
 
 impl WorkerActivity {
@@ -114,29 +140,42 @@ impl WorkerActivity {
             ("command_execution" | "dynamic_tool", "Git command") => "Git command",
             ("command_execution" | "dynamic_tool", "Run checks") => "Run checks",
             ("command_execution" | "dynamic_tool", "Run script") => "Run script",
-            ("dynamic_tool", "File read") => "File read",
+            ("command_execution" | "dynamic_tool", "File read") => "File read",
             ("file_search" | "command_execution" | "dynamic_tool", "File search") => "File search",
             ("file_change" | "dynamic_tool", "File edit") => "File edit",
             ("web_search" | "dynamic_tool", "Web search") => "Web search",
             ("dynamic_tool", "Tool call") => "Tool call",
+            ("dynamic_tool", "Run tools") => "Run tools",
+            ("dynamic_tool", "Fetch web page") => "Fetch web page",
+            ("dynamic_tool", "Open browser") => "Open browser",
+            ("dynamic_tool", "Use browser") => "Use browser",
+            ("dynamic_tool", "Inspect browser") => "Inspect browser",
+            ("dynamic_tool", "Capture browser") => "Capture browser",
+            ("error", "Provider retry") => "Provider retry",
+            ("error", "Provider error") => "Provider error",
             ("subagent", "Subagent") => "Subagent",
             ("todo_list" | "proposed_plan", "Plan update") => "Plan update",
             _ => return None,
         };
-        let (status, active) = match item.status.as_deref() {
-            Some("running") => ("Running", true),
-            Some("pending") => ("Pending", true),
-            Some("waiting") => ("Waiting", true),
-            Some("completed") => ("Completed", false),
-            Some("failed") => ("Failed", false),
-            Some("cancelled") => ("Cancelled", false),
-            Some("interrupted") => ("Stopped", false),
+        let context = item.worker_context.clone().unwrap_or_default();
+        let (status, active) = match (item.status.as_deref(), &context.outcome) {
+            (Some("running"), _) => ("Running", true),
+            (Some("pending"), _) => ("Pending", true),
+            (Some("waiting"), _) => ("Waiting", true),
+            (Some("completed"), Some(WorkerOutcome::NoMatches)) => ("No matches", false),
+            (Some("completed"), Some(WorkerOutcome::Recovered)) => ("Recovered", false),
+            (Some("completed"), _) => ("Completed", false),
+            (Some("failed"), _) => ("Failed", false),
+            (Some("cancelled" | "interrupted"), Some(WorkerOutcome::Declined)) => ("Declined", false),
+            (Some("cancelled"), _) => ("Cancelled", false),
+            (Some("interrupted"), _) => ("Stopped", false),
             _ => ("No status", false),
         };
         let exit_code = (matches!(item.kind.as_deref(), Some("command_execution" | "dynamic_tool"))).then(|| {
             item.text.as_deref()?.strip_prefix("Exit code ")?.parse().ok()
         }).flatten();
-        Some(Self { title, status, active, exit_code })
+        let id = item.item_id.as_ref().and_then(Value::as_str).unwrap_or_default().into();
+        Some(Self { id, title, status, active, exit_code, context })
     }
 }
 
@@ -151,6 +190,7 @@ pub struct ThreadItem {
     status: Option<String>,
     #[serde(default)]
     worker_progress: bool,
+    worker_context: Option<WorkerContext>,
     queue_status: Option<QueueStatus>,
     item_id: Option<Value>,
     message_id: Option<String>,
