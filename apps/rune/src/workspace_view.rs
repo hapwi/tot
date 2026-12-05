@@ -2554,7 +2554,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_user_run = None;
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
-    let opening = s.transcript_opening.is_some();
+    let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,

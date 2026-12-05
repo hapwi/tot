@@ -428,7 +428,11 @@ enum WorkerTranscript {
     nonisolated private static let limit = 8
     nonisolated private static let maxBytes = 1_500_000
     nonisolated private static let snapshotQueue = DispatchQueue(label: "dev.tot.worker-snapshots", qos: .utility)
-    private static var memory: [String: Entry] = [:]
+    private struct MemoryEntry {
+        let value: Entry
+        weak var verifiedBy: BackendClient?
+    }
+    private static var memory: [String: MemoryEntry] = [:]
     private static var recent: [String] = []
     private static var warming: Set<String> = []
     private static var recentReads: [ObjectIdentifier: [String: Task<WorkerTranscript.Page, Error>]] = [:]
@@ -440,7 +444,19 @@ enum WorkerTranscript {
     static func entry(_ key: String) -> Entry? {
         guard let entry = memory[key] else { return nil }
         touch(key)
-        return entry
+        return entry.value
+    }
+
+    static func projectRevisit(_ key: String, api: BackendClient) -> Entry? {
+        guard let entry = memory[key], entry.verifiedBy === api else { return nil }
+        return entry.value
+    }
+
+    static func forget(_ key: String) {
+        memory[key] = nil
+        recent.removeAll { $0 == key }
+        guard let url = file(key) else { return }
+        snapshotQueue.async { try? FileManager.default.removeItem(at: url) }
     }
 
     static func restore(_ key: String) async -> Entry? {
@@ -485,10 +501,12 @@ enum WorkerTranscript {
     }
 
     /// Disclosure changes stay in memory; transcript reads also replace the saved copy.
-    static func store(_ entry: Entry, key: String, persist: Bool = true) {
+    static func store(_ entry: Entry, key: String, persist: Bool = true, verifiedBy api: BackendClient? = nil) {
         // A poll that brought nothing new leaves the saved copy alone.
-        let unchanged = memory[key].map { $0.items == entry.items && $0.before == entry.before } ?? false
-        memory[key] = entry; touch(key); trimMemory()
+        let previous = memory[key]
+        let unchanged = previous.map { $0.value.items == entry.items && $0.value.before == entry.before } ?? false
+        memory[key] = MemoryEntry(value: entry, verifiedBy: api ?? previous?.verifiedBy)
+        touch(key); trimMemory()
         guard persist, !unchanged, let url = file(key) else { return }
         writeSnapshot(entry, to: url)
     }
@@ -506,7 +524,7 @@ enum WorkerTranscript {
                   WorkerThreadCache.entry(cacheKey) == nil else { return }
             let items = page.items.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
             WorkerThreadCache.store(Entry(items: items, page: page, before: page.historyBefore,
-                                          after: items.last?.position.map { max(0, $0 - 1) }), key: cacheKey)
+                                          after: items.last?.position.map { max(0, $0 - 1) }), key: cacheKey, verifiedBy: api)
         }
     }
 

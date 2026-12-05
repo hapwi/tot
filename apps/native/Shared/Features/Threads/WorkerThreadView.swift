@@ -52,11 +52,16 @@ struct WorkerThreadView: View {
     @State private var dragStart: CGFloat?
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
+    @State private var openedFromProjectCache = false
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
     private var cacheEntry: WorkerThreadCache.Entry {
         WorkerThreadCache.Entry(items: items, page: page, before: before, after: after, expanded: expanded)
+    }
+    private var projectRevisit: WorkerThreadCache.Entry? {
+        guard !loaded, channel?.projectId != nil, let api = store.api else { return nil }
+        return WorkerThreadCache.projectRevisit(cacheKey, api: api)
     }
 
     // The reference is a navigation snapshot; the store's agent list is the live status.
@@ -119,7 +124,7 @@ struct WorkerThreadView: View {
                 .accessibilityHidden(!visible)
                 .animation(nil, value: visible)
             }
-            if (!loaded || !historyReady) && outgoing.isEmpty {
+            if (!loaded || !historyReady) && outgoing.isEmpty && !openedFromProjectCache && projectRevisit == nil {
                 ProgressView("Loading conversation…")
                     .font(.tot(.subheadline))
                     .foregroundStyle(theme.mutedForeground)
@@ -129,7 +134,13 @@ struct WorkerThreadView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The opened question shows expanded in the dock; the transcript keeps its own place.
-        .onAppear { if let requestKey { dockFocus = requestKey } }
+        .onAppear {
+            if let requestKey { dockFocus = requestKey }
+            if let cached = projectRevisit {
+                openedFromProjectCache = true
+                restore(cached)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             JumpToLatestButton(visible: loaded && !rows.isEmpty && !following && !atEnd && !latestReadable) {
                 newReplies.markRead()
@@ -584,7 +595,7 @@ struct WorkerThreadView: View {
                 fresh = true
                 error = nil
                 restore(opening)
-                WorkerThreadCache.store(opening, key: key)
+                WorkerThreadCache.store(opening, key: key, verifiedBy: api)
                 return
             }
             let updated = merge(next.items)
@@ -598,12 +609,18 @@ struct WorkerThreadView: View {
             error = nil
             if updated || pageChanged {
                 rebuildRows()
-                WorkerThreadCache.store(cacheEntry, key: cacheKey)
+                WorkerThreadCache.store(cacheEntry, key: key, verifiedBy: api)
             }
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, store.api === api else { return }
-            if !loaded, Self.canReadCache(after: error), let cached = await WorkerThreadCache.restore(key) {
+            let cacheAllowed = Self.canReadCache(after: error)
+            if openedFromProjectCache && !cacheAllowed {
+                WorkerThreadCache.forget(key)
+                openedFromProjectCache = false
+                fresh = false
+                restore(.init(items: [], page: nil, before: nil, after: nil))
+            } else if !loaded, cacheAllowed, let cached = await WorkerThreadCache.restore(key) {
                 guard !Task.isCancelled, store.api === api else { return }
                 restore(cached)
             }
