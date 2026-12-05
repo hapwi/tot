@@ -1197,7 +1197,7 @@ export class NativeMcp {
         });
         const { thread, runs } = worker;
         if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
-          throw new Error("This target is a project bot. t3_thread_send steers your own workers. Handle requests about your project here. An example from another project does not change the assignment.");
+          throw new Error("t3_thread_send steers your own workers. Use tot_project_assignment only if the user explicitly assigned work to that registered project bot.");
         if (
           thread.id !== args.threadId ||
           thread.projectId !== projection.thread.projectId ||
@@ -1362,8 +1362,10 @@ export class NativeMcp {
                 environmentId, threadId, version: pin.bundle.version, suppliedAt: new Date().toISOString(),
               });
           }
+          const originRunId = projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.originRunId;
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,
+            ...(originRunId ? { originRunId } : {}),
             route: "child",
             environmentId,
             threadId,

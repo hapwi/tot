@@ -82,6 +82,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
+import { projectBotAssignment, projectBotAssignmentTool } from "./project-bot-assignments.ts";
 import { threadFindings, threadFindingsTool } from "./thread-findings.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
@@ -3635,7 +3636,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
-  // A signed, factual assistant message in Tot Chat's own thread. It needs no model turn, so it
+  // A signed, factual assistant message. It needs no model turn, so it
   // lands while the coordinator is busy or waiting on an unrelated question, and a repeated
   // message ID is recorded once. The command returns only after T3 commits the message, and a
   // forged or unsupported command throws. It never starts, steers or answers anything.
@@ -3651,9 +3652,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       context?: NonNullable<ChatMessage["context"]>;
     },
     assertCurrent?: () => void,
+    targetThreadId?: string,
   ) {
     const session = this.session();
     if (!this.active() || !session) return null;
+    const threadId = targetThreadId ?? session.threadId;
     const secret = (await readFile(this.rpc.runtime().secretFile, "utf8")).trim();
     assertCurrent?.();
     await this.rpc.request(
@@ -3661,7 +3664,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       {
         type: "tot.fact.record",
         commandId: `tot-fact:${fact.messageId}:${fact.attempt}`,
-        threadId: session.threadId,
+        threadId,
         messageId: fact.messageId,
         text: fact.text,
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
@@ -3670,7 +3673,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(fact.visual ? { visual: fact.visual } : {}),
         proof: totFactProof(
           {
-            threadId: session.threadId,
+            threadId,
             messageId: fact.messageId,
             text: fact.text,
             ...(fact.attachments ? { attachments: fact.attachments } : {}),
@@ -4485,7 +4488,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, cross-project decision, blocker or unfinished step you cannot resolve in an existing worker. Include verified work and the exact remaining step. Delegate implementation within your own project and stay responsible through integration.",
+                          "Send Tot an update, decision, blocker or unfinished step you cannot resolve in an existing worker. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]
@@ -4493,7 +4496,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4683,6 +4686,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (params.arguments ?? {}) as Record<string, unknown>,
             childProjection,
             assertInvocation,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (params.name === projectBotAssignmentTool.name) {
+          if (!projectBot || !registeredPersona() || !childProjection)
+            throw new Error("Only an active registered project bot can route a project assignment.");
+          result = await projectBotAssignment(
+            this, claims, childProjection, (params.arguments ?? {}) as Record<string, unknown>, assertInvocation,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }

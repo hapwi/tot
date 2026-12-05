@@ -17,6 +17,7 @@ export interface ActingForTarget {
 }
 export interface ActingFor {
   originId: string;
+  originRunId?: string;
   route: HelperRoute;
   environmentId: string;
   threadId: string;
@@ -64,7 +65,10 @@ export function bindActingFor(
 export function requestOwners(store: Pick<Store, "get">, originId: string) {
   const owners = store.get<ActingFor[]>(`request-owners:${originId}`) ?? [];
   const stopped = !!store.get(`stop:${originId}`);
-  return owners.map((owner) => ({ ...owner, stopped }));
+  return owners.map((owner) => ({
+    ...owner,
+    stopped: stopped || Boolean(owner.originRunId && store.get(`stopped-run:${owner.originRunId}`)),
+  }));
 }
 
 /** Earlier releases kept one-route origin keys; they still identify only their exact slot. */
@@ -101,6 +105,7 @@ export function actingFor(
     return null;
   const stopped = !!(
     store.get(`stop:${saved.originId}`) ||
+    (saved.originRunId && store.get(`stopped-run:${saved.originRunId}`)) ||
     (saved.taskId && store.get(`stop:${saved.taskId}`))
   );
   return { ...saved, stopped };
