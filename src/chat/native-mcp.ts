@@ -16,7 +16,7 @@ import { isRecord } from "../shared/json.ts";
 import { T3, listMcpTools } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
-import { coordinatorTool, projectRegistrationTool, withoutDeliveryMode } from "./tool-routing.ts";
+import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -48,7 +48,14 @@ import {
   workerWorkflowVersion,
 } from "../hapstack-context.ts";
 import { savedProjectModel } from "./requested-provider.ts";
-import { projectDelegateDescription, projectOrchestrationTool, projectOrchestrationTools, projectWorkerBrief } from "./project-orchestration-tools.ts";
+import {
+  projectDelegateDescription,
+  projectOrchestrationTool,
+  projectOrchestrationTools,
+  projectWorkerBrief,
+  projectWorkerFollowupTool,
+  projectWorkerQuestionTool,
+} from "./project-orchestration-tools.ts";
 import {
   projectActivity,
   projectBotBinding,
@@ -77,7 +84,6 @@ type Invocation = {
 export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 // Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
 const INPUT_LINK_WAIT_MS = 6_000;
-const RESPOND_TO_WORKER_QUESTION = "t3_pending_request_respond";
 const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
   tool === "device_open" || tool === "device_list" ? 240_000 :
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
@@ -301,7 +307,8 @@ export class NativeMcp {
     const projectBot = isRecord(claims) && typeof claims.threadId === "string" &&
       claims.threadId.startsWith("tot-project-bot:") && Boolean(claims.nativeAuthorizationHeader);
     if (projectBot) this.client(claims);
-    const tools = projectBot ? await this.tools(claims).catch(() => []) : await this.tools(claims);
+    const discovered = projectBot ? await this.tools(claims).catch(() => null) : await this.tools(claims);
+    const tools = discovered ?? [];
     let catalog = this.catalogViews.get(tools);
     if (!catalog) {
       catalog = totBrowserTools(
@@ -310,38 +317,19 @@ export class NativeMcp {
       this.catalogViews.set(tools, catalog);
     }
     if (!projectBot) return catalog;
-    const names = new Set(catalog.map((tool) => tool.name));
+    const nativeProjectTools = catalog.filter((tool) => tool.name !== "t3_thread_wait" &&
+      tool.name !== projectWorkerFollowupTool.name && !projectBotExecutionTool(tool.name));
+    const names = new Set(nativeProjectTools.map((tool) => tool.name));
     return [
       projectWorkersTool,
       projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
       ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)),
-      ...tools.filter((tool) => tool.name === RESPOND_TO_WORKER_QUESTION).map((tool) => ({
-        ...tool, description: "Answer an exact pending question from an owned worker with its threadId, requestId and answers. Use only answers supported by the assignment or supplied by the user. This cannot grant approvals.",
-      })),
-      ...catalog
-        .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
-        .map((tool) => {
-          if (tool.name === "delegate_task")
-            return {
-              ...tool,
-              description: projectDelegateDescription,
-            };
-          if (tool.name !== "t3_thread_send") return tool;
-          const send = withoutDeliveryMode(tool);
-          const schema = send.inputSchema;
-          const { resumeRunId: _resume, projectUpdate: _projectUpdate, projectDiagnostic: _projectDiagnostic, ...properties } = isRecord(schema?.properties)
-            ? schema.properties : {};
-          return {
-            ...send,
-            ...(schema ? { inputSchema: { ...schema, properties: {
-              ...properties,
-              afterCurrent: { type: "boolean", description: "Queue an authorized next step, such as verification or a PR merge, on this owner's thread after its current turn." },
-            } } } : {}),
-            description: "Send a related instruction to its existing worker, including any newly authorized source integration. An idle but unsettled owner can start the next turn in the same checkout. Set afterCurrent for ordered work while it is active. Report the exact receipt. Never resume stopped, held, dismissed or settled work.",
-          };
-        }),
+      ...(discovered === null || tools.some((tool) => tool.name === projectWorkerQuestionTool.name)
+        ? [projectWorkerQuestionTool] : []),
+      ...nativeProjectTools.map((tool) => tool.name === "delegate_task"
+        ? { ...tool, description: projectDelegateDescription } : tool),
       projectApplyWorkerTool,
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
@@ -843,7 +831,7 @@ export class NativeMcp {
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    const answerQuestion = projectBot && name === RESPOND_TO_WORKER_QUESTION;
+    const answerQuestion = projectBot && name === projectWorkerQuestionTool.name;
     if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !workerControl && !previewCommand && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
@@ -879,9 +867,6 @@ export class NativeMcp {
       if (typeof threadId !== "string" || !threadId || typeof requestId !== "string" ||
           !requestId || !isRecord(answers))
         throw new Error("Provide the exact worker thread, pending question and answers.");
-      if (!(await this.tools(claims)).some((tool) => tool.name === name))
-        throw new Error("This provider session does not advertise pending question responses.");
-      assertCurrent();
       const { store, rpc } = this.chat;
       const { environmentId } = this.chat.requireSession();
       const worker = await rpc.request("orchestration.getThreadProjection", { threadId });

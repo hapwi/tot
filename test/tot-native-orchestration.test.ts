@@ -171,9 +171,10 @@ function fixture(t: test.TestContext, mainThreadId = "thread") {
     "link_pull_requests",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
-  const catalog = { revision: "v1", fail: false, projectFail: false, preview: true, delegationThreadId: "child" };
+  const catalog = { revision: "v1", fail: false, listFail: false, projectFail: false, preview: true, delegationThreadId: "child" };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method: any, input: any, timeout: any) => {
+      if (method === "tools/list" && catalog.listFail) throw Error("Fixture discovery unavailable");
       if (method === "tools/list")
         return {
           tools: names.filter((name) => catalog.preview || !name.startsWith("preview_")).map((name) => ({
@@ -2201,6 +2202,8 @@ function workerQuestionFixture(t: test.TestContext) {
       if (operation === "t3_pending_request_read")
         return { structuredContent: { requestId, questions } };
       if (operation === "t3_pending_request_respond") {
+        if (!nativeRespondAvailable)
+          return { isError: true, content: [{ type: "text", text: "Native pending question responses are disabled." }] };
         question.status = "resolved";
         return { structuredContent: { sequence: 42 } };
       }
@@ -2398,8 +2401,9 @@ test("the project bot can answer its pending worker question without exposing ra
   f.question.status = "pending";
   f.disableNativeResponse();
   assert.ok(!(await list()).includes(name));
-  await checkDenied(/does not advertise/);
-  assert.equal(f.nativeCalls.length, 2);
+  await checkDenied(/Native pending question responses are disabled/);
+  assert.equal(f.question.status, "pending");
+  assert.equal(f.nativeCalls.length, 3);
 });
 
 test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
@@ -2619,6 +2623,46 @@ test("a later project chat message can queue a next step on its existing worker"
   f.store.set(`persona-request-kind:${f.botId}:bot-original`, "user");
   f.store.set("stop:original-ui-assignment", true);
   assert.match((await send()).result.content[0].text, /stopped/);
+});
+
+test("a direct project bot can continue its worker during native catalog failure", async (t) => {
+  const f = workerQuestionFixture(t);
+  const claims = { threadId: f.botId, runtimeProviderSessionId: "bot-session" };
+  const readTool = "t3_pending_request_read";
+  const answerTool = "t3_pending_request_respond";
+  const sendTool = "t3_thread_send";
+  const answer = { ...f.target, answers: { url: "https://example.com/" } };
+  const send = { threadId: f.target.threadId, message: "Use the verified URL and keep this checkout.",
+    clientRequestId: "keep-existing-worker", afterCurrent: true };
+  f.catalog.listFail = true;
+  const { tools } = (await f.invoke(undefined, {}, claims)).result;
+  const question = (await f.call(readTool, f.target)).result;
+  const answered = (await f.call(answerTool, answer)).result;
+  const continued = (await f.call(sendTool, send)).result;
+  assert.deepEqual({
+    available: tools.filter((tool: { name: string }) => [readTool, answerTool, sendTool].includes(tool.name))
+      .map((tool: { name: string }) => tool.name).sort(),
+    question: question.structuredContent ?? question.content?.[0]?.text,
+    answer: answered.structuredContent ?? answered.content?.[0]?.text,
+    continuation: continued.structuredContent?.delivery ?? continued.content?.[0]?.text,
+  }, { available: [readTool, answerTool, sendTool], question: { requestId: f.target.requestId, questions: f.questions },
+    answer: { sequence: 42 }, continuation: "queued" });
+  const forwarded = f.nativeCalls.at(-1);
+  assert.equal(forwarded?.name, sendTool);
+  assert.deepEqual(forwarded?.arguments, { threadId: send.threadId, message: send.message,
+    clientRequestId: send.clientRequestId, mode: "queue" });
+  const followup = tools.find((tool: { name: string }) => tool.name === sendTool);
+  assert.deepEqual(Object.keys(followup.inputSchema.properties).sort(),
+    ["afterCurrent", "clientRequestId", "message", "threadId", "userEvidence"]);
+
+  const before = f.nativeCalls.length;
+  f.question.status = "pending";
+  f.question.kind = "command";
+  assert.match((await f.call(answerTool, answer)).result.content[0].text, /pending user question/);
+  f.question.status = "resolved";
+  f.store.set("stop:input", true);
+  assert.match((await f.call(sendTool, send)).result.content[0].text, /stopped/);
+  assert.equal(f.nativeCalls.length, before);
 });
 
 test("signed project bot send distinguishes queued work, native refusal and verified acceptance", async (t) => {
