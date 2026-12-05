@@ -1603,17 +1603,6 @@ pub fn settings_updates_body<S: 'static>(
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let working = s.fleet_busy();
-    if s.preparation_request_pending() {
-        body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
-            .w_full().wrap().role("status"));
-    } else if plan.count() > 1 && !confirming && !working
-        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
-    {
-        body = body.child(card_box(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
-            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
-            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
-                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
-    }
     if let Some(pending) = &s.fleet.confirm {
         let local_hosted = s.coordinates_local_host();
         let mut lines: Vec<_> = pending.hosts.iter().filter(|target| target.peer.is_some())
@@ -1699,6 +1688,17 @@ pub fn settings_updates_body<S: 'static>(
     // a duplicate "This desktop" card that would race it; show one unified card for this computer.
     if !delegated_local {
         body = body.child(client_self_update_section(s, write, c));
+    }
+    if s.preparation_request_pending() {
+        body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
+            .w_full().wrap().role("status"));
+    } else if plan.count() > 1 && !confirming && !working
+        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
+    {
+        body = body.child(card_box(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
+            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
+            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
+                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
     }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());

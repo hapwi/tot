@@ -1722,7 +1722,7 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
         if pending_frames == 2 {
             click_key(&mut rt, "client-updates-check");
             click_key(&mut rt, "client-updates-download");
-            for key in ["updates-all", "updates-start-host"] {
+            for key in ["updates-all", "updates-prepare-all", "updates-start-host"] {
                 if has_key(&rt, key) { click_key(&mut rt, key); }
             }
         }
