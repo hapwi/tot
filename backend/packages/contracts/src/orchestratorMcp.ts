@@ -169,13 +169,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   predecessorTaskId: Schema.optional(NodeId.annotate({
-    description: "Project bots only. Build on a completed child task in this project. Starts a fresh worktree from that task's verified committed HEAD. Omit isolation or use worktree.",
+    description: "Project bots only. Start distinct dependent work, or an authorized replacement for an unavailable owner, at a completed child task's verified committed HEAD. For related work with an available owner, use t3_thread_send instead. Omit isolation or use worktree.",
   })),
   integrationTaskIds: Schema.optional(Schema.Array(NodeId).check(
     Schema.isMinLength(2),
     Schema.isMaxLength(8),
   ).annotate({
-    description: "Tot project bots only. Start one integration worker from the local project checkout, with the exact committed heads of these finished, isolated workers. Cannot be combined with a predecessor or shared isolation.",
+    description: "Tot project bots only. Combine multiple independent results in one fresh worktree using the exact committed heads of finished, isolated workers. Do not use for a single owner's integration. Cannot be combined with a predecessor or shared isolation.",
   })),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
