@@ -24,7 +24,7 @@ Candidate: 1.12.0
 
 ### Host
 
-- Project bots can route explicitly assigned work to another registered project bot. Tot distinguishes a queued handoff from an accepted run and returns the result to the sending project conversation.
+- Project bots can route explicitly assigned work to another registered project bot, even when you ask them to start it in a later message. Tot carries over the original instructions and limits, distinguishes queued work from accepted work, and returns the result to the sending conversation.
 
 - Tot retires verified worker checkouts and branches after merge. Deleting a worker keeps unmerged work and local files, including ignored files.
 

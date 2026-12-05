@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { ChatMessage } from "./chat/contracts.ts";
+import type { ChatMessage, ChatProjection } from "./chat/contracts.ts";
 import type { ProjectBotAssignment } from "./chat/project-bot-assignments.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
@@ -212,7 +212,7 @@ export interface PersonaDelivery {
       continuation?: boolean;
       fromTot?: boolean;
       assignment?: ProjectBotAssignment;
-      mayDispatch?: () => boolean;
+      mayDispatch?: (projection?: ChatProjection) => boolean;
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;

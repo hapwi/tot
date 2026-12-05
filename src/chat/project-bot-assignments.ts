@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { actingFor } from "../acting-for.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectAuthorized } from "../connections.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -7,12 +8,16 @@ import type { Store } from "../store.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { projectBotBinding, registeredProjectBotThreads } from "./project-bots.ts";
-import { explicitlyAssignedProject } from "./specialist-routing.ts";
+import { assignmentProjectName, explicitlyAssignedProject, type ProjectNames } from "./specialist-routing.ts";
+
+const maxEvidenceTurns = 6;
+const maxEvidenceLength = 4000;
+const evidenceTurn = { type: "string", minLength: 1, maxLength: maxEvidenceLength };
 
 export const projectBotAssignmentTool: McpTool = {
   name: "tot_project_assignment",
   description:
-    "Send work to another registered project bot only when the current user explicitly assigns it there. Find its exact ID with tot_personas list. Quote the complete user instruction, including the task and its limits. Do not send examples, private history, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
+    "Send work to another registered project bot only when the user explicitly assigns it there. Find its exact ID with tot_personas list. For a complete instruction in the current turn, quote that message as evidence. If the current user explicitly asks to start previously assigned work, supply the complete original instruction and every intervening user follow-up through the current message as an array of exact quotes, oldest first. Preserve the task and every limit. Do not send examples, unrelated history, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -23,11 +28,15 @@ export const projectBotAssignmentTool: McpTool = {
         type: "string",
         description: "Send: the registered recipient ID from tot_personas list.",
       },
-      evidence: { type: "string", minLength: 1, maxLength: 4000 },
+      evidence: { anyOf: [evidenceTurn, {
+        type: "array", items: evidenceTurn, minItems: 2, maxItems: maxEvidenceTurns,
+      }] },
       assignmentId: { type: "string", description: "Status: the exact assignment ID from send." },
     },
   },
 };
+
+type EvidenceOrigin = { workId: string; runId: string; messageId: string };
 
 export type ProjectBotAssignment = {
   id: string;
@@ -39,6 +48,7 @@ export type ProjectBotAssignment = {
     runId: string;
     messageId: string;
     workId: string;
+    evidenceOrigins?: EvidenceOrigin[];
     runtimeMode: ChatProjection["thread"]["runtimeMode"];
   };
   target: { botId: string; projectId: string };
@@ -48,11 +58,118 @@ const deliveryKey = (assignment: ProjectBotAssignment) =>
   `act-as-delivered:project-bot:${assignment.source.workId}:${assignment.target.botId}`;
 
 export function assignmentSourceStopped(store: Store, assignment: ProjectBotAssignment) {
-  return Boolean(
-    store.get(`stopped-run:${assignment.source.runId}`) ||
-    store.get(`stop:${assignment.source.workId}`) ||
-    continuationGate(store, assignment.source.workId),
-  );
+  return (assignment.source.evidenceOrigins ?? [assignment.source]).some(({ runId, workId }) =>
+    Boolean(store.get(`stopped-run:${runId}`) || store.get(`stop:${workId}`) ||
+      store.get(`report-only:${workId}`) || continuationGate(store, workId)));
+}
+
+function quotedTurns(value: unknown): string[] {
+  const turns = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(turns) || turns.length < 1 || turns.length > maxEvidenceTurns ||
+      (Array.isArray(value) && turns.length < 2) ||
+      turns.some((text) => typeof text !== "string" || !text.trim() || !safeMemoryText(text)) ||
+      turns.join("\n\n").length > maxEvidenceLength)
+    throw new Error("Choose a recipient and quote the exact authorized user assignment.");
+  return turns.map((text: string) => text.trim());
+}
+
+function evidenceOrigins(
+  chat: T3ChatCoordinator,
+  projection: ChatProjection,
+  runId: string,
+  currentMessageId: string,
+  quotes: readonly string[],
+): EvidenceOrigin[] {
+  const { store } = chat;
+  const session = chat.requireSession();
+  const { id: threadId, projectId } = projection.thread;
+  const exact = { environmentId: session.environmentId, threadId };
+  const messages = projection.messages.filter((message) => message.role === "user" && message.threadId === threadId);
+  const userItems = projection.turnItems.filter((item) => item.type === "user_message");
+  const current = projection.runs.find((run) => run.id === runId && run.threadId === threadId);
+  const origins: EvidenceOrigin[] = [];
+  const missing = () => new Error(quotes.length === 1
+    ? "A cross-project assignment needs this run's complete, exact user instruction."
+    : "Quote the complete original user instruction and every intervening user message through this run's current instruction.");
+  if (!current) throw missing();
+  const quote = (message: (typeof messages)[number], id: string, expected: string) => {
+    const binding = actingFor(store, { ...exact, messageId: message.id });
+    if (!binding || binding.projectId !== projectId || binding.route !== "persona" ||
+        message.createdBy !== "user" || message.notification || message.scheduledTaskId ||
+        message.delegatedCompletion ||
+        store.get(`persona-request-kind:${threadId}:${message.id}`) !== "user")
+      throw missing();
+    const workId = binding.originId;
+    let text = message.text;
+    if (message.context?.totProjectHandoff ||
+        store.get(`tot-handoff-sender:${session.environmentId}:${threadId}:${message.id}`)) {
+      // A Tot-written brief (or its partial quote) is not the original user request.
+      const input = store.get(`provider-input:${workId}`);
+      const source = store.get(`work-source:${workId}`);
+      if (message.creationSource !== "server" ||
+          !store.get(`tot-handoff-sender:${session.environmentId}:${threadId}:${message.id}`) ||
+          input?.kind !== "user" || input.workId !== workId || input.sessionId !== session.id ||
+          source?.backend !== "tot-t3" || source.sessionId !== session.id ||
+          source.epoch !== session.epoch || source.environmentId !== session.environmentId ||
+          source.threadId !== session.threadId)
+        throw missing();
+      text = chat.work(workId)?.request ?? "";
+    }
+    if (text.trim() !== expected) throw missing();
+    origins.unshift({ workId, runId: id, messageId: message.id });
+  };
+  if (quotes.length === 1) {
+    const message = messages.find((item) => item.id === currentMessageId && item.runId === runId);
+    if (!message) throw missing();
+    quote(message, runId, quotes[0]!);
+    return origins;
+  }
+  let ordinal = current.ordinal;
+  for (const run of projection.runs.filter((item) => item.threadId === threadId &&
+      item.ordinal <= current.ordinal).toSorted((a, b) => b.ordinal - a.ordinal)) {
+    if (run.ordinal !== ordinal-- || !run.userMessageId) throw missing();
+    const items = userItems.filter((item) => item.threadId === threadId && item.runId === run.id);
+    const inputs = messages.filter((message) => message.runId === run.id);
+    const byId = new Map(inputs.map((message) => [message.id, message]));
+    if (!byId.has(run.userMessageId) ||
+        inputs.some((message) => message.createdBy === "user" &&
+          !items.some((item) => item.messageId === message.id))) throw missing();
+    for (const item of items.toSorted((a, b) => b.ordinal - a.ordinal)) {
+      const message = byId.get(item.messageId);
+      if (!message) throw missing();
+      if (message.createdBy !== "user") continue;
+      if (!origins.length && (message.id !== currentMessageId || run.id !== current.id)) throw missing();
+      if (["cancelled", "interrupted", "rolled_back"].includes(run.status))
+        throw new Error("A source turn was stopped. No assignment was sent.");
+      quote(message, run.id, quotes[quotes.length - 1 - origins.length]!);
+      if (origins.length === quotes.length) return origins;
+    }
+  }
+  throw missing();
+}
+
+function startInstruction(text: string, target: string, projects: readonly ProjectNames[]) {
+  const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?/i, "");
+  if (/^(?:go ahead and )?start (?:it|this|the work|the task)[.!]?$/i.test(lead)) return true;
+  const subject = lead.match(/^(?:go ahead and )?start (?:the )?(.+) (?:work|task)[.!]?$/i)?.[1] ??
+    lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1];
+  return Boolean(subject && assignmentProjectName(subject, projects) === target);
+}
+
+function validAssignment(
+  quotes: readonly string[],
+  target: string,
+  projects: readonly ProjectNames[],
+) {
+  if (explicitlyAssignedProject(quotes[0]!, projects) !== target) return false;
+  if (quotes.length === 1) return true;
+  if (!startInstruction(quotes.at(-1)!, target, projects)) return false;
+  // Only carry adjacent implementation preferences, explicit limits, or repeat start requests.
+  // A new topic, changed target, status question, or pause is not an authorization chain.
+  return quotes.slice(1, -1).every((text) =>
+    startInstruction(text, target, projects) ||
+    /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L}\p{N}.+-]* if (?:possible|feasible)[.!?]?$/iu.test(text) ||
+    /^(?:do not|don't) (?:publish|deploy|install|restart|merge)[.!]?$/i.test(text));
 }
 
 async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotAssignment) {
@@ -164,12 +281,10 @@ export async function projectBotAssignment(
     if (
       args.action !== "send" ||
       typeof args.id !== "string" ||
-      typeof args.evidence !== "string" ||
-      !args.evidence.trim() ||
-      args.evidence.length > 4000 ||
       Object.keys(args).length !== 3
     )
       throw new Error("Choose a recipient and quote the exact authorized user assignment.");
+    const quotes = quotedTurns(args.evidence);
     const bots = actAs.projectBots();
     const target = bots.find((bot) => bot.id === args.id);
     if (
@@ -179,40 +294,15 @@ export async function projectBotAssignment(
     )
       throw new Error("Choose a different registered project bot on this Tot host.");
     const binding = projectBotBinding(store, environmentId, projection, run.id);
-    const input = projection.messages.find(
-      (item) => item.id === binding?.messageId && item.runId === run.id,
-    );
-    const evidence = args.evidence.trim();
-    const request = input?.context?.totProjectHandoff
-      ? input.context.totProjectHandoff.userEvidence
-      : input?.text;
-    if (
-      !binding ||
-      binding.stopped ||
-      binding.route !== "persona" ||
-      !input ||
-      input.role !== "user" ||
-      input.createdBy !== "user" ||
-      input.notification ||
-      input.scheduledTaskId ||
-      input.delegatedCompletion ||
-      store.get(`persona-request-kind:${projection.thread.id}:${input.id}`) !== "user" ||
-      request?.trim() !== evidence ||
-      !safeMemoryText(evidence)
-    )
-      throw new Error(
-        "A cross-project assignment needs this run's complete, exact user instruction.",
-      );
-    if (
-      explicitlyAssignedProject(
-        evidence,
-        bots.map((bot) => ({ ...bot, ...bot.projectIdentity })),
-      ) !== target.id
-    )
+    if (!binding?.messageId || binding.stopped || binding.route !== "persona")
+      throw new Error("A cross-project assignment needs this run's complete, exact user instruction.");
+    const messageId = binding.messageId;
+    const origins = evidenceOrigins(chat, projection, run.id, messageId, quotes);
+    if (!validAssignment(quotes, target.id, bots.map((bot) => ({ ...bot, ...bot.projectIdentity }))))
       throw new Error(
         "The quoted instruction must explicitly assign this task to one unambiguous registered project. A mention is not a handoff.",
       );
-    const workId = binding.originId;
+    const workId = origins[0]!.workId;
     const id = createHash("sha256")
       .update(JSON.stringify([environmentId, workId, target.id]))
       .digest("hex");
@@ -224,43 +314,50 @@ export async function projectBotAssignment(
         projectId: senderProject,
         threadId: projection.thread.id,
         runId: run.id,
-        messageId: input.id,
+        messageId,
         workId,
+        ...(origins.length > 1 ? { evidenceOrigins: origins } : {}),
         runtimeMode: projection.thread.runtimeMode,
       },
       target: { botId: target.id, projectId: target.projectId },
     };
-    const mayDispatch = () => {
+    const mayDispatch = (verified?: ChatProjection) => {
       assertCurrent();
-      const current = projectBotBinding(store, environmentId, projection, run.id);
+      const live = verified ?? projection;
+      const current = projectBotBinding(store, environmentId, live, run.id);
       if (
         !current ||
         current.stopped ||
-        current.originId !== workId ||
-        current.messageId !== input.id ||
+        current.originId !== binding.originId ||
+        current.messageId !== messageId ||
         chat.session()?.id !== session.id ||
         chat.session()?.epoch !== session.epoch ||
         actAs.threadOwner(projection.thread.id)?.id !== persona.id ||
         !projectAuthorized(store, senderProject, environmentId) ||
         assignmentSourceStopped(store, assignment) ||
-        store.get(`report-only:${workId}`) ||
-        projection.thread.interactionMode === "plan"
+        live.thread.interactionMode === "plan"
       )
         throw new Error("The sending assignment changed, is stopped or held, or is in plan mode.");
+      if (verified && (
+        JSON.stringify(evidenceOrigins(chat, verified, run.id, messageId, quotes)) !== JSON.stringify(origins) ||
+        !validAssignment(quotes, target.id, actAs.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity })))
+      )) throw new Error("The sending assignment changed. No assignment was sent.");
       return true;
     };
     mayDispatch();
     const previous = store.get<ProjectBotAssignment & { evidenceHash: string }>(key(id));
-    const evidenceHash = createHash("sha256").update(evidence).digest("hex");
-    if (
-      previous &&
-      (previous.source.threadId !== projection.thread.id || previous.evidenceHash !== evidenceHash)
-    )
+    const evidence = quotes.join("\n\n");
+    const evidenceHash = createHash("sha256")
+      .update(quotes.length === 1 ? evidence : JSON.stringify(quotes))
+      .digest("hex");
+    if (previous && previous.source.threadId !== projection.thread.id)
       throw new Error(
         "This request already has a different assignment for that project. Read its receipt before retrying.",
       );
     if (!previous) store.set(key(id), { ...assignment, evidenceHash });
-    if (!store.get(deliveryKey(assignment))) {
+    if (!store.get(deliveryKey(assignment)) &&
+        (!previous || (previous.evidenceHash === evidenceHash && previous.source.runId === run.id &&
+          previous.source.messageId === messageId))) {
       try {
         await actAs.delivery.send(
           target.id,
@@ -274,8 +371,12 @@ export async function projectBotAssignment(
         if (
           !(error instanceof Error) ||
           !/acceptance (?:timed out|is unknown)/i.test(error.message)
-        )
+        ) {
+          const submitted = store.get<{ assignment?: ProjectBotAssignment }[]>(`act-as-pending:${target.id}`)
+            ?.some((pending) => pending.assignment?.id === id);
+          if (!previous && !submitted && !store.get(deliveryKey(assignment))) store.delete(key(id));
           throw error;
+        }
       }
     }
     value = await assignmentStatus(chat, previous ?? assignment);
