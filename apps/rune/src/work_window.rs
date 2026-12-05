@@ -285,7 +285,7 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
             || s.show_team || (s.narrow.get() && s.sidebar) {
             return Err(moved());
         }
-        if let Some(HistoryNotice::Failed(error)) = &s.history_error {
+        if let Some(HistoryNotice::Failed(error) | HistoryNotice::EarlierFailed(error)) = &s.history_error {
             return Err(error.clone());
         }
         let ready = s.history_loaded && s.history_error.is_none() && !s.worker_history_cached;

@@ -51,6 +51,7 @@ pub struct TrackedSend {
 pub struct HistoryPage {
     pub tracked_send: Option<TrackedSend>,
     pub messages: Vec<Message>,
+    pub earlier_conversation: Option<Message>,
     pub older: Option<HistoryCursor>,
 }
 
@@ -69,6 +70,7 @@ struct MainWindow {
 struct ThreadWindow {
     tracked_send: Option<TrackedSend>,
     items: Vec<ThreadItem>,
+    earlier_conversation: Option<ThreadItem>,
     history_before: Option<u64>,
 }
 
@@ -118,7 +120,7 @@ impl Host {
             }.header("accept", "application/json")).map_err(|error| {
                 if project { HistoryError::BackendUnavailable } else { HistoryError::Other(error) }
             })?;
-            if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
                 || response.status().is_success() && !self.instance_matches(&response)) {
                 return Err(HistoryError::WorkerAccessLost);
             }
@@ -142,6 +144,7 @@ impl Host {
             };
             HistoryPage {
                 tracked_send: window.tracked_send,
+                earlier_conversation: window.earlier_conversation.and_then(|item| item.present(project)),
                 messages: window
                     .items
                     .into_iter()
@@ -167,6 +170,7 @@ impl Host {
             })?;
             HistoryPage {
                 tracked_send: window.tracked_send,
+                earlier_conversation: None,
                 older: window
                     .cursor
                     .filter(|c| window.has_older && !c.is_empty())

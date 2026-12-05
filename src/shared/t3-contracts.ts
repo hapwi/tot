@@ -696,6 +696,7 @@ export interface T3Tools {
         visibility: "local" | "inherited" | "synthetic";
         [key: string]: unknown;
       }>;
+      earlierConversation?: T3Tools["t3_thread_read"]["output"]["items"][number];
       nextPosition: number | null;
       recentRuns: Array<{
         queueHeld?: boolean;

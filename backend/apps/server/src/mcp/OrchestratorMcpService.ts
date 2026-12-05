@@ -2712,7 +2712,7 @@ const make = Effect.gen(function* () {
           }] as const];
         }));
         const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
-        for (const row of page) {
+        for (const row of timeline.earlierConversation ? [...page, timeline.earlierConversation] : page) {
           if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
           const ids = messageIdsByThread.get(row.sourceThreadId) ?? [];
           ids.push(row.item.messageId);
@@ -2822,6 +2822,11 @@ const make = Effect.gen(function* () {
             .toSorted((left, right) => right.ordinal - left.ordinal)
             .slice(0, input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT)
             .map(threadRun),
+          ...(timeline.earlierConversation && {
+            earlierConversation: timelineItem({
+              row: timeline.earlierConversation, workerProgress: true, maxChars, messagesByThreadId,
+            }),
+          }),
           items: page.map((row) => {
             const route = row.sourceThreadId === target.thread.id && row.item.runId !== null
               ? projectInputs.get(row.item.runId) : undefined;

@@ -182,6 +182,7 @@ mod tests {
 
             for _ in 0..2 {
                 s.recent_loaded(HistoryPage {
+                    earlier_conversation: None,
                     messages: fixture().messages,
                     older: None,
                     tracked_send: None,

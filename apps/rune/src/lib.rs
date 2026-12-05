@@ -79,6 +79,7 @@ enum HistoryNotice {
     Retrying,
     Reconnecting,
     Failed(String),
+    EarlierFailed(String),
 }
 
 struct HistoryRetry {
@@ -97,6 +98,8 @@ struct CachedHistory {
     target: History,
     messages: Vec<Message>,
     earlier: Vec<Message>,
+    earlier_conversation: Option<Message>,
+    worker_page_seams: HashSet<String>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
     prefetch_started_at: Option<std::time::Instant>,
@@ -178,9 +181,11 @@ struct State {
     messages: Vec<Message>,
     /// Pages loaded with Load earlier, oldest first, shown before `messages`.
     older_messages: Vec<Message>,
+    worker_earlier_conversation: Option<Message>,
+    worker_page_seams: HashSet<String>,
     /// Where the next Load earlier starts; None at the start of the conversation.
     older: Option<HistoryCursor>,
-    earlier: Latest<Result<HistoryPage, String>>,
+    earlier: Latest<Result<HistoryPage, HistoryError>>,
     recent: VecDeque<CachedHistory>,
     history_prefetch_remaining: usize,
     history_loaded: bool,
@@ -347,7 +352,18 @@ impl State {
     fn forget_earlier(&mut self) {
         self.earlier.cancel();
         self.older_messages.clear();
+        self.worker_earlier_conversation = None;
+        self.worker_page_seams.clear();
         self.older = None;
+    }
+    fn clear_worker_history(&mut self) {
+        self.messages.clear();
+        self.recent.clear();
+        self.forget_earlier();
+        self.history_loaded = false;
+        self.worker_history_cached = false;
+        self.unread_visit = None;
+        self.media = Default::default();
     }
     /// Fetches the page before the oldest message shown.
     fn load_earlier(&mut self) {
@@ -363,7 +379,7 @@ impl State {
             _ => return,
         };
         self.earlier.request(cursor, move |cursor| {
-            host.history_in_environment(thread.as_deref(), project, Some(&cursor), environment.as_deref())
+            host.history_with_receipt(thread.as_deref(), project, Some(&cursor), environment.as_deref(), None)
         });
     }
     /// A refreshed recent window. Once earlier pages are shown, rows merge by id, so the
@@ -392,6 +408,8 @@ impl State {
         page.messages.retain(|message| message.id.as_ref().is_none_or(|id| ids.insert(id.clone())));
         if self.older_messages.is_empty() && !(self.page.is_worker() && self.away_from_latest) {
             changed |= self.older != page.older || self.messages != page.messages;
+            changed |= self.worker_earlier_conversation != page.earlier_conversation;
+            self.worker_earlier_conversation = page.earlier_conversation;
             self.messages = page.messages;
             self.older = page.older;
             return changed;
@@ -408,6 +426,7 @@ impl State {
                 }
             } else {
                 self.forget_earlier();
+                self.worker_earlier_conversation = page.earlier_conversation;
                 self.messages = page.messages;
                 self.older = page.older;
                 changed = true;
@@ -485,9 +504,14 @@ impl State {
     }
     /// An earlier page goes above the shown history, keeping the first shown row in place.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
-        if self.transcript_opening.is_none()
-            && let Some(first) = self.older_messages.first().or(self.messages.first()) {
-            tx.keep_on_screen(workspace_view::entry_key(first, 0));
+        if let Some(first) = self.older_messages.first().or(self.messages.first()) {
+            if self.transcript_opening.is_none() {
+                tx.keep_on_screen(workspace_view::entry_key(first, 0));
+            }
+            // An earlier group from the same run must not steal the mounted group's key.
+            if first.worker_activity.is_some() && let Some(id) = &first.id {
+                self.worker_page_seams.insert(id.clone());
+            }
         }
         let mut shown: HashSet<_> = self
             .older_messages
@@ -503,6 +527,10 @@ impl State {
         rows.append(&mut self.older_messages);
         self.older_messages = rows;
         self.older = page.older;
+        if self.older.is_none() || self.worker_earlier_conversation.as_ref()
+            .and_then(|item| item.id.as_ref()).is_some_and(|id| shown.contains(id)) {
+            self.worker_earlier_conversation = None;
+        }
     }
     // Project timelines contain tool events as well as chat. Fill the first screenful of
     // conversation in the background, without delaying the first response from the host.
@@ -538,6 +566,8 @@ impl State {
         // Keep prefetched pages behind conversations the reader actually visited.
         self.recent.push_front(CachedHistory {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
+            earlier_conversation: None,
+            worker_page_seams: HashSet::new(),
             scroll_y: None, expanded: HashSet::new(), job,
             prefetch_started_at: Some(std::time::Instant::now()),
         });
@@ -1141,6 +1171,8 @@ impl State {
                 target: self.target(),
                 messages: std::mem::take(&mut self.messages),
                 earlier: std::mem::take(&mut self.older_messages),
+                earlier_conversation: self.worker_earlier_conversation.take(),
+                worker_page_seams: std::mem::take(&mut self.worker_page_seams),
                 cursor: self.older.take(),
                 loaded: self.history_loaded,
                 job: std::mem::take(&mut self.history),
@@ -1183,6 +1215,8 @@ impl State {
             self.worker_history_cached = cached.loaded && self.page.is_worker();
             self.messages = cached.messages;
             self.older_messages = cached.earlier;
+            self.worker_earlier_conversation = cached.earlier_conversation;
+            self.worker_page_seams = cached.worker_page_seams;
             self.older = cached.cursor;
         }
         if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
@@ -1796,11 +1830,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let previous_worker_reply = (s.page.is_worker() && s.history_loaded && s.transcript_opening.is_none())
                     .then(|| s.worker_history_boundary().map(str::to_owned)).flatten();
                 let updated = s.recent_loaded(page);
+                if s.page.is_worker() {
+                    // The foreground read already satisfied the active worker's poll.
+                    s.next_history_read = s.next_history_read.max(now + 2.);
+                }
                 if updated { s.media.history_changed(); }
                 unread_inputs_changed = true;
                 let was_pending = s.earlier.is_pending();
                 s.prefetch_history();
-                let cleared_error = s.history_error.take().is_some();
+                let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
+                    && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
                     s.capture_live_unread(previous_worker_reply.clone());
                     if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
@@ -1816,7 +1855,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Err(error) => {
                 let previous_retry = s.history_retry.take();
-                if matches!(error, HistoryError::BackendUnavailable) && !s.page.is_worker() {
+                if matches!(error, HistoryError::BackendUnavailable) {
                     s.history_retry = Some(HistoryRetry::after_failure(previous_retry, now));
                 }
                 let notice = match error {
@@ -1826,12 +1865,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     ) => HistoryNotice::Retrying,
                     HistoryError::BackendUnavailable => HistoryNotice::Reconnecting,
                     error @ HistoryError::WorkerAccessLost => {
-                        s.messages.clear();
-                        s.recent.clear();
-                        s.forget_earlier();
-                        s.history_loaded = false;
-                        s.worker_history_cached = false;
-                        s.media = Default::default();
+                        s.clear_worker_history();
                         tx.instant();
                         changed = true;
                         HistoryNotice::Failed(error.message())
@@ -1846,14 +1880,21 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.earlier.take() {
         match result {
             Ok(page) => {
+                if matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_))) { s.history_error = None; }
                 s.earlier_loaded(page, tx);
                 s.media.history_changed();
                 s.reconcile();
                 s.prefetch_history();
             }
+            Err(error @ HistoryError::WorkerAccessLost) => {
+                s.worker_history.cancel();
+                s.clear_worker_history();
+                s.history_error = Some(HistoryNotice::Failed(error.message()));
+                tx.instant();
+            }
             Err(error) => {
                 if !matches!(s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)) {
-                    s.history_error = Some(HistoryNotice::Failed(format!("Couldn’t load earlier messages. {error}")));
+                    s.history_error = Some(HistoryNotice::EarlierFailed(format!("Couldn’t load earlier messages. {}", error.message())));
                 }
                 if let Some(UnreadVisit::Waiting { lookback, .. }) = &mut s.unread_visit { *lookback = 0; }
             }
@@ -2389,6 +2430,8 @@ impl State {
             next_timer_tick: 0.,
             messages: vec![],
             older_messages: vec![],
+            worker_earlier_conversation: None,
+            worker_page_seams: HashSet::new(),
             older: None,
             earlier: Latest::default(),
             recent: VecDeque::new(),

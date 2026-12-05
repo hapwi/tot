@@ -112,6 +112,7 @@ function rpcEnvelope(value: unknown): RpcEnvelope {
 export class T3Error extends Error {
   nonAccepted?: boolean;
   rpcCode?: number;
+  toolCode?: string;
 }
 export class TotProjectBackendUnavailable extends Error {}
 
@@ -631,6 +632,8 @@ export class T3 {
             ? nestedError
             : `T3 refused ${name}.`;
       const error = new T3Error(message);
+      const failure = isRecord(structured) && isRecord(structured.error) ? structured.error : structured;
+      if (isRecord(failure) && typeof failure.code === "string") error.toolCode = failure.code;
       if (
         name === "t3_thread_launch" &&
         (error.message.startsWith("Invalid parameters for tool 't3_thread_launch':") ||

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- Long worker threads open faster in Rune and show an earlier message when recent work steps fill the first page. Loading older history preserves the expanded work groups already on screen.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
