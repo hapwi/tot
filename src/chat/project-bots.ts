@@ -65,6 +65,20 @@ export function recentProjectRuns(
     }));
 }
 
+export function settledWorkerShell(thread: ShellThread) {
+  if (thread.archivedAt || thread.deletedAt || thread.settledOverride === "active" ||
+      (!thread.settledAt && thread.settledOverride !== "settled") ||
+      thread.lineage.relationshipToParent !== "subagent" || !thread.lineage.parentThreadId)
+    return null;
+  return {
+    threadId: thread.id,
+    projectId: thread.projectId,
+    parentThreadId: thread.lineage.parentThreadId,
+    title: thread.title || "Worker thread",
+    settledAt: thread.settledAt ?? thread.updatedAt,
+  };
+}
+
 export function projectWorkerThreads(
   projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
   threads: readonly ShellThread[],

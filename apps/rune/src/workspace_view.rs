@@ -1,4 +1,6 @@
 pub(crate) mod add_project;
+pub(crate) mod project_palette;
+mod settled_workers;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
 use super::{Page, State};
@@ -921,71 +923,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     projects_header = projects_header.child(add_project::button(s, c));
     nav = nav.child(projects_header);
 
-    let mut search_bar = row()
-        .w_full()
-        .h(if narrow { 42. } else { 30. })
-        .pl(RAIL_ROW_PAD)
-        .pr(if s.project_filter.text.is_empty() {
-            9.
-        } else {
-            3.
-        })
-        .gap(10.)
-        .items_center()
-        .fill(c.search)
-        .radius(8.)
-        .continuous_corners()
-        .border_gradient(1., c.edge, c.edge_soft)
-        .child(rail_mark(glyph(&icons::SEARCH, 13., c.muted)))
-        .child(
-            text_input(&s.project_filter, NAV_ITEM)
-                .on_input_key(|s: &mut State, ev, tx| {
-                    // Escape clears the filter first, then leaves the field.
-                    if ev.key == Key::Escape && !s.project_filter.text.is_empty() {
-                        s.project_filter = rune::TextEdit::new("");
-                        return true;
-                    }
-                    if ev.key == Key::Escape {
-                        tx.blur();
-                        return true;
-                    }
-                    false
-                })
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .h(28.)
-                .py(5.)
-                .key("project-search")
-                .color(c.text)
-                .label("Find a project")
-                .placeholder(
-                    "Find a project…",
-                    c.muted,
-                )
-                .on_edit(|s: &mut State| &mut s.project_filter),
-        );
-    if !s.project_filter.text.is_empty() {
-        search_bar = search_bar.child(
-            el().size(24., 24.)
-                .center()
-                .radius(6.)
-                .hover_fill(c.hover)
-                .role("button")
-                .label("Clear project filter")
-                .focusable(true)
-                .child(glyph(&icons::CLEAR, 11., c.muted))
-                .on_press(|s: &mut State| {
-                    s.project_filter = rune::TextEdit::new("");
-                }),
-        );
-    }
-    if !narrow && s.project_filter.text.is_empty() {
-        search_bar = search_bar.child(el().px(5.).py(1.).radius(4.).fill(c.well)
-            .border_gradient(1., c.edge, c.edge_soft)
-            .child(label(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }, META, c.muted)));
-    }
-    nav = nav.child(search_bar);
+    nav = nav.child(project_palette::trigger(c, narrow, s.palette.open));
 
     // The list scrolls inside a recessed well that shrinks before the footer does, so Usage
     // and Settings stay put however many projects there are. Rows fade out before they reach
@@ -1005,12 +943,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    let filter = s.project_filter.text.trim().to_lowercase();
     let mut visible = 0;
     for p in &s.catalog.project_bots {
-        if !p.name.to_lowercase().contains(&filter) {
-            continue;
-        }
         let selected = conversation_shown(s)
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
@@ -1067,9 +1001,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if let Some(err) = &s.catalog_error {
         projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
     } else if visible == 0 {
-        let msg = if !filter.is_empty() {
-            "No matching projects"
-        } else if s.refresh.is_pending() {
+        let msg = if s.refresh.is_pending() {
             "Loading…"
         } else {
             "No projects"
@@ -1988,7 +1920,8 @@ fn project_team(
         }
         list = list.child(group);
     }
-    if p.workers.is_empty() {
+    list = list.children(settled_workers::section(s, p, c));
+    if p.workers.is_empty() && p.settled_workers.is_empty() {
         list = list.child(el().key("team-empty").pt(12.).child(empty_state(
             c,
             &icons::IN_FLIGHT,
@@ -2105,9 +2038,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.browser.voice_overlay(None);
         }
         window = window.children(voice_overlay);
-        if s.add_project.open {
-            window = window.child(add_project::overlay(s, &c, narrow));
-        }
         if s.surfaces.sidebar_update_open() {
             window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
@@ -2174,10 +2104,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             ));
         }
+        if s.palette.open || s.add_project.open {
+            window = window.child(project_palette::overlay(
+                s, &c, window_size, [top, right, bottom.max(keyboard), left], narrow,
+            ));
+        }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
-    // Panels beside the rail move and resize on the rail's spring, whichever input (the
-    // toggle, ⌘B, ⌘K) showed or hid it.
+    // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
     let slot = |pane: El| pane.frame_motion(rail_motion);
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
@@ -2347,7 +2281,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ => None,
     };
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
-        let status = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+        let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
+            project.is_some_and(|p| p.settled_workers.iter().any(|w| &w.thread_id == thread)));
+        let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., 24., &c)
             .key("worker-header-status").role("status").label(status)

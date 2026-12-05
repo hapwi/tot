@@ -155,6 +155,7 @@ pub(crate) enum Shortcut {
     Favorite,
     AttachScreenshot(Option<TabId>),
     MiniChat,
+    ProjectPalette,
     ExpandWorkArea,
     Back,
     Forward,
@@ -693,6 +694,7 @@ mod imp {
             _ if primary && (v == k::minus || v == k::KP_Subtract) => Shortcut::ZoomOut,
             _ if primary && (v == k::_0 || v == k::KP_0) => Shortcut::ResetZoom,
             _ if primary && !shift && (v == k::m || v == k::M) => Shortcut::MiniChat,
+            _ if primary && !shift && (v == k::k || v == k::K) => Shortcut::ProjectPalette,
             _ if primary && shift && (v == k::b || v == k::B) => Shortcut::ExpandWorkArea,
             _ if primary && shift && (v == k::s || v == k::S) => Shortcut::AttachScreenshot(None),
             _ if primary && (v == k::Tab || v == k::ISO_Left_Tab) && shift => Shortcut::PreviousTab,
@@ -1403,6 +1405,7 @@ mod imp {
                         if let Some(shortcut) = input.charactersIgnoringModifiers().and_then(|chars| {
                             match (chars.to_string().to_ascii_lowercase().as_str(), shift) {
                                 ("m", false) => Some(Shortcut::MiniChat),
+                                ("k", false) => Some(Shortcut::ProjectPalette),
                                 ("s", true) => Some(Shortcut::AttachScreenshot(Some(id))),
                                 _ => None,
                             }

@@ -57,6 +57,8 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
+    #[serde(default, skip_serializing)]
+    pub settled_workers: Vec<SettledWorker>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
@@ -94,6 +96,19 @@ struct Assignment {
     thread_id: Option<String>,
     run: Option<Run>,
 }
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledWorker {
+    pub thread_id: String,
+    pub title: String,
+}
+
+impl SettledWorker {
+    pub fn task_title(&self) -> String {
+        task_name(&self.title).unwrap_or_else(|| "Untitled task".into())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
@@ -909,9 +924,11 @@ impl Host {
         }
         Err("The host did not confirm the pin change.".into())
     }
-    pub fn catalog(&self, in_flight: bool) -> Result<Catalog, String> {
-        let path = if in_flight { "/api/act-as?inFlight=1" } else { "/api/act-as" };
-        let mut catalog: Catalog = self.execute(self.client.get(self.origin.join(path).unwrap()))?;
+    pub fn catalog(&self, in_flight: bool, settled_project: Option<&str>) -> Result<Catalog, String> {
+        let mut url = self.origin.join("/api/act-as").unwrap();
+        if in_flight { url.query_pairs_mut().append_pair("inFlight", "1"); }
+        if let Some(project) = settled_project { url.query_pairs_mut().append_pair("settledProject", project); }
+        let mut catalog: Catalog = self.execute(self.client.get(url))?;
         self.window.inline_registration.store(catalog.inline_chat_window, std::sync::atomic::Ordering::Relaxed);
         for channel in &mut catalog.project_bots {
             channel.merge_team_runs();
@@ -1414,7 +1431,7 @@ mod tests {
             Some("https://Controller.Example:443/"),
         )
         .unwrap();
-        let channels = host.catalog(false).unwrap().project_bots;
+        let channels = host.catalog(false, None).unwrap().project_bots;
         assert_eq!(channels[0].workers[0].title, "Interface");
         let thread = channels[0].thread_id.as_deref();
         let recent = host.history_page(thread, true, None).unwrap();

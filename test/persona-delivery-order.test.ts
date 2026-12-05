@@ -1767,3 +1767,49 @@ test("project unread follows a completed reply when later inputs and streaming t
   await (f.threads as unknown as { check(scope: Set<string>, updated: Set<string>): Promise<void> }).check(scope, scope);
   assert.equal(f.store.get(`project-last-reply:${threadId}`)?.id, "answer");
 });
+
+test("settled project history follows native events and never lists dismissed or unrelated workers", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const stream = Promise.withResolvers<void>();
+  let emit!: (event: unknown) => void;
+  t.mock.method(T3ChatClient.prototype, "request", (
+    method: string, _input: unknown, { onItem }: { onItem: (event: unknown) => void },
+  ) => {
+    assert.equal(method, "orchestration.subscribeShell");
+    emit = onItem;
+    return stream.promise;
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const { threadId: root } = await f.threads.send(bot.id, "Verify the layout.", "layout-history", "layout-history");
+  assert.ok(root);
+  const worker = {
+    ...nativeThread("layout"),
+    projectId: bot.projectId,
+    title: "Verify the layout",
+    status: "completed",
+    lineage: { relationshipToParent: "subagent", parentThreadId: root },
+  };
+  const settled = { ...worker, settledAt: "2026-12-03T22:00:00Z", settledOverride: "settled" };
+  const inventory = () => f.threads.settledWorkers(bot, "host");
+  const update = (thread: typeof worker) => emit({ kind: "thread.updated", location: "active", thread });
+  f.store.set("dismissed-worker:host:dismissed", { dismissedAt: settled.settledAt, projectId: bot.projectId });
+  emit({ kind: "snapshot", snapshot: { threads: [
+    worker,
+    { ...settled, id: "saved", title: "Saved notes" },
+    { ...settled, id: "dismissed" },
+    { ...settled, id: "archived", archivedAt: settled.settledAt },
+    { ...settled, id: "deleted", deletedAt: settled.settledAt },
+    { ...settled, id: "different-project", projectId: "shop" },
+    { ...settled, id: "helper", lineage: { ...settled.lineage, parentThreadId: worker.id } },
+  ] } });
+  assert.deepEqual(inventory(), [{ threadId: "saved", title: "Saved notes" }]);
+  assert.deepEqual(f.threads.settledWorkers(bot, "different-host"), []);
+  update({ ...worker, settledAt: "2026-12-04T22:00:00Z", settledOverride: "settled" });
+  assert.deepEqual(inventory().map(({ threadId }) => threadId), ["layout", "saved"]);
+  assert.deepEqual(f.threads.activity(bot.id).workers, []);
+  update({ ...worker, settledAt: null, settledOverride: "active" });
+  emit({ kind: "thread.removed", location: "active", threadId: "saved" });
+  assert.deepEqual(inventory(), []);
+  stream.resolve();
+});
