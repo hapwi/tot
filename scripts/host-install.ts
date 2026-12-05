@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { snapshotDatabase } from "../src/sqlite-snapshot.ts";
+import { stableMigrationBlocker } from "../src/host-update-compatibility.ts";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
@@ -95,6 +96,7 @@ export function sameHostIdentity(
 export async function installHost(
   bundle = resolve(import.meta.dirname, ".."),
   progress: (stage: HostInstallStage) => void = () => {},
+  stableReturn = false,
 ): Promise<
   HostInstallResult & {
     reusedState?: boolean;
@@ -136,8 +138,13 @@ export async function installHost(
   const legacyUnit = supervised && !originalUnit ? await optional(legacyUnitPath) : null;
   const legacy = legacyUnit ? null : undefined;
   const currentState = await serviceStatus("tot-local.service", legacy);
+  if (stableReturn && (!receipt || !originalUnit || hash(originalUnit) !== receipt.unitSha256 ||
+    (receipt.sourceCommit !== metadata.sourceCommit && !newerVersion(metadata.version, receipt.version))))
+    throw new Error("The local host changed during the Stable switch. Its data was preserved.");
+  // A same-source channel switch still relaunches the supervising desktop, so it needs
+  // the normal update boundary. Host setup can reuse that source without restarting.
   if (
-    receipt &&
+    !stableReturn && receipt &&
     (receipt.sourceCommit === metadata.sourceCommit ||
       newerVersion(receipt.version, metadata.version)) &&
     originalUnit &&
@@ -454,6 +461,12 @@ export async function installHost(
       "native-state.sqlite",
       (await serviceStatus("tot-chat.service", legacy)) === "inactive",
     );
+    if (stableReturn) {
+      const reason = stableMigrationBlocker(
+        join(destination, "src/tot-chat-migrations.json"), join(backups, "native-state.sqlite"),
+      );
+      if (reason) throw new Error(reason);
+    }
     // server-owner.sqlite is T3's data-less ownership lock, held exclusively by the live native
     // server. It must never be copied, restored or unlinked.
     for (const path of [
@@ -680,6 +693,6 @@ export async function pruneHostLeftovers(input: {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = await installHost(undefined, (stage) => {
     process.stderr.write(`tot-host-stage:${stage}\n`);
-  });
+  }, process.argv[2] === "--stable-return");
   console.log(JSON.stringify(result));
 }

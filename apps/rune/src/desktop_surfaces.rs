@@ -942,7 +942,7 @@ impl DesktopSurfacesState {
             match result {
                 Ok(Some(offer)) if download.is_some() => {
                     let (previous, exact) = download.unwrap();
-                    if (exact || previous.snapshot.is_some()) && !offer.same_target(&previous) {
+                    if (exact || previous.snapshot.is_some() || previous.returning_to_stable) && !offer.same_target(&previous) {
                         self.client_update_phase = self_update::ClientUpdatePhase::Error {
                             context: self_update::ErrorContext::Download,
                             message: format!(
@@ -3039,7 +3039,34 @@ impl DesktopSurfacesState {
         self.request_client_update_check();
     }
 
+    fn stable_switch_scope(&self) -> Result<self_update::StableSwitchScope, String> {
+        use self_update::StableSwitchScope;
+        if self.coordinates_local_host() {
+            return Ok(StableSwitchScope::HostingDesktop);
+        }
+        if self.shares_local_host() || self.client.is_loopback() {
+            return Err("Open Tot as the host on this computer to switch it to Stable.".into());
+        }
+        Ok(StableSwitchScope::PairedDesktop)
+    }
+
     fn begin_client_update_download(&mut self, offer: self_update::ClientUpdateOffer) {
+        let stable_scope = if offer.returning_to_stable {
+            match self.stable_switch_scope() {
+                Ok(scope) => Some(scope),
+                Err(message) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message,
+                        retained_offer: Some(offer),
+                        retained_staged: None,
+                    };
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.client_update_confirm_install = false;
         self.client_update_last_notice = None;
         self.client_update_progress
@@ -3053,7 +3080,7 @@ impl DesktopSurfacesState {
         let env = self.client_update_env.clone();
         let progress = self.client_update_progress.clone();
         self.client_update_download.request((), move |_| {
-            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), &progress)
+            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, &progress)
         });
     }
 
@@ -3073,7 +3100,49 @@ impl DesktopSurfacesState {
             } => (offer.clone(), staged.clone()),
             _ => return,
         };
+        if offer.returning_to_stable && !self.client_update_confirm_install {
+            return;
+        }
         self.client_update_confirm_install = false;
+        if offer.returning_to_stable {
+            let scope = self.stable_switch_scope();
+            let channel = self.desktop_update_channel;
+            let client = self.client.clone();
+            let env = self.client_update_env.clone();
+            self.client_update_phase = self_update::ClientUpdatePhase::Installing {
+                version: offer.display_version(),
+            };
+            self.client_update_install.request((), move |_| {
+                use self_update::{ClientUpdatePhase, ErrorContext, StableSwitchScope};
+                let fail = |message| ClientUpdatePhase::Error {
+                    context: ErrorContext::Install,
+                    message,
+                    retained_offer: Some(offer.clone()),
+                    retained_staged: Some(staged.clone()),
+                };
+                let scope = scope.map_err(fail)?;
+                if channel != snapshot_updates::UpdateChannel::Stable
+                    || !staged.stable_return.as_ref().is_some_and(|target| target.scope == scope)
+                {
+                    return Err(fail("The host or channel changed. Check for updates and download Stable again.".into()));
+                }
+                let current = self_update::check_desktop_channel(&client, &env, channel, true).map_err(fail)?;
+                if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
+                    let _ = std::fs::remove_dir_all(&staged.stage_dir);
+                    return Err(ClientUpdatePhase::Error {
+                        context: ErrorContext::Check,
+                        message: "The published Stable offer changed. Check for updates again.".into(),
+                        retained_offer: None,
+                        retained_staged: None,
+                    });
+                }
+                (match scope {
+                    StableSwitchScope::HostingDesktop => hosting::install_local(staged.clone()),
+                    StableSwitchScope::PairedDesktop => self_update::start_update_helper(&env, &staged, std::process::id()),
+                }).map_err(fail)
+            });
+            return;
+        }
         if offer.snapshot.is_some() && self.delegated_to_local_host() {
             self.fleet.feedback = Some("Open the desktop that runs this host to update it.".into());
             return;

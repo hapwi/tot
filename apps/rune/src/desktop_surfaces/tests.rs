@@ -1558,6 +1558,7 @@ fn settings_visual_fixture() {
         let offer = ClientUpdateOffer {
             version: "1.12.0".into(),
             snapshot: None,
+            returning_to_stable: false,
             release_url: "https://example.test/release".into(),
             notes: Some(self_update::SanitizedNotes {
                 items: vec!["Settings keep their place during desktop updates.".into()],
@@ -1566,6 +1567,7 @@ fn settings_visual_fixture() {
         };
         let staged = StagedUpdate {
             snapshot_commit: None,
+            stable_return: None,
             version: offer.version.clone(),
             stage_dir: "/fixture/stage".into(),
             staged_payload: "/fixture/stage/Tot.AppImage".into(),
@@ -1690,6 +1692,77 @@ fn settings_visual_fixture() {
             sidebar.frame(1. / 60.);
             assert!(sidebar.elements().iter().any(|el| el.role == "progressbar"));
             assert!(!sidebar.elements().iter().any(|el| el.text.as_deref() == Some("No updates available")));
+        }
+    }
+}
+
+#[test]
+fn stable_return_settings_shows_confirmation_and_recovery_at_desktop_and_narrow_widths() {
+    use self_update::{ClientUpdateOffer, ClientUpdatePhase, ErrorContext, StagedUpdate};
+
+    let output = std::env::var_os("TOT_STABLE_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    for (width, height, dark) in [(1120, 900, true), (480, 800, false)] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Updates;
+        surfaces.fleet.coordinates_local_host_override = Some(true);
+        surfaces.client_update_env.manual_reason = None;
+        surfaces.client_update_env.app_version = "1.11.5".into();
+        let offer = ClientUpdateOffer {
+            version: "1.11.4".into(), release_url: "https://example.test/release".into(),
+            notes: None, snapshot: None, returning_to_stable: true,
+        };
+        let staged = StagedUpdate {
+            version: offer.version.clone(), snapshot_commit: None,
+            stable_return: Some(self_update::StableReturn {
+                scope: self_update::StableSwitchScope::HostingDesktop, source_commit: "a".repeat(40),
+            }),
+            stage_dir: "/fixture/stage".into(), staged_payload: "/fixture/stage/Tot.AppImage".into(),
+            payload_is_dir: false, verified_summary: "Fixture verified".into(),
+        };
+        surfaces.client_update_phase = ClientUpdatePhase::Ready { offer: offer.clone(), staged };
+        surfaces.confirm_client_update_install();
+        assert!(matches!(surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, cx.window_size().0 < 700., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        let mut capture = gpu.as_ref().map(|gpu| (
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT),
+            rune::render::Offscreen::new(&gpu.device, width, height),
+        ));
+        rt.frame(0.);
+        click_key(&mut rt, "client-updates-install");
+        assert!(rt.state.surfaces.client_update_confirm_install);
+        assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
+        for (label, expected, key) in [
+            ("confirm-stable", "Install Stable 1.11.4 and restart Tot and its host", "client-updates-install-confirm-box"),
+            ("blocked-stable", "Keep using Latest", "client-stable-recovery"),
+        ] {
+            if label == "blocked-stable" {
+                rt.update(|s, _| {
+                    s.surfaces.client_update_confirm_install = false;
+                    s.surfaces.client_update_phase = ClientUpdatePhase::Error {
+                        context: ErrorContext::Download, message: self_update::STABLE_RECOVERY.into(),
+                        retained_offer: Some(offer.clone()), retained_staged: None,
+                    };
+                });
+            }
+            for _ in 0..20 { rt.frame(1. / 60.); }
+            let elements = rt.elements();
+            assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains(expected))), "{label}");
+            let action = elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).expect("visible update action");
+            assert!(action.rect[0] >= 0. && action.rect[0] + action.rect[2] <= width as f32 + 1.);
+            if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                rune::render::write_png(&output.join(format!("{width}-{label}.png")), width, height, &target.read(&gpu.device)).unwrap();
+            }
         }
     }
 }

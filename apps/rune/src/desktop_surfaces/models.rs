@@ -1651,6 +1651,8 @@ pub struct HostUpdateRequestState {
     #[serde(default)]
     pub source_commit: Option<String>,
     #[serde(default)]
+    pub return_to_stable: bool,
+    #[serde(default)]
     pub phase: String,
     #[serde(default)]
     pub progress: Option<f64>,

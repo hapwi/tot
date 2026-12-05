@@ -1147,8 +1147,10 @@ fn desktop_update_channel_row<S: 'static>(
         .child(
         txt(
             match s.desktop_update_channel {
+                UpdateChannel::Stable if super::snapshot_updates::running_snapshot() =>
+                    "Tot is still running Latest. Download Stable and confirm installation to switch.",
                 _ if !configured => "Latest is not configured in this build. Stable tracks published versions.",
-                UpdateChannel::Stable => "Published versions. Returning from Latest waits for a newer stable version.",
+                UpdateChannel::Stable => "Published versions.",
                 UpdateChannel::Latest => "Signed snapshots of main. Tot installs only when you confirm.",
             },
             META, c.secondary,
@@ -1224,8 +1226,12 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             c.paused,
             None,
         ),
-        ClientUpdatePhase::Error { context, message, .. } => (
-            context.prefix(),
+        ClientUpdatePhase::Error { context, message, retained_offer, .. } => (
+            if retained_offer.as_ref().is_some_and(|offer| offer.returning_to_stable) {
+                "Could not switch to Stable"
+            } else {
+                context.prefix()
+            },
             message.clone(),
             c.error,
             None,
@@ -1283,7 +1289,7 @@ fn client_self_update_section<S: 'static>(
             } else {
                 actions = actions.child(primary_button(
                     "client-updates-download",
-                    "Download update",
+                    if offer.returning_to_stable { "Download Stable" } else { "Download update" },
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
@@ -1332,24 +1338,31 @@ fn client_self_update_section<S: 'static>(
         .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
         .child(desktop_update_status(s, c));
 
-    let confirm_version = match phase {
-        ClientUpdatePhase::Ready { offer, .. } => Some(offer.display_version()),
+    let confirm_offer = match phase {
+        ClientUpdatePhase::Ready { offer, .. } => Some(offer),
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
             retained_offer: Some(offer),
             retained_staged: Some(_),
             ..
-        } => Some(offer.display_version()),
+        } => Some(offer),
         _ => None,
     };
     let confirmation = if s.client_update_confirm_install
-        && let Some(ver) = confirm_version
+        && let Some(offer) = confirm_offer
     {
+        let prompt = if offer.returning_to_stable {
+            if s.coordinates_local_host() {
+                format!("Install Stable {} and restart Tot and its host on this computer?", offer.version)
+            } else {
+                format!("Install Stable {} and reopen this desktop? Its connected host will not change.", offer.version)
+            }
+        } else {
+            format!("Install version {} and reopen Tot on this computer?", offer.display_version())
+        };
         Some(confirm_bar(
             "client-updates-install-confirm",
-            &format!(
-                "Install version {ver} and reopen Tot on this computer?"
-            ),
+            &prompt,
             "Install & relaunch",
             "Cancel",
             false,
@@ -1361,6 +1374,19 @@ fn client_self_update_section<S: 'static>(
     } else { None };
 
     // Release notes when an offer is active.
+    if s.coordinates_local_host()
+        && matches!(phase, ClientUpdatePhase::Error { retained_offer: Some(offer), .. }
+            if offer.returning_to_stable)
+    {
+        actions = actions.child(external_url_button(
+            "client-stable-recovery".into(),
+            "Recovery steps",
+            "https://github.com/hapwi/tot/blob/main/docs/desktop-update-channels.md#recover-a-host-that-cannot-switch",
+            c,
+            move |root: &mut S, res| write(root).record_settings_url_open(res),
+        ));
+    }
+
     let offer_for_notes = match phase {
         ClientUpdatePhase::Available { offer, .. }
         | ClientUpdatePhase::Downloading { offer, .. }
@@ -1538,6 +1564,11 @@ pub fn settings_updates_body<S: 'static>(
                     r.progress.map(|p| format!(" · {p:.0}%")).unwrap_or_default())
             } else if let Some(r) = view.request.as_ref().filter(|r| r.phase == "error") {
                 r.error.clone().unwrap_or_else(|| "Update failed. Try again.".into())
+            } else if key == "updates-start-host" && local_hosted
+                && s.desktop_update_channel == super::snapshot_updates::UpdateChannel::Stable
+                && super::snapshot_updates::running_snapshot()
+            {
+                "This host is still running Latest.".into()
             } else if key == "updates-start-host" && local_hosted && target.is_none() && next.is_some_and(|v| v != view.backend_version) {
                 format!("Updates together with this desktop app to v{}.", next.unwrap_or_default())
             } else if let Some(v) = next.filter(|v| *v != view.backend_version) {

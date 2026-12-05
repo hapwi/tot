@@ -322,6 +322,7 @@ export async function packageDesktop({
       sourceRepository: "hapwi/tot",
       sourceTag: `v${version}`,
       sourceCommit,
+      sequence: mainSequence(sourceCommit, git),
     };
   }
   if (snapshot) buildIdentity = snapshotIdentity(root, sourceCommit, environment, git);
@@ -374,7 +375,7 @@ export async function packageDesktop({
     if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
       throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
 
-    const sequence = snapshot ? buildIdentity?.sequence : release && environment.TOT_SNAPSHOT_PUBLIC_KEY ? mainSequence(sourceCommit, git) : undefined;
+    const sequence = buildIdentity?.sequence;
     if (snapshot) {
       const feed = new URL(environment.TOT_SNAPSHOT_BASE_URL ?? "");
       if (feed.protocol !== "https:" || feed.username || feed.password || feed.search || feed.hash ||

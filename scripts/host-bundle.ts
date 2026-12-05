@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { join, dirname, relative } from "node:path";
 import { existsSync } from "node:fs";
+import { migrationManifestFromSource } from "../src/host-update-compatibility.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
@@ -141,6 +142,10 @@ export async function stageHostBundle(root: string, output: string) {
       2,
     ) + "\n",
   );
+  const migrations = migrationManifestFromSource(await readFile(
+    join(root, "backend/apps/server/src/persistence/Migrations.ts"), "utf8",
+  ));
+  await writeFile(join(output, "src/tot-chat-migrations.json"), JSON.stringify(migrations) + "\n");
   const { version } = JSON.parse(await readFile(join(output, "package.json"), "utf8"));
   await writeFile(
     join(output, "tot-host-release.json"),

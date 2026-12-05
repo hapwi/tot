@@ -6,7 +6,6 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  MAC_BUNDLE_ID,
   MAC_MINIMUM,
   SHELL,
   collectNestedMachOFiles,
@@ -181,7 +180,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   const manifest = JSON.parse(await readFile(metadata.manifestPath, "utf8"));
   assert.equal(manifest.shell, SHELL);
   assert.equal("electron" in manifest, false);
-  assert.equal(manifest.bundleId, MAC_BUNDLE_ID);
+  assert.equal(manifest.bundleId, "com.hapwi.tot");
   assert.equal(manifest.minimumMacOS, MAC_MINIMUM);
   assert.equal(manifest.executable, "tot");
   assert.equal(manifest.executableSha256, sha256(await readFile(fakeBinary)));
@@ -207,6 +206,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
 
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
+  assert.match(plist, /<key>CFBundleIdentifier<\/key>\s*<string>com\.hapwi\.tot<\/string>/);
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
   assert.match(
     plist,

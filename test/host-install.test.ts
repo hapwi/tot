@@ -32,15 +32,16 @@ test("failed Mac host activation restores both databases and services, including
   };
   await mkdir(join(bundle, "src"), { recursive: true });
   await writeFile(join(bundle, "src/server.ts"), "export {};\n");
+  await writeFile(join(bundle, "src/tot-chat-migrations.json"), '[[64,"TurnItemMessageOrdinalIndex"]]');
   await mkdir(join(bundle, "runtime/dependencies"), { recursive: true });
   await writeFile(join(bundle, "runtime/dependencies/package.js"), "export {};\n");
   await symlink("dependencies/package.js", join(bundle, "runtime/dependency.js"));
-  await writeFile(join(bundle, "package.json"), JSON.stringify({ version: "0.4.0-alpha.10" }));
+  await writeFile(join(bundle, "package.json"), JSON.stringify({ version: "1.11.5" }));
   await writeFile(
     join(bundle, "tot-host-release.json"),
     JSON.stringify({
       product: "Tot",
-      version: "0.4.0-alpha.10",
+      version: "1.11.5",
       sourceCommit: "a".repeat(40),
       sourceDigest: sourceIdentity(bundle).sourceDigest,
       platform: "darwin",
@@ -59,7 +60,7 @@ test("failed Mac host activation restores both databases and services, including
   await writeFile(
     join(base, "installation.json"),
     JSON.stringify({
-      version: "0.4.0-alpha.9",
+      version: "1.11.4",
       sourceCommit: "b".repeat(40),
       root: "previous",
       unitSha256: createHash("sha256").update("original host").digest("hex"),
@@ -78,14 +79,17 @@ test("failed Mac host activation restores both databases and services, including
   await mkdir(join(backend, "userdata"), { recursive: true });
   const nativePath = join(backend, "userdata/statev2.sqlite");
   const native = new DatabaseSync(nativePath);
-  native.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original');");
+  native.exec(`CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original');
+    CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO effect_sql_migrations VALUES (64, 'TurnItemMessageOrdinalIndex');`);
   native.close();
   const calls: string[] = [];
-  const newHost = { version: "0.4.0-alpha.10", sourceCommit: "a".repeat(40) };
-  const oldHost = { version: "0.4.0-alpha.9", sourceCommit: "b".repeat(40) };
+  const newHost = { version: "1.11.5", sourceCommit: "a".repeat(40) };
+  const oldHost = { version: "1.11.4", sourceCommit: "b".repeat(40) };
   let runningHost: typeof newHost | null = null;
   let unitReloaded = false;
   let reconnectDuringInstall = false;
+  let runtimeInstalls = 0;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
     serviceStatus: async (unit: string) => (unit === "tot-local.service" ? "inactive" : "active"),
@@ -112,6 +116,7 @@ test("failed Mac host activation restores both databases and services, including
     }
     async updateBoundary() {}
     async install() {
+      runtimeInstalls++;
       const link = join(this.root, "runtime/dependency.js");
       assert.equal(await readlink(link), "dependencies/package.js");
       assert.ok(
@@ -178,7 +183,7 @@ test("failed Mac host activation restores both databases and services, including
     },
   );
   const { installHost } = await import("../scripts/host-install.ts");
-  await assert.rejects(installHost(bundle), /same instance/);
+  await assert.rejects(installHost(bundle, undefined, true), /same instance/);
   assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
   assert.equal(await readFile(units["tot-chat.service"], "utf8"), "original native");
   assert.equal(await readFile(join(base, "host.env"), "utf8"), "PRIVATE_SETTING=preserved\n");
@@ -190,6 +195,19 @@ test("failed Mac host activation restores both databases and services, including
   db.close();
   assert.ok(calls.includes("stop:tot-chat.service"));
   assert.equal(calls.at(-1), "start:tot-chat.service");
+
+  const future = new DatabaseSync(nativePath);
+  future.exec("INSERT INTO effect_sql_migrations VALUES (65, 'UnknownSnapshotChange')");
+  future.close();
+  fetches = 0;
+  await assert.rejects(installHost(bundle, undefined, true), /migration 65/);
+  assert.equal(runtimeInstalls, 1, "an incompatible snapshot must stop before the target engine");
+  assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
+  const checked = new DatabaseSync(nativePath);
+  assert.equal(checked.prepare("SELECT value FROM fixture").get()?.value, "original");
+  assert.equal(checked.prepare("SELECT name FROM effect_sql_migrations WHERE migration_id=65").get()?.name, "UnknownSnapshotChange");
+  checked.exec("DELETE FROM effect_sql_migrations WHERE migration_id=65");
+  checked.close();
 
   wrongInstance = false;
   wrongVersion = true;

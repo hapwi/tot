@@ -1116,7 +1116,16 @@ impl DesktopSurfacesState {
         }
         match action {
             SidebarCapsuleAction::Retry => self.request_client_update_download(),
-            SidebarCapsuleAction::RestartDesktop => self.confirm_client_update_install(),
+            SidebarCapsuleAction::RestartDesktop => {
+                if matches!(&self.client_update_phase, self_update::ClientUpdatePhase::Ready { offer, .. }
+                    if offer.returning_to_stable)
+                {
+                    self.open_updates();
+                    self.client_update_confirm_install = true;
+                } else {
+                    self.confirm_client_update_install();
+                }
+            }
             SidebarCapsuleAction::Dismiss => {
                 if matches!(self.client_update_phase, ClientUpdatePhase::Error { .. }) {
                     self.client_update_phase = ClientUpdatePhase::Idle;
@@ -1201,7 +1210,9 @@ impl DesktopSurfacesState {
                 .as_ref()
                 .and_then(|d| d.host_update.as_ref())
                 .is_some_and(|v| v.available);
-        let desktop = if delegated_local || self.desktop_update_channel == super::snapshot_updates::UpdateChannel::Latest {
+        let desktop = if delegated_local || self.desktop_update_channel == super::snapshot_updates::UpdateChannel::Latest
+            || super::snapshot_updates::running_snapshot()
+        {
             // A background hosting desktop on this exact computer owns updating both host & app.
             None
         } else {
