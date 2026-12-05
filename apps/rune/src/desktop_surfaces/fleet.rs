@@ -1239,8 +1239,7 @@ impl DesktopSurfacesState {
             && let Some(view) = &data.host_update
         {
             let next_ver = data
-                .release_check
-                .as_ref()
+                .checked_release()
                 .filter(|r| r.available)
                 .and_then(|r| r.version.as_ref());
 

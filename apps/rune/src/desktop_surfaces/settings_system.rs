@@ -1634,7 +1634,8 @@ pub fn settings_updates_body<S: 'static>(
         body = body.child(client_self_update_section(s, write, c));
     }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
-    let next = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref()).filter(|r| r.available).and_then(|r| r.version.as_deref());
+    let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
+    let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let heading = status.map_or_else(|| name.to_owned(), |v| format!("{name} · v{}", v.backend_version));
         let app_ver = s.client_update_env.app_version.as_str();
@@ -1675,8 +1676,12 @@ pub fn settings_updates_body<S: 'static>(
                 else { format!("Version {v} is available.") }
             } else if key == "updates-start-host" && delegated_local && !view.backend_version.is_empty() && view.backend_version != app_ver {
                 format!("Host updated to v{}. Reopen Tot to switch this window from v{app_ver}.", view.backend_version)
-            } else if key == "updates-start-host" && s.updates_data.as_ref().is_none_or(|d| d.release_check.is_none()) {
-                "Couldn’t check for a newer version.".into()
+            } else if key == "updates-start-host" {
+                match release_check {
+                    Some(Ok(_)) => "Up to date".into(),
+                    Some(Err(message)) => format!("Couldn’t check for a newer version. {message}"),
+                    None => "No host release result yet.".into(),
+                }
             } else { "Up to date".into() }
         } else { "Checking…".into() };
         let mut top = row().w_full().gap(10.).items_center()

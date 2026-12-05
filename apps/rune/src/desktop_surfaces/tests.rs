@@ -339,7 +339,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
     assert_eq!(conns.connections.len(), 1);
     let updates = client.fetch_updates().unwrap();
     assert_eq!(
-        updates.release_check.as_ref().and_then(|r| r.version.as_deref()),
+        updates.checked_release().and_then(|r| r.version.as_deref()),
         Some("0.4.3")
     );
     fixture.join().unwrap();
@@ -571,13 +571,13 @@ fn populated_settings() -> DesktopSurfacesState {
             available: true,
             ..HostUpdateView::default()
         }),
-        release_check: Some(DesktopReleaseCheck {
+        release_check: Some(Ok(DesktopReleaseCheck {
             available: true,
             version: Some("0.4.3".into()),
             release_url: None,
             notes: None,
             ..Default::default()
-        }),
+        })),
     });
     surfaces.update_policy = Some(HostUpdatePolicy {
         instance_id: "inst-1".into(),
@@ -1766,7 +1766,14 @@ fn held_update_check_keeps_settings_responsive() {
     });
     let mut surfaces = populated_settings();
     surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
-    surfaces.updates_data = None;
+    surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(HostUpdateView {
+            instance_id: "inst-1".into(),
+            backend_version: "1.12.0".into(),
+            ..Default::default()
+        }),
+        release_check: None,
+    });
     surfaces.update_policy = None;
     surfaces.settings_tab = SettingsTab::Updates;
     let work_dir = surfaces.client_update_env.work_dir.clone();
@@ -1793,6 +1800,7 @@ fn held_update_check_keeps_settings_responsive() {
     click_key(&mut rt, "client-updates-check");
     pump(&mut rt, &|_| pending.load(Ordering::SeqCst) == 2, "both release lookups should be held");
     assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Idle));
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("No host release result yet.")));
     click_key(&mut rt, "client-updates-check");
     click_key(&mut rt, "settings-tab-appearance");
     assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Appearance);
@@ -1874,7 +1882,7 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
             host.available = false;
         }
         if let Some(data) = surfaces.updates_data.as_mut() {
-            data.release_check = Some(DesktopReleaseCheck::default());
+            data.release_check = Some(Ok(DesktopReleaseCheck::default()));
         }
         let updates_data = surfaces.updates_data.clone();
         let mut rt = Runtime::new(
