@@ -2,20 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.13.0
-
-### Projects and workers
-
-- Project chats open without waiting for background reads. Read worker transcripts stay visible while they refresh, and queued photos keep their loaded previews.
-- Project Team starts with Settled collapsed and shows a spinner for running workers. Worker activity counts failed steps separately from the worker’s outcome.
-- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat.
-- Project bots can hand off work to another project when you ask them to start it in a follow-up. The original instructions and limits go with the assignment.
-
 ### Desktop
 
-- Settings → Updates returns to Up to date after an install and stays compact when there are no notes. Stable and Latest show build labels without commit hashes.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
-- Draft files appear in a drawer attached to the composer.
 
 ### Development and packaging
 
@@ -72,6 +61,24 @@ Candidate: 1.13.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.13.0 - 2026-12-05
+
+### Projects and workers
+
+- Project chats open without waiting for background reads. Read worker transcripts stay visible while they refresh, and queued photos keep their loaded previews.
+- Project Team starts with Settled collapsed and shows a spinner for running workers. Worker activity counts failed steps separately from the worker’s outcome.
+- In flight groups blocked, held, and review items by project. Dismiss an idle blocker without deleting its history, or prepare a retry draft in its project chat.
+- Project bots can hand off work to another project when you ask them to start it in a follow-up. The original instructions and limits go with the assignment.
+
+### Desktop
+
+- Settings → Updates returns to Up to date after an install and stays compact when there are no notes. Stable and Latest show build labels without commit hashes.
+- Draft files appear in a drawer attached to the composer.
+
+<!--
+Verified private Stable release 470008147, source 525f6922204d3d81d264e2a676490275a0832e0e, 12 assets.
+-->
 
 ## 1.12.0 - 2026-12-05
 
