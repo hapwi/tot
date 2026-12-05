@@ -1763,8 +1763,9 @@ export class PersonaThreads {
               `act-as-runs:${pending.messageId}`,
               [...relayRuns, run.id].slice(-8),
             );
-          const observedRunId = run.id;
-          const observedRolledBack = run.status === "rolled_back";
+          const observedRun = run;
+          const observedRunId = observedRun.id;
+          const observedRolledBack = observedRun.status === "rolled_back";
           if (projectBot) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             const family = new Set(projectBotRuns(projection, originId).map((member) => member.id));
@@ -1882,7 +1883,15 @@ export class PersonaThreads {
           if (handoff && (!terminalRunStatuses.has(run.status) || this.deferredProjectResults.has(pending.threadId) ||
               (!foreground && this.deferProjectReply(pending.threadId))))
             continue;
-          const replies = handoff ? (foreground ? handoff.foreground : handoff.summary) : authored;
+          let replies = handoff ? (foreground ? handoff.foreground : handoff.summary) : authored;
+          let replyRunId = run.id;
+          // A quiet worker wake can settle the request without replacing its earlier answer.
+          if (run.status === "completed" && handoff && !foreground && !replies.length &&
+              observedRunId !== run.id && !observedRolledBack && !this.completedBeforeProjectRelay(observedRun)) {
+            const earlier = publicReplies(projection, items, observedRunId);
+            replies = handoffReplies(projection, observedRun, earlier)?.foreground ?? earlier;
+            if (replies.length) replyRunId = observedRunId;
+          }
           // Both projections describe the same public message. Its turn item can arrive on a
           // later notification with a different ID. Honor older receipts keyed by the turn item.
           if (projectBot)
@@ -1986,15 +1995,19 @@ export class PersonaThreads {
           const attachments = [...publicImages.values()].filter(
             (attachment) => !pending.attachmentIds?.includes(attachment.id),
           );
-          const replyId = handoff && !foreground ? handoff.summaryId : `act-as-reply:${run.id}`;
+          const replyId = handoff && !foreground && replyRunId === run.id
+            ? handoff.summaryId : `act-as-reply:${replyRunId}`;
           const workerUpdateDelivered = this.workerUpdateDelivered(replyId);
+          const emptyReply = run.status === "completed" && !reply && !publicImages.size && !visuals.published;
+          const missingReply = emptyReply && !pending.continuation && (!handoff || foreground);
+          const silentCompletion = emptyReply && !missingReply;
           const failure = run.status === "failed" && outcomeItems.findLast(
             (item) => item.type === "error" && item.status === "failed",
           )?.failure?.message;
           const failureDetail = failure && !reply.includes(failure) ? `\n\n${failure}` : "";
           const raw =
             run.status === "completed"
-              ? reply || (publicImages.size || visuals.published ? "" : `${name} finished without a reply.`)
+              ? reply || (missingReply ? `${name} finished without a reply.` : "")
               : run.status === "rolled_back"
                 ? `${name}’s run was rolled back.`
                 : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}${failureDetail}`;
@@ -2006,16 +2019,17 @@ export class PersonaThreads {
             runId: run.id,
             messageId:
               !workerUpdateDelivered && publishedReply && !attachments.length
-                ? `act-as-progress:${run.id}:${publishedReply.id}`
+                ? `act-as-progress:${replyRunId}:${publishedReply.id}`
                 : replyId,
             delivered: false,
           };
-          this.main.store.set(`act-as-result:${pending.messageId}`, result);
-          if (!workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
+          const resultKey = `act-as-result:${pending.messageId}` as const;
+          if (!silentCompletion) this.main.store.set(resultKey, result);
+          if (!silentCompletion && !workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
           const summary = handoff && result.messageId === handoff.summaryId ? handoff : null;
           const environment = summary ? this.main.session()?.environmentId : undefined;
           const relayed =
-            workerUpdateDelivered || (alreadyPublished && !attachments.length)
+            silentCompletion || workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
@@ -2029,7 +2043,7 @@ export class PersonaThreads {
                   .catch(() => null);
           if (!relayed) continue;
           const session = pending.threadId.startsWith("tot-project-bot:") ? this.main.session() : null;
-          if (session) {
+          if (session && !silentCompletion) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             this.main.nativeMcp.worktreeCleanup.attach(
               session.id,
@@ -2043,6 +2057,7 @@ export class PersonaThreads {
           if (
             names.has(id) &&
             run.status === "completed" &&
+            !silentCompletion && replyRunId === run.id &&
             this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
               "routine"
           )
@@ -2058,15 +2073,12 @@ export class PersonaThreads {
             });
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
-            this.main.store.set(`act-as-result:${pending.messageId}`, {
-              ...result,
-              delivered: true,
-            });
+            if (!silentCompletion) this.main.store.set(resultKey, { ...result, delivered: true });
+            else if (!this.main.store.get<{ delivered: boolean }>(resultKey)?.delivered)
+              this.main.store.delete(resultKey);
             this.main.store.set(
               `act-as-outcome:${pending.messageId}`,
-              run.status === "completed" && !reply && !publicImages.size && !visuals.published
-                ? "empty-reply"
-                : run.status,
+              missingReply ? "empty-reply" : run.status,
             );
             this.main.store.set(
               `act-as-pending:${id}`,

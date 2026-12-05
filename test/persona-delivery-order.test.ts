@@ -843,6 +843,89 @@ async function seedWorkerCompletion(f: ReturnType<typeof fixture>) {
   return { bot, threadId };
 }
 
+for (const alreadyRelayed of [true, false]) {
+  test(`silent worker wake preserves the ${alreadyRelayed ? "already relayed" : "not yet relayed"} project reply`, async (t) => {
+    const f = fixture(t);
+    const { bot, threadId } = await seedWorkerCompletion(f);
+    const [parent, wake] = f.projection.runs;
+    const text = "The licensing check passed.";
+    f.projection.messages.push(nativeMessage("license-answer", {
+      threadId, runId: parent!.id, role: "assistant", text,
+    }));
+    const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+    if (alreadyRelayed) await check();
+    wake!.status = "completed";
+    f.restart();
+    await check();
+    await check();
+
+    const replyId = alreadyRelayed ? "act-as-progress:licensing:license-answer" : "act-as-reply:licensing";
+    assert.deepEqual([...f.replies], [[replyId, `[[act-as:${bot.id}]]\n\n${text}`]]);
+    assert.deepEqual(f.recorded, [replyId]);
+    assert.deepEqual(f.store.get(`act-as-result:${parent!.userMessageId}`), {
+      text, runId: wake!.id, messageId: replyId, delivered: true,
+    });
+    assert.equal(f.store.get(`act-as-outcome:${parent!.userMessageId}`), "completed");
+    assert.equal(f.threads.working(bot.id), false);
+  });
+}
+
+test("empty project follow-through is silent, but direct empty replies and follow-through errors are visible", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  const cases = [
+    { id: "silent", status: "completed", continuation: true },
+    { id: "direct", status: "completed", continuation: false },
+    { id: "failed", status: "failed", continuation: true },
+    { id: "substantive", status: "completed", continuation: true },
+  ] as const;
+  const inputs = new Map<string, string>();
+  for (const [index, { id, status, continuation }] of cases.entries()) {
+    const sent = await f.threads.send(bot.id, "Check the calendar.", id, id, [], { continuation });
+    inputs.set(id, sent.messageId!);
+    f.projection.runs.push(nativeRun(id, sent.threadId!, status, {
+      userMessageId: sent.messageId!, ordinal: index + 1,
+    }));
+    if (id === "failed") f.projection.turnItems.push({
+      id: "error", type: "error", runId: id, status: "failed", failure: { message: "Calendar access denied." },
+    } as typeof f.projection.turnItems[number]);
+    if (id === "substantive") f.projection.turnItems.push({
+      id: "answer", type: "assistant_message", runId: id, text: "The calendar has been verified.",
+    });
+    await check();
+  }
+  f.restart();
+  await check();
+  assert.deepEqual([...f.replies], [
+    ["act-as-reply:direct", `[[act-as:${bot.id}]]\n\nCalendar finished without a reply.`],
+    ["act-as-reply:failed", `[[act-as:${bot.id}]]\n\nCalendar could not finish (failed).\n\nCalendar access denied.`],
+    ["act-as-reply:substantive", `[[act-as:${bot.id}]]\n\nThe calendar has been verified.`],
+  ]);
+  assert.equal(f.store.get(`act-as-outcome:${inputs.get("silent")}`), "completed");
+  assert.equal(f.store.get(`act-as-result:${inputs.get("silent")}`), null);
+  assert.equal(f.store.get(`act-as-outcome:${inputs.get("direct")}`), "empty-reply");
+  assert.equal(f.store.get(`act-as-outcome:${inputs.get("failed")}`), "failed");
+  assert.equal(f.threads.working(bot.id), false);
+});
+
+test("a silent worker wake does not hide a missing answer to a user who steered it", async (t) => {
+  const f = fixture(t);
+  const { bot, threadId } = await seedWorkerCompletion(f);
+  const [parent, wake] = f.projection.runs;
+  const followup = await f.threads.send(bot.id, "Where is the report?", "report", "report");
+  f.projection.messages.push(nativeMessage(followup.messageId!, { threadId, runId: wake!.id }));
+  wake!.status = "completed";
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+
+  assert.deepEqual([...f.replies], [[
+    "act-as-reply:handoff", `[[act-as:${bot.id}]]\n\nCalendar finished without a reply.`,
+  ]]);
+  assert.equal(f.store.get(`act-as-result:${parent!.userMessageId}`), null);
+  assert.equal(f.store.get(`act-as-outcome:${parent!.userMessageId}`), "completed");
+  assert.equal(f.store.get(`act-as-outcome:${followup.messageId}`), "empty-reply");
+});
+
 test("the project bot delivers its worker assessment and a later steered reply separately", async (t) => {
   const f = fixture(t);
   const { bot, threadId } = await seedWorkerCompletion(f);
