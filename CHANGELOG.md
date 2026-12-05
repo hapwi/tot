@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+### Live Voice
+
+- Desktop calls filter low-frequency microphone rumble and keep audio timing moving while holding back speaker echo.
+- Desktop and iPhone show when a reply is pending. If Voice can’t confirm a readback, you can retry it without resending the request.
+- Voice is guided to answer everyday questions directly and stay quiet while you speak. Project handoff confirmations wait for an accepted receipt.
+
 ### Projects and workers
 
+- Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
 - If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
 ### Desktop

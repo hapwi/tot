@@ -4090,6 +4090,16 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         assert!(find(&rt, "voice-connecting-spinner").is_none());
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
+        rt.update(|s, _| {
+            s.voice.as_mut().unwrap().1.phase = crate::voice::Phase::Waiting;
+        });
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "waiting moves the call controls");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting for a reply")));
+        rt.update(|s, _| s.voice.as_mut().unwrap().1.retry_reply = true);
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-readback-retry") &&
+            e.label.as_deref() == Some("Try reading the voice reply again")));
         press(&mut rt, "voice-end");
         settle(&mut rt);
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
