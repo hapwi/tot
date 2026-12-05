@@ -54,19 +54,21 @@ test("only usable provider avatar URLs are passed through", () => {
   assert.equal(summary({ ...base, author: null }).author, null);
 });
 
-test("list queries keep GitHub state filters, pagination and provider author metadata", async () => {
-  type ReaderStore = ConstructorParameters<typeof GitHubPullRequests>[0];
-  const store = {
+type ReaderStore = ConstructorParameters<typeof GitHubPullRequests>[0];
+const store = {
     get: (key: string) => key === "connection"
       ? { environmentId: "local", endpoint: "http://127.0.0.1:4318" }
       : key === "discovery"
         ? { environmentId: "local", projects: [{ id: "test", workspaceRoot: process.cwd() }] }
         : undefined,
   } as ReaderStore;
+
+test("list queries keep GitHub state filters, pagination and provider author metadata", async () => {
   const calls: string[][] = [];
   const avatarUrl = "https://avatars.githubusercontent.com/u/123";
   const connection = { pageInfo: { hasNextPage: true }, nodes: [{
     ...base,
+    repository: { nameWithOwner: "o/r" },
     author: { ...base.author, avatarUrl },
     labels: { nodes: base.labels },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
@@ -131,4 +133,42 @@ test("actions are validated before anything reaches GitHub", () => {
     method: "rebase",
     headSha: "c".repeat(40),
   });
+});
+
+test("concurrent equivalent lists share one read, and the next list sees host changes", async () => {
+  let calls = 0;
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const reader = new GitHubPullRequests(store, async () => {
+    const revision = ++calls;
+    await barrier;
+    return JSON.stringify({ data: { repository: {
+      nameWithOwner: "o/r",
+      pullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ ...base, title: `Revision ${revision}` }] },
+    } } });
+  });
+  const [first, second] = await Promise.all([
+    reader.list("test", { state: "open" }),
+    reader.list("test", { state: "open", search: " ", limit: 30 }),
+    new Promise<null>((resolve) => setTimeout(() => { release(); resolve(null); }, 25)),
+  ]);
+  assert.deepEqual([first, second].map((result) => result.pullRequests[0]?.title),
+    ["Revision 1", "Revision 1"]);
+  assert.equal((await reader.list("test", { state: "open" })).pullRequests[0]?.title, "Revision 2");
+});
+
+test("explicit merged search does not conflict with Open, and results stay in the project repository", async () => {
+  const reader = new GitHubPullRequests(store, async (args) => {
+    if (args[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r" });
+    assert.ok(args.includes("q=( is:merged ) repo:o/r type:pr"));
+    return JSON.stringify({ data: { search: {
+      pageInfo: { hasNextPage: false },
+      nodes: [
+        { ...base, state: "MERGED", repository: { nameWithOwner: "O/R" } },
+        { ...base, number: 8, repository: { nameWithOwner: "other/r" } },
+        { ...base, number: 9 },
+      ],
+    } } });
+  });
+  assert.deepEqual((await reader.list("test", { state: "open", search: "is:merged" })).pullRequests.map((row) => row.number), [7]);
 });
