@@ -4266,11 +4266,71 @@ function contextualAssignmentFixture(t: test.TestContext) {
     return source.messages.at(-1)!;
   };
   const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
-  const send = async (evidence: string | string[], id = target.id) =>
-    (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
+  const send = async (evidence?: string | string[], id = target.id) =>
+    (await f.invoke("tot_project_assignment", {
+      action: "send", id, ...(evidence === undefined ? {} : { evidence }),
+    }, claims)).result;
   return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
+
+test("Main Tot and a project bot can start the same bounded assignment", async (t) => {
+  const request = "Ask Studio Services to build a local download page. Leave the App Store button disabled.";
+  const preference = "Could we use Rune if possible?";
+  const limit = "Do not publish or deploy the site.";
+  const start = "Start the Studio Services work.";
+  const brief = [request, preference, limit, start].join("\n\n");
+
+  const main = contextualAssignmentFixture(t);
+  main.f.store.put("work", { ...main.f.chat.work("input")!, request: start });
+  main.f.parent.messages.push(nativeMessage("input", {
+    threadId: main.f.parent.thread.id, runId: "run", createdBy: "user", text: start,
+  }));
+  const mainResult = (await main.f.invoke("tot_act_as", {
+    action: "send", id: main.target.id, message: brief, evidence: start,
+  })).result;
+  assert.equal(JSON.parse(mainResult.content[0].text).delivered, true);
+  assert.deepEqual(main.recipientCommands.map(({ text }) => text), [brief]);
+
+  const project = contextualAssignmentFixture(t);
+  await project.post("request", request);
+  await project.post("preference", preference);
+  const restriction = await project.post("limit", limit);
+  const current = await project.post("start", start);
+  assert.match((await project.send([request, start])).content[0].text, /task-related follow-ups/);
+  for (const override of ["Pause the Studio Services work.", "Ask Sender to build the download page."]) {
+    restriction.text = override;
+    assert.equal((await project.send()).isError, true);
+  }
+  restriction.text = limit;
+  current.createdBy = "agent";
+  assert.equal((await project.send()).isError, true);
+  current.createdBy = "user";
+  project.f.store.set("stop:limit", true);
+  assert.match((await project.send()).content[0].text, /stopped or held/);
+  project.f.store.delete("stop:limit");
+  project.recipient.thread.runtimeMode = "full-access";
+  assert.match((await project.send()).content[0].text, /access is incompatible/);
+  project.recipient.thread.runtimeMode = "approval-required";
+  project.recipient.thread.heldQueueCount = 1;
+  assert.match((await project.send()).content[0].text, /stopped or has held work/);
+  project.recipient.thread.heldQueueCount = undefined;
+  const shellSnapshot = project.f.chat.rpc.shellSnapshot.bind(project.f.chat.rpc);
+  let holdWhileDispatching = true;
+  t.mock.method(project.f.chat.rpc, "shellSnapshot", async () => {
+    if (holdWhileDispatching) restriction.text = "Pause the Studio Services work.";
+    return shellSnapshot();
+  });
+  assert.equal((await project.send()).isError, true);
+  holdWhileDispatching = false;
+  restriction.text = limit;
+  assert.deepEqual(project.recipientCommands, []);
+
+  const result = await project.send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal((await project.send()).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.deepEqual(project.recipientCommands.map(({ text }) => text), [brief]);
+});
 
 test("a contextual cross-project assignment uses the original request and the live start instruction", async (t) => {
   const { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims, steer } =
@@ -4417,7 +4477,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   });
   const quotes = [request, preference, earlierStart, start];
   canonicalHistory = false;
-  assert.match((await send(quotes)).content[0].text, /Could not verify the complete assignment history/);
+  assert.match((await send()).content[0].text, /Could not verify the complete assignment history/);
   canonicalHistory = true;
   restriction.text = "Pause the Studio Services assignment.";
   assert.match((await send(quotes)).content[0].text, /task-related follow-ups/);
@@ -4428,7 +4488,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   assert.match((await send(quotes)).content[0].text, /stopped or held/);
   f.store.delete("stop:limit");
   assert.deepEqual(recipientCommands, []);
-  const result = await send(quotes);
+  const result = await send();
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
@@ -4510,13 +4570,13 @@ test("a cross-project start steer survives a later unrelated steer in the same r
   const projected = source.messages.find((message) => message.id === subsequent.id)!;
   for (const text of ["Pause the Studio Services work.", "Do not publish.", "Use a different project instead."]) {
     projected.text = text;
-    const held = await send(quotes);
+    const held = await send();
     assert.equal(held.isError, true, held.content[0].text);
   }
   projected.text = "The send button is slow.";
   assert.deepEqual(recipientCommands, []);
 
-  const sent = await send(quotes);
+  const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, sent.structuredContent?.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
@@ -4576,7 +4636,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
   const saved = f.store.get<PersonaTotMessage>(noteKey)!;
   assert.equal(saved.sourceWorkId, "start");
   f.store.set(noteKey, { ...saved, sourceWorkId: "unrelated" });
-  assert.equal((await send(quotes)).isError, true);
+  assert.equal((await send()).isError, true);
   f.store.set(noteKey, saved);
   const replyReceipt = `act-as-delivered:persona-continuation:${id}`;
   const receipt = f.store.get(replyReceipt);
@@ -4596,7 +4656,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
   }
   other.text = "The send button is slow.";
   assert.deepEqual(recipientCommands, []);
-  const sent = await send(quotes);
+  const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
   const { assignmentId } = sent.structuredContent;
   assert.equal((await send(quotes)).structuredContent?.assignmentId, assignmentId);

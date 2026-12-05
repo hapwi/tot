@@ -19,6 +19,10 @@
 - Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
 - Verification popups return you to the Tot tab that opened them. If a site needs a passkey or security key that Tot can't use, open the site in your default browser from More browser controls.
 
+### Projects and workers
+
+- Project bots can start a handoff from your verified request and follow-ups without repeating them word for word. Your limits, holds, and approval requirements still apply.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
