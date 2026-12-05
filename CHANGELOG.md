@@ -28,6 +28,7 @@
 - Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
 - Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
 - Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.
+- Dictation never sends audio off the computer. Find setup instructions for the local runtime and English speech model in **Settings › General › Dictation**.
 
 ### Development and packaging
 

@@ -965,12 +965,10 @@ test("starting voice needs a paired device with chat access, and revoking it end
   const dictationStatus = { ...request(`Bearer ${token}`), method: "GET" } as IncomingMessage;
   device.scopes = ["read"];
   await assert.rejects(pairing.guard(request(`Bearer ${token}`), res, url), /not been approved/);
-  await assert.rejects(pairing.guard(request(`Bearer ${token}`), res, dictation), /not been approved/);
-  await assert.rejects(pairing.guard(dictationStatus, res, dictation), /not been approved/);
   device.scopes = ["read", "chat:write"];
   await pairing.guard(request(`Bearer ${token}`), res, url);
-  assert.equal((await pairing.guard(request(`Bearer ${token}`), res, dictation))?.device?.deviceId, "phone-one");
-  assert.equal((await pairing.guard(dictationStatus, res, dictation))?.device?.deviceId, "phone-one");
+  await assert.rejects(pairing.guard(request(`Bearer ${token}`), res, dictation), /not been approved/);
+  await assert.rejects(pairing.guard(dictationStatus, res, dictation), /not been approved/);
   await assert.rejects(
     pairing.guard(request(`Bearer ${token}`), res, new URL("/api/voice/key", "https://tot.test")),
     /not been approved/,

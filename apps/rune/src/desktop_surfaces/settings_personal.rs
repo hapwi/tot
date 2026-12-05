@@ -242,6 +242,84 @@ pub fn settings_appearance_body<S: 'static>(
 // General
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_os = "ios"))]
+pub(super) struct DictationSettings {
+    directory: Option<std::path::PathBuf>,
+    status: Result<(), String>,
+    cleanup: bool,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl DictationSettings {
+    pub(super) fn load() -> Self {
+        match crate::dictation::local::directory() {
+            Ok(path) => Self::at(path),
+            Err(error) => Self { directory: None, status: Err(error), cleanup: false },
+        }
+    }
+
+    pub(super) fn at(path: std::path::PathBuf) -> Self {
+        Self {
+            status: crate::dictation::local::asset_status(&path).map_err(str::to_owned),
+            cleanup: crate::dictation::local::cleanup_enabled(&path),
+            directory: Some(path),
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn dictation_preference<S: 'static>(
+    state: &DictationSettings,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    narrow: bool,
+) -> El {
+    let mut content = col().gap(9.).w_full()
+        .child(txt("English dictation stays on this device.", BODY, c.text).wrap())
+        .child(if let Err(error) = &state.status {
+            txt(error, META, c.error).wrap()
+        } else {
+            txt("Runtime and model files found. Tot checks the runtime when you start dictating.", META, c.muted).wrap()
+        });
+    if let Some(path) = &state.directory {
+        content = content.child(txt(&path.display().to_string(), META, c.muted).wrap_anywhere());
+    }
+    let setup = super::ui::external_url_button(
+        "settings-dictation-setup".into(), "Setup instructions",
+        "https://github.com/hapwi/tot/blob/main/docs/dictation.md", c,
+        move |root: &mut S, result| write(root).settings_error = result.err(),
+    );
+    let refresh = secondary_button(
+        "settings-dictation-refresh".into(), "Check files", false, false, c,
+        move |root: &mut S| {
+            let s = write(root);
+            s.dictation_settings = Some(DictationSettings::load());
+        },
+    );
+    let actions = if narrow { col().items_start() } else { row().items_center() };
+    content
+        .child(actions.gap(8.).child(setup).child(refresh))
+        .child(preference_row(
+            "Trim leading hesitations",
+            "Remove an opening “um” or “uh” when it looks like a pause. Keep the rest of the transcript.",
+            toggle_pill("settings-dictation-cleanup", "Trim leading hesitations", state.cleanup,
+                state.directory.is_none(), c, move |root: &mut S| {
+                    let s = write(root);
+                    if let Some(setting) = &mut s.dictation_settings
+                        && let Some(dir) = &setting.directory
+                    {
+                        let enabled = !setting.cleanup;
+                        let result = crate::dictation::local::set_cleanup(dir, enabled);
+                        if result.is_ok() {
+                            setting.cleanup = enabled;
+                        }
+                        s.settings_error = result.err();
+                    }
+                }),
+            narrow, c,
+        ))
+}
+
 pub fn settings_general_body<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -253,7 +331,7 @@ pub fn settings_general_body<S: 'static>(
 
     if !can_write {
         body = body.child(super::ui::permission_note(
-            "This connection can view host settings, but not change them. You can still customize Appearance on this device.",
+            "This connection can view host settings, but not change them. You can still change settings that only affect this device.",
             c,
         ));
     }
@@ -330,6 +408,11 @@ pub fn settings_general_body<S: 'static>(
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
     ]));
+
+    #[cfg(not(target_os = "ios"))]
+    if let Some(dictation) = &s.dictation_settings {
+        body = body.child(group("Dictation", vec![dictation_preference(dictation, write, c, narrow)]));
+    }
 
     let instructions_len = s.instructions_edit.text.chars().count();
     let instructions_valid = instructions_len <= 6000;
