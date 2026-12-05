@@ -99,6 +99,7 @@ struct RecentSend {
     at: std::time::Instant,
     run_seen: bool,
     last_receipt: Option<std::time::Instant>,
+    receipt_phase: Option<host::SendPhase>,
 }
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
@@ -325,8 +326,9 @@ impl State {
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
             if receipt.working {
-                changed |= send.last_receipt.is_none();
+                changed |= send.last_receipt.is_none() || send.receipt_phase != receipt.phase;
                 send.last_receipt = Some(std::time::Instant::now());
+                send.receipt_phase = receipt.phase;
             } else {
                 self.send_started.remove(&self.page);
                 changed = true;
@@ -367,9 +369,12 @@ impl State {
         // not by repeatedly searching the entire retained tail for each incoming row.
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
+        let older_count = if self.page == Page::Main { self.older_messages.len() } else { 0 };
         let mut replacements = Vec::new();
         let mut seen = vec![false; page.messages.len()];
-        for (i, message) in self.messages.iter().enumerate() {
+        for (i, message) in self.older_messages.iter().take(older_count)
+            .chain(&self.messages).enumerate()
+        {
             if let Some(index) = message.id.as_deref().and_then(|id| incoming.remove(id)) {
                 seen[index] = true;
                 if message != &page.messages[index] {
@@ -379,12 +384,26 @@ impl State {
         }
         drop(incoming);
         let mut messages: Vec<_> = page.messages.into_iter().map(Some).collect();
-        changed |= !replacements.is_empty() || seen.contains(&false);
+        let added = seen.contains(&false);
+        changed |= !replacements.is_empty() || added;
         for (from, to) in replacements {
-            self.messages[to] = messages[from].take().expect("replacement is unique");
+            let message = messages[from].take().expect("replacement is unique");
+            if to < older_count {
+                self.older_messages[to] = message;
+            } else {
+                self.messages[to - older_count] = message;
+            }
         }
         self.messages.extend(messages.into_iter().zip(seen).filter_map(|(m, already_seen)|
             if already_seen { None } else { m }));
+        if added && self.page == Page::Main && self.older_messages.iter().chain(&self.messages)
+            .all(|message| message.chronology().is_some())
+        {
+            // A reply recovered after a reconnect can belong inside an already visible page.
+            self.older_messages.append(&mut self.messages);
+            self.older_messages.sort_by(|a, b| a.chronology().cmp(&b.chronology()));
+            self.messages = self.older_messages.split_off(older_count);
+        }
         changed
     }
     /// An earlier page goes above the shown history, keeping the first shown row in place.
@@ -1094,7 +1113,7 @@ impl State {
     fn track_send(&mut self, id: String) {
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None,
+            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1135,6 +1154,40 @@ impl State {
         if self.outbox.sending_message(&self.page, &send.id) { return true; }
         if send.run_seen && send.last_receipt.is_none() { return false; }
         send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15)
+    }
+    fn main_send_phase(&self) -> Option<host::SendPhase> {
+        use host::SendPhase;
+        use outbox::EntryStatus;
+
+        if self.page != Page::Main || activity::coordinator_needs_attention(&self.decisions) {
+            return None;
+        }
+        let send = self.send_started.get(&Page::Main)?;
+        let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
+        match entry.map(|entry| &entry.status) {
+            Some(EntryStatus::Failed(_)) => return None,
+            Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
+            _ => {}
+        }
+        if !self.thread_starting() {
+            return None;
+        }
+        if let Some(phase) = send.receipt_phase.filter(|phase| *phase != SendPhase::Unknown) {
+            return Some(phase);
+        }
+        let session = self.activity.coordinator_session();
+        if session.is_some_and(|session| session.active_work_id.as_ref() == Some(&send.id))
+            && activity::coordinator_is_working(session, &self.decisions)
+        {
+            return Some(SendPhase::Working);
+        }
+        if send.last_receipt.is_some() || entry.is_some_and(|entry| entry.status == EntryStatus::Confirmed) {
+            Some(SendPhase::Received)
+        } else if self.outbox.sending_message(&Page::Main, &send.id) {
+            Some(SendPhase::Sending)
+        } else {
+            None
+        }
     }
     fn has_visible_working_indicator(&self) -> bool {
         let rail_visible = if self.narrow.get() {

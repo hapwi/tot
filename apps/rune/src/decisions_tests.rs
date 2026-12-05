@@ -335,7 +335,7 @@ fn worker_question_submission_clears_in_flight_and_worker_drawer_together() {
     assert_eq!(state.items_for_scope(&DrawerScope::MainChat).len(), 0);
     assert_eq!(state.live_attention_for_thread("worker-thr-1"), None);
     assert_eq!(state.live_decision_count(), 0);
-    assert_eq!(state.notices[0].message, "Answer sent.");
+    assert_eq!(state.notices[0].message, "Answer recorded.");
     fixture.join().unwrap();
 }
 
@@ -431,7 +431,7 @@ fn ambiguous_approval_requires_explicit_check_status_before_retry() {
 
     state.submit_approval(&id, ApprovalChoice::AcceptOnce);
     poll_until(&mut state, &catalog, |s| s.items.is_empty() && !s.is_refreshing());
-    assert_eq!(state.notices.last().unwrap().message, "Decision sent.");
+    assert_eq!(state.notices.last().unwrap().message, "Decision recorded.");
     fixture.join().unwrap();
 }
 
@@ -814,7 +814,7 @@ fn local_pending_submission_feedback_survives_refresh_until_receipt() {
     // Release POST receipt and confirm card clears cleanly.
     release_tx.send(()).unwrap();
     poll_until(&mut state, &catalog, |s| s.items.is_empty() && !s.is_refreshing());
-    assert_eq!(state.notices.last().unwrap().message, "Decision sent.");
+    assert_eq!(state.notices.last().unwrap().message, "Decision recorded.");
     fixture.join().unwrap();
 }
 
@@ -1097,9 +1097,17 @@ fn drawer_choice_and_multiline_draft_wait_for_explicit_send() {
         click(&mut rt, "drawer-bar/worker:wk-key-1");
         assert!(rt.state.can_submit_question(&id));
         assert!(!rt.state.is_submitting(&id));
-        click(&mut rt, "decision-submit/worker:wk-key-1");
+        let submit = "decision-submit/worker:wk-key-1";
+        let ready = bounds(&rt, submit);
+        click(&mut rt, submit);
         assert!(rt.state.is_submitting(&id));
         assert!(!rt.state.can_submit_question(&id));
+        let elements = rt.elements();
+        assert!(elements.iter().all(|el| el.exiting || el.text.as_deref() != Some("Sending…")));
+        let pending = elements.iter().find(|el| el.key.as_deref() == Some(submit)).unwrap();
+        assert_eq!(pending.role, "status");
+        assert_eq!(pending.label.as_deref(), Some("Answer pending"));
+        assert_eq!(pending.rect[2..], ready[2..]);
     }
 }
 
@@ -1193,7 +1201,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
         &catalog,
     );
 
-    // None of the historic uncertain/unknown/rejected entries may ever be `Responding` ("Sending…").
+    // None of the historic uncertain/unknown/rejected entries may ever be `Responding` ("Response pending").
     assert!(
         !state
             .items
