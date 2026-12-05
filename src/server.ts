@@ -2988,6 +2988,20 @@ const server = createServer(async (req, res) => {
         ),
       );
     if (url.pathname === "/api/terminals" && req.method === "GET") {
+      const terminalId = url.searchParams.get("terminalId");
+      if (terminalId !== null) {
+        if (!deviceControls)
+          return json(res, 403, { error: "Terminal output requires full control access." });
+        const threadId = url.searchParams.get("threadId");
+        if (!threadId || !terminalId)
+          return json(res, 400, { error: "Select an agent terminal." });
+        res.setHeader("Cache-Control", "private, no-store");
+        try {
+          return json(res, 200, await chatProvider.terminals.read(threadId, terminalId));
+        } catch {
+          return json(res, 404, { error: "Output for this agent terminal is unavailable." });
+        }
+      }
       if (url.searchParams.get("count") === "1")
         return json(res, 200, { runningCount: await chatProvider.terminals.runningCount() });
       return json(res, 200, {

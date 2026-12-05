@@ -275,6 +275,53 @@ test("a registered project's own dev server is listed at its direct tailnet addr
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test("Live pages finds an interface-bound HTTP preview for its bot and worker, not another project", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tot-live-page-interface-")));
+  const launch = async (ip: string) => {
+    const child = spawn(process.execPath, ["-e",
+      "const s=require('node:http').createServer((q,r)=>{r.setHeader('Content-Type','text/html');r.end('<title>Worker preview</title>')});s.listen(0,process.argv[1],()=>console.log(s.address().port))",
+      ip,
+    ], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+    t.after(async () => { child.kill(); await once(child, "exit"); });
+    const [line] = (await once(child.stdout!, "data")) as [Buffer];
+    return Number(String(line).trim());
+  };
+  const ip = "127.0.0.2";
+  const port = await launch(ip);
+  const loopbackPort = await launch("127.0.0.1");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const host = "fixture.example.ts.net";
+  const fetchHttp = globalThis.fetch;
+  const fetch = t.mock.method(globalThis, "fetch", (url: URL) => {
+    assert.equal(url.hostname, host);
+    assert.equal(url.protocol, "http:");
+    const address = new URL(url);
+    address.hostname = ip;
+    return fetchHttp(address);
+  });
+  const service = new AgentTerminals({
+    request: async (method: string, _input: unknown, { onItem }: { onItem: (data: unknown) => void }) =>
+      onItem(method === "subscribeTerminalMetadata" ? { type: "snapshot", terminals: [] } : { servers: [] }),
+    shellSnapshot: async () => ({
+      projects: [{ id: "site", title: "Site", workspaceRoot: "/registered-site" }],
+      threads: [{ id: "worker", projectId: "site", worktreePath: root }],
+    }),
+  } as unknown as T3ChatClient, {
+    previewRoutes: async () => previewRoutes(host, {}, ip),
+  });
+  const link = { name: "Worker preview", url: `http://${host}:${port}/`, projectId: "site" };
+  assert.deepEqual(await service.pages("worker", undefined, port), [link]);
+  assert.deepEqual(await service.pages(undefined, new Set(["worker"]), port, "site"), [link]);
+  assert.deepEqual(await service.pages("another-worker", undefined, port), []);
+  assert.deepEqual(await service.pages(undefined, new Set(), port, "other-project"), []);
+  assert.deepEqual(await service.pages("worker", undefined, loopbackPort), []);
+  assert.equal(await service.browserPreviewUrl(`http://${ip}:${port}/tot`, "worker"),
+    `http://${host}:${port}/tot`);
+  assert.deepEqual(new Set(fetch.mock.calls.map(({ arguments: [url] }) => String(url))), new Set([link.url]));
+});
+
 test("the terminal menu inventory follows one native lifecycle stream", async () => {
   type Event = ChatMethods["subscribeTerminalMetadata"]["event"];
   let receive!: (event: Event) => void;

@@ -4,6 +4,9 @@
 
 - Project bots can still follow up with their own workers and read or answer pending worker questions if native tool discovery fails. Stops, holds, and approval requests still apply.
 
+- Agent terminals show who started a dev server, its status, and its output.
+- Project workers can start named dev servers in Tot terminals. Live pages finds verified HTTP previews bound to the host’s Tailnet address.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

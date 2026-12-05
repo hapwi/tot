@@ -117,6 +117,15 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool, native_simu
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let json_ok = |val: serde_json::Value| ("200 OK", "application/json", val.to_string().into_bytes());
     match (method, path) {
+        ("GET", "/api/terminals") if query == "threadId=delegated-worker&terminalId=worker-preview" =>
+            json_ok(json!({"status":"running","exitCode":null,"output":"Worker server listening"})),
+        ("GET", "/api/terminals") if query.is_empty() => json_ok(json!({
+            "canStop": true,
+            "terminals": [{
+                "threadId":"delegated-worker", "terminalId":"worker-preview", "name":"Web preview",
+                "owner":"Build demo", "cwd":"/tmp/worktree-demo", "status":"running"
+            }]
+        })),
         ("GET", "/api/workbench/capabilities") => json_ok(json!({
             "files": "local-read-only",
             "changes": "local-read-only",
@@ -1058,6 +1067,36 @@ fn app(width: f32) -> Runtime<crate::State> {
     rt.on_key = Some(crate::on_key);
     settle_app(&mut rt);
     rt
+}
+
+#[test]
+fn agent_terminals_show_running_worker_and_its_output() {
+    let server = MockWorkbenchServer::start(false);
+    let mut rt = app(1400.);
+    rt.state.work_area_state.set_client(
+        WorkAreaClient::new(&server.endpoint, "", "", None).unwrap(),
+    );
+    let visible_text = |rt: &Runtime<crate::State>, text: &str| {
+        rt.elements().iter().any(|el| el.text.as_deref() == Some(text) && !el.exiting)
+    };
+    let wait_for_text = |rt: &mut Runtime<crate::State>, text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let client = rt.state.work_area_state.client().clone();
+        while !visible_text(rt, text) {
+            assert!(Instant::now() < deadline, "missing {text}");
+            if rt.state.terminals_menu.poll(&client, None, true) {
+                rt.invalidate();
+            }
+            rt.frame(1. / 60.);
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    click_app(&mut rt, "chrome-agent-terminals");
+    wait_for_text(&mut rt, "Web preview");
+    assert!(visible_text(&rt, "worktree-demo · Build demo"));
+    assert!(visible_text(&rt, "Running"));
+    click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
+    wait_for_text(&mut rt, "Worker server listening");
 }
 
 fn settle_app(rt: &mut Runtime<crate::State>) {

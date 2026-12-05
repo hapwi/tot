@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import {
   DEFAULT_TERMINAL_ID,
@@ -1194,6 +1195,11 @@ function toSafeTerminalId(terminalId: string): string {
   return Base64Url.encode(terminalId);
 }
 
+// Adapted from T3's MIT-licensed terminal history naming. eCryptfs permits 143-byte names.
+const MAX_HISTORY_FILENAME_BYTES = 143;
+const hashHistoryId = (id: string) => createHash("sha256").update(id).digest("base64url");
+const hashedHistoryThreadPart = (id: string) => `terminal_sha256.${hashHistoryId(id)}`;
+
 function toSessionKey(threadId: string, terminalId: string): string {
   return `${threadId}\u0000${terminalId}`;
 }
@@ -1518,16 +1524,25 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
     });
 
+  const historyName = (threadPart: string, terminalPart: string | null) =>
+    terminalPart === null ? `${threadPart}.log` : `${threadPart}_${terminalPart}.log`;
+  const encodedHistoryName = (threadId: string, terminalId: string) =>
+    historyName(toSafeThreadId(threadId), terminalId === DEFAULT_TERMINAL_ID ? null : toSafeTerminalId(terminalId));
   const historyPath = (threadId: string, terminalId: string) => {
-    const threadPart = toSafeThreadId(threadId);
-    if (terminalId === DEFAULT_TERMINAL_ID) {
-      return path.join(logsDir, `${threadPart}.log`);
-    }
-    return path.join(logsDir, `${threadPart}_${toSafeTerminalId(terminalId)}.log`);
+    const encoded = encodedHistoryName(threadId, terminalId);
+    return path.join(logsDir, encoded.length <= MAX_HISTORY_FILENAME_BYTES ? encoded :
+      historyName(hashedHistoryThreadPart(threadId), terminalId === DEFAULT_TERMINAL_ID ? null : hashHistoryId(terminalId)));
   };
-
-  const legacyHistoryPath = (threadId: string) =>
-    path.join(logsDir, `${legacySafeThreadId(threadId)}.log`);
+  const legacyHistoryName = (threadId: string) => `${legacySafeThreadId(threadId)}.log`;
+  const hasLegacyHistoryName = (threadId: string) =>
+    !legacyHistoryName(threadId).toLowerCase().startsWith("terminal_");
+  const historyExists = (filePath: string) => {
+    const name = path.basename(filePath);
+    // An oversized old path may fail to stat even if it never existed.
+    return name.length > MAX_HISTORY_FILENAME_BYTES
+      ? fileSystem.readDirectory(logsDir).pipe(Effect.map((names) => names.includes(name)))
+      : fileSystem.exists(filePath);
+  };
 
   const readManagerState = SynchronizedRef.get(managerStateRef);
 
@@ -1760,16 +1775,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     terminalId: string,
   ) {
     const nextPath = historyPath(threadId, terminalId);
-    if (
-      yield* fileSystem
-        .exists(nextPath)
-        .pipe(
-          Effect.mapError(
-            (cause) => new TerminalHistoryError({ operation: "read", threadId, terminalId, cause }),
-          ),
-        )
-    ) {
-      const { history: raw, truncated } = yield* readHistoryTail(nextPath).pipe(
+    const encodedPath = path.join(logsDir, encodedHistoryName(threadId, terminalId));
+    for (const sourcePath of new Set([nextPath, encodedPath])) {
+      const exists = yield* historyExists(sourcePath).pipe(
+        Effect.mapError(
+          (cause) => new TerminalHistoryError({ operation: "read", threadId, terminalId, cause }),
+        ),
+      );
+      if (!exists) continue;
+      const { history: raw, truncated } = yield* readHistoryTail(sourcePath).pipe(
         Effect.scoped,
         Effect.mapError(
           (cause) => new TerminalHistoryError({ operation: "read", threadId, terminalId, cause }),
@@ -1777,7 +1791,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       );
       const history = new BoundedTerminalHistory(historyLineLimit, raw, historyByteLimit);
       const capped = history.value();
-      if (truncated || capped !== raw) {
+      if (sourcePath !== nextPath || truncated || capped !== raw) {
         yield* fileSystem
           .writeFileString(nextPath, capped)
           .pipe(
@@ -1790,14 +1804,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       return history;
     }
 
-    if (terminalId !== DEFAULT_TERMINAL_ID) {
+    if (terminalId !== DEFAULT_TERMINAL_ID || !hasLegacyHistoryName(threadId)) {
       return new BoundedTerminalHistory(historyLineLimit, "", historyByteLimit);
     }
 
-    const legacyPath = legacyHistoryPath(threadId);
+    const legacyPath = path.join(logsDir, legacyHistoryName(threadId));
     if (
-      !(yield* fileSystem
-        .exists(legacyPath)
+      !(yield* historyExists(legacyPath)
         .pipe(
           Effect.mapError(
             (cause) =>
@@ -1839,17 +1852,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     threadId: string,
     terminalId: string,
   ) {
-    yield* fileSystem.remove(historyPath(threadId, terminalId), { force: true }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("failed to delete terminal history", {
-          threadId,
-          terminalId,
-          error,
-        }),
-      ),
-    );
-    if (terminalId === DEFAULT_TERMINAL_ID) {
-      yield* fileSystem.remove(legacyHistoryPath(threadId), { force: true }).pipe(
+    const paths = new Set([
+      historyPath(threadId, terminalId),
+      path.join(logsDir, encodedHistoryName(threadId, terminalId)),
+    ]);
+    if (terminalId === DEFAULT_TERMINAL_ID && hasLegacyHistoryName(threadId))
+      paths.add(path.join(logsDir, legacyHistoryName(threadId)));
+    for (const filePath of paths) {
+      yield* historyExists(filePath).pipe(
+        Effect.flatMap((exists) => exists ? fileSystem.remove(filePath, { force: true }) : Effect.void),
         Effect.catch((error) =>
           Effect.logWarning("failed to delete terminal history", {
             threadId,
@@ -1864,16 +1875,19 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const deleteAllHistoryForThread = Effect.fn("terminal.deleteAllHistoryForThread")(function* (
     threadId: string,
   ) {
-    const threadPrefix = `${toSafeThreadId(threadId)}_`;
+    const threadPart = toSafeThreadId(threadId);
+    const hashedPart = hashedHistoryThreadPart(threadId);
     const entries = yield* fileSystem
       .readDirectory(logsDir, { recursive: false })
       .pipe(Effect.orElseSucceed(() => [] as Array<string>));
     yield* Effect.forEach(
       entries.filter(
         (name) =>
-          name === `${toSafeThreadId(threadId)}.log` ||
-          name === `${legacySafeThreadId(threadId)}.log` ||
-          name.startsWith(threadPrefix),
+          name === `${threadPart}.log` ||
+          name === `${hashedPart}.log` ||
+          (hasLegacyHistoryName(threadId) && name === legacyHistoryName(threadId)) ||
+          name.startsWith(`${threadPart}_`) ||
+          name.startsWith(`${hashedPart}_`),
       ),
       (name) =>
         fileSystem.remove(path.join(logsDir, name), { force: true }).pipe(
