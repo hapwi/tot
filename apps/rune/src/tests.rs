@@ -505,7 +505,7 @@ fn conversation_heading_messages_and_composer_share_one_centered_column() {
                 "{width}: {name} {left} {size}, composer {x} {w}"
             );
         }
-        let [sx, sy, sw, sh] = rect("send-button");
+        let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
         assert!(sx >= x && sx + sw <= x + w && ((sy + sh / 2.) - (y + h / 2.)).abs() <= 1.);
         assert_eq!(
             elements
@@ -554,7 +554,7 @@ fn worker_threads_show_recorded_reasoning_without_a_composer() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("worker-reasoning")
             && e.text.as_deref() == Some("Medium")));
-        for key in ["composer", "message", "send-button", "attach-files"] {
+        for key in ["composer", "message", "send-button", "dictation-button", "attach-files"] {
             assert!(find(&rt, key).is_none(), "{key} visible on a read-only worker");
         }
         rt.state.editor = TextEdit::new("Do not send");
@@ -1396,6 +1396,51 @@ fn first_working_receipt_invalidates_an_unchanged_snapshot() {
 }
 
 #[test]
+fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
+    let message = |id: &str, role: &str, run: &str, second: u8, position: u64, streaming: bool| {
+        serde_json::from_value::<Message>(json!({
+            "id": id, "role": role, "run_id": run, "text": id,
+            "created_at": format!("2026-12-01T12:00:{second:02}.000Z"),
+            "position": position, "streaming": streaming,
+        })).unwrap()
+    };
+    let first = || message("first", "user", "first-run", 1, 1, false);
+    let later = || message("later", "user", "later-run", 2, 2, false);
+    let update = |streaming| message("early-progress", "assistant", "first-run", 3, 5, streaming);
+    let early_reply = || message("early-reply", "assistant", "first-run", 4, 3, false);
+    let later_reply = || message("later-reply", "assistant", "later-run", 5, 4, false);
+    let page = |messages| HistoryPage { messages, older: None, tracked_send: None };
+    let mut s = state("http://127.0.0.1:1", false);
+    s.older_messages = vec![first()];
+    s.messages = vec![later(), early_reply(), later_reply()];
+    assert!(s.recent_loaded(page(vec![later(), update(true), early_reply(), later_reply()])));
+    assert!(s.recent_loaded(page(vec![later(), update(false), early_reply(), later_reply()])));
+    let ids: Vec<_> = s.older_messages.iter().chain(&s.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect();
+    assert_eq!(ids, ["first", "later", "early-progress", "early-reply", "later-reply"]);
+    assert!(!s.messages[1].streaming);
+
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for width in [1180., 390.] {
+        rt.set_viewport((width, 760.), 1.);
+        settle(&mut rt);
+        assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
+        assert!(find(&rt, "entry/early-reply/sender").is_none());
+        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
+        let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
+        assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));
+    }
+    rt.state.recent_loaded(page(vec![
+        first(), message("later", "user", "first-run", 2, 2, false), update(false),
+        early_reply(),
+    ]));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/early-progress/earlier-request").is_none(), "same-run steering stays together");
+}
+
+#[test]
 fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = (10..40).map(|i| reply(&format!("m{i}"))).collect();
@@ -1720,6 +1765,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     let mut s = state(&endpoint, false);
     s.catalog.ordered_chat_delivery = true;
+    if persona_thread.is_none() {
+        s.catalog.activity_workers = Some(serde_json::from_value(json!([{
+            "threadId":"background-worker", "rootThreadId":"other-thread"
+        }])).unwrap());
+    }
     let page = if let Some(thread) = persona_thread {
         s.catalog.ordered_persona_delivery = true;
         s.catalog.personas = serde_json::from_value(json!([{
@@ -1759,8 +1809,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
+    if persona_thread.is_none() {
+        assert_main_prompt_pending(&rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Sending message"));
+    assert_eq!(send.label.as_deref(), Some("Message pending"));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -1815,6 +1869,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         thread::sleep(Duration::from_millis(5));
     }
 
+    if persona_thread.is_none() {
+        settle(&mut rt);
+        assert_main_prompt_pending(&rt);
+        assert!(find(&rt, "working-indicator").is_none());
+    }
+
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
     rt.state.messages = vec![];
     rt.state.reconcile();
@@ -1839,9 +1899,105 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert!(rt.state.thread_starting(), "an older send cannot finish the current one");
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
+    if persona_thread.is_none() {
+        for (receipt_id, phase, label) in [
+            (id1.as_str(), "working", None),
+            (id2.as_str(), "queued", Some("Queued")),
+            (id2.as_str(), "starting", Some("Starting")),
+            (id2.as_str(), "working", Some("Working")),
+        ] {
+            rt.state.recent_loaded(HistoryPage {
+                tracked_send: Some(serde_json::from_value(json!({
+                    "id": receipt_id, "working": true, "phase": phase,
+                })).unwrap()),
+                messages: vec![],
+                older: None,
+            });
+            rt.invalidate();
+            settle(&mut rt);
+            if let Some(label) = label {
+                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
+            } else {
+                assert_main_prompt_pending(&rt);
+            }
+        }
+    }
     rt.state.recent_loaded(receipt(&id2, false));
     assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none());
     server.join().unwrap();
+}
+
+fn assert_main_prompt_pending(rt: &Runtime<State>) {
+    let elements = rt.elements();
+    assert!(elements.iter().all(|e| e.exiting || !matches!(
+        e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+    )), "routine delivery status must not be visible");
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
+    assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
+        "1 worker in progress, Message pending. Open work in flight"
+    } else {
+        "Message pending"
+    }));
+}
+
+#[test]
+fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+    for width in [390., 1180.] {
+        for has_workers in [false, true] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.catalog.activity_workers = Some(if has_workers {
+                serde_json::from_value(json!([{
+                    "threadId":"background-worker", "rootThreadId":"other-thread"
+                }])).unwrap()
+            } else {
+                vec![]
+            });
+            let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
+            settle(&mut rt);
+            let composer = find(&rt, "composer").unwrap();
+            let slot = find(&rt, "composer-activity-slot").unwrap();
+            let card = find(&rt, "composer-activity");
+            let transcript = find(&rt, "transcript-stage").unwrap();
+            rt.update(|s, _| {
+                s.editor = TextEdit::new("One prompt");
+                assert!(s.send());
+            });
+            let page = Page::Main;
+            let id = rt.state.outbox.entries(&page)[0].id.clone();
+            let key = format!("entry/{id}");
+            settle(&mut rt);
+            let bubble = find(&rt, &key).unwrap();
+            for acknowledged in [false, true] {
+                if acknowledged {
+                    rt.update(|s, _| {
+                        s.outbox.apply_result(&page, &id, Ok(()), &s.host.clone(), None);
+                        s.recent_loaded(HistoryPage {
+                            messages: vec![serde_json::from_value(json!({
+                                "role": "user", "id": id, "text": "One prompt",
+                            })).unwrap()],
+                            older: None,
+                            tracked_send: Some(serde_json::from_value(json!({
+                                "id": id, "working": true, "phase": "received",
+                            })).unwrap()),
+                        });
+                        s.reconcile();
+                    });
+                    settle(&mut rt);
+                }
+                assert_main_prompt_pending(&rt);
+                assert_eq!(find(&rt, "composer").unwrap(), composer);
+                assert_eq!(find(&rt, "composer-activity-slot").unwrap(), slot);
+                assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
+                assert_eq!(find(&rt, &key).unwrap(), bubble);
+                if has_workers {
+                    assert_eq!(find(&rt, "composer-activity"), card);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2240,9 +2396,9 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             let key = format!("entry/{id}");
             let snapshot = |rt: &Runtime<State>| {
                 let elements = rt.elements();
-                let [_, top, _, height] = find(rt, "transcript").unwrap();
-                assert!(elements.iter().all(|e| e.rect[1] < top || e.rect[1] >= top + height
-                    || !matches!(e.text.as_deref(), Some("Sending…" | "Sent"))), "routine delivery label in {page:?} at {width}");
+                assert!(elements.iter().all(|e| e.exiting || !matches!(
+                    e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+                )), "routine delivery label in {page:?} at {width}");
                 assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));
@@ -2992,9 +3148,12 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     settle(&mut rt);
     let single = find(&rt, "composer").unwrap();
     let controls_bottom = |rt: &Runtime<State>, [_, y, _, h]: [f32; 4]| {
-        for key in ["attach-files", "send-button"] {
-            let [_, by, _, bh] = find(rt, key).unwrap();
-            assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+        for key in ["attach-files", "send-button", "dictation-button"] {
+            if let Some([_, by, _, bh]) = find(rt, key) {
+                assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+            } else {
+                assert_eq!(key, if rt.state.editor.text.is_empty() { "send-button" } else { "dictation-button" });
+            }
         }
     };
     controls_bottom(&rt, single);
@@ -3183,7 +3342,7 @@ fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
+fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view() {
     for width in [390., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Main;
@@ -3192,7 +3351,7 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         rt.frame(0.);
         let elements = rt.elements();
         let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
-        assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
+        assert_eq!(find("dictation-button").label.as_deref(), Some("Dictate message"));
         let [sx, _, sw, _] = find("voice-strip").rect;
         let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
         let [x, _, w, _] = find(surface).rect;
@@ -3224,13 +3383,13 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
         assert!(elements.iter().all(|e|
-            e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
+            e.key.as_deref() != Some("voice-retry")));
     }
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_phone_stays_visible_when_hovered_directly() {
+fn tot_chat_live_voice_button_stays_visible_without_hover() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
     rt.frame(0.);
     let opacity = |rt: &Runtime<State>| {
@@ -3238,25 +3397,21 @@ fn tot_chat_phone_stays_visible_when_hovered_directly() {
     };
     let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
     let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
-    assert!(opacity(&rt) < 0.01, "phone is hidden at rest");
+    assert!(opacity(&rt) > 0.99, "Live Voice is visible at rest");
     rt.pointer_move(row_x + 24., row_y + row_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "hovering the row reveals the phone");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible on row hover");
     rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the revealed phone stays visible under the pointer");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible under the pointer");
     rt.pointer_leave();
     settle(&mut rt);
-    assert!(opacity(&rt) < 0.01, "leaving the row hides the phone again");
-    // A direct entry from the row below must reveal the same control.
-    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible when the pointer leaves");
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
+fn tot_chat_unread_dot_keeps_trailing_edge_beside_phone() {
     let opacity = |rt: &Runtime<State>, key: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
     };
@@ -3274,12 +3429,12 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let dot = find(&rt, "sidebar-unread/main").unwrap();
         let phone = find(&rt, "main-call").unwrap();
         let row_end = row[0] + row[2];
-        assert!(opacity(&rt, "main-call") < 0.01, "phone hidden at rest");
+        assert!(opacity(&rt, "main-call") > 0.99, "Live Voice is visible at rest");
         assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
         assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
         assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
 
-        // Hover reveals the phone beside the dot; nothing moves.
+        // Hover does not move the phone or unread dot.
         rt.pointer_move(row[0] + 24., centre_y(row));
         settle(&mut rt);
         assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
@@ -3292,7 +3447,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         rt.pointer_leave();
         settle(&mut rt);
 
-        // Keyboard focus on the row reveals the same layout.
+        // Keyboard focus on the row preserves the same layout.
         for _ in 0..30 {
             if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
                 break;
@@ -3302,7 +3457,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         }
         assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
         settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99, "keyboard focus reveals the phone");
+        assert!(opacity(&rt, "main-call") > 0.99, "the phone stays visible on keyboard focus");
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
 
         // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
@@ -3326,7 +3481,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.frame(0.);
         press(&mut rt, "main-call");
-        rt.frame(0.);
+        settle(&mut rt);
         assert!(find(&rt, "main-call").is_none());
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
     }
@@ -3341,13 +3496,13 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
     rt.frame(0.);
     let elements = rt.elements();
     let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
-    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start voice call with Tot")));
+    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start Live Voice with Tot")));
     let row = find(&rt, "main").unwrap();
     assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
     press(&mut rt, "main-call");
     assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
     assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
-    rt.frame(0.);
+    settle(&mut rt);
     assert!(find(&rt, "voice-docked").is_some());
     assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
     press(&mut rt, "main");

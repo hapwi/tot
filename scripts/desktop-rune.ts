@@ -134,7 +134,7 @@ export function infoPlist(version: string, displayName = "Tot") {
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
     ["NSPrincipalClass", "NSApplication"],
-    ["NSMicrophoneUsageDescription", "Talk with Tot in Live Voice."],
+    ["NSMicrophoneUsageDescription", "Dictate a message or talk with Tot in Live Voice."],
   ];
   const body = entries
     .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${plistValue(value)}</string>`)

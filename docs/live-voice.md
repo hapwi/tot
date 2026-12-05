@@ -2,6 +2,14 @@
 
 Live Voice lets you talk with the main Tot chat from Rune desktop or the iPhone app. The call is saved in the Main Tot conversation. Requests are handled in spoken order and the call reads back verified updates at a quiet gap. Clients never receive the OpenAI key: the Tot host holds the GPT-Live connection.
 
+On Rune desktop, open the sidebar and select the phone beside **Tot chat** to start Live Voice. The microphone in the composer is for dictation instead.
+
+## Dictate a draft on desktop
+
+Select the composer microphone to record. Select **Finish dictation** to send the recording through your Tot host to OpenAI for transcription. Tot adds the words to the end of your editable draft and never sends the message for you. **Cancel dictation** discards the recording before upload.
+
+Desktop dictation uses the OpenAI key in **Settings › Providers › Live Voice** on the host. It does not start a call. On macOS, allow Tot to use the microphone in **System Settings › Privacy & Security › Microphone**. On Linux, Tot uses your default PipeWire or PulseAudio input, with ALSA as a fallback. The iPhone composer transcribes on the device and does not use this key.
+
 ## How Tot talks on a call
 
 Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.

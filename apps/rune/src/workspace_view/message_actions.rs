@@ -1,6 +1,6 @@
 //! Actions belong to a stable host message, including when history is paged or refreshed.
 use super::{Colors, META, label};
-use crate::{Page, State};
+use crate::State;
 use rune::{Cursor, El, row, text, TextStyle};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub(super) fn attach(item: El, s: &State, key: &str, id: Option<&str>, body: &st
                 tx.copy(copy.clone());
                 s.message_actions = None;
             }));
-    if let Some(id) = id.filter(|v| !v.is_empty()) && !matches!(s.page,Page::Worker{..}) && s.can_chat {
+    if let Some(id) = id.filter(|v| !v.is_empty()) && !s.page.is_worker() && s.can_chat {
         let reply = Reply { id: id.to_owned(), excerpt:body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect(), recipient: recipient.map(str::to_owned) };
         buttons = buttons.child(action("message-action-reply","Reply",c).on_press_tx(move |s: &mut State,tx| {
             s.reply_drafts.insert(s.page.clone(),reply.clone());

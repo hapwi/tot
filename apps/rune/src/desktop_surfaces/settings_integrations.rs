@@ -1852,6 +1852,12 @@ pub fn settings_browser_body<S: 'static>(
         Capability::Unsupported(reason) => ("Unavailable", reason, false),
     };
 
+    let sign_in_detail = if cfg!(target_os = "linux") {
+        "Tot does not connect to password vaults. This WebKit browser does not support passkeys or security keys."
+    } else {
+        "Tot does not connect to password vaults. Passkeys and security keys for third-party sites require Apple browser authorization that this build does not have."
+    };
+
     body = body.child(
         col()
             .w_full()
@@ -1883,7 +1889,7 @@ pub fn settings_browser_body<S: 'static>(
                             .child(txt("Tot on this device", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Tabs on this computer share one sign-in profile.",
+                                    "Tabs on this computer share one sign-in profile. Use Sign in privately in the browser menu to keep the tab out of Tot’s tools.",
                                     META,
                                     c.secondary,
                                 )
@@ -1896,10 +1902,10 @@ pub fn settings_browser_body<S: 'static>(
                         col()
                             .w_full()
                             .gap(2.)
-                            .child(txt("Saved passwords & passkeys", LABEL, c.text))
+                            .child(txt("Passkeys and autofill", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Stored on this device.",
+                                    sign_in_detail,
                                     META,
                                     c.secondary,
                                 )

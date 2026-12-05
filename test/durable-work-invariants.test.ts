@@ -221,36 +221,118 @@ test("prepared reports recover only from matching finished replies under all 24 
   }
 });
 
-test("a warmed report reconciler does not observe writes made through an independent store", () => {
+const externalReport = {
+  key: "worker-wake:external",
+  phase: "prepared",
+  text: "Exact result",
+  source: { sessionId: "session", runId: "run" },
+} as const;
+
+function saveReply(
+  writer: Store,
+  id: string,
+  options: { sessionId?: string; runId?: string; text?: string; streaming?: boolean } = {},
+) {
+  writer.put("messages", {
+    id,
+    project_id: "project",
+    role: "assistant",
+    text: options.text ?? externalReport.text,
+    created_at: at,
+  });
+  writer.set(`message-source:${id}`, {
+    itemId: id,
+    streaming: options.streaming ?? false,
+    sessionId: options.sessionId ?? externalReport.source.sessionId,
+    runId: options.runId ?? externalReport.source.runId,
+  });
+}
+
+test("a warmed reconciler acknowledges only the matching external reply without advancing gated work", () => {
   withStores((writer, observer) => {
     reconcileTaskReports(observer);
-    writer.set("worker-report:external", {
-      key: "worker-wake:external",
-      phase: "prepared",
-      text: "Exact result",
-      source: { sessionId: "session", runId: "run" },
-    });
-    writer.put("messages", {
-      id: "reply",
-      project_id: "project",
-      role: "assistant",
-      text: "Exact result",
-      created_at: at,
-    });
-    writer.set("message-source:reply", {
-      itemId: "reply",
-      streaming: false,
-      sessionId: "session",
-      runId: "run",
+    const autonomy = new AutonomousCoordination(
+      writer,
+      () => "env",
+      () => now,
+    );
+    const stop = { requestedAt: at };
+    const order = { version: 1, items: [{ workId: "approval-task", gate: "check" }] };
+    writer.transaction(() => {
+      writer.set("worker-report:external", externalReport);
+      writer.set(externalReport.key, { phase: "prepared" });
+      saveReply(writer, "wrong-session", { sessionId: "another" });
+      saveReply(writer, "wrong-run", { runId: "another" });
+      saveReply(writer, "wrong-text", { text: "A different result" });
+      saveReply(writer, "streaming", { streaming: true });
+      for (const workId of ["stopped-task", "approval-task"]) {
+        addWork(writer, workId);
+        writer.set(`workers:${workId}`, [accepted]);
+        autonomy.schedule({
+          ...accepted,
+          workId,
+          kind: "timer",
+          at,
+          timeZone: "UTC",
+          identity: "gated",
+          reason: "Continue exact owner",
+        });
+      }
+      writer.set("stop:stopped-task", stop);
+      writer.set("ordered-work", order);
     });
     reconcileTaskReports(observer);
     assert.equal(observer.get("worker-report:external")?.phase, "prepared");
-    const reopened = new Store(writer.directory);
-    try {
-      reconcileTaskReports(reopened);
-      assert.equal(reopened.get("worker-report:external")?.messageId, "reply");
-    } finally {
-      reopened.close();
-    }
+    assert.deepEqual(observer.get(externalReport.key), { phase: "prepared" });
+
+    writer.transaction(() => saveReply(writer, "finished"));
+    reconcileTaskReports(observer);
+
+    const delivered = writer.get("worker-report:external");
+    assert.equal(delivered?.phase, "delivered");
+    assert.equal(delivered?.messageId, "finished");
+    assert.deepEqual(writer.get(externalReport.key), { phase: "delivered" });
+    reconcileTaskReports(observer);
+    assert.deepEqual(writer.get("worker-report:external"), delivered);
+    new AutonomousCoordination(
+      observer,
+      () => "env",
+      () => now,
+    ).pump();
+    assert.deepEqual(observer.get("stop:stopped-task"), stop);
+    assert.deepEqual(observer.get("ordered-work"), order);
+    assert.deepEqual(
+      observer.db
+        .prepare("SELECT key FROM worker_wakes")
+        .all()
+        .map(({ key }) => key),
+      ["worker-wake:external"],
+    );
+  });
+});
+
+test("an external commit during reconciliation is visible on the next pass", () => {
+  withStores((writer, observer) => {
+    observer.set("worker-report:external", externalReport);
+    writer.transaction(() => saveReply(writer, "first"));
+    const unsubscribe = observer.subscribe((table, key) => {
+      if (table === "settings" && key === "worker-report:external") {
+        writer.transaction(() => {
+          writer.set("worker-report:later", {
+            ...externalReport,
+            key: "worker-wake:later",
+            text: "Another result",
+          });
+          saveReply(writer, "second", { text: "Another result" });
+        });
+      }
+    });
+
+    reconcileTaskReports(observer);
+    unsubscribe();
+    assert.equal(writer.get("worker-report:external")?.messageId, "first");
+    assert.equal(observer.get("worker-report:later")?.phase, "prepared");
+    reconcileTaskReports(observer);
+    assert.equal(writer.get("worker-report:later")?.messageId, "second");
   });
 });
