@@ -10,7 +10,7 @@ The main screen contains the continuing conversation, paginated history, native 
 
 Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Copy `Config/Local.xcconfig.example` to the ignored `Config/Local.xcconfig` to select a development team. Do not commit credentials, pairing links, device IDs or local build products. Numeric bundle metadata is development metadata, not release evidence.
 
-The shared iPhone simulator uses the same `dev.tot.native` app identity for every revision so installing a new build replaces the old one without clearing its data. Use separate DerivedData paths or build numbers to distinguish test builds. Only override `TOT_IOS_SIMULATOR_BUNDLE_ID` on a dedicated simulator when a test explicitly needs isolated app data.
+The shared iPhone simulator uses the same `dev.tot.native` app identity for every revision so installing a new build replaces the old one without clearing its data. Use build numbers to distinguish revisions. Use the [simulator QA runner](../../docs/build-storage.md#iphone-simulator-qa) for repeat tests on a dedicated simulator. Only override `TOT_IOS_SIMULATOR_BUNDLE_ID` on a dedicated simulator when a test explicitly needs isolated app data.
 
 The main conversation keeps its native Liquid Glass composer and dictation. Channels and project conversations render on the iPhone in Rune at the device display scale, with the same host state. On the build Mac, install Rust and the iPhone and simulator targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. Intel simulators additionally need `x86_64-apple-ios`. Xcode builds the locked crate as a target dependency.
 

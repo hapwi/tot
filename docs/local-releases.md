@@ -56,6 +56,10 @@ checksums and logs remain for upload and retry. A failed backend packaging attem
 partial runtime package. Cleanup never scans or deletes source checkouts, dependencies, `dist/`,
 installed apps, host state, or another build's directories.
 
+Isolated startup smoke checks remove their own scratch after their process groups exit, including
+on failure or cancellation. If process exit cannot be confirmed, the check reports the retained path.
+Keep the build log outside scratch. See [Build and QA storage](build-storage.md) for read-only reporting.
+
 Publication writes `out/install/publication-vVERSION.json`, containing the verified GitHub release
 identity and asset digests. Final installer copies are removed only when their bytes and native
 build receipt match that publication and an independent installed Tot host or Mac app matches the

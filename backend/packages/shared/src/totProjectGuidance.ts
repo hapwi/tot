@@ -10,6 +10,9 @@ export const briefingGuidance =
 export const projectActionAuthority =
   "A PR grants no production authority. Deployment requires explicit approval for the target environment and audience. That approval covers routine effects needed by the approved workflow within that scope, such as its usual version record. Other production writes and real transactions require separate approval for the action and target. Preserve explicit prohibitions, stops and approval gates. If a limit conflicts with a required effect, hold only that step and report the conflict.";
 
+export const projectBuildStorageGuidance =
+  "For storage-heavy builds or tests, use the project's existing compatible cache and an authorized idle QA device. Coordinate shared caches and devices instead of creating copies for each run. Keep results and release artifacts outside run scratch. After owned processes exit, remove only scratch created exclusively for that run. If ownership or liveness is uncertain, retain it. For storage reports, measure free space on the execution host and report the sizes of known output paths, which are active, and what was retained. Do not clean arbitrary project outputs or installed apps.";
+
 export const matchesUserLines = (request: string, excerpt: string) =>
   `\n${request}\n`.includes(`\n${excerpt}\n`);
 

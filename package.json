@@ -20,6 +20,7 @@
     "desktop:rune:build": "node scripts/desktop-rune.ts build",
     "desktop:rune:build:mac": "node scripts/desktop-rune.ts build darwin-arm64",
     "desktop:rune:verify": "node scripts/desktop-rune.ts verify",
+    "test:rune": "node scripts/desktop-rune.ts test",
     "desktop:rune:install": "node scripts/desktop-rune.ts install",
     "chat:build": "node scripts/tot-chat-build.ts",
     "chat": "node --env-file-if-exists=.env.local scripts/chat.ts",

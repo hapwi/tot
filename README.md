@@ -160,4 +160,6 @@ Tot is a standalone app with its own backend derived from T3 Code. That source r
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and [image provenance](docs/images/README.md) for the fictional demo walkthrough.
 
+See [Build and QA storage](docs/build-storage.md) for cache reuse, read-only disk reporting, and scratch cleanup.
+
 Build and publish native desktop releases without GitHub Actions using the [local release workflow](docs/local-releases.md). In-app updates use the same verified release assets.
