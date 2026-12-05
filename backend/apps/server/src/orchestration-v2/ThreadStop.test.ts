@@ -4,6 +4,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -21,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as EventStore from "./EventStore.ts";
+import * as EventSink from "./EventSink.ts";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -36,6 +38,9 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import { continueRestartedRun } from "./RestartContinuation.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -169,6 +174,151 @@ const delegate = (parentThreadId: ThreadId, task: string) =>
     const projection = yield* orchestrator.getThreadProjection(parentThreadId);
     return projection.subagents.find((candidate) => candidate.prompt === task)!.childThreadId!;
   });
+
+it.effect.each(["unchanged", "existing hold", "new hold", "changed checkout", "stop"] as const)(
+  "recovers a worker queue after two server shutdowns with %s",
+  (disposition) => Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const events = yield* EventSink.EventSinkV2;
+    yield* settings.updateSettings({ continueThreadsAfterServerUpdate: true });
+    const parentThreadId = ThreadId.make("tot-project-bot:restart-queue");
+    yield* createWatchingThread(parentThreadId, 73);
+    yield* send(parentThreadId, "Own the fixture", "start_immediately");
+    const threadId = yield* delegate(parentThreadId, "Keep the original workspace");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("worker-restart-checkout"),
+      threadId,
+      branch: "work/restart-queue",
+      worktreePath: process.cwd(),
+    });
+    const advanceRun = (run: OrchestrationV2Run, status: "running" | "completed") =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* events.write({
+          commandId: CommandId.make(`fixture:${status}:${run.id}`),
+          events: [{
+            id: EventId.make(`fixture:${status}:${run.id}`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status, startedAt: now, completedAt: status === "completed" ? now : null },
+          }],
+        });
+      });
+    const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    yield* advanceRun(original, "running");
+    for (const text of ["Scope coordination", "Later follow-up"]) {
+      const key = text.replaceAll(" ", "-");
+      assert.equal((yield* threads.sendToThread({
+        projectId: ProjectId.make("project:thread-stop"),
+        commandId: CommandId.make(`queue:${key}`),
+        threadId,
+        messageId: MessageId.make(`queue:${key}`),
+        text,
+        attachments: [],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "mcp",
+      })).delivery, "queued");
+    }
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const [, first, second] = before.runs;
+    const hold = () => orchestrator.dispatch({
+      type: "queue.hold", commandId: CommandId.make("fixture:explicit-hold"), threadId,
+    });
+    if (disposition === "existing hold") yield* hold();
+    let resumed = original;
+    for (let cut = 0; cut < 2; cut += 1) {
+      yield* TestClock.adjust(1000);
+      const sourceRunId = resumed.id;
+      yield* recovery.reconcile("shutdown");
+      const held = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(held.runs.find((run) => run.id === sourceRunId)?.status, "cancelled");
+      assert.deepEqual(held.runs.filter((run) => run.status === "queued").map((run) => run.queueHeld), [true, true]);
+      if (cut === 1) {
+        if (disposition === "new hold") yield* hold();
+        if (disposition === "changed checkout")
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("fixture:change-branch"),
+            threadId,
+            branch: "work/other-branch",
+          });
+        if (disposition === "stop") {
+          const commandId = CommandId.make("fixture:pending-restart");
+          yield* events.writeWithEffects({
+            commandId, events: [],
+            effects: [{
+              id: `effect:restart-continuation:${sourceRunId}`,
+              commandId, threadId,
+              request: { type: "provider-runtime.continue", sourceRunId },
+            }],
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.stop", commandId: CommandId.make("fixture:stop"), threadId,
+          });
+        }
+      }
+      yield* continueRestartedRun({ threadId, sourceRunId });
+      const recovered = yield* orchestrator.getThreadProjection(threadId);
+      if (cut === 1 && disposition === "stop") {
+        assert.deepEqual(recovered.runs.map((run) => run.status), ["cancelled", "queued", "queued", "cancelled"]);
+        assert.deepEqual(recovered.runs.filter((run) => run.status === "queued").map((run) => run.queueHeld), [true, true]);
+        return;
+      }
+      resumed = recovered.runs.at(-1)!;
+      assert.equal(resumed.restartContinuationOfRunId, sourceRunId);
+    }
+    const releasesQueue = disposition === "unchanged";
+    const waitForQueuedStart = (runId: RunId, afterSequence: number) =>
+      events.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(({ event }) =>
+          event.type === "run.updated" && event.payload.id === runId && event.payload.status === "starting",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+    const beforeCompletion = yield* orchestrator.getThreadEventSequence(threadId);
+    yield* advanceRun(resumed, "completed");
+    if (releasesQueue) yield* waitForQueuedStart(first!.id, beforeCompletion);
+    else assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(after.runs.map((run) => run.status), [
+      "cancelled", releasesQueue ? "starting" : "queued", "queued", "cancelled", "completed",
+    ]);
+    assert.deepEqual(
+      after.messages.filter((message) => message.id === first!.userMessageId).map((message) => message.text),
+      ["Scope coordination"],
+    );
+    assert.deepEqual(
+      after.messages.filter((message) => message.id === second!.userMessageId).map((message) => message.text),
+      ["Later follow-up"],
+    );
+    assert.equal(after.thread.id, threadId);
+    assert.equal(after.thread.worktreePath, process.cwd());
+    assert.equal(after.thread.branch, disposition === "changed checkout" ? "work/other-branch" : "work/restart-queue");
+    if (releasesQueue) {
+      const beforeFirstCompletion = yield* orchestrator.getThreadEventSequence(threadId);
+      yield* advanceRun(after.runs.find((run) => run.id === first!.id)!, "completed");
+      yield* waitForQueuedStart(second!.id, beforeFirstCompletion);
+      const drained = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(drained.runs.map((run) => run.status), [
+        "cancelled", "completed", "starting", "cancelled", "completed",
+      ]);
+    } else {
+      assert.deepEqual(after.runs.filter((run) => run.status === "queued").map((run) => run.queueHeld), [true, true]);
+    }
+  }).pipe(Effect.provide(ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(IdAllocator.layer),
+    Layer.provideMerge(layerTest),
+    Layer.provideMerge(TestClock.layer()),
+  ))),
+);
 
 it.effect.each(["stop", "approval", "held queue"] as const)(
   "rejects a project-bot follow-up when a worker %s wins before dispatch",
