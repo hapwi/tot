@@ -324,18 +324,12 @@ struct ComposerDictationLifecycle: ViewModifier {
     var covered = false
 
     func body(content: Content) -> some View {
+        @Bindable var dictation = dictation
         content
             .onChange(of: scene, initial: true) { _, phase in dictation.sceneChanged(phase) }
             .onChange(of: covered || chatCovered) { _, hidden in if hidden { dictation.cancel() } }
             .onDisappear { dictation.cancel() }
-            .alert(
-                "Dictation",
-                isPresented: Binding(
-                    get: { dictation.notice != nil },
-                    set: { if !$0 { dictation.notice = nil } }
-                ),
-                presenting: dictation.notice
-            ) { notice in
+            .alert("Dictation", item: $dictation.notice) { notice in
                 if notice.offersDownload {
                     Button("Download speech model") { dictation.prepareSpeechModel() }
                     Button("Not now", role: .cancel) {}
