@@ -6,6 +6,10 @@
 
 - If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
+### Desktop
+
+- Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
