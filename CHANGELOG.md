@@ -2,18 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.16.0
-
-### Chat
-
-- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
-
-### Projects and workers
-
-- Browser tools in project chats, workers, and personas wait briefly for the sending computer’s browser details, just like Main Tot. Scheduled work stays on its original browser unless you explicitly switch it.
-- Project workers can use the same shared skills as the request that started their work.
-- Tot gives private workers shorter instructions focused on their assignment and carries existing merge approval to the worker who owns the PR. Required checks, approvals and holds still apply.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -73,6 +61,22 @@ Candidate: 1.16.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.16.0 - 2026-12-05
+
+### Chat
+
+- When a connection returns, Tot’s host skips superseded draft reply updates so chat can catch up with less data.
+
+### Projects and workers
+
+- Browser tools in project chats, workers, and personas wait briefly for the sending computer’s browser details, just like Main Tot. Scheduled work stays on its original browser unless you explicitly switch it.
+- Project workers can use the same shared skills as the request that started their work.
+- Tot gives private workers shorter instructions focused on their assignment and carries existing merge approval to the worker who owns the PR. Required checks, approvals and holds still apply.
+
+<!--
+Verified private Stable release 470650739, source 81cf061444ab5d237ca9a51434f60f77062faa9f, 12 assets.
+-->
 
 ## 1.15.1 - 2026-12-05
 
