@@ -566,13 +566,8 @@ pub(super) fn error(s: &State) -> Option<&str> {
         && s.can_operate
     {
         let current = match target {
-            Target::Queued { run, .. } => {
-                s.turn_control
-                    .detail(s)
-                    .and_then(|detail| detail.queued(run))
-                    .as_ref()
-                    == Some(target)
-            }
+            Target::Queued { environment, .. } => target.visible_in(&s.page) &&
+                s.turn_control.detail(s).is_none_or(|detail| detail.environment_id == *environment),
             Target::RecoverWorktree { .. } => {
                 s.turn_control.detail(s).and_then(WorkerDetail::recover_worktree).as_ref() == Some(target)
             }
@@ -804,6 +799,86 @@ mod tests {
             assert_eq!(target.request().1, json!({
                 "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
             }));
+        }
+    }
+
+    #[test]
+    fn worker_queue_cancel_uses_native_http_and_keeps_rejection_visible_after_refresh() {
+        use crate::tests::{find, press, settle};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        for confirmed in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let mut state = queue_fixture(false, false);
+            state.host = crate::tests::state(&endpoint, false).host;
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), "POST /api/agent/native-control HTTP/1.1");
+                let mut content_length = 0;
+                let mut has_origin = false;
+                let mut has_request_marker = false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    let (name, value) = line.split_once(':').unwrap();
+                    match name.to_ascii_lowercase().as_str() {
+                        "content-length" => content_length = value.trim().parse().unwrap(),
+                        "origin" => has_origin = value.trim() == endpoint,
+                        "x-tot-request" => has_request_marker = value.trim() == "1",
+                        _ => {}
+                    }
+                }
+                assert!(has_origin && has_request_marker);
+                let mut body = vec![0; content_length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({
+                    "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
+                }));
+                let (status, response) = if confirmed {
+                    ("200 OK", json!({"status":"confirmed","environmentId":"env","threadId":"child","runId":"held"}))
+                } else {
+                    ("400 Bad Request", json!({"error":"That message is no longer queued."}))
+                };
+                let response = response.to_string();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            });
+            let mut rt = rune::Runtime::new(state, crate::view, (1000., 800.), rune::Env::new(true, 1.));
+            settle(&mut rt);
+            press(&mut rt, "cancel-queued/held");
+            press(&mut rt, "cancel-queued/held");
+            assert_eq!(rt.state.turn_control.sending.len(), 1);
+            let started = Instant::now();
+            while !rt.state.turn_control.sending.is_empty() {
+                poll(&mut rt.state, 1.);
+                assert!(started.elapsed() < Duration::from_secs(3));
+                std::thread::yield_now();
+            }
+            server.join().unwrap();
+            assert_eq!(rt.state.turn_control.detail.as_ref().unwrap().queue.iter()
+                .map(|run| run.run_id.as_str()).collect::<Vec<_>>(),
+                if confirmed { vec!["queued"] } else { vec!["held", "queued"] });
+            if !confirmed {
+                rt.state.turn_control.detail.as_mut().unwrap().queue.clear();
+                assert_eq!(error(&rt.state), Some("That message is no longer queued."));
+                rt.state.turn_control.detail = None;
+                assert_eq!(error(&rt.state), Some("That message is no longer queued."));
+                rt.invalidate();
+                settle(&mut rt);
+                assert!(rt.elements().iter().any(|el| !el.exiting &&
+                    el.text.as_deref() == Some("That message is no longer queued.")));
+                rt.state.page = Page::Main;
+                assert_eq!(error(&rt.state), None);
+            }
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(find(&rt, "cancel-queued/held").is_none());
         }
     }
 

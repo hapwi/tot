@@ -1779,8 +1779,10 @@ const layerWsRpc = (
                 .pipe(
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
-                    const detail = userFacingDispatchErrorMessage(cause);
-                    const rejectedBeforeCommit = command.type === "thread.delete" && (
+                    const exactQueueCancel = command.type === "queued-run.cancel" && command.expectedMessageId !== undefined;
+                    const detail = exactQueueCancel && cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                      ? cause.detail : userFacingDispatchErrorMessage(cause);
+                    const rejectedBeforeCommit = (command.type === "thread.delete" || exactQueueCancel) && (
                       cause instanceof Orchestrator.OrchestratorCommandRejectedError ||
                       cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
                     );
@@ -1897,6 +1899,17 @@ const layerWsRpc = (
                           sql, projection, input.projectBotAssignmentRunId, threadManagement.getThreadRecords,
                         ),
                   ),
+                  Effect.flatMap((projection) => {
+                    const runId = input.includeRunId;
+                    if (runId === undefined || projection.runs.some((run) => run.id === runId))
+                      return Effect.succeed(projection);
+                    return threadManagement.getThreadRecords(input.threadId, ["runs"], { runIds: [runId] }).pipe(
+                      Effect.map(({ runs }) => ({
+                        ...projection,
+                        runs: [...projection.runs, ...runs].sort((a, b) => a.ordinal - b.ordinal),
+                      })),
+                    );
+                  }),
                   Effect.mapError(
                     (cause) =>
                       new OrchestrationV2GetThreadProjectionError({

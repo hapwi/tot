@@ -8142,6 +8142,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       const queuedRun = projection.runs.find((candidate) => candidate.id === command.runId);
       if (queuedRun === undefined || queuedRun.status !== "queued") {
+        if (command.expectedMessageId !== undefined) {
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "That message is no longer queued.",
+          });
+        }
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -8151,6 +8158,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === queuedRun.userMessageId,
       );
+      if (command.expectedMessageId !== undefined && (
+        projection.thread.archivedAt !== null || projection.thread.deletedAt !== null ||
+        projection.thread.settledAt != null || projection.thread.settledOverride === "settled" ||
+        queuedMessage?.id !== command.expectedMessageId || queuedMessage.runId !== queuedRun.id ||
+        queuedMessage.delegatedCompletion !== undefined
+      )) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This message can no longer be cancelled independently.",
+        });
+      }
       if (queuedMessage?.delegatedCompletion !== undefined) {
         const now = yield* DateTime.now;
         yield* disposeDelegatedCompletionCohort({
@@ -11591,6 +11610,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.map((events): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(events)),
         mapDispatchError(command),
       );
+      if (command.type === "queued-run.cancel" && command.expectedMessageId !== undefined &&
+          !storedEvents.some(({ event }) => event.type === "run.updated" &&
+            event.payload.id === command.runId && event.payload.status === "cancelled" &&
+            event.payload.userMessageId === command.expectedMessageId)) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The saved cancellation belongs to a different message.",
+        });
+      }
       if (command.type === "queue.resume")
         yield* mapDispatchError(command)(startNextQueuedRun(command.threadId));
       return { sequence: receipt.resultSequence, storedEvents };
@@ -11637,7 +11666,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId: commandThreadId(command),
               commandType: command.type,
               rejectedAt,
-              error: cause instanceof Error ? cause.message : String(cause),
+              error: command.type === "queued-run.cancel" &&
+                cause._tag === "OrchestratorCommandRejectedError" && typeof cause.cause === "string"
+                ? cause.cause
+                : cause instanceof Error ? cause.message : String(cause),
             })
             .pipe(
               Effect.mapError(
@@ -11778,26 +11810,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.logWarning("Failed to finalize the previous delegated result", { threadId, cause }),
           ));
       }
-      yield* threadDispatch
-        .withLock(
-          threadId,
-          startNextQueuedRun(
+      // Removing a queued input did not free an executing slot.
+      const queueCancellation = stored.event.type === "run.updated" &&
+        stored.event.payload.status === "cancelled" &&
+        stored.event.payload.startedAt === null &&
+        stored.commandId !== null &&
+        Option.exists(yield* commandReceipts.getByCommandId(stored.commandId),
+          (receipt) => receipt.commandType === "queued-run.cancel");
+      if (!queueCancellation) {
+        yield* threadDispatch
+          .withLock(
             threadId,
-            stored.event.type === "run.updated"
-              ? {
-                  endedRunId: stored.event.payload.id,
-                  ...(stored.event.payload.status === "failed"
-                    ? { failedRunId: stored.event.payload.id }
-                    : {}),
-                }
-              : undefined,
-          ),
-        )
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
-          ),
-        );
+            startNextQueuedRun(
+              threadId,
+              stored.event.type === "run.updated"
+                ? {
+                    endedRunId: stored.event.payload.id,
+                    ...(stored.event.payload.status === "failed"
+                      ? { failedRunId: stored.event.payload.id }
+                      : {}),
+                  }
+                : undefined,
+            ),
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+            ),
+          );
+      }
       const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);
       if (parentThreadId !== undefined) {
         yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));

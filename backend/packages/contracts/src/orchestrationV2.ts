@@ -2950,6 +2950,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    expectedMessageId: Schema.optionalKey(MessageId),
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
@@ -3303,6 +3304,7 @@ export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2Dispatc
 
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
+  includeRunId: Schema.optionalKey(RunId),
   projectBotMessageIds: Schema.optionalKey(Schema.Array(MessageId).check(Schema.isMaxLength(32))),
   projectBotAssignmentRunId: Schema.optionalKey(RunId),
   recoverProjectBotCompletions: Schema.optionalKey(Schema.Boolean),

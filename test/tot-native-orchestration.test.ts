@@ -2820,7 +2820,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   const threadId = "worker";
   const environmentId = "native";
   const paused = nativeRun("current", threadId, "interrupted", { ordinal: 4 });
-  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true });
+  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true, startedAt: null });
   const other = nativeRun("other-held", threadId, "queued", { ordinal: 7, queueHeld: true });
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project" }),
@@ -2870,6 +2870,7 @@ test("native owner retires an exact pause and cancels only an exact queued messa
     commandId: commands[0]?.commandId,
     threadId,
     runId: queued.id,
+    expectedMessageId: queued.userMessageId,
   });
   assert.equal(other.status, "queued");
   assert.equal(other.queueHeld, true);
@@ -2905,17 +2906,21 @@ test("exact queue cancellation trusts a committed receipt even when bounded hist
     originId: "input", route: "worker", dispatch: "accepted",
   });
   const commands: ChatCommand[] = [];
+  const target = { action: "cancel-queued", environmentId, threadId, runId: held.id };
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
     commands.push(command);
+    if (commands.length === 1) throw new Error("The connection dropped.");
     worker.runs = [finished, neighbor];
     return { sequence: 42 };
   });
 
-  const exact = { action: "cancel-queued", environmentId, threadId, runId: held.id };
-  assert.deepEqual(await controlProjectWorker(f.chat, exact), {
+  await assert.rejects(controlProjectWorker(f.chat, target), /Cancellation could not be confirmed/);
+  assert.deepEqual(worker.runs, [finished, held, neighbor]);
+  assert.deepEqual(await controlProjectWorker(f.chat, target), {
     environmentId, threadId, runId: held.id, status: "confirmed",
   });
-  assert.equal(commands.length, 1);
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
   assert.equal((await controlProjectWorker(f.chat, { action: "read", threadId }))
     .queue?.map((entry) => entry.runId).join(), neighbor.id);
 });

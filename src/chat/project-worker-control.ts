@@ -271,6 +271,9 @@ export async function controlProjectWorker(
     typeof stop === "object" && stop?.threadId === threadId && stop.stopMode === "pause";
   const active = run.status !== "queued" && !terminalRunStatuses.has(run.status);
   const interrupted = ["interrupted", "cancelled"].includes(run.status);
+  const queuedInput = (item: ChatRun) => projection.messages.find((message) =>
+    message.id === item.userMessageId && message.runId === item.id &&
+    message.role === "user" && !message.delegatedCompletion);
   const queue = runs
     .filter((item) => item.status === "queued")
     .sort((left, right) => (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal))
@@ -281,7 +284,7 @@ export async function controlProjectWorker(
         held: item.queueHeld === true,
         ordinal: item.ordinal,
         summary: message?.text?.trim().split("\n", 1)[0]?.slice(0, 160),
-        canCancel: Boolean(message && !message.delegatedCompletion),
+        canCancel: Boolean(queuedInput(item)),
         modelSelection: item.modelSelection,
       };
     });
@@ -336,23 +339,34 @@ export async function controlProjectWorker(
   }
 
   if (action === "cancel-queued") {
-    const selected = queue.find((item) => item.runId === runId);
+    const selected = runs.find((item) => item.id === runId && item.status === "queued");
     if (!selected) throw new Error("That run is no longer queued. Refresh the worker.");
-    if (!selected.canCancel)
+    const message = queuedInput(selected);
+    if (!message)
       throw new Error("This run is not an independently cancellable queued message.");
     const commandId = "tot-worker-cancel-queued:" +
       createHash("sha256").update(JSON.stringify([environmentId, threadId, runId])).digest("hex");
     current();
-    // This native command rechecks the exact run is still queued under the thread lock.
-    const dispatch = await chat.command({ type: "queued-run.cancel", commandId, threadId, runId })
-      .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
-    const latest = await rpc.request("orchestration.getThreadProjection", { threadId });
+    try {
+      await chat.command({
+        type: "queued-run.cancel", commandId, threadId, runId, expectedMessageId: message.id,
+      });
+    } catch (error) {
+      current();
+      if (error instanceof Error && "rejectedBeforeCommit" in error && error.rejectedBeforeCommit === true)
+        throw error;
+      const latest = await rpc.request("orchestration.getThreadProjection", {
+        threadId, includeRunId: runId,
+      }).catch(() => null);
+      current();
+      if (latest?.thread.id !== threadId || !latest.runs.some((item) =>
+        item.id === runId && item.userMessageId === message.id &&
+        item.status === "cancelled" && item.startedAt === null))
+        throw new Error("Cancellation could not be confirmed. Reopen the worker and check whether the message is still queued.", { cause: error });
+    }
     current();
-    const cancelled = latest.thread.id === threadId &&
-      latest.runs.some((item) => item.id === runId && item.status === "cancelled");
-    if (!cancelled && !dispatch.ok) throw dispatch.error;
     chat.notify(["agents", "work"]);
-    return { ...target, runId, status: cancelled ? "confirmed" as const : "pending" as const };
+    return { ...target, runId, status: "confirmed" as const };
   }
 
   if (action === "stop") {
