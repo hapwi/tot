@@ -5043,7 +5043,8 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   browsers.register({
     instanceId: "22222222-2222-4222-8222-222222222222", label: "Paired Mac", engine: "rune-webkit",
   }, { device: { deviceId: "mac" } } as never);
-  t.mock.method(browsers, "workerTabClient", () => "retired-linux-electron");
+  t.mock.method(browsers, "workerTabClient", (_thread: string, tabId?: string) =>
+    tabId === "other-request-tab" ? host.clientId : "retired-linux-electron");
   t.mock.method(browsers, "call", async (clientId: string, _thread: string, action: string, { url }: { url: string }) => {
     assert.equal(action, "preview_open");
     const page = { device: browsers.client(clientId).label, url };
@@ -5056,6 +5057,8 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   const url = "https://example.test/routine";
   const open = async (tabId?: string) => (await f.invoke("tot_browser_open", { url, tabId }, claims)).result;
   assert.match((await open()).content[0].text, /not registered with the host/);
+  assert.match((await open("other-request-tab")).content[0].text, /not registered with the host/,
+    "a legacy routine cannot select another request's browser through an owned tab");
 
   run.userMessageId = "rebound-occurrence";
   f.store.set(`persona-request-kind:${threadId}:rebound-occurrence`, "routine");
@@ -6378,6 +6381,70 @@ test("an accepted browser request never follows a window that reconnects as anot
     true,
     "an expired legacy binding with unknown device provenance stays unresolved",
   );
+});
+
+test("signed conversation and worker browser calls wait for the same exact native input link", async (t) => {
+  for (const role of ["main", "project bot", "worker", "persona"] as const) {
+    await t.test(role, async (t) => {
+      const f = fixture(t);
+      const projectId = "project";
+      const threadId = role === "main" ? f.session.threadId :
+        role === "project bot" ? "tot-project-bot:browser-fixture" :
+        role === "persona" ? "tot-persona:browser-fixture" : "fixture-worker";
+      const runId = role === "main" ? "run" : `${threadId}:run`;
+      if (role !== "main") {
+        f.store.set("connection", { environmentId: "native", owner: "tot" });
+        f.store.set("chat-t3-runtime", { environmentId: "native" });
+        f.store.set("discovery", { projects: [{ id: projectId, title: "Fixture", workspaceRoot: f.directory }] });
+        const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+        if (role === "persona") actAs.save({ id: "browser-fixture", name: "Fixture", instructions: "Read the fixture." });
+        if (role !== "worker") {
+          const owner = role === "project bot" ? actAs.recipient(`project:${projectId}`).id : "browser-fixture";
+          actAs.bindThread(owner, threadId);
+          f.store.set(`act-as-thread-project:${threadId}`, projectId);
+        }
+        const thread = nativeThread(threadId, { projectId, creationSource: "server", activeProviderThreadId: "fixture-thread" });
+        f.projections.set(threadId, nativeProjection({
+          thread,
+          runs: [nativeRun(runId, threadId, "running", { providerThreadId: "fixture-thread", userMessageId: "accepted-message" })],
+          providerThreads: [{ id: "fixture-thread", providerInstanceId: "fixture-provider", providerSessionId: "provider-session" }] as ChatProjection["providerThreads"],
+        }));
+        bindActingFor(f.store, {
+          environmentId: "native", threadId, originId: "input", dispatch: "fixture-accepted", projectId,
+          ...(role === "worker" ? { route: "child", runId } : { route: "persona", messageId: "accepted-message" }),
+        });
+        if (role === "persona") f.chat.nativeMcp.bindPersonaBrowser(threadId, "accepted-message", "input");
+      }
+      f.store.set("provider-input:input", {
+        ...f.store.get("provider-input:input")!, nativeClient: true, observedAt: new Date().toISOString(),
+      });
+      const routes: unknown[][] = [];
+      f.chat.nativeMcp.browsers = {
+        call: async (client: string, thread: string, method: string) => {
+          routes.push([client, thread, method]);
+          return { structuredContent: { tabId: "synthetic-tab" }, content: [] };
+        },
+        callHost: async () => assert.fail("No host fallback for a desktop input"),
+      } as never;
+      const claims = { threadId, ...(role === "worker" && { kind: "project-apps" }) };
+      const listed = (await f.invoke(undefined, {}, claims)).result.tools;
+      assert.ok(listed.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+      const lateLink = setTimeout(() => {
+        f.store.set("work-client:input", { browserClientId: "exact-desktop", nativePreview: true });
+      }, 35);
+      try {
+        const result = await f.invoke("tot_browser_open", { url: "https://fixture.test/" }, claims);
+        assert.equal(result.result?.structuredContent?.tabId, "synthetic-tab", JSON.stringify(result));
+      } finally {
+        clearTimeout(lateLink);
+      }
+      assert.deepEqual(routes, [["exact-desktop", threadId, "preview_open"]]);
+      f.store.set("stop:input", true);
+      const stopped = await f.invoke("tot_browser_open", { url: "https://fixture.test/" }, claims);
+      assert.match(stopped.result?.content?.[0]?.text ?? stopped.error?.message ?? "", /stopped|no longer the exact active/i);
+      assert.equal(routes.length, 1, "a stop cannot dispatch another browser command");
+    });
+  }
 });
 
 test("persona browser discovery does not wait for its provider projection during MCP startup", async (t) => {
