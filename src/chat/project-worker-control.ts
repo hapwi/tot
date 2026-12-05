@@ -1,4 +1,5 @@
 import { idleThreadDeletionBlock } from "../../backend/packages/shared/src/idleThreadDeletion.ts";
+import { isProjectWorkerThread, isSupersededWorkerQuestion } from "../../backend/packages/shared/src/projectWorkerQuestion.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { mergeRetained } from "../accepted-runs.ts";
@@ -12,7 +13,7 @@ import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
+import { coordinatorEvent, latestExecutedRun, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 import { projectDecisionRunId } from "./project-reset-authority.ts";
 
@@ -471,7 +472,13 @@ export async function controlProjectWorker(
       ((action === "follow-up" || action === "set-model") && !active && !paused && queue.length && !queue.some((item) => item.held)))
   )
     throw new Error("The worker already has queued work. Read its state again after that work starts.");
-  if (projection.runtimeRequests.some((request) => request.status === "pending"))
+  const questionRun = action === "follow-up" && isProjectWorkerThread(thread)
+    ? latestExecutedRun(runs)
+    : undefined;
+  if (projection.runtimeRequests.some((request) => request.status === "pending" &&
+    !(questionRun && isSupersededWorkerQuestion(
+      request, runs, questionRun, projectDecisionRunId(projection, request),
+    ))))
     throw new Error("The worker has a pending decision.");
   const savedModel = nativeModelSelection(thread.modelSelection);
 

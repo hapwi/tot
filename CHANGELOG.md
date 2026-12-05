@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Unanswered coordination questions from earlier completed worker runs no longer block project bot follow-ups. Current questions and approvals still apply.
 - Project bots can still follow up with their own workers and read or answer pending worker questions if native tool discovery fails. Stops, holds, and approval requests still apply.
 
 - Agent terminals show who started a dev server, its status, and its output.

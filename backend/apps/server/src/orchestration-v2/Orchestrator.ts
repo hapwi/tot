@@ -1,5 +1,10 @@
 import { nativeFailureWakeDetail } from "./nativeFailureEvidence.ts";
 import { idleThreadDeletionRejection } from "@t3tools/shared/idleThreadDeletion";
+import {
+  isAsyncUserQuestion,
+  isProjectWorkerThread,
+  isSupersededWorkerQuestion,
+} from "@t3tools/shared/projectWorkerQuestion";
 import { verifyTotFactProof } from "../totFact.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
@@ -563,14 +568,6 @@ function withQueueHold(run: OrchestrationV2Run, queueHeld: boolean): Orchestrati
 function isPendingUserDecision(request: OrchestrationV2ThreadProjection["runtimeRequests"][number]) {
   return request.status === "pending" && request.kind !== "dynamic_tool_call" &&
     request.kind !== "auth_refresh";
-}
-
-function hasPendingUserDecision(projection: OrchestrationV2ThreadProjection, runId: RunId | undefined) {
-  return projection.runtimeRequests.some((request) => {
-    if (!isPendingUserDecision(request)) return false;
-    const owner = projection.nodes.find((node) => node.id === request.nodeId)?.runId;
-    return owner == null || owner === runId;
-  });
 }
 
 /**
@@ -4716,12 +4713,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.lineage.relationshipToParent === "subagent";
       if (projectWorkerFollowup) {
         const latest = latestExecutedRun(projection.runs);
+        const hasPendingDecision = Effect.gen(function* () {
+          for (const request of projection.runtimeRequests.filter(isPendingUserDecision)) {
+            const owner = projection.nodes.find((node) => node.id === request.nodeId)?.runId;
+            if (owner != null && owner !== latest?.id) continue;
+            if (owner == null && isAsyncUserQuestion(request)) {
+              // The command projection can omit historical nodes and question items.
+              const { node, item } = yield* projectionStore
+                .getRuntimeResponseContext(command.threadId, request.id)
+                .pipe(mapDispatchError(command));
+              if (isSupersededWorkerQuestion(request, projection.runs, latest, node?.runId ?? item?.runId))
+                continue;
+            }
+            return true;
+          }
+          return false;
+        });
         const blocked =
           latest !== null && (yield* stopReachedRun(command, command.threadId, latest.id))
             ? "The worker was stopped."
             : projection.runs.some((run) => run.status === "queued" && run.queueHeld)
               ? "The worker has held work."
-              : hasPendingUserDecision(projection, latest?.id)
+              : (yield* hasPendingDecision)
                 ? "The worker has a pending decision."
                 : null;
         if (blocked)
@@ -7707,6 +7720,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Runtime request ${command.requestId} is ${runtimeRequest.status}.`,
         });
+      }
+      if (command.answers !== undefined && isAsyncUserQuestion(runtimeRequest)) {
+        const ownerRunId = context.node?.runId ?? context.item?.runId;
+        if (ownerRunId != null) {
+          const { thread, runs } = yield* projectionStore
+            .getThreadRecords(command.threadId, ["runs"])
+            .pipe(mapDispatchError(command));
+          if (isProjectWorkerThread(thread) &&
+              isSupersededWorkerQuestion(runtimeRequest, runs, latestExecutedRun(runs), ownerRunId))
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "The question belongs to a previous worker run.",
+            });
+        }
       }
       if (runtimeRequest.responseCapability.type === "not_resumable") {
         return yield* new OrchestratorDispatchError({

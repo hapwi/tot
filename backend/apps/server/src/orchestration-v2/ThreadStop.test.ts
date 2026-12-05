@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -21,6 +22,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import { McpSchema, McpServer } from "effect/ai";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
+import * as ThreadSearch from "./ThreadSearch.ts";
 import * as EventStore from "./EventStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as TestClock from "effect/testing/TestClock";
@@ -371,6 +377,115 @@ it.effect.each(["stop", "approval", "held queue"] as const)(
     assert.deepEqual(after.runtimeRequests, before.runtimeRequests);
     assert.deepEqual(after.messages, before.messages);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a superseded worker question out of native pending tools and follow-up intake", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const server = yield* McpServer.McpServer;
+    const parentThreadId = ThreadId.make("tot-project-bot:stale-question");
+    yield* createWatchingThread(parentThreadId, 73);
+    yield* send(parentThreadId, "first", "start_immediately");
+    const threadId = yield* delegate(parentThreadId, "Consult another worker");
+    const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    const requestId = RuntimeRequestId.make("request:prior-coordination");
+    const nodeId = NodeId.make("node:prior-question");
+    const questions = [{ id: "scope", header: "Scope", question: "Can I own this file?", options: [] }];
+    const scope: McpInvocationContext.McpInvocationScope = {
+      environmentId: EnvironmentId.make("environment:stale-question"),
+      requestNamespace: "fixture:stale-question",
+      thread: {
+        threadId: parentThreadId,
+        providerSessionId: "fixture:stale-question",
+        providerInstanceId: instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    };
+    const identity = { name: "stale-question-fixture", version: "1" };
+    const client = McpSchema.McpServerClient.of({
+      clientId: 1, protocolVersion: "2025-06-18", clientCapabilities: {}, clientInfo: identity,
+      initializePayload: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: identity },
+      getClient: Effect.die("unused"),
+    });
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      server.callTool({ name, arguments: { threadId, ...args } }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    yield* projections.apply({
+      id: EventId.make("event:stale-question:request"),
+      type: "runtime-request.updated",
+      threadId, runId: first.id, nodeId, occurredAt: now,
+      payload: {
+        id: requestId, nodeId, providerTurnId: null, nativeRequestRef: null,
+        kind: "user_input", status: "pending", responseCapability: { type: "message" },
+        createdAt: now, resolvedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stale-question:item"),
+      type: "turn-item.updated",
+      threadId, runId: first.id, nodeId, occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:prior-coordination"), threadId, runId: first.id, nodeId,
+        providerThreadId: null, providerTurnId: null, parentItemId: null,
+        ordinal: 5, type: "user_input_request", title: "Confirm scope", status: "waiting",
+        nativeItemRef: null,
+        requestId, questions, startedAt: now, completedAt: null, updatedAt: now,
+      },
+    });
+    const complete = (run: OrchestrationV2Run) => projections.apply({
+      id: EventId.make(`event:complete:${run.id}`),
+      type: "run.updated", threadId, runId: run.id, occurredAt: now,
+      payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+    });
+    yield* complete(first);
+    const list = () => call("t3_pending_request_list");
+    const read = () => call("t3_pending_request_read", { requestId });
+    assert.deepEqual((yield* list()).structuredContent, { requestIds: [requestId] });
+    assert.deepEqual((yield* read()).structuredContent, { requestId, questions });
+
+    yield* send(threadId, "Apply the agreed scope", "start_immediately");
+    const second = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    assert.notEqual(second.id, first.id);
+    yield* complete(second);
+    const listed = yield* list();
+    const opened = yield* read();
+    const answered = yield* call("t3_pending_request_respond", { requestId, answers: { scope: "Yes" } });
+    const racedAnswer = yield* Effect.flip(orchestrator.dispatch({
+      type: "runtime-request.respond", threadId, requestId, answers: { scope: "Yes" },
+      commandId: CommandId.make("answer:after-supersession"),
+    }));
+    const followup = yield* Effect.result(orchestrator.dispatch({
+      type: "message.dispatch", threadId,
+      commandId: CommandId.make("continue:after-stale-question"),
+      messageId: MessageId.make("continue:after-stale-question"),
+      text: "Continue the existing assignment.", attachments: [], deliveryIntent: "auto",
+      dispatchMode: { type: "start_immediately" }, senderThreadId: parentThreadId,
+      createdBy: "agent", creationSource: "mcp",
+    }));
+    assert.deepEqual({
+      pending: listed.structuredContent,
+      readError: opened.isError,
+      answerError: answered.isError,
+      racedAnswer: racedAnswer.cause,
+      followup: followup._tag === "Failure" ? String(followup.failure.cause) : "accepted",
+    }, {
+      pending: { requestIds: [] }, readError: true, answerError: true,
+      racedAnswer: "The question belongs to a previous worker run.",
+      followup: "accepted",
+    });
+    assert.equal((yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status, "pending");
+  }).pipe(Effect.provide(McpHttpServer.layerThreadToolkit.pipe(
+    Layer.provideMerge(McpServer.McpServer.layer),
+    Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+    Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),
+    Layer.provideMerge(layerTest),
+  ))),
 );
 
 const threadState = (threadId: ThreadId) =>

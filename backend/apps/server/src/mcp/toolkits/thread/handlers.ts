@@ -9,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isProjectWorkerThread, isSupersededWorkerQuestion } from "@t3tools/shared/projectWorkerQuestion";
 
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -49,26 +51,35 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   return { sequence: result.sequence };
 });
 
+const pendingQuestions = Effect.fn("mcp.pendingQuestions")(function* (threadId?: ThreadId) {
+  const context = yield* readThread(threadId, ["runs", "runtimeRequests", "turnItems"]);
+  const { projection } = context;
+  const latest = isProjectWorkerThread(projection.thread) ? latestExecutedRun(projection.runs) : null;
+  const items = new Map(projection.turnItems.flatMap((item) =>
+    item.type === "user_input_request" ? [[item.requestId, item] as const] : []));
+  const questions = projection.runtimeRequests.flatMap((request) => {
+    if (request.kind !== "user_input" || request.status !== "pending") return [];
+    const item = items.get(request.id);
+    if (isSupersededWorkerQuestion(
+      request, projection.runs, latest, item && item.nodeId === request.nodeId ? item.runId : null,
+    )) return [];
+    return [{ request, item }];
+  });
+  return { ...context, questions };
+});
+
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
 }) {
-  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"]);
-  const request = context.projection.runtimeRequests.find(
-    (request) =>
-      request.id === input.requestId &&
-      request.kind === "user_input" &&
-      request.status === "pending",
-  );
-  const item = context.projection.turnItems.find(
-    (item) => item.type === "user_input_request" && item.requestId === input.requestId,
-  );
-  if (request === undefined || item?.type !== "user_input_request")
+  const context = yield* pendingQuestions(input.threadId);
+  const question = context.questions.find(({ request }) => request.id === input.requestId);
+  if (!question?.item)
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "The pending user-input request was not found.",
     });
-  return { ...context, request, item };
+  return { ...context, item: question.item };
 });
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
@@ -199,12 +210,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_pending_request_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
-      return {
-        requestIds: projection.runtimeRequests
-          .filter((request) => request.kind === "user_input" && request.status === "pending")
-          .map((request) => request.id),
-      };
+      const { questions } = yield* pendingQuestions(input.threadId);
+      return { requestIds: questions.map(({ request }) => request.id) };
     }),
   ),
   t3_pending_request_read: McpToolAccess.reads((input) =>
