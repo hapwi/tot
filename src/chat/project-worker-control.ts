@@ -57,7 +57,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. An exactly owned settled run can be inspected but not resumed. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. A settled run is read-only. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -187,7 +187,7 @@ export async function controlProjectWorker(
   botThreadId?: string,
   pauseOriginId?: string,
   clientAccess?: { deviceId: string | null },
-  authorizeChange?: () => Promise<string | undefined>,
+  authorizeChange?: (exactRun: boolean) => Promise<string | undefined>,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
@@ -316,8 +316,13 @@ export async function controlProjectWorker(
       ? "This worker was cancelled and settled. It cannot be resumed. Verify what remains before starting separate work."
       : "This worker is settled and cannot be changed here.");
   if (authorizeChange) {
-    pauseOriginId = await authorizeChange();
+    pauseOriginId = await authorizeChange(run.id === runId && (paused || run.status === "completed" || active));
     current();
+    const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId);
+    if (!currentOwner || currentOwner.stopped || currentOwner.dispatch !== owner.dispatch ||
+        currentOwner.originId !== owner.originId ||
+        JSON.stringify(store.get(`stopped-run:${run.id}`)) !== JSON.stringify(stop))
+      throw new Error("The worker's stop or ownership changed. Read its current state.");
   }
 
   if (recoverWorktree) {
@@ -570,6 +575,8 @@ export async function controlProjectWorker(
 
   const limitedResume = action === "resume" && failure?.class === "usage_limit";
   if (limitedResume && (stop || queue.length)) throw new Error("This worker has stopped or queued work.");
+  if (action === "resume" && run.status === "completed")
+    throw new Error("This run completed. Use follow-up for authorized remaining work on the still-open worker.");
   if (action === "resume" && !limitedResume && (!paused || !interrupted))
     throw new Error("Wait for the exact paused run before resuming.");
   if ((action === "follow-up" || modelOnlyHandoff || limitedSwitch) && !replay && !effortHandoff &&

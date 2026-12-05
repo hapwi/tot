@@ -22,6 +22,8 @@
 
 ### Projects and workers
 
+- An unrelated project chat message no longer blocks a worker follow-up you already authorized in the same turn. Stops, holds, and pending decisions still apply.
+- A project bot can answer the exact worker question it was notified about after the worker receives a follow-up. Approval requests still need your decision.
 - Project bots can start a handoff from your verified request and follow-ups without repeating them word for word. Your limits, holds, and approval requirements still apply.
 
 ### Development and packaging
