@@ -61,6 +61,7 @@ type ThreadOptions = {
   context?: NonNullable<ChatMessage["context"]>;
   participants?: Persona[];
   workerControlEvidence?: string;
+  workerBriefEvidence?: string;
   mayDispatch?: () => boolean;
 };
 type Pending = {
@@ -1040,7 +1041,9 @@ export class PersonaThreads {
               ? this.actAs.briefUpdate(persona)
               : this.actAs.brief(persona);
       const workerControlEvidence = options.workerControlEvidence
-        ? `\n\nVerified original user excerpt. Use this exact text as tot_worker_control evidence for the requested worker change: ${JSON.stringify(options.workerControlEvidence)}`
+        ? options.workerBriefEvidence
+          ? "Use the original user wording above as tot_worker_control evidence for the requested worker change."
+          : `Verified original user excerpt. Use this exact text as tot_worker_control evidence for the requested worker change: ${JSON.stringify(options.workerControlEvidence)}`
         : "";
       const peers = options.participants?.length
         ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
@@ -1053,7 +1056,7 @@ export class PersonaThreads {
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages account usage and routines outside this project in the main conversation."
         : "";
       const assignment = persona.projectBot
-        ? "For an approved feature, fix, or PR, dispatch the full requested outcome to its project worker now, even for a small edit. Steer the same owner with t3_thread_send for related changes. For a new owner, use Tot’s built-in delegate_task with role implementation. This opens a Tot project worker thread in Team, not a coding-session helper subagent. For a Git project the worker starts in a separate worktree at local committed HEAD unless you explicitly choose shared. Include focused verification and explicitly authorized source integration in the same assignment. A PR request alone is not merge authorization. Keep the owner open for related follow-ups or approvals until the outcome is complete. Use afterCurrent if an authorized next step should wait for the owner's current turn. Reserve integrationTaskIds for combining multiple independent committed results. Do not wait for a separate subagent request or implement the change in this chat. If dispatch fails, report the actual blocker and keep the assignment pending. Dispatch unblocked work before asking the user about a remaining decision. When they answer, use t3_thread_send on that same worker. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence. For explicitly requested independent research, isolated eval runs, or judging, use one focused task per replica, use worktrees only when clean Git isolation was requested, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. If the user names a specialist for part of an active assignment, steer the owner to route that part on the requested model."
+        ? "For an approved feature, fix, or PR, dispatch the full requested outcome to its project worker now, even for a small edit. Steer the same owner with t3_thread_send for related changes. For a new owner, use Tot’s built-in delegate_task with role implementation. This opens a Tot project worker thread in Team, not a coding-session helper subagent. Use worktreeBase for a requested origin branch, local branch or commit. Otherwise a Git worker starts at local committed HEAD unless shared. Include focused verification and explicitly authorized source integration in the same assignment. A PR request alone is not merge authorization. Keep the owner open for related follow-ups or approvals until the outcome is complete. Use afterCurrent if an authorized next step should wait for the owner's current turn. Reserve integrationTaskIds for combining multiple independent committed results. Do not wait for a separate subagent request or implement the change in this chat. If dispatch fails, report the actual blocker and keep the assignment pending. Dispatch unblocked work before asking the user about a remaining decision. When they answer, use t3_thread_send on that same worker. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence. For explicitly requested independent research, isolated eval runs, or judging, use one focused task per replica, use worktrees only when clean Git isolation was requested, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. If the user names a specialist for part of an active assignment, steer the owner to route that part on the requested model."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1074,6 +1077,11 @@ export class PersonaThreads {
                 context: {
                   version: 1, records: options.context?.records ?? [],
                   totProjectContext: projectContext.slice(0, 64_000),
+                  ...(options.fromTot || queue ? {
+                    totProjectHandoff: options.workerBriefEvidence
+                      ? { userEvidence: options.workerBriefEvidence }
+                      : {},
+                  } : {}),
                 },
               }
             : {

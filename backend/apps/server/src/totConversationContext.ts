@@ -48,7 +48,11 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
       !m.notification && !m.delegatedCompletion && m.text.trim() &&
       DateTime.toEpochMillis(m.createdAt) <= DateTime.toEpochMillis(steering.createdAt))
       .sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt))
-      .map(m => m.text.slice(0, 1000));
+      .map(m => m.context?.totProjectHandoff
+        ? m.context.totProjectHandoff.userEvidence ?? ""
+        : m.text)
+      .filter(text => text.trim())
+      .map(text => text.slice(0, 1000));
     if (earlier.length) text = `Earlier user messages in this same turn (quoted context):
 ${JSON.stringify(earlier)}
 
@@ -64,8 +68,14 @@ Worker note:
 ${text}`;
   const brief = message.context?.totProjectContext;
   if (process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-project-bot:") &&
-      message.creationSource === "server" && brief)
-    return `${text}\n\nProject coordination context supplied by Tot (reference only; the current message above determines the request):\n${brief}`;
+      message.creationSource === "server" && brief) {
+    const handoff = message.context?.totProjectHandoff;
+    const scope = handoff?.userEvidence
+      ? `Original user wording for this handoff:\n${JSON.stringify(handoff.userEvidence)}`
+      : "No new user approval is attached to this handoff.";
+    const request = handoff ? `${scope}\n\nTot handoff (not a user quote):\n${text}` : text;
+    return `${request}\n\nProject coordination context supplied by Tot (reference only):\n${brief}`;
+  }
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId.startsWith("tot-chat:")) return text;
   const records = yield* projections.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 24,

@@ -325,6 +325,13 @@ const tools = [
           description:
             "The user's questions in this request that need the project checked, kept separate from requested changes. The worker answers each from current behavior first and reports the answers as soon as it has them, while implementing.",
         },
+        userEvidence: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: { type: "string", maxLength: 1000 },
+          description: "Exact complete lines from selected user feedback for approval, deployment target and audience, or explicit limits.",
+        },
         constraints: { type: "array", items: string },
         checkCommands: {
           type: "array",

@@ -3891,6 +3891,7 @@ test("a rewritten project handoff retains its verified user wording for worker c
     evidence: "Ask Grok to research this",
   }, "input");
   assert.equal(delivered.mock.calls[0]?.arguments[5]?.workerControlEvidence, "Ask Grok to research this");
+  assert.equal(delivered.mock.calls[0]?.arguments[5]?.workerBriefEvidence, "Ask Grok to research this");
   await actAs.command({
     action: "send",
     id: "project:project",
@@ -3898,6 +3899,15 @@ test("a rewritten project handoff retains its verified user wording for worker c
     evidence: "I authorize a different change",
   }, "input");
   assert.equal(delivered.mock.calls[1]?.arguments[5]?.workerControlEvidence, undefined);
+  assert.equal(delivered.mock.calls[1]?.arguments[5]?.workerBriefEvidence, undefined);
+  await actAs.command({
+    action: "send",
+    id: "project:project",
+    message: "Run the assigned investigation, preserving scope.",
+    evidence: "research this",
+  }, "input");
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerControlEvidence, "research this");
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerBriefEvidence, undefined);
 });
 
 test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {

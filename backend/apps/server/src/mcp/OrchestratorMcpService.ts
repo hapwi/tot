@@ -2,6 +2,7 @@ import { workerProgressDescription } from "../orchestration-v2/workerProgress.ts
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
+import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import {
@@ -1090,6 +1091,27 @@ const make = Effect.gen(function* () {
       return { scope: threadScope, parent } as const;
     });
 
+  const projectWorkerEvidence = (
+    threadId: ThreadId,
+    runId: RunId,
+    excerpts: readonly string[],
+  ) =>
+    threadManagement.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [runId],
+      messageRoles: ["user"],
+    }).pipe(
+      Effect.mapError(threadManagementFailure),
+      Effect.flatMap(({ messages }) => Effect.try({
+        try: () => workerUserEvidence(excerpts, messages
+          .filter((message) => message.createdBy === "user" && !message.notification &&
+            !message.delegatedCompletion && !message.scheduledTaskId)
+          .map((message) => message.context?.totProjectHandoff
+            ? message.context.totProjectHandoff.userEvidence ?? ""
+            : legacyProjectBotMessageText(message.text))),
+        catch: (error) => failure("invalid_request", errorMessage(error)),
+      })),
+    );
+
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
     projectId: ProjectId | undefined,
@@ -2038,6 +2060,12 @@ const make = Effect.gen(function* () {
           operation: "delegate-task",
         });
         const projectBot = scope.thread.threadId.startsWith("tot-project-bot:");
+        const worktreeBase = input.worktreeBase;
+        if (worktreeBase && (!projectBot || input.isolation === "shared" ||
+            input.predecessorTaskId || input.integrationTaskIds))
+          return yield* failure("invalid_request", "Only a project bot can select a worktree base, without shared isolation, a predecessor or integration inputs.");
+        if (input.userEvidence && !projectBot)
+          return yield* failure("invalid_request", "Only a project bot can attach user evidence to a worker brief.");
         if (input.predecessorTaskId !== undefined && (!projectBot || input.isolation === "shared"))
           return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
         const integration = input.integrationTaskIds;
@@ -2106,10 +2134,13 @@ const make = Effect.gen(function* () {
           parent.thread.interactionMode,
           input.interactionMode,
         );
+        const evidence = input.userEvidence && !isRetryOfAcceptedDelegation
+          ? yield* projectWorkerEvidence(parent.thread.id, parentRun.id, input.userEvidence)
+          : "";
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
         let checkoutBrief = "";
         const defaultSnapshot = projectBot && input.role === "implementation" && input.isolation === undefined;
-        if ((defaultSnapshot || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
+        if ((defaultSnapshot || worktreeBase || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
             !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
           const root = project.workspaceRoot;
@@ -2118,6 +2149,22 @@ const make = Effect.gen(function* () {
             const base = yield* completedWorkerHead(parent.thread, root, input.predecessorTaskId);
             workspaceStrategy = { type: "worktree", baseRef: base.sha, startFromOrigin: false };
             checkoutBrief = `This checkout starts from task ${input.predecessorTaskId}'s committed result at ${base.sha}.`;
+          } else if (worktreeBase) {
+            if (isGroupProjectPath(root))
+              return yield* failure("invalid_request", "Select a worktree base within one member repository, not the repository group.");
+            const fromOrigin = worktreeBase.type === "origin";
+            const ref = worktreeBase.ref;
+            const revision = fromOrigin ? `refs/remotes/origin/${ref}` : ref;
+            const invalidBase = () => failure("invalid_request",
+              fromOrigin
+                ? `Could not resolve branch "${ref}" from origin. No worktree was started.`
+                : `Could not resolve local base "${ref}". No worktree was started.`);
+            if (fromOrigin)
+              yield* gitDriver.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: ref })
+                .pipe(Effect.mapError(invalidBase));
+            const base = yield* gitDriver.resolveCommit({ cwd, revision }).pipe(Effect.mapError(invalidBase));
+            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+            checkoutBrief = `Worktree base: ${fromOrigin ? `origin/${ref}` : ref} at ${base.commitSha}.`;
           } else if (cwd === root && isGroupProjectPath(root)) {
             if (integration)
               return yield* failure("invalid_request", "Integrate repository group changes in each member repository separately.");
@@ -2137,7 +2184,7 @@ const make = Effect.gen(function* () {
                 failure("invalid_request", "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work."),
               ));
               workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-              checkoutBrief = `This worktree starts at exact local commit ${base.commitSha}. Uncommitted main-checkout edits are not copied. Keep your changes on your assigned branch. Hand off your exact commit and focused checks, and do not edit or switch the main checkout yourself.`;
+              checkoutBrief = `Worktree base: local HEAD at ${base.commitSha}. Uncommitted edits are not included.`;
             }
           }
           if (integration) {
@@ -2160,8 +2207,11 @@ const make = Effect.gen(function* () {
             parentRunId: parentRun.id,
             parentNodeId: parentRun.rootNodeId,
             ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
-            task: (projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input))
-              + (checkoutBrief ? `\n\n${checkoutBrief}` : ""),
+            task: [
+              projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input),
+              evidence,
+              checkoutBrief,
+            ].filter(Boolean).join("\n\n"),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
@@ -2830,6 +2880,18 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "thread-send",
         });
+        const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+        let evidence = "";
+        if (input.userEvidence) {
+          const run = parent && ThreadManagementService.latestActiveRun(parent);
+          if (!parent?.thread.id.startsWith("tot-project-bot:") || !run ||
+              target.thread.lineage.parentThreadId !== parent.thread.id ||
+              target.thread.lineage.relationshipToParent !== "subagent" ||
+              target.thread.projectId !== parent.thread.projectId)
+            return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
+          if (!(yield* threadManagement.hasReceipt(commandId)))
+            evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence);
+        }
         const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
         if (report?.update === "note" && workerTaskId !== undefined && parent) {
           yield* threadManagement.dispatch({
@@ -2846,11 +2908,7 @@ const make = Effect.gen(function* () {
         const result = yield* threadManagement
           .sendToThread({
             projectId: target.thread.projectId,
-            commandId: stableCommandId({
-              scope,
-              requestKey: key,
-              operation: "thread-send",
-            }),
+            commandId,
             threadId: input.threadId,
             ...(workerReport || input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
@@ -2862,7 +2920,7 @@ const make = Effect.gen(function* () {
               projectUpdate: report?.update ?? "report",
             } }),
             messageId,
-            text: report?.text ?? input.message,
+            text: report?.text ?? [input.message, evidence].filter(Boolean).join("\n\n"),
             attachments: [],
             mode,
             createdBy: "agent",
