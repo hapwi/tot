@@ -919,22 +919,31 @@ test("Delete journals a native worker without deleting its ignored files or bran
     lineage: { parentThreadId: "parent" },
   };
   const actions: unknown[] = [];
+  const session = { id: "session", epoch: 1, threadId: "parent", environmentId: "owned" };
+  const attemptKey = `worker-dismiss-attempt:owned:${thread.id}` as const;
+  let journaledCommandId: string | undefined;
   const chat = {
     store: f.store,
-    requireSession: () => ({ threadId: "parent", environmentId: "owned" }),
+    session: () => session,
+    requireSession: () => session,
     rpc: {
+      runtime: () => ({ environmentId: session.environmentId }),
       request: async (name: string, input: unknown) => {
-        if (name === "orchestration.getThreadProjection") return { thread, runs: [] };
+        if (name === "orchestration.getThreadProjection")
+          return { thread, runs: [], runtimeRequests: [], subagents: [] };
+        assert.equal(name, "orchestration.dispatchCommand");
+        journaledCommandId = f.store.get(attemptKey)?.commandId;
         actions.push(input);
       },
     },
     notify: () => {},
   };
   await dismissProjectWorker(chat as never, { threadId: thread.id });
+  assert.match(journaledCommandId ?? "", /^tot-worker-dismiss-delete:[\da-f-]+$/);
   assert.deepEqual(actions, [
     {
       type: "thread.delete",
-      commandId: `tot-worker-dismiss-delete:${thread.id}`,
+      commandId: journaledCommandId,
       threadId: thread.id,
       expectedIdleRunIds: [],
     },
