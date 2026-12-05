@@ -1534,15 +1534,16 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
         });
     let panel = open.then(|| update_notes_panel::<S>(
         format!("{key}-scroll"), history, 175., c, write,
-    ).border_sides([1., 0., 0., 0.], c.edge_soft));
+    ).min_h(0.).shrink().scroll_edge_fade(12.).border_sides([1., 0., 0., 0.], c.edge_soft));
     let earlier = open.then(|| earlier_desktop_notes(key, s, history, write, c)).flatten();
     let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
-    Some(col().w_full().gap(6.).children(stable_version_unavailable.then(||
+    Some(col().w_full().min_h(0.).shrink().gap(6.).children(stable_version_unavailable.then(||
         txt("Current Stable version unavailable", META, c.secondary).w_full().wrap()
     ))
-        .child(well_box(col().w_full().child(button)
+        .child(well_box(col().w_full().min_h(0.).shrink().child(button)
             .children(panel)
             .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
+            .clip_rounded(8.)
             .fill(c.card.mix(c.well, 0.45))))
 }
 

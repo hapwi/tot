@@ -762,6 +762,8 @@ impl DesktopSurfacesState {
             self.close_sidebar_update_popover();
         } else {
             self.fleet.sidebar_open = true;
+            self.fleet.sidebar_notes_open = true;
+            self.load_visible_latest_notes();
             if self.fleet.run.is_none() && !self.update_check_pending() {
                 self.read_peers();
             }
@@ -2851,9 +2853,9 @@ fn sidebar_offer_card<S: 'static>(
             .wrap()
             .key("sidebar-update-no-remote-clients-note"),
     );
-    if let Some(offer) = desktop_offer {
-        details = details.children(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
-    }
+    let notes = desktop_offer.and_then(|offer| {
+        super::settings_system::desktop_notes_disclosure(s, offer, write, c)
+    });
     for target in &plan.hosts {
         if let Some(from) = &target.from_version {
             details = details.child(super::settings_system::host_notes_disclosure(
@@ -2893,7 +2895,7 @@ fn sidebar_offer_card<S: 'static>(
         ));
     }
 
-    card.child(details).child(footer)
+    card.child(details).children(notes).child(footer)
 }
 
 fn sidebar_run_card<S: 'static>(
@@ -2993,15 +2995,16 @@ fn sidebar_run_card<S: 'static>(
     }
 
     details = details.child(well_box(rows, c, 8.));
-    if let Some(offer) = s.desktop_offer_for_notes()
-        && run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version)
-    {
-        details = details.children(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
-    } else if let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
+    let offer = s.desktop_offer_for_notes()
+        .filter(|offer| run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version));
+    let notes = offer.and_then(|offer| {
+        super::settings_system::desktop_notes_disclosure(s, offer, write, c)
+    });
+    if offer.is_none() && let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,
         ));
-    } else if let Some(host) = &run.connected_host && let Some(from) = &host.target.from_version {
+    } else if offer.is_none() && let Some(host) = &run.connected_host && let Some(from) = &host.target.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-host", from, &host.target.version, 175.,
         ));
@@ -3095,7 +3098,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    card.child(details).child(footer)
+    card.child(details).children(notes).child(footer)
 }
 
 fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> El {
@@ -3109,6 +3112,7 @@ fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> 
 fn update_details() -> El {
     col().key("sidebar-update-details").w_full().min_h(0.).shrink().gap(10.)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(12.)
 }
 
 fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColors) -> El {
