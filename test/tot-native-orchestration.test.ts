@@ -4023,7 +4023,7 @@ test("the Built by Pete assignment has its own project-bot route", async (t) => 
     { status: "completed", result: resultText, runId: "pete-result" });
 });
 
-test("a contextual cross-project assignment uses the original request and the live start instruction", async (t) => {
+function contextualAssignmentFixture(t: test.TestContext) {
   const f = fixture(t);
   const senderThread = "tot-project-bot:sender";
   const targetThread = "tot-project-bot:studio";
@@ -4089,15 +4089,22 @@ test("a contextual cross-project assignment uses the original request and the li
     assert.equal(result.delivered, true);
     return source.messages.at(-1)!;
   };
+  const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
+  const send = async (evidence: string | string[], id = target.id) =>
+    (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
+  return { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims,
+    steer: () => { steerNext = true; } };
+}
+
+test("a contextual cross-project assignment uses the original request and the live start instruction", async (t) => {
+  const { f, actAs, sender, post, send, source, recipient, recipientCommands, targetThread, claims, steer } =
+    contextualAssignmentFixture(t);
   const request = "I want the Studio Services project to create a demo download page. Keep the App Store button disabled. Do not publish.";
   const preference = "Could we use Rune if possible?";
   const start = "okay so the studioservices work needs to be started still";
   const original = await post("original", request);
   await post("preference", preference);
   const current = await post("start", start);
-  const claims = { threadId: senderThread, runtimeProviderSessionId: "sender-session" };
-  const send = async (evidence: string | string[], id = target.id) =>
-    (await f.invoke("tot_project_assignment", { action: "send", id, evidence }, claims)).result;
   const quotes = [request, preference, start];
   assert.match((await send(request)).content[0].text, /complete, exact user instruction/);
   assert.match((await send(start)).content[0].text, /explicitly assign/);
@@ -4174,12 +4181,68 @@ test("a contextual cross-project assignment uses the original request and the li
   assert.equal(source.messages.at(-1)?.context?.totProjectHandoff?.userEvidence, excerpt);
   assert.match((await send(excerpt)).content[0].text, /complete, exact user instruction/);
   const forwardedStart = "Start the Studio Services work.";
-  steerNext = true;
+  steer();
   await post("forwarded-start", forwardedStart);
   const sent = await send([forwarded, forwardedStart]);
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
   assert.equal(recipientCommands[1]?.text, [forwarded, forwardedStart].join("\n\n"));
 });
+
+test("a named cross-project start recovers old verified inputs without forwarding unrelated chat", async (t) => {
+  const { f, post, send, source, recipient, recipientCommands, steer } = contextualAssignmentFixture(t);
+  const request = "Would we be able to host on studioservices.com and add a download page? Add an App Store button but leave it disabled. Keep source files out of packaged builds.";
+  const preference = "Can we use Rune for the download page on studioservices? Can you message that agent to start this work up so it works";
+  const earlierStart = "Okay so the studioservices work needs to be started still";
+  const limit = "Studio Services is not set up yet. Keep the release local until we can host there.";
+  const start = "can we also start the studo services changes locally ? ttell the bot";
+  await post("original", request);
+  steer();
+  await post("preference", preference);
+  const internal = await post("continuation", "Studio Services should publish right now.");
+  f.store.set(`persona-request-kind:${source.thread.id}:${internal.id}`, "continuation");
+  const note = nativeMessage("worker-note", {
+    threadId: source.thread.id, createdBy: "agent", creationSource: "server", text: "Internal worker note",
+  });
+  source.messages.push(note);
+  await post("limit", limit);
+  await post("earlier-start", earlierStart);
+  for (let i = 0; i < 170; i++) {
+    if (i % 20 === 0) {
+      await post(`other-${i}`, "The attachment drawer opens too slowly.");
+    } else {
+      const runId = `worker-run-${i}`;
+      const messageId = `worker-input-${i}`;
+      source.runs.push(nativeRun(runId, source.thread.id, "completed", {
+        ordinal: source.runs.length + 1, userMessageId: messageId,
+      }));
+      source.messages.push(nativeMessage(messageId, {
+        threadId: source.thread.id, runId, createdBy: "agent", creationSource: "mcp",
+      }));
+      source.turnItems.push({
+        type: "user_message", threadId: source.thread.id, runId, messageId,
+        ordinal: source.turnItems.length + 1,
+      } as ChatProjection["turnItems"][number]);
+    }
+  }
+  await post("start", start);
+  t.mock.method(f.chat.rpc, "request", async (_tag: string, input: { threadId: string; projectBotAssignmentRunId?: string }) => {
+    const projection = f.projections.get(input.threadId)!;
+    if (projection !== source || input.projectBotAssignmentRunId) return projection;
+    const runs = projection.runs.slice(-8);
+    const ids = new Set(runs.map((run) => run.id));
+    return { ...projection, runs,
+      messages: projection.messages.filter((message) => message.runId && ids.has(message.runId)),
+      turnItems: projection.turnItems.filter((item) => item.runId && ids.has(item.runId)),
+    };
+  });
+  const quotes = [request, preference, limit, earlierStart, start];
+  const result = await send(quotes);
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text), [quotes.join("\n\n")]);
+  assert.equal(recipient.runs.length, 1);
+});
+
 
 test("persona handoff can recover with a quote from the current user message", async (t) => {
   const f = fixture(t);
