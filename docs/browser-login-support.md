@@ -1,4 +1,25 @@
-# Reuse browser logins on this device
+# Work browser sign-in
+
+## Current Rune desktop
+
+Open the site in the Work area. On a loaded HTTPS page, choose **More browser controls → Sign in privately** before entering credentials. If Tot controls the tab, take control first. The same tab stays open and shares the usual local WebKit profile. Tot drops the tab from agent inventory, rejects new claims and stops returning pending observations. Site popups stay inside Tot and inherit the restriction. Close the private tab and its popups when you finish. Other tabs on this desktop can reuse the site's session when the site permits it.
+
+Private sign-in is not an incognito profile. It keeps automation and Tot's screenshot attachments away from the sign-in page. You enter credentials in the page yourself. Tot does not read or store passwords, one-time codes or authenticator secrets through this flow. Browser sessions on other devices stay separate.
+
+| Work browser | Autofill | Passkeys and hardware keys |
+| --- | --- | --- |
+| macOS, WKWebView | No general Apple Passwords or 1Password vault integration in this build. Apple Password AutoFill for embedded apps uses a website association. | Apple documents domain association for ordinary WKWebView apps and a managed browser entitlement for arbitrary relying parties. Tot's current Rune build does not have that authorization. Provisioning and device tests remain deferred. |
+| Linux, WebKitGTK | No vault integration. Protected storage for older Electron builds does not provide autofill in Rune. | A loopback fixture on WebKitGTK 2.54.3 returned no `PublicKeyCredential` or `navigator.credentials` in a secure context. Chromium exposed both APIs on the same fixture. No authenticator was connected or tested. |
+
+The sign-in choices shown by a site are not capability detection. For example, a saved security-key label may refer to a password-manager credential or a physical key. If the site offers another verification method that works in WebKit, you can use it in the private tab. Tot does not install extensions, switch browsers automatically, or transfer credentials. The existing Work browser layout is unchanged. Linux on native Wayland still uses Tot’s existing WebKit window because Rune cannot embed the foreign native view there. No new window is opened by private sign-in.
+
+[Apple's WKWebView passkey guidance](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys) and [browser entitlement requirements](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) describe different uses of AuthenticationServices. The [WebKitGTK WebAuthn issue](https://bugs.webkit.org/show_bug.cgi?id=205350) tracks support on Linux. [1Password's browser integration](https://support.1password.com/getting-started-browser/) uses its extension, which Tot does not load.
+
+## Earlier Electron desktop
+
+The remaining sections describe the Electron desktop only. Its Chromium profile, cookie importer, password store, protected Linux storage and gated Mac passkey bridge do not apply to Rune's WebKit profile. The read-only T3 Code reference at `232530d303` implements cookie import, protected Linux storage and gated Mac passkeys against Electron's session, WebContents and Chromium encryption APIs. Rune's native privacy boundary follows the same opt-in and local-session principles without porting those engine-specific APIs.
+
+### Reuse browser logins on this device
 
 Open **Tot Desktop → Settings → Browser**. Choose a discovered browser profile. For a single sign-in, enter the website and select **Import this site**. For a migration, leave the website blank and select **Import all cookies**. Confirm the one-time copy in Tot's native dialog. Quit the source browser completely before importing. Tot rechecks Chromium and Firefox locks before reading and before writing. Safari supplies an atomic cookie file without a browser lock.
 
@@ -12,13 +33,13 @@ Matching cookies in Tot are replaced. Later login changes remain separate. Passw
 
 **Cancel import** stops further copying. Cookies already copied remain in Tot. The result reports copied, skipped and rejected counts. It also reports whether copies were saved to disk. Failed persistence is never reported as a successful import. Refresh profiles after resolving a running-browser or permission error.
 
-## Private sign-in cards
+### Private sign-in cards
 
 When an agent reaches a supported sign-in form, Tot can show a private card in chat. Check the website address on the card, enter the requested details and select **Sign in privately**. Tot sends the values once to the exact open form, without adding them to chat history, saving them, or returning them to the agent. The agent checks the website after the form is submitted.
 
 Private cards support same-origin HTTPS forms that submit a password or one-time code with a standard POST. Passkeys, embedded sign-in frames and custom sign-in flows use the browser's sign-in page directly.
 
-## Source browser constraints
+### Source browser constraints
 
 - macOS and Linux discover Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Firefox and Zen stores. macOS also discovers Arc and Safari. Linux includes native, Snap and Flatpak Firefox profiles and native/legacy/Flatpak Zen roots. Profiles must have an existing cookie store.
 - Firefox and Zen use the same reader and import only the default container. Containers and partitioned cookies cannot be represented in Tot's shared partition and are skipped. Firefox's schema-specific expiry and SameSite handling are preserved. An existing Firefox lock requires a working `/usr/bin/python3` lock probe. An unavailable probe is reported explicitly.
@@ -29,7 +50,7 @@ Private cards support same-origin HTTPS forms that submit a password or one-time
 
 The importer reads a private snapshot of SQLite stores and removes it after reading. Safari's atomic cookie file is read directly. Keys and cookie values stay in the desktop process and its local cookie store. The Settings bridge returns counts, fixed error reasons and browser/profile names. It never sends imported records, keys or raw OS errors to Tot's service, agents or logs. Existing authorized page automation still operates the logged-in browser.
 
-## Protected Linux storage
+### Protected Linux storage
 
 Tot selects a protected password store before Electron readiness. Recognized GNOME and KDE sessions retain Chromium's backend selection. Other sessions select `gnome-libsecret`. `TOT_LINUX_PASSWORD_STORE` or `--password-store` may explicitly choose `gnome-libsecret`, `kwallet`, `kwallet5` or `kwallet6`. Plaintext and unknown overrides are rejected for persistent browsing. Avoid changing an existing installation's working backend.
 
@@ -37,7 +58,7 @@ After readiness, Tot requires an available encrypted backend. `basic_text`, unkn
 
 This implementation does not install, unlock, reconfigure or restart a system keyring. Synthetic tests cover selection and unavailable-storage behavior. Real GNOME and KWallet compatibility, upgrade continuity and locked-keyring prompts remain device checks.
 
-## Source and verification
+### Source and verification
 
 Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../desktop/T3-LICENSE.txt). Cookie import does not copy passkeys. Native passkey support is described below.
 
@@ -45,7 +66,7 @@ Run the bounded synthetic behavior checks with `node --test test/browser-login-s
 
 Electron's [safeStorage documentation](https://www.electronjs.org/docs/latest/api/safe-storage) describes protected backend detection and the `basic_text` limitation.
 
-## Passkeys and password managers
+### Passkeys and password managers
 
 Choose **Sign in privately** from the Browser menu. The current page stays open in the same tab and Tot disconnects automation from it. Use **Saved passwords** to fill a saved email or username, then use the menu again on the password step. To save a new account, choose **Save password from this form** before submitting it. Tot matches the exact HTTPS origin and lets you remove saved passwords from the same menu. Passwords stay encrypted on this desktop. Tot's browser automation cannot attach to the private sign-in tab. The browser shares its resulting login session with your other Tot tabs.
 
