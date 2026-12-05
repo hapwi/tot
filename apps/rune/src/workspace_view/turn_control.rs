@@ -745,4 +745,86 @@ mod tests {
                 .any(|item| item.key.as_deref() == Some("cancel-queued/handoff-4"))
         );
     }
+
+    const HELD_PREVIEW: &str = "Check whether the new settings survive a restart, including the theme and keyboard preferences. Keep the existing defaults and report what changed.";
+    const QUEUED_PREVIEW: &str = "Verify the empty state after the settings check.";
+
+    fn queue_fixture(embedded: bool, split: bool) -> State {
+        let mut s = crate::tests::state("http://127.0.0.1:1", embedded);
+        s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+        s.rail_hidden = !split;
+        s.can_operate = true;
+        s.history_loaded = true;
+        s.messages = serde_json::from_value(json!([
+            {"id":"worker-reply","role":"assistant","text":"The settings fixture is ready for review."}
+        ])).unwrap();
+        s.turn_control.worker_thread = Some("child".into());
+        s.turn_control.detail = Some(serde_json::from_value(json!({
+            "environmentId":"env", "threadId":"child", "runId":"finished", "status":"completed",
+            "supportsExactControl":true, "queue":[
+                {"runId":"held","ordinal":2,"held":true,"summary":HELD_PREVIEW,"canCancel":true},
+                {"runId":"queued","ordinal":3,"held":false,"summary":QUEUED_PREVIEW,"canCancel":false}
+            ],
+        })).unwrap());
+        if split {
+            s.open_work_area();
+            s.work_area_state.reveal.snap(true);
+        }
+        s
+    }
+
+    #[test]
+    fn worker_queue_panel_fits_with_readable_previews_and_exact_controls() {
+        use crate::tests::{find, settle};
+        for (size, embedded, split) in [
+            ((1900., 1000.), false, true),
+            ((390., 740.), true, false),
+            ((320., 660.), true, false),
+        ] {
+            let mut rt = rune::Runtime::new(queue_fixture(embedded, split), crate::view, size, rune::Env::new(true, 1.));
+            settle(&mut rt);
+            let panel = find(&rt, "worker-queue").unwrap();
+            let pane = find(&rt, "conversation-pane").unwrap();
+            let button = find(&rt, "cancel-queued/held").unwrap();
+            assert!(pane[1] + pane[3] - (panel[1] + panel[3]) >= 10., "{size:?}: queue is flush with the pane edge");
+            assert!(button[2] >= 60. && button[3] >= 44., "{size:?}: Cancel has a {button:?} hit target");
+            let elements = rt.elements();
+            let text = |value| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(value))
+                .unwrap_or_else(|| panic!("{size:?}: missing {value}")).rect;
+            let held = text("Held");
+            let queued = text("Queued");
+            let preview = text(HELD_PREVIEW);
+            assert!(held[1] < queued[1], "{size:?}: host queue order changed");
+            assert!(preview[3] > 16. && preview[0] + preview[2] <= panel[0] + panel[2],
+                "{size:?}: the long preview is clipped or limited to one line");
+            assert!(preview[1] >= button[1] + button[3] - 1., "{size:?}: Cancel crowds the preview");
+            assert!(find(&rt, "cancel-queued/queued").is_none());
+            crate::tests::press(&mut rt, "cancel-queued/held");
+            let (target, _) = rt.state.turn_control.sending.first().expect("cancel requested");
+            assert_eq!(target.request().1, json!({
+                "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
+            }));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn worker_queue_panel_native_snapshots() {
+        let Ok(dir) = std::env::var("TOT_QUEUE_PANEL_SNAP_DIR") else { return; };
+        for (name, size, dims, embedded, split, theme) in [
+            ("worker-queue-split", "1900x1000", (1900., 1000.), false, true, "dark"),
+            ("worker-queue-narrow", "390x740", (390., 740.), true, false, "light"),
+        ] {
+            let s = queue_fixture(embedded, split);
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS,
+                families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new("Worker queue fixture", dims, || unreachable!(), crate::view)
+            };
+            let out = format!("{dir}/{name}.png");
+            rune::App::new(spec).init(move || s)
+                .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+                .try_run().unwrap();
+        }
+    }
 }
