@@ -38,13 +38,6 @@ import {
   VOICE_SOCKET_PATH,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
-import {
-  DICTATION_KEY_REQUIRED,
-  DICTATION_TYPE,
-  MAX_DICTATION_BYTES,
-  readDictationAudio,
-  transcribeDictation,
-} from "./voice/dictation.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
 import {
   gptLiveModel,
@@ -1346,11 +1339,6 @@ const server = createServer(async (req, res) => {
         projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
         previousWorkerEnvironmentId: store.get("tot-project-import-source")?.environmentId ?? null,
       });
-    if (url.pathname === "/api/voice/dictation" && req.method === "GET") {
-      return voiceKey.read()
-        ? json(res, 200, { available: true })
-        : json(res, 503, { error: DICTATION_KEY_REQUIRED });
-    }
     if (req.method === "POST") {
       if (
         (!access.device && !allowedOrigins.has(req.headers.origin ?? "")) ||
@@ -1359,25 +1347,6 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
-      if (url.pathname === "/api/voice/dictation") {
-        if (req.headers["content-type"] !== DICTATION_TYPE)
-          return json(res, 415, { error: "Expected a Tot dictation recording." });
-        if (Number(req.headers["content-length"]) > MAX_DICTATION_BYTES)
-          return json(res, 413, { error: "Dictation can record up to five minutes." });
-        if (!voiceKey.read()) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        res.once("close", abort);
-        pairing.stream(access.device, { end: abort, once: (_event, callback) => res.once("close", callback) });
-        const audio = await readDictationAudio(req);
-        if (controller.signal.aborted)
-          return json(res, 403, { error: "This device no longer has access to dictation." });
-        const key = voiceKey.read()?.key;
-        if (!key) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
-        const text = await transcribeDictation(audio, key, controller.signal);
-        if (!controller.signal.aborted) return json(res, 200, { text });
-        return json(res, 403, { error: "This device no longer has access to dictation." });
-      }
       if (url.pathname === "/api/voice/call") {
         res.setHeader("Cache-Control", "no-store");
         const key = voiceKey.read()?.key;

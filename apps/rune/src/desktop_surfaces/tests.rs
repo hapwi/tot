@@ -1471,6 +1471,36 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
     assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice key saved on this Tot host."));
 }
 
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
+    let path = std::env::temp_dir().join(format!("tot-dictation-settings-{}", uuid::Uuid::new_v4()));
+    let mut surfaces = populated_settings();
+    surfaces.dictation_settings = Some(settings_personal::DictationSettings::at(path.clone()));
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            settings_personal::settings_general_body(
+                &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
+                &c, rune::col().w_full(), false,
+            )
+        },
+        (900., 1000.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+    assert!(rt.elements().iter().any(|el| {
+        el.text.as_deref() == Some("The whisper-cli runtime is missing.")
+    }));
+    assert!(!crate::dictation::local::cleanup_enabled(&path));
+    click_key(&mut rt, "settings-dictation-cleanup");
+    assert!(crate::dictation::local::cleanup_enabled(&path));
+    click_key(&mut rt, "settings-dictation-cleanup");
+    assert!(!crate::dictation::local::cleanup_enabled(&path));
+    std::fs::remove_dir(path).unwrap();
+}
+
 #[test]
 fn routine_settings_actions_fit_and_keep_local_flows() {
     let output = std::env::var_os("TOT_ROUTINE_CAPTURES").map(std::path::PathBuf::from);
