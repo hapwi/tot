@@ -16,6 +16,7 @@ import { describe, expect } from "vite-plus/test";
 import {
   coalesceLiveToolUpdatedEvents,
   coalesceThreadLiveStream,
+  coalesceThreadReplayUpdates,
   makeThreadLiveEventCoalescer,
 } from "./ThreadLiveEventCoalescer.ts";
 
@@ -67,7 +68,7 @@ function makeToolActivity(
   };
 }
 
-function makeMessage(sequence: number, text = "Still working"): ThreadEvent {
+function makeMessage(sequence: number, text = "Still working", streamingId?: string): ThreadEvent {
   return {
     kind: "event",
     sequence,
@@ -78,7 +79,7 @@ function makeMessage(sequence: number, text = "Still working"): ThreadEvent {
       runId,
       occurredAt: now,
       payload: {
-        id: MessageId.make(`message-${sequence}`),
+        id: MessageId.make(streamingId ?? `message-${sequence}`),
         threadId,
         runId,
         nodeId: null,
@@ -87,7 +88,7 @@ function makeMessage(sequence: number, text = "Still working"): ThreadEvent {
         role: "assistant",
         text,
         attachments: [],
-        streaming: false,
+        streaming: streamingId !== undefined,
         createdAt: now,
         updatedAt: now,
       },
@@ -96,6 +97,39 @@ function makeMessage(sequence: number, text = "Still working"): ThreadEvent {
 }
 
 describe("ThreadLiveEventCoalescer", () => {
+  it("compacts paired replay drafts without crossing item identities or completion", () => {
+    const item = (sequence: number, id: string, streaming = true): ThreadEvent => {
+      const base = makeToolActivity(sequence);
+      if (base.event.type !== "turn-item.updated") throw new Error("Expected turn item");
+      return {
+        ...base,
+        event: {
+          ...base.event,
+          payload: {
+            ...base.event.payload,
+            id: TurnItemId.make(id),
+            type: "assistant_message",
+            messageId: MessageId.make(id),
+            status: streaming ? "running" : "completed",
+            streaming,
+            text: `Draft ${sequence}`,
+          },
+        },
+      };
+    };
+    const events = [
+      makeMessage(1, "Draft 1", "a"), item(2, "a"),
+      makeMessage(3, "Draft 3", "a"), item(4, "a"),
+      item(5, "b"), item(6, "a"), item(7, "a", false),
+      makeMessage(8), item(9, "a"),
+    ];
+    expect(coalesceThreadReplayUpdates(events)).toEqual(events.slice(2));
+    for (const cursor of [3, 4, 5, 6, 7, 8]) {
+      expect(coalesceThreadReplayUpdates(events.filter((event) => event.sequence > cursor)))
+        .toEqual(events.filter((event) => event.sequence > cursor));
+    }
+  });
+
   it("coalesces only calls with a stable toolCallId", () => {
     const events = [
       makeToolActivity(1, { toolCallId: "call-a" }),

@@ -80,6 +80,45 @@ export function coalesceLiveToolUpdatedEvents(
   return survivors;
 }
 
+function replayUpdateKey({ event }: ThreadLiveEvent): string | null {
+  const prefix = `${event.threadId}\u0000${event.runId ?? ""}\u0000${event.type}`;
+  if (event.type === "message.updated") {
+    return event.payload.role === "assistant" && event.payload.streaming
+      ? `${prefix}\u0000${event.payload.id}`
+      : null;
+  }
+  if (event.type !== "turn-item.updated" || event.payload.status !== "running") return null;
+  const item = event.payload;
+  if (item.type !== "assistant_message" && item.type !== "reasoning") return null;
+  return item.streaming ? `${prefix}\u0000${item.type}\u0000${item.id}` : null;
+}
+
+// Adapted from T3's MIT-licensed coalesceLiveUpdatedEvents. A different identity
+// in the same family is an insertion-order boundary, including for paged history.
+export function coalesceThreadReplayUpdates(
+  events: ReadonlyArray<ThreadLiveEvent>,
+): ReadonlyArray<ThreadLiveEvent> {
+  const latest = new Map<string, number>();
+  const familyKeys = new Map<ThreadLiveEvent["event"]["type"], string>();
+  const superseded = new Set<number>();
+  for (const [index, item] of events.entries()) {
+    const key = replayUpdateKey(item);
+    if (key === null) {
+      latest.clear();
+      familyKeys.clear();
+      continue;
+    }
+    const family = item.event.type;
+    const previousKey = familyKeys.get(family);
+    if (previousKey !== undefined && previousKey !== key) latest.clear();
+    familyKeys.set(family, key);
+    const previous = latest.get(key);
+    if (previous !== undefined) superseded.add(previous);
+    latest.set(key, index);
+  }
+  return superseded.size === 0 ? events : events.filter((_, index) => !superseded.has(index));
+}
+
 export const makeThreadLiveEventCoalescer = <E = never>(options?: {
   readonly coalesceWindow?: Duration.Input;
   readonly maxItems?: number;
