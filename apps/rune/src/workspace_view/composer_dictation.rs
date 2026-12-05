@@ -31,7 +31,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     if s.embedded || s.dictation.phase().is_some() { return None; }
     let enabled = s.voice.is_none();
     let help = if enabled {
-        "Dictate message. OpenAI transcribes your recording through the Tot host."
+        "Dictate message. Audio stays on this device."
     } else {
         "End Live Voice to dictate"
     };
@@ -56,7 +56,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .on_press_tx(|s: &mut State, tx| {
                 if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
                     let recipient = composer_commands::recipient(s).cloned();
-                    s.dictation.start(s.host.clone(), s.wake.clone(), recipient);
+                    s.dictation.start(s.wake.clone(), recipient);
                     s.browser.composer_focused();
                     tx.focus_when_shown(focus_key(s), false);
                 }
@@ -74,8 +74,8 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
     let (status, description, color) = match phase {
         Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
-        Phase::Recording => ("Recording", "Recording. Finish to send audio to OpenAI for transcription.", c.error),
-        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe with OpenAI.", c.secondary),
+        Phase::Recording => ("Recording", "Recording. Finish to transcribe on this device.", c.error),
+        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
         Phase::Transcribing => ("Transcribing…", "Transcribing dictation", c.secondary),
     };
     let discarding = phase == Phase::Transcribing;
@@ -101,7 +101,7 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
                 if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
             .on_press_tx(cancel))
         .child(voice_action("dictation-finish", "Finish", "Finish dictation", can_finish)
-            .help("Finish recording and transcribe with OpenAI")
+            .help("Finish recording and transcribe on this device")
             .disabled(!can_finish)
             .layer_opacity(if can_finish { 1. } else { 0.55 })
             .on_press_tx(|s: &mut State, tx| {
@@ -270,6 +270,10 @@ mod tests {
             assert!(find(&rt, "message").is_none() && find(&rt, "send-button").is_none());
             let elements = rt.elements();
             let by_key = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert!(elements.iter().any(|element| {
+                element.role == "status"
+                    && element.label.as_deref() == Some("Recording. Finish to transcribe on this device.")
+            }));
             assert_eq!(
                 by_key("dictation-finish").label.as_deref(),
                 Some("Finish dictation")
