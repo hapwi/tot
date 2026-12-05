@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+Candidate: 1.14.1
+
 ### Projects and workers
 
-- Project bots recognize more ways to ask for previously assigned work to start and keep the original limits on local work and app packaging.
+- Project bots can start work you previously handed off to another project without asking you to repeat it. The receiving bot keeps your original limits on what it can change or ship.
 
 ### Development and packaging
 
