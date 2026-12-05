@@ -516,6 +516,102 @@ mod tests {
     }
 
     #[test]
+    fn sent_preview_stays_bounded_while_the_original_loads() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::mpsc, thread};
+
+        for (viewport, scale, warm, success) in [
+            ((940., 1004.), 1., true, true),
+            ((414., 480.), 2., true, true),
+            ((680., 360.), 1., false, true),
+            ((940., 1004.), 2., true, false),
+            ((414., 480.), 1., false, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut s = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+            s.rail_hidden = true;
+            s.messages = serde_json::from_value(serde_json::json!([{
+                "id": "fixture", "role": "user", "text": "Photo",
+                "photos": [{"id": "photo", "type": "image", "name": "Portrait.png", "mimeType": "image/png"}],
+            }])).unwrap();
+            let file = s.messages[0].photos[0].clone();
+            let (release, wait) = mpsc::channel();
+            let (requested, fetching) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let photo = rune::FramePixels {
+                    width: 1000, height: 1250, scale: 1.,
+                    rgba: [52, 140, 205, 255].repeat(1_250_000).into(),
+                }.to_png().unwrap();
+                for thumbnail in [true, false].into_iter().filter(|thumbnail| !thumbnail || warm) {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert!(line.starts_with("GET /api/photo?"), "{line}");
+                    while line != "\r\n" {
+                        line.clear();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    }
+                    if !thumbnail {
+                        requested.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    let (status, body): (&str, &[u8]) = if thumbnail || success {
+                        ("200 OK", &photo)
+                    } else {
+                        ("503 Unavailable", b"")
+                    };
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                    socket.write_all(body).unwrap();
+                }
+            });
+            let mut rt = Runtime::new(s, view, viewport, Env::new(true, scale));
+            let poll = |rt: &mut Runtime<State>| {
+                let start = Instant::now();
+                while !super::super::chat_media::poll(&mut rt.state) {
+                    assert!(start.elapsed() < Duration::from_secs(5), "photo request never resolved");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                rt.invalidate();
+                settle(rt);
+            };
+            if warm {
+                assert!(super::super::chat_media::load_visible(&mut rt.state));
+                poll(&mut rt);
+                assert_eq!(rt.state.media.preview(&file).unwrap().size(), Some([282, 352]));
+            } else {
+                settle(&mut rt);
+            }
+            press(&mut rt, "entry/fixture/file/0");
+            fetching.recv_timeout(Duration::from_secs(5)).unwrap();
+            settle(&mut rt);
+            let opening = find(&rt, "draft-preview").unwrap();
+            let opening_photo = find(&rt, "draft-preview-image");
+            release.send(()).unwrap();
+            poll(&mut rt);
+            server.join().unwrap();
+
+            let finished = find(&rt, "draft-preview").unwrap();
+            let finished_photo = find(&rt, "draft-preview-image");
+            assert_eq!(opening, finished, "photo completion moved the dialog at {viewport:?} ({opening_photo:?} to {finished_photo:?})");
+            let [x, y, w, h] = finished;
+            assert!(x >= 20. && x + w <= viewport.0 - 20. && y >= 36. && y + h <= viewport.1 - 36.);
+            assert!(w <= 744. && h <= 708.);
+            assert!(opening_photo.is_none(), "the thumbnail would be enlarged in this viewport");
+            if success {
+                assert_eq!(rt.state.media.viewer.as_ref().unwrap().picture.as_ref().unwrap().size(), Some([1000, 1250]));
+                let [_, _, w, h] = finished_photo.unwrap();
+                assert!((w / h - 0.8).abs() < 0.01);
+            } else if warm {
+                let [_, _, w, h] = finished_photo.unwrap();
+                assert!(w * scale <= 282. && h * scale <= 352., "fallback must not upscale");
+            } else {
+                assert!(finished_photo.is_none());
+                assert!(rt.state.media.viewer.as_ref().unwrap().error.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn attachment_preview_is_modal_above_desktop_chrome() {
         let mut s = state("http://127.0.0.1:1", false);
         let host = s.host.clone();
