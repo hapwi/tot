@@ -526,3 +526,159 @@ fn unfinished_work_fixture_snapshots() {
             .try_run().unwrap();
     }
 }
+
+fn team_inset_fixture() -> super::State {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.can_operate = true;
+    s.catalog = serde_json::from_value(serde_json::json!({
+        "serverTimeMs": 740000,
+        "projectBots": [{
+            "id":"project", "projectId":"repo", "name":"Tot", "threadId":"bot-thread",
+            "workers":[
+                {"threadId":"build", "title":"Check desktop update channels", "status":"running", "activeRunId":"run-a", "timing":{"startMs":26000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
+                {"threadId":"review", "title":"Review the merged pull request display", "status":"running", "activeRunId":"run-b", "timing":{"startMs":615000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
+                {"threadId":"paused", "title":"Redesign Rune settings", "status":"running", "paused":true},
+                {"threadId":"queued", "title":"Verify the dictation controls", "status":"queued"},
+                {"threadId":"done", "title":"Show held work in In flight", "status":"completed"}
+            ]
+        }],
+        "activityWorkersCurrent":true,
+        "activityWorkers":[
+            {"threadId":"build","rootThreadId":"bot-thread"},
+            {"threadId":"review","rootThreadId":"bot-thread"},
+            {"threadId":"unrelated","rootThreadId":"another-bot"}
+        ]
+    })).unwrap();
+    s.messages = serde_json::from_value(serde_json::json!([
+        {"role":"user", "text":"How’s the desktop work coming along?"},
+        {"role":"assistant", "text":"The next update is taking shape. I’m checking the desktop update channels and the pull request display in parallel."}
+    ])).unwrap();
+    s
+}
+
+#[test]
+fn team_inset_counts_only_confirmed_running_roster_workers() {
+    let mut rt = Runtime::new(team_inset_fixture(), view, (390., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let team_control = |rt: &Runtime<super::State>| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("open-team") && !e.exiting).unwrap();
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team, 2 running"));
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    let elements = rt.elements();
+    let text = |value| elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(value));
+    assert!(text("2 running") && text("Working") && text("Paused") && text("Queued"));
+    assert!(find(&rt, "team-stop/build").is_some());
+    assert!(find(&rt, "team-delete/done").is_some());
+    press(&mut rt, "team-delete/done");
+    settle(&mut rt);
+    assert!(find(&rt, "team-delete-confirm/done").is_some());
+    press(&mut rt, "team-delete-cancel/done");
+    settle(&mut rt);
+    assert!(find(&rt, "team-delete-confirm/done").is_none());
+    let position = |key| find(&rt, key).unwrap()[1];
+    assert!(position("team/review") < position("team/paused"));
+    assert!(position("team/queued") < position("team/done"));
+
+    rt.update(|s, _| s.catalog.activity_workers_current = Some(false));
+    settle(&mut rt);
+    assert!(find(&rt, "team-running-count").is_none());
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Worker status unavailable")));
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Working")));
+    assert!(find(&rt, "team/build").is_some(), "cached worker remains reachable");
+    press(&mut rt, "close-team");
+    settle(&mut rt);
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team"));
+
+    rt.update(|s, _| {
+        s.catalog.activity_workers_current = Some(true);
+        s.catalog.activity_workers.as_mut().unwrap().retain(|w| w.thread_id == "unrelated");
+    });
+    settle(&mut rt);
+    assert!(find(&rt, "team-trigger-count").is_none(), "the live feed does not confirm a roster run");
+    rt.update(|s, _| {
+        s.can_operate = false;
+        s.catalog.activity_workers = None;
+        s.catalog.activity_workers_current = None;
+    });
+    settle(&mut rt);
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team, 2 running"));
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    assert!(find(&rt, "team/build").is_some());
+    assert!(find(&rt, "team-stop/build").is_none() && find(&rt, "team-delete/done").is_none());
+}
+
+#[test]
+fn team_inset_morphs_in_both_directions_and_skips_motion_when_requested() {
+    for (size, reduced) in [((390., 740.), false), ((1400., 860.), false), ((390., 740.), true)] {
+        let mut s = team_inset_fixture();
+        s.work_area = size.0 > 1000.;
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        let inset = find(&rt, "team-inset-button").unwrap();
+        let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
+        for _ in 0..24 {
+            rt.key(tab.clone());
+            rt.frame(0.);
+            if focused(&rt).as_deref() == Some("open-team") { break; }
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("open-team"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        let handovers = rt.matched_handovers();
+        let outward = handovers.iter().find(|h| h.from.ends_with("team-inset-button") && h.to.ends_with("team-inset-pane"));
+        assert_eq!(outward.is_some(), !reduced, "{size:?}: {handovers:?}");
+        if let Some(h) = outward { assert_eq!(h.from_rect, inset); }
+        if reduced {
+            let first = find(&rt, "team-inset-pane").unwrap();
+            settle(&mut rt);
+            assert_eq!(first, find(&rt, "team-inset-pane").unwrap());
+        } else {
+            rt.frame(0.12);
+            let mid = find(&rt, "team-inset-pane").unwrap();
+            settle(&mut rt);
+            assert!(inset[2] < mid[2] && mid[2] < find(&rt, "team-inset-pane").unwrap()[2]);
+        }
+        assert!(rt.elements().iter().any(|e|
+            e.key.as_deref() == Some("close-team") && e.focus_visible));
+        rt.key(escape());
+        rt.frame(0.);
+        let handovers = rt.matched_handovers();
+        assert_eq!(handovers.iter().any(|h| h.from.ends_with("team-inset-pane") && h.to.ends_with("team-inset-button")), !reduced, "{size:?}: {handovers:?}");
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e|
+            e.key.as_deref() == Some("open-team") && e.focus_visible));
+        assert_eq!(find(&rt, "team-inset-button"), Some(inset));
+    }
+}
+
+#[test]
+#[ignore]
+fn team_inset_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_TEAM_SNAP_DIR") else { return };
+    for (layout, dims, size, theme) in [
+        ("desktop", (1540., 800.), "1540x800", "dark"),
+        ("narrow", (390., 740.), "390x740", "light"),
+    ] {
+        for show_team in [false, true] {
+            let mut s = team_inset_fixture();
+            s.work_area = layout == "desktop";
+            s.show_team = show_team;
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS,
+                families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new("Project Team fixture", dims, || unreachable!(), view)
+            };
+            let surface = if show_team { "roster" } else { "chat" };
+            let out = format!("{dir}/{layout}-{surface}.png");
+            rune::App::new(spec).init(move || s)
+                .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+                .try_run().unwrap();
+        }
+    }
+}
