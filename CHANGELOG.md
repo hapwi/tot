@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- Project bots recognize more ways to ask for previously assigned work to start and keep the original limits on local work and app packaging.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
