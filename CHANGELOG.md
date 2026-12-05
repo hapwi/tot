@@ -13,6 +13,11 @@
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
+### Main chat on desktop and iPhone
+
+- Main Tot shows when your message is sending, received, queued or starting, separately from the workers already in progress.
+- Late replies stay in chronological order and are marked when they belong to an earlier request.
+
 ### Live Voice
 
 - Tot waits for the verified answer to a project lookup instead of filling the pause. If voice misses a reply, it stays in chat and can be read when you wake the call.

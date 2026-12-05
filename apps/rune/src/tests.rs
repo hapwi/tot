@@ -1396,6 +1396,51 @@ fn first_working_receipt_invalidates_an_unchanged_snapshot() {
 }
 
 #[test]
+fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
+    let message = |id: &str, role: &str, run: &str, second: u8, position: u64, streaming: bool| {
+        serde_json::from_value::<Message>(json!({
+            "id": id, "role": role, "run_id": run, "text": id,
+            "created_at": format!("2026-12-01T12:00:{second:02}.000Z"),
+            "position": position, "streaming": streaming,
+        })).unwrap()
+    };
+    let first = || message("first", "user", "first-run", 1, 1, false);
+    let later = || message("later", "user", "later-run", 2, 2, false);
+    let update = |streaming| message("early-progress", "assistant", "first-run", 3, 5, streaming);
+    let early_reply = || message("early-reply", "assistant", "first-run", 4, 3, false);
+    let later_reply = || message("later-reply", "assistant", "later-run", 5, 4, false);
+    let page = |messages| HistoryPage { messages, older: None, tracked_send: None };
+    let mut s = state("http://127.0.0.1:1", false);
+    s.older_messages = vec![first()];
+    s.messages = vec![later(), early_reply(), later_reply()];
+    assert!(s.recent_loaded(page(vec![later(), update(true), early_reply(), later_reply()])));
+    assert!(s.recent_loaded(page(vec![later(), update(false), early_reply(), later_reply()])));
+    let ids: Vec<_> = s.older_messages.iter().chain(&s.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect();
+    assert_eq!(ids, ["first", "later", "early-progress", "early-reply", "later-reply"]);
+    assert!(!s.messages[1].streaming);
+
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for width in [1180., 390.] {
+        rt.set_viewport((width, 760.), 1.);
+        settle(&mut rt);
+        assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
+        assert!(find(&rt, "entry/early-reply/sender").is_none());
+        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
+        let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
+        assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));
+    }
+    rt.state.recent_loaded(page(vec![
+        first(), message("later", "user", "first-run", 2, 2, false), update(false),
+        early_reply(),
+    ]));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/early-progress/earlier-request").is_none(), "same-run steering stays together");
+}
+
+#[test]
 fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = (10..40).map(|i| reply(&format!("m{i}"))).collect();
@@ -1720,6 +1765,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     let mut s = state(&endpoint, false);
     s.catalog.ordered_chat_delivery = true;
+    if persona_thread.is_none() {
+        s.catalog.activity_workers = Some(serde_json::from_value(json!([{
+            "threadId":"background-worker", "rootThreadId":"other-thread"
+        }])).unwrap());
+    }
     let page = if let Some(thread) = persona_thread {
         s.catalog.ordered_persona_delivery = true;
         s.catalog.personas = serde_json::from_value(json!([{
@@ -1759,6 +1809,10 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
+    if persona_thread.is_none() {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     assert_eq!(send.label.as_deref(), Some("Sending message"));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1815,6 +1869,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         thread::sleep(Duration::from_millis(5));
     }
 
+    if persona_thread.is_none() {
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Received")));
+        assert!(find(&rt, "working-indicator").is_none());
+    }
+
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
     rt.state.messages = vec![];
     rt.state.reconcile();
@@ -1839,6 +1899,25 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert!(rt.state.thread_starting(), "an older send cannot finish the current one");
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
+    if persona_thread.is_none() {
+        for (receipt_id, phase, label) in [
+            (id1.as_str(), "working", "Received"),
+            (id2.as_str(), "queued", "Queued"),
+            (id2.as_str(), "starting", "Starting"),
+            (id2.as_str(), "working", "Working"),
+        ] {
+            rt.state.recent_loaded(HistoryPage {
+                tracked_send: Some(serde_json::from_value(json!({
+                    "id": receipt_id, "working": true, "phase": phase,
+                })).unwrap()),
+                messages: vec![],
+                older: None,
+            });
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(label)), "{label}");
+        }
+    }
     rt.state.recent_loaded(receipt(&id2, false));
     assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
     server.join().unwrap();

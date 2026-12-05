@@ -130,7 +130,7 @@ pub fn active_thread_working(
 }
 
 pub(crate) struct ComposerActivity {
-    pub working: bool,
+    pub reply: Option<crate::host::SendPhase>,
     pub workers: Option<usize>,
 }
 
@@ -140,7 +140,21 @@ impl ComposerActivity {
     }
 
     pub fn spinning(&self) -> bool {
-        self.working || self.has_workers()
+        use crate::host::SendPhase;
+        matches!(self.reply, Some(SendPhase::Sending | SendPhase::Starting | SendPhase::Working))
+            || self.has_workers()
+    }
+
+    pub fn reply_label(&self) -> Option<&'static str> {
+        use crate::host::SendPhase;
+        Some(match self.reply? {
+            SendPhase::Sending => "Sending",
+            SendPhase::Received => "Received",
+            SendPhase::Queued => "Queued",
+            SendPhase::Starting => "Starting",
+            SendPhase::Working => "Working",
+            SendPhase::Unknown => return None,
+        })
     }
 
     pub fn worker_label(&self) -> Option<String> {
@@ -188,7 +202,8 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
             .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
             .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
-    ComposerActivity { working, workers }
+    let reply = s.main_send_phase().or(working.then_some(crate::host::SendPhase::Working));
+    ComposerActivity { reply, workers }
 }
 
 /// Visual parameters that determine whether the cached spinner raster needs repainting.

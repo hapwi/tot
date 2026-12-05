@@ -41,7 +41,7 @@ test("host acknowledges durable text before provider dispatch resolves and dedup
   const id = "host-acceptance-message-001";
   const work = await chat.submit("Send promptly", id);
   assert.equal(work.id, id);
-  assert.deepEqual(chat.trackedSend(id), { id, working: true });
+  assert.deepEqual(chat.trackedSend(id), { id, working: true, phase: "received" });
   assert.equal(store.all("messages", "id=?", id)[0]!.text, "Send promptly");
   assert.equal(store.get(`provider-input:${id}`), null);
   assert.equal((await chat.submit("Send promptly", id)).id, id);
@@ -54,12 +54,47 @@ test("host acknowledges durable text before provider dispatch resolves and dedup
   assert.equal(chat.trackedSend(id), undefined);
 });
 
+test("Main Tot reports the exact send phase while an unrelated turn is running", async (t) => {
+  const { chat, store, session } = fixture(t);
+  t.mock.method(chat, "dispatch", async () => {});
+  const id = "foreground-request-while-busy";
+  const previous = "different-running-request";
+  const runId = "this-request-run";
+  const work = await chat.submit("Draft three fictional taglines.", id);
+  const receipt = () => chat.trackedSend(id);
+  assert.equal(receipt()?.phase, "received");
+  const running = { id: previous, status: "running", userMessageId: "previous" } as const;
+  store.set(`chat-run:${session.id}:${previous}`, running);
+  const input = {
+    id, workId: id, messageId: id, commandId: `tot-chat:${id}`, sessionId: session.id,
+    backend: "tot-t3", kind: "user", delivery: "steer", targetRunId: previous,
+    phase: "dispatching", createdAt: session.createdAt,
+  } as const;
+  store.set(`provider-input:${id}`, input);
+  assert.equal(receipt()?.phase, "received", "a requested steer is not confirmed");
+  store.set(`chat-run:${session.id}:${previous}`, { ...running, status: "completed" });
+  assert.equal(receipt()?.phase, "received", "the previous run does not settle this request");
+
+  store.set(`provider-input:${id}`, { ...input, phase: "accepted", runId });
+  for (const [status, phase] of [
+    ["queued", "queued"], ["preparing", "starting"], ["starting", "starting"],
+    ["running", "working"], ["waiting", undefined],
+  ] as const) {
+    store.set(`chat-run:${session.id}:${runId}`, { id: runId, status, userMessageId: id });
+    assert.equal(receipt()?.phase, phase);
+  }
+  store.put("work", { ...work, status: "completed" });
+  assert.deepEqual(receipt(), { id, working: false });
+  assert.equal(store.all("messages", "role='assistant'").length, 0);
+});
+
 test("host accepts startup follow-ups and dispatches them as steering when the run is ready", async (t) => {
   const { store, chat, session } = fixture(t);
   store.set("chat-session:session", { ...session, state: "sending", activeInputId: "first" });
   const id = "startup-steering-message-001";
   await chat.submit("Use the corrected target", id);
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
+  assert.equal(chat.trackedSend(id)?.phase, "queued");
   store.set("provider-input:first", {
     id: "first",
     workId: "first",
@@ -209,7 +244,7 @@ test("a reconnecting host saves new user input and dispatches it only after sync
   const id = "send-during-reconnection";
   await chat.submit("Pick this up when connected", id);
   assert.equal(dispatch.mock.callCount(), 0);
-  assert.deepEqual(chat.trackedSend(id), { id, working: true });
+  assert.deepEqual(chat.trackedSend(id), { id, working: true, phase: "queued" });
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
   chat.subscription = true;
   chat.catalogSubscription = true;

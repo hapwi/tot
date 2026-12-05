@@ -2551,6 +2551,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .paragraph_margin(0., 10.);
 
     let mut previous_speaker = None;
+    let mut latest_user_run = None;
+    let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
@@ -2606,7 +2608,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
-        let speaker_group = (sender_id, speaker);
+        let main = s.page == Page::Main;
+        let main_assistant = main && message.role == "assistant";
+        if main && mine {
+            latest_user_run = message.run_id.as_deref();
+            user_runs.extend(latest_user_run);
+        }
+        let reply_run = if main_assistant { message.run_id.as_deref() } else { None };
+        let speaker_group = (sender_id, speaker, reply_run);
+        let same_speaker_group = previous_speaker == Some(speaker_group);
+        let earlier_request = sender_id.is_none() && !same_speaker_group
+            && reply_run.is_some_and(|run| {
+                latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
+            });
         let entry = entry_key(message, index);
         let handoff = (in_worker || project.is_some()) && message.is_handoff();
         let build_entry = || {
@@ -2643,7 +2657,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
-                if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+                if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -2657,8 +2671,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
                     }
+                    if earlier_request {
+                        heading = heading.child(label("Earlier request", META, c.secondary)
+                            .key(format!("{entry}/earlier-request")).max_lines(1));
+                    }
                     item = item.child(heading);
-                } else if speaker != assistant && previous_speaker != Some(speaker_group) {
+                } else if speaker != assistant && !same_speaker_group {
                     item = item.child(role_pill(speaker, &c));
                 }
                 if !body.is_empty() {
@@ -2681,7 +2699,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
+                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
                     (expanded, menu, s.can_chat, message.queue_status),
                 ),
@@ -3091,7 +3109,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     let activity = activity::composer_activity(s);
     let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
     let worker_label = activity.worker_label();
-    let reply = activity.working.then_some("Working");
+    let reply = activity.reply_label();
     let status = match (&worker_label, reply) {
         (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
         (Some(workers), None) => workers.clone(),
@@ -3121,7 +3139,12 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
         if worker_label.is_some() {
             card = card.child(label("·", META, c.muted).a11y_hidden());
         }
-        card = card.child(label(reply, META, c.text).key("working-indicator").max_lines(1).a11y_hidden());
+        let key = if activity.reply == Some(crate::host::SendPhase::Working) {
+            "working-indicator"
+        } else {
+            "composer-send-status"
+        };
+        card = card.child(label(reply, META, c.text).key(key).max_lines(1).a11y_hidden());
     }
 
     match (activity.has_workers(), &s.page) {
