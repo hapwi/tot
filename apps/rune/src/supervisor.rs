@@ -282,20 +282,20 @@ fn next_generation(state: &mut State, unit: &str) -> u64 {
 }
 
 fn start(inner: &Arc<Inner>, unit: &str) -> Result<(), String> {
-    {
+    let generation = {
         let mut state = inner.state.lock().unwrap();
         if state.closed {
             return Err(SHUTTING_DOWN.into());
         }
-        // Cancels any pending restart.
-        next_generation(&mut state, unit);
         if state.running.contains_key(unit) {
             return Ok(());
         }
-    }
+        // A start of a stopped unit replaces a pending restart, not a live child's watcher.
+        next_generation(&mut state, unit)
+    };
     let spec = spec(&inner.directory, unit)?;
     stop_stale(&inner.directory, unit, &spec);
-    launch(inner, unit, spec)
+    launch(inner, unit, spec, generation)
 }
 
 fn open_log(directory: &Path, unit: &str) -> Result<fs::File, String> {
@@ -311,18 +311,18 @@ fn open_log(directory: &Path, unit: &str) -> Result<fs::File, String> {
         .map_err(|_| "Could not open the Tot service log.".into())
 }
 
-fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec) -> Result<(), String> {
-    let log = open_log(&inner.directory, unit)?;
-    let errors = log.try_clone().map_err(|e| e.to_string())?;
+fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result<(), String> {
     // UMask=0077 as the systemd units had: everything Tot writes stays private to the user.
-    // Register the child under the same lock close() uses to mark shutdown.
+    // Check the generation under the same lock that registers the child.
     let mut state = inner.state.lock().unwrap();
     if state.closed {
         return Err(SHUTTING_DOWN.into());
     }
-    if state.running.contains_key(unit) {
+    if state.running.contains_key(unit) || state.generations.get(unit) != Some(&generation) {
         return Ok(());
     }
+    let log = open_log(&inner.directory, unit)?;
+    let errors = log.try_clone().map_err(|e| e.to_string())?;
     let child = Command::new("/bin/sh")
         .arg("-c")
         .arg("umask 077; exec \"$0\" \"$@\"")
@@ -343,7 +343,6 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec) -> Result<(), String> {
         .mode(0o600)
         .open(inner.directory.join(format!("{unit}.pid")))
         .and_then(|mut file| file.write_all(pid.to_string().as_bytes()));
-    let generation = *state.generations.entry(unit.to_owned()).or_default();
     state.running.insert(
         unit.to_owned(),
         Entry {
@@ -389,15 +388,7 @@ fn watch(inner: Arc<Inner>, unit: String, spec: Spec, mut child: Child, generati
             .min(MAX_RESTART)
     };
     thread::sleep(delay);
-    let state = inner.state.lock().unwrap();
-    if state.closed
-        || state.running.contains_key(&unit)
-        || state.generations.get(&unit) != Some(&generation)
-    {
-        return;
-    }
-    drop(state);
-    let _ = launch(&inner, &unit, spec);
+    let _ = launch(&inner, &unit, spec, generation);
 }
 
 fn signal(pid: u32, name: &str) {
@@ -557,6 +548,44 @@ mod tests {
             Err(RequestError::NotRunning)
         ));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn repeated_start_keeps_the_existing_engine_supervised_after_a_crash() {
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        let unit = "tot-chat.service";
+        write_spec(&dir, unit, "exec sleep 30", "on-failure");
+        request(&dir, "start", unit).unwrap();
+        let path = dir.join(format!("{unit}.pid"));
+        let pid = || fs::read_to_string(&path).ok().and_then(|value| value.parse::<u32>().ok());
+        let first = pid().unwrap();
+        request(&dir, "start", unit).unwrap();
+        assert_eq!(pid(), Some(first), "reusing the engine must not replace it");
+
+        let crashed = Instant::now();
+        signal(first, "KILL");
+        let restarted = loop {
+            if let Some(next) = pid().filter(|&next| next != first) {
+                break Some(next);
+            }
+            if crashed.elapsed() >= Duration::from_secs(2) {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let elapsed = crashed.elapsed();
+        supervisor.close(&[unit]);
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!(
+            "engine crash to replacement: {elapsed:?}; replacement={}",
+            restarted.is_some()
+        );
+        let restarted = restarted.expect("the app must recover the engine after reusing it");
+        assert!(
+            process_command(restarted).is_none(),
+            "closing the supervisor stops its replacement"
+        );
     }
 
     #[test]

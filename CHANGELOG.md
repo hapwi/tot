@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Live Voice
+
+- Desktop calls filter low-frequency microphone rumble and keep audio timing moving while holding back speaker echo.
+- Desktop and iPhone show when a reply is pending. If Voice can’t confirm a readback, you can retry it without resending the request.
+- Voice is guided to answer everyday questions directly and stay quiet while you speak. Project handoff confirmations wait for an accepted receipt.
+
 ### Projects and workers
 
 - If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
@@ -10,6 +16,10 @@
 
 - Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
 - Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
+### Desktop
+
+- Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
 
 ### Development and packaging
 
@@ -74,6 +84,10 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+### Project bot handoffs
+
+- Project bots can retry a handoff after Tot replies to a blocker, without asking you to repeat the original request. Your limits still apply.
 
 ## 1.14.1 - 2026-12-05
 

@@ -50,6 +50,8 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.equal(start.session.safety_identifier, "f".repeat(64));
   assert.match(start.session.instructions, /saved name is "Pete"/);
   assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
+  assert.match(start.session.instructions, /stable general knowledge.*Don't send these to Main Tot/);
+  assert.match(start.session.instructions, /Stay silent while the caller speaks.*No 'mm-hmm'/);
   assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
   assert.equal(start.session.instructions.includes('"caller":"old"'), false, "only the last three exchanges");
@@ -295,6 +297,56 @@ test("a GPT-Live call starts with marin and its own instructions, and relays aud
   assert.equal(h.upstream.inbox.of("response.create").length, 0, "no Realtime events");
 });
 
+test("after caller words, GPT-Live shows waiting rather than listening until reply audio", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  h.caller("Can you hear me?", 0, 200);
+  await until(() => phases(h).at(-1) === "hearing", "caller heard");
+  h.advance(700);
+  await until(() => phases(h).at(-1) !== "hearing", "after caller pause");
+  assert.equal(phases(h).at(-1), "waiting");
+
+  h.tot("Yes.", 900, 950);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Yes.", "reply transcript");
+  h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
+  assert.equal(phases(h).at(-1), "waiting", "text and zero PCM are not audible speech");
+  h.audio(20);
+  await until(() => phases(h).at(-1) === "speaking", "audible reply");
+  assert.equal(h.inbox.binaries(), 1);
+  h.advance(100);
+  await until(() => phases(h).at(-1) === "listening", "ready for another turn");
+
+  h.caller("Are you still there?", 1_100, 1_300);
+  await until(() => phases(h).at(-1) === "hearing", "new caller words");
+  h.advance(700);
+  await until(() => phases(h).at(-1) === "waiting", "waiting on a second reply");
+  h.advance(10_000);
+  await until(() => phases(h).at(-1) === "listening", "provider never spoke, no permanent waiting state");
+});
+
+test("a verified host readback does not wait for the chat save to complete", async (t) => {
+  const h = await harness(t);
+  const saved = Promise.withResolvers<void>();
+  let saving = false;
+  h.chat.runningWork = async () => "One project thread is running in Tot.";
+  const record = h.chat.record.bind(h.chat);
+  h.chat.record = async (exchange) => {
+    saving = true;
+    await saved.promise;
+    await record(exchange);
+  };
+  t.after(() => saved.resolve());
+  h.caller("What are we working on right now?", 100, 400);
+  await until(() => saving, "chat save started");
+  const reply = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "readback before chat save", 300);
+  assert.match(reply.content, /One project thread is running/);
+  assert.equal(h.chat.records.length, 0, "fixture still has the write blocked");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "first audio forwarded while save is blocked");
+  saved.resolve();
+  await until(() => h.chat.records.length === 1, "chat saved");
+  assert.deepEqual(h.chat.submits, []);
+});
+
 test("a stale call gets one warm opening without old chat, and a quick reconnect doesn't greet again", async (t) => {
   const stale = await harness(t, { setup: (chat, now) => {
     chat.exchanges[0]!.at = now - 45 * 60_000;
@@ -361,6 +413,7 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   h.send({ type: "session.delegation.created", offset_ms: 4_000, delegation: { id: "del_1", type: "delegation", target: "client" } });
   const suppress = await until(() => h.upstream.inbox.of("session.thinking.append")[0], "acknowledgement cancel");
   assert.equal(suppress.delegation_id, "del_1");
+  assert.ok(suppress.event_id);
   assert.match(suppress.content, /Wait for the verified answer/);
   const [[text, id]] = await until(() => h.chat.submits.length && h.chat.submits, "dispatch");
   assert.equal(text, "Can you check the weather in Phoenix if I need a jacket");
@@ -410,15 +463,15 @@ test("Main Tot intake stays quiet until the project bot accepts the request", as
   assert.match(accepted.content, /accepted.*Field Notes.*doesn't mean a worker started or finished/);
 });
 
-test("a slow direct send acknowledges hearing the caller but reports the actual blocker", async (t) => {
+test("a slow direct send stays quiet until it can report the actual blocker", async (t) => {
   const gate = Promise.withResolvers<{ answer: string }>();
   const h = await harness(t, { setup: (chat) => { chat.projectRequest = () => gate.promise; } });
   h.caller("Ask Calendar to fix the date picker.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_project", target: "client" } });
-  const acknowledgment = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "acknowledgment");
-  assert.match(acknowledgment.content, /heard the request.*Don’t tell the caller it was sent yet/);
+  await until(() => phases(h).at(-1) === "thinking", "host is routing");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0);
   gate.resolve({ answer: "The project bot’s queue is held." });
-  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "actual blocker");
+  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "actual blocker");
   assert.match(blocked.content, /The project bot’s queue is held/);
   assert.equal(h.chat.submits.length, 0);
 });
@@ -1016,7 +1069,8 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   h.chat.set(first, { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] });
   const sent = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "verified result");
   h.send({ type: "session.commentary.appended", client_event_id: sent.event_id, start_ms: 1000, end_ms: 1100 });
-  await until(() => h.inbox.of("state").at(-1)?.notice?.includes("didn’t read the reply"), "explicit audio failure");
+  await until(() => h.inbox.of("state").at(-1)?.retryReply &&
+    h.inbox.of("state").at(-1)?.notice?.includes("couldn’t confirm"), "unconfirmed audio");
   assert.equal(h.inbox.binaries(), 0);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 
@@ -1036,4 +1090,24 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   await wait(60);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
   assert.equal(h.upstreams.length, 1, "a failed readback doesn't start another paid session");
+});
+
+test("explicit readback retry uses the verified result without dispatching work again", async (t) => {
+  const h = await harness(t, { resultStartMs: 180 });
+  const id = await pendingRequest(h, "Read the Field Notes build number.");
+  h.chat.set(id, { status: "completed", messages: [{ text: "The build number is 7426.", done: true }] });
+  const first = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "original readback");
+  h.send({ type: "session.commentary.appended", client_event_id: first.event_id, start_ms: 1000, end_ms: 1100 });
+  await until(() => h.inbox.of("state").at(-1)?.retryReply, "explicit retry offered without playable audio");
+  h.client.send(JSON.stringify({ type: "retry-reply" }));
+  h.client.send(JSON.stringify({ type: "retry-reply" }));
+  const retry = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "session-wide readback retry");
+  assert.equal(retry.delegation_id, null);
+  assert.equal(retry.content, first.content);
+  h.audio(100);
+  await until(() => h.inbox.binaries() === 1, "readback audio");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  assert.equal(h.inbox.of("state").at(-1)?.retryReply, undefined);
+  assert.equal(h.chat.submits.length, 1);
+  assert.equal(h.upstreams.length, 1);
 });
