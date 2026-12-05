@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { join, dirname, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "../src/shared/json.ts";
+import { assertNoInlineSourceMap } from "./packaged-source-maps.ts";
 
 // T3's declared CLI externals, copied from the already frozen installed graph.
 // No registry resolution, range selection, dependency upgrades or lifecycle scripts.
@@ -34,7 +35,12 @@ export async function packageRuntime(
   await cp(join(server, "dist"), join(destination, "dist"), {
     recursive: true,
     verbatimSymlinks: true,
-    filter: (path) => !path.endsWith(".map"),
+    filter: async (path) => {
+      if (/\.map$/i.test(path)) return false;
+      if (/\.(?:[cm]?js|css)$/i.test(path) && (await lstat(path)).isFile())
+        assertNoInlineSourceMap(relative(server, path), await readFile(path));
+      return true;
+    },
   });
   const copied = new Map<string, { target: string; name: string; version: string }>(),
     byName = new Map<string, string[]>();
@@ -98,7 +104,7 @@ export async function packageRuntime(
       verbatimSymlinks: true,
       filter: (path) => {
         const [parent, name] = relative(directory, path).split(sep);
-        if (parent === "node_modules") return false;
+        if (parent === "node_modules" || /\.d\.[cm]?ts\.map$/.test(path)) return false;
         if (data.name !== "node-pty") return true;
         if (parent === "prebuilds" && name) return name === `${target.platform}-${target.arch}`;
         return target.platform === "win32" || parent !== "third_party" || name !== "conpty";

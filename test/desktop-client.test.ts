@@ -62,6 +62,28 @@ test("the packaged host copies verified current web assets, never stale build ou
   await assert.rejects(access(join(dist, "assets/old-release.png")), { code: "ENOENT" });
 });
 
+test("desktop packaging rejects external and embedded interface source maps", async (t) => {
+  const { root, output, put, stampShell } = await fixture(t);
+  await put("dist/static/app.js.map", JSON.stringify({ sourcesContent: ["private client source"] }));
+  stampShell(["static/app.js.map"]);
+  await assert.rejects(stageShellBuild(root, output), /contains a source map: static\/app.js.map/);
+
+  await put(
+    "dist/static/app.js",
+    "globalThis.client = true;\n//# sourceMappingURL=data:application/json;base64,e30=",
+  );
+  stampShell();
+  await assert.rejects(stageShellBuild(root, output), /contains an inline source map: static\/app.js/);
+
+  await put("dist/static/app.js", "globalThis.client = true;");
+  await put(
+    "dist/static/app.css",
+    "body{margin:0}/*# sourceMappingURL=data:application/json;base64,e30= */",
+  );
+  stampShell(["static/app.css"]);
+  await assert.rejects(stageShellBuild(root, output), /contains an inline source map: static\/app.css/);
+});
+
 test("the client UI bundle contains one Tot interface without private state", async (t) => {
   const { root, output, put } = await fixture(t);
   await put("dist/not-from-this-build.txt", "Unrelated retained file");
