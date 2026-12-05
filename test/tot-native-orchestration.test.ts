@@ -3797,6 +3797,226 @@ test("signed specialist handoffs cross projects through the bounded advisory rou
   );
 });
 
+const builtByPeteRequest = "Ask Built by Pete to build Tot's marketing and download page using Rune if feasible. Keep the App Store button disabled and evaluate hosting builds. Do not publish or deploy the site.";
+
+test("the Built by Pete handoff cannot use the persona notification reply path", async (t) => {
+  const f = fixture(t);
+  f.chat.actAs = new ActAs(f.directory, f.store);
+  const work = f.chat.work("input")!;
+  f.store.put("work", { ...work, request: "" });
+  f.store.set("work-kind:input", "persona-message");
+  f.store.set("persona-tot-delivery:input", "website-handoff");
+  f.store.set("persona-tot-message:website-handoff", {
+    phase: "sent", kind: "handoff", personaId: "project-bot-tot",
+    threadId: "tot-project-bot:tot", runId: "tot-site-request", message: builtByPeteRequest,
+  } as PersonaTotMessage);
+  const reply = await f.invoke("tot_act_as", {
+    action: "send", id: "project:built-by-pete", message: builtByPeteRequest,
+  });
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /This persona notification can reply only in its original, unstopped thread\./);
+  assert.deepEqual(f.nativeCalls, []);
+});
+
+test("the Built by Pete assignment has its own project-bot route", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:3773" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", {
+    environmentId: "native",
+    projects: [
+      { id: "tot", title: "Tot", workspaceRoot: join(f.directory, "tot") },
+      { id: "built-by-pete", title: "Built by Pete", workspaceRoot: join(f.directory, "built-by-pete") },
+    ],
+  });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const sender = actAs.recipient("project:tot");
+  const target = actAs.recipient("project:built-by-pete");
+  const senderThread = "tot-project-bot:tot";
+  const targetThread = "tot-project-bot:built-by-pete";
+  actAs.bindThread(sender.id, senderThread);
+  actAs.bindThread(target.id, targetThread);
+  f.store.set(`act-as-thread-project:${senderThread}`, "tot");
+  f.store.set(`act-as-thread-project:${targetThread}`, "built-by-pete");
+  f.store.set(`act-as-project-thread:${target.id}:built-by-pete`, targetThread);
+  f.store.set("chat-selected-project:site-request", "tot");
+  bindActingFor(f.store, {
+    environmentId: "native", originId: "site-request", dispatch: "site-input",
+    threadId: senderThread, messageId: "site-user-message", route: "persona", projectId: "tot",
+  });
+  f.store.set(`persona-request-kind:${senderThread}:site-user-message`, "user");
+  const source = nativeProjection({
+    thread: nativeThread(senderThread, { projectId: "tot", creationSource: "server" }),
+    runs: [nativeRun("site-run", senderThread, "running", {
+      userMessageId: "site-user-message", providerThreadId: "bot-provider",
+    })],
+    messages: [nativeMessage("site-user-message", {
+      threadId: senderThread, runId: "site-run", role: "user", createdBy: "user", text: builtByPeteRequest,
+    })],
+    providerThreads: [{ id: "bot-provider", providerInstanceId: "fixture-provider",
+      providerSessionId: "tot-bot-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(senderThread, source);
+  const claims = { threadId: senderThread, runtimeProviderSessionId: "tot-bot-session" };
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_assignment"),
+    "The project bot has no authorized assignment route");
+  const recipient = nativeProjection({
+    thread: nativeThread(targetThread, { projectId: "built-by-pete", creationSource: "server" }),
+    providerThreads: [{ id: "pete-provider", providerInstanceId: "fixture-provider",
+      providerSessionId: "pete-bot-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(targetThread, recipient);
+  const commands: ChatCommand[] = [];
+  let timeout = true;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [],
+    threads: [recipient.thread, f.parent.thread],
+  }));
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    assert.equal(command.type, "message.dispatch");
+    if (command.type !== "message.dispatch") throw Error("Fixture received an unrelated mutation");
+    recipient.messages.push(nativeMessage(command.messageId, {
+      threadId: targetThread, runId: "pete-run", text: command.text,
+      createdBy: command.createdBy, creationSource: command.creationSource,
+    }));
+    recipient.runs.push(nativeRun("pete-run", targetThread, "queued", {
+      userMessageId: command.messageId, providerThreadId: "pete-provider",
+    }));
+    if (timeout) {
+      timeout = false;
+      throw Error("Chat command acceptance timed out. Reconcile its exact command/message IDs; do not resend.");
+    }
+    return { sequence: 1 };
+  });
+  const relayed: { threadId?: string; text: string }[] = [];
+  const resultIds = new Map<string, string>();
+  let resultAttempts = 0;
+  t.mock.method(f.chat, "recordFact", async (
+    fact: { messageId: string; text: string }, guard?: () => void, threadId?: string,
+  ) => {
+    guard?.();
+    resultAttempts++;
+    const previous = resultIds.get(fact.messageId);
+    if (previous !== undefined) {
+      assert.equal(fact.text, previous, "result replay preserves the signed payload");
+      return { messageId: fact.messageId };
+    }
+    resultIds.set(fact.messageId, fact.text);
+    relayed.push({ threadId, text: fact.text });
+    return null;
+  });
+  const delivery = (actAs.delivery = new PersonaThreads(f.chat, actAs));
+  t.after(() => delivery.close());
+  const check = () => (delivery as unknown as { check: () => Promise<void> }).check();
+  const send = { action: "send", id: target.id, evidence: builtByPeteRequest };
+  const call = async (args = send, identity = claims) =>
+    (await f.invoke("tot_project_assignment", args, identity)).result;
+  const failure = async (args: typeof send, expected: RegExp) => {
+    const result = await call(args);
+    assert.equal(result.isError, true, result.content[0].text);
+    assert.match(result.content[0].text, expected);
+  };
+  await failure({ ...send, evidence: builtByPeteRequest.split(" Do not")[0]! }, /complete, exact user instruction/);
+  await failure({ ...send, id: sender.id }, /different registered project bot/);
+  await failure({ ...send, id: "not-registered" }, /different registered project bot/);
+  for (const text of [
+    `Don't ${builtByPeteRequest}`, `Example: ${builtByPeteRequest}`, `"${builtByPeteRequest}"`,
+    "Use Built by Pete as a reference for Tot's download page.",
+  ]) {
+    source.messages[0]!.text = text;
+    await failure({ ...send, evidence: text }, /explicitly assign/);
+  }
+  source.messages[0]!.text = builtByPeteRequest;
+  source.messages[0]!.createdBy = "agent";
+  await failure(send, /complete, exact user instruction/);
+  source.messages[0]!.createdBy = "user";
+  const raw = await f.invoke("t3_thread_send", { threadId: targetThread, message: builtByPeteRequest }, claims);
+  assert.match(raw.result.content[0].text, /steers your own workers/);
+
+  recipient.thread.runtimeMode = "full-access";
+  await failure(send, /access is incompatible/);
+  recipient.thread.runtimeMode = "approval-required";
+  Object.assign(recipient.thread, { latestRunId: "pete-paused" });
+  f.store.set("stopped-run:pete-paused", true);
+  await failure(send, /conversation is stopped/);
+  f.store.delete("stopped-run:pete-paused");
+  f.store.set("stopped-run:site-run", true);
+  await failure(send, /no longer active/);
+  f.store.delete("stopped-run:site-run");
+  assert.deepEqual(commands, []);
+
+  const first = await call();
+  assert.equal(first.structuredContent?.status, "unconfirmed", first.content[0].text);
+  const { assignmentId } = first.structuredContent;
+  assert.match(assignmentId, /^[a-f0-9]{64}$/);
+  const status = async (identity = claims) =>
+    (await f.invoke("tot_project_assignment", { action: "status", assignmentId }, identity)).result;
+  await check();
+  const queued = (await status()).structuredContent;
+  assert.deepEqual({ status: queued.status, threadId: queued.threadId, runId: queued.runId },
+    { status: "queued", threadId: targetThread, runId: "pete-run" });
+  recipient.runs[0]!.queueHeld = true;
+  assert.equal((await status()).structuredContent?.held, true);
+  recipient.runs[0]!.queueHeld = undefined;
+  const replay = (await call()).structuredContent;
+  assert.equal(replay.messageId, queued.messageId);
+  assert.equal(replay.assignmentId, assignmentId);
+  assert.equal(commands.length, 1, "the projected receipt reconciles the lost reply without another dispatch");
+  const command = commands[0]!;
+  assert.equal(command.type, "message.dispatch");
+  if (command.type !== "message.dispatch") throw Error("Expected project dispatch");
+  assert.equal(command.text, builtByPeteRequest);
+  assert.equal(command.senderThreadId, senderThread);
+  assert.equal(command.createdBy, "agent");
+  assert.deepEqual(command.dispatchMode, { type: "queue_after_active" });
+  assert.match(command.context?.totProjectContext ?? "", /grants no permission to publish/);
+  const recipientClaims = { threadId: targetThread, runtimeProviderSessionId: "pete-bot-session" };
+  recipient.runs[0]!.status = "running";
+  assert.equal((await status()).structuredContent.status, "accepted");
+  assert.match((await status(recipientClaims)).content[0].text, /sent by this project conversation/);
+  const delegate = await f.invoke("delegate_task", {
+    role: "implementation", task: "Build the Tot marketing page locally. No publication.",
+  }, recipientClaims);
+  assert.equal(delegate.result.structuredContent?.taskId, "task", delegate.result.content?.[0]?.text);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.projectId, "built-by-pete");
+  f.store.set("stopped-run:site-run", true);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId: "child" })?.stopped, true);
+  f.store.delete("stopped-run:site-run");
+
+  recipient.runs[0]!.status = "completed";
+  recipient.subagents.push({
+    id: "task", origin: "app_owned", threadId: targetThread, childThreadId: "child",
+    runId: "pete-run", title: "Marketing page", status: "running",
+  } as ChatSubagent);
+  await check();
+  assert.deepEqual(relayed, [], "the recipient's first turn is not the worker result");
+  recipient.subagents[0]!.status = "completed";
+  recipient.runs.push(nativeRun("pete-result", targetThread, "completed", { ordinal: 2, userMessageId: "pete-wake" }));
+  const resultText = "Built the Tot download page locally with Rune. The App Store button is disabled. Compared hosting builds. Nothing was published.";
+  recipient.messages.push(
+    nativeMessage("pete-wake", {
+      threadId: targetThread, runId: "pete-result", createdBy: "agent", creationSource: "server",
+      delegatedCompletion: { parentRunId: "pete-run", generation: 1, taskIds: ["task"] },
+    }),
+    nativeMessage("pete-outcome", {
+      threadId: targetThread, runId: "pete-result", role: "assistant", text: resultText,
+    }),
+  );
+  await check();
+  await check();
+  await check();
+  assert.equal(resultAttempts, 2, "a lost result acknowledgement retries once with the same ID");
+  assert.deepEqual(relayed, [{
+    threadId: senderThread,
+    text: `[[act-as:${target.id}]]\n\nProject assignment report from Built by Pete.\n\n${resultText}`,
+  }]);
+  const complete = (await status()).structuredContent;
+  assert.deepEqual({ status: complete.status, result: complete.result, runId: complete.runId },
+    { status: "completed", result: resultText, runId: "pete-result" });
+});
+
 test("persona handoff can recover with a quote from the current user message", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));

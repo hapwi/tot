@@ -136,12 +136,12 @@ export function projectIdentity(project: {
 }
 
 /** A project's exact names, separators ignored: title, checkout folder, repository and owner/repo. */
-function projectNames(project: ProjectNames) {
+function projectNames(project: ProjectNames, explicit = false) {
   const repository = project.repository?.split("/").filter(Boolean) ?? [];
   const names = [project.name, project.folder, repository.at(-1), repository.slice(-2).join(" ")]
     .flatMap((name) => (name ? [tokens(name)] : []))
     // One short word ("app", "web") is too common to identify a project on its own.
-    .filter((name) => name.length >= 2 || (name.length === 1 && name[0]!.length >= 5));
+    .filter((name) => name.length >= 2 || (name.length === 1 && (explicit || name[0]!.length >= 5)));
   return [...new Map(names.map((name) => [name.join(" "), name])).values()];
 }
 const windows = (words: string[], size: number) =>
@@ -157,6 +157,19 @@ const exactName = (words: string[], project: ProjectNames) =>
       .map((name) => name.length),
   );
 const namesExactly = (words: string[], project: ProjectNames) => exactName(words, project) > 0;
+
+export function explicitlyAssignedProject(request: string, projects: readonly ProjectNames[]) {
+  if (!/^\p{L}/u.test(request)) return;
+  const lead = tokens(request).join(" ").replace(/^(?:(?:can|could) (?:you|we) |would you )?(?:please )?/, "");
+  const destination = lead.match(/^(?:(?:ask|have) |(?:assign|route|send|pass|delegate|hand off) (?:this|it|the task|the work) to |hand (?:this|it) off to )(?:the )?(.+)/)?.[1];
+  if (!destination) return;
+  const matches = projects.flatMap((project) => {
+    const length = Math.max(0, ...projectNames(project, true).map((name) =>
+      destination.startsWith(`${name.join(" ")} `) ? name.length : 0));
+    return length ? [{ id: project.id, length }] : [];
+  }).sort((a, b) => b.length - a.length);
+  if (matches[0] && matches[0].length !== matches[1]?.length) return matches[0].id;
+}
 /** "t3 tot checker" against "yogi-tot-checker": same length, one word swapped. */
 function nearName(words: string[], project: ProjectNames) {
   for (const name of projectNames(project)) {

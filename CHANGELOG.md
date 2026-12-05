@@ -21,6 +21,8 @@
 
 ### Host
 
+- Project bots can route explicitly assigned work to another registered project bot. Tot distinguishes a queued handoff from an accepted run and returns the result to the sending project conversation.
+
 - Tot retires verified worker checkouts and branches after merge. Deleting a worker keeps unmerged work and local files, including ignored files.
 
 - Codex diagnostic logs hide custom values passed as tool-server headers and environment variables.

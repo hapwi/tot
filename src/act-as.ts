@@ -10,6 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
+import type { ProjectBotAssignment } from "./chat/project-bot-assignments.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
@@ -210,6 +211,7 @@ export interface PersonaDelivery {
       newThread?: boolean;
       continuation?: boolean;
       fromTot?: boolean;
+      assignment?: ProjectBotAssignment;
       mayDispatch?: () => boolean;
     },
   ): Promise<unknown>;
