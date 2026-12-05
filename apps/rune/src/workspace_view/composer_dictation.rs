@@ -176,10 +176,78 @@ mod tests {
     use super::*;
     use crate::{
         Page,
+        host::{ActivityWorker, CoordinatorSession},
         local_startup::view,
         tests::{find, press, settle, state},
     };
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Runtime};
+
+    #[test]
+    fn dictation_and_stop_are_separate_while_the_bot_and_workers_are_running() {
+        for page in [Page::Main, Page::Project("project".into())] {
+            for width in [390., 1280.] {
+                let mut s = state("http://127.0.0.1:1", false);
+                s.page = page.clone();
+                s.can_operate = true;
+                s.catalog.activity_workers = Some(
+                    (0..4)
+                        .map(|n| ActivityWorker {
+                            thread_id: format!("worker-{n}"),
+                            root_thread_id: "bot-thread".into(),
+                            title: format!("Worker {n}"),
+                        })
+                        .collect(),
+                );
+                if page == Page::Main {
+                    s.activity.set_coordinator_session_for_test(Some(CoordinatorSession {
+                        id: "main".into(),
+                        epoch: Some("epoch".into()),
+                        state: "running".into(),
+                        thread_id: Some("main-thread".into()),
+                        active_run_id: Some("main-run".into()),
+                        ..Default::default()
+                    }));
+                } else {
+                    let project = &mut s.catalog.project_bots[0];
+                    project.attention = None;
+                    project.working = true;
+                    project.active_run_id = Some("project-run".into());
+                }
+                let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+                rt.frame(0.);
+                let assert_controls = |rt: &Runtime<State>, dictation_label| {
+                    let elements = rt.elements();
+                    let by_key = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+                    let mic = by_key("dictation-button");
+                    let stop = by_key("send-button");
+                    assert_eq!((mic.role, mic.label.as_deref()), ("button", Some(dictation_label)));
+                    assert_eq!((stop.role, stop.label.as_deref()), ("button", Some("Stop this turn")));
+                    assert_eq!((mic.rect[2], stop.rect[2]), (44., 44.));
+                    assert!(mic.rect[0] + mic.rect[2] <= stop.rect[0]);
+                    assert!(stop.rect[0] + stop.rect[2] <= width);
+                    let activity = by_key("composer-activity").label.as_deref().unwrap();
+                    assert!(activity.contains("4 workers in progress, Working"), "{activity}");
+                };
+                assert_controls(&rt, "Dictate message");
+                press(&mut rt, "message");
+                rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+                rt.frame(0.);
+                assert_eq!(rt.presented_focus_key(), Some("dictation-button"));
+
+                let (recording, complete) = crate::dictation::tests::fixture();
+                rt.update(|s, _| s.dictation = recording);
+                rt.frame(0.);
+                assert_controls(&rt, "Finish dictation");
+                press(&mut rt, "dictation-cancel");
+                complete(Ok("Discarded.".into()));
+                rt.update(|s, _| assert!(!poll(s)));
+                settle(&mut rt);
+                assert_controls(&rt, "Dictate message");
+                assert_eq!(rt.state.editor.text, "");
+                assert!(!rt.state.outbox.has_entries(&page));
+            }
+        }
+    }
 
     #[test]
     fn dictation_controls_keep_the_draft_editable_at_desktop_and_compact_widths() {
