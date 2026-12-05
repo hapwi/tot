@@ -276,6 +276,7 @@ type ChatRecord20 = {
   peerHandoff?: ChatRecord18;
   intendedBehavior: string;
   context: string;
+  userEvidence?: Array<string>;
   acceptanceCriteria: Array<string>;
   questions?: Array<string>;
   constraints?: Array<string>;

@@ -157,6 +157,12 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const ProjectWorkerUserEvidence = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+).check(Schema.isMinLength(1), Schema.isMaxLength(4)).annotate({
+  description: "Tot project bots only. Quote complete user lines from the current request or its verified original wording for exact approval, target, audience or limits. Do not quote worker messages or rewrite the user's words.",
+});
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt.annotate({
     description: "Self-contained task for one delegated child agent/subagent.",
@@ -170,6 +176,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "Shared uses the parent's workspace. Worktree starts at an exact local commit and does not copy uncommitted edits. For a Tot project bot's implementation worker, worktree is the default in a Git project.",
     }),
   ),
+  worktreeBase: Schema.optional(Schema.Struct({
+    type: Schema.Literals(["origin", "local"]),
+    ref: TrimmedNonEmptyString,
+  }).annotate({
+    description: "Tot project bots only. Start a fresh worktree from this origin branch, local branch, or local commit. Omit for the default local HEAD. Incompatible with shared isolation, predecessorTaskId and integrationTaskIds.",
+  })),
+  userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   predecessorTaskId: Schema.optional(NodeId.annotate({
     description: "Project bots only. Start distinct dependent work, or an authorized replacement for an unavailable owner, at a completed child task's verified committed HEAD. For related work with an available owner, use t3_thread_send instead. Omit isolation or use worktree.",
   })),
@@ -472,6 +485,7 @@ export type ProjectWorkerDiagnostic = typeof ProjectWorkerDiagnostic.Type;
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
+  userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   projectUpdate: Schema.optional(ProjectWorkerUpdate),
   projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),
   resumeRunId: Schema.optional(RunId),
