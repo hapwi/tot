@@ -70,6 +70,7 @@
 
 ### Desktop
 
+- Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.

@@ -258,6 +258,56 @@ case "$GST_REGISTRY" in "$TMPDIR"/tot-media-check.*/registry.bin) printf 'regist
   assert.match(missing.stdout, /Missing GStreamer element: avdec_h264/);
 });
 
+test("Linux AppRun scopes packaged media fallback to missing plugin groups", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tot AppImage media "));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const appRun = join(root, "AppRun");
+  const media = join(root, "browser-media");
+  const cache = join(root, "cache");
+  await mkdir(media);
+  await writeFile(appRun, APP_RUN_SCRIPT);
+  await writeFile(join(root, "tot"), `#!/bin/sh
+printf '%s\n' "${'$'}{GST_PLUGIN_PATH_1_0-unset}" "${'$'}{GST_REGISTRY-unset}" "$1"
+`, { mode: 0o755 });
+  await writeFile(join(media, "probe"), `#!/bin/sh
+set -eu
+if [ "${'$'}{1:-}" = --fallback ]; then
+  if [ "$TOT_TEST_MISSING" = yes ]; then printf '%s' "$2/decoders"; fi
+else
+  test "$GST_PLUGIN_PATH_1_0" = "custom:$APPDIR/browser-media/decoders"
+  case "$GST_REGISTRY" in "$TMPDIR"/tot-media-check.*/registry.bin) :;; *) exit 19;; esac
+  printf '%s\n' "packaged probe"
+fi
+`, { mode: 0o755 });
+
+  const run = (arg: string, missing: string, override: NodeJS.ProcessEnv = {}) =>
+    spawnSync("/bin/sh", [appRun, arg], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        APPDIR: root,
+        TMPDIR: root,
+        XDG_CACHE_HOME: cache,
+        GST_PLUGIN_PATH: "custom",
+        TOT_TEST_MISSING: missing,
+        ...override,
+      },
+    });
+
+  assert.equal(run("--help", "no").stdout, "unset\nunset\n--help\n");
+  assert.equal(
+    run("--help", "yes").stdout,
+    `custom:${media}/decoders\n${cache}/tot-desktop/gstreamer-1.0/registry-x86_64.bin\n--help\n`,
+  );
+  assert.equal(
+    run("--help", "yes", { GST_PLUGIN_PATH_1_0: "specific", GST_REGISTRY: "custom-registry" }).stdout,
+    `specific:${media}/decoders\ncustom-registry\n--help\n`,
+  );
+  const probe = run("--check-browser-media", "yes", { GST_REGISTRY: "do-not-use" });
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.equal(probe.stdout, "packaged probe\n");
+});
+
 test("linux-x64 native release package + AppImage feed pass verification with zero Electron", async (t) => {
   const root = await createIsolatedRepo(t);
   const fakeBinary = join(root, "fake-tot-rune-linux");
@@ -312,10 +362,12 @@ head -c 4096 /dev/zero > "$out"
     { mode: 0o755 },
   );
 
-  const built = await buildLinuxReleaseAppImage({
-    root,
-    tools: { runtime: fakeRuntime, mksquashfs: fakeMksquashfs },
-  });
+  const tools = { runtime: fakeRuntime, mksquashfs: fakeMksquashfs };
+  await assert.rejects(
+    buildLinuxReleaseAppImage({ root, tools, mediaDir: join(root, "missing-media") }),
+    /Incomplete Linux browser media payload: probe/,
+  );
+  const built = await buildLinuxReleaseAppImage({ root, tools });
   assert.equal(built.version, VERSION);
 
   const feed = await readFile(join(root, "out/install/linux-x64/latest-linux.yml"), "utf8");
