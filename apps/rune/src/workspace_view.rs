@@ -24,6 +24,8 @@ mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod merge_events;
+mod worker_activity;
+mod worker_header;
 mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
@@ -375,21 +377,6 @@ fn selected_fill(node: El, c: &Colors) -> El {
             .border_gradient(1., c.edge_soft, c.edge)
             .shadow(1., 2., c.shadow.alpha(0.03))
     }
-}
-
-/// A compact lit capsule. The capsule is the hit target, so hover, focus and the pointer
-/// all follow what the user sees.
-fn capsule(target: El, c: &Colors) -> El {
-    target
-        .px(9.)
-        .gap(6.)
-        .items_center()
-        .radius(8.)
-        .continuous_corners()
-        .fill(c.card)
-        .hover_fill(c.hover)
-        .border_gradient(1., c.edge_top, c.edge)
-        .cursor(Cursor::Pointer)
 }
 
 /// A compact return control sunk into its panel: a dark inner well with a deeper top and side
@@ -2494,67 +2481,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         heading = heading.child(el().grow(1.));
     }
-    if in_worker {
-        heading = heading.children(turn_control::button(s, &c));
-    }
-    if in_worker
-        && s.can_operate
-        && let (Some(proj), Some(w)) = (project, worker)
-    {
-        let confirming = s.confirm_delete_worker.as_deref() == Some(w.thread_id.as_str());
-        let busy = s.worker_action.is_pending();
-        if confirming {
-            let pid = proj.id.clone();
-            let tid = w.thread_id.clone();
-            heading = heading
-                .child(
-                    row()
-                        .key("worker-header-delete-confirm")
-                        .h(28.)
-                        .px(10.)
-                        .items_center()
-                        .justify_center()
-                        .radius(7.)
-                        .continuous_corners()
-                        .fill(c.error)
-                        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
-                        .role("button")
-                        .label("Confirm delete worker")
-                        .focusable(true)
-                        .disabled(busy)
-                        .on_press(move |s: &mut State| {
-                            s.dismiss_worker_thread(pid.clone(), tid.clone());
-                        })
-                        .child(label("Delete worker", META, c.on_action)),
-                )
-                .child(capsule(
-                    row()
-                        .key("worker-header-delete-cancel")
-                        .h(28.)
-                        .role("button")
-                        .label("Cancel")
-                        .focusable(true)
-                        .on_press(|s: &mut State| s.confirm_delete_worker = None)
-                        .child(label("Cancel", META, c.secondary)),
-                    &c,
-                ));
-        } else {
-            let tid = w.thread_id.clone();
-            heading = heading.child(capsule(
-                row()
-                    .key("worker-header-delete")
-                    .h(28.)
-                    .role("button")
-                    .label("Delete worker")
-                    .help("Delete this worker, clean up leftovers, and tell the project bot to forget it")
-                    .focusable(true)
-                    .disabled(busy)
-                    .on_press(move |s: &mut State| s.confirm_delete_worker = Some(tid.clone()))
-                    .child(glyph(&icons::CLEAR, 12., c.secondary))
-                    .child(label("Delete", META, c.secondary)),
-                &c,
-            ));
-        }
+    let compact_actions = header_width < 425.;
+    let mut worker_actions = in_worker.then(|| worker_header::actions(s, project, worker, compact_actions, &c)).flatten();
+    if !compact_actions {
+        heading = heading.children(worker_actions.take());
     }
     if !split && let Some((p, roster)) = project.zip(roster.as_ref()) {
         heading = heading.child(open_team_button(s, p, roster, &c, team_motion));
@@ -2582,7 +2512,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([0., 0., 1., 0.], c.edge_soft);
     let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
         else { header.items_center() };
-    let header = header.child(header_col.child(heading));
+    let header_col = header_col.child(heading).children(
+        worker_actions.map(|actions| row().w_full().justify_end().child(actions)),
+    );
+    let header = header.child(header_col);
 
     // A scroll view's extent ends at its last child, not its padding, so a real trailing
     // spacer (below) gives the last message its room above the composer. The bottom fade only
@@ -2601,7 +2534,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset(move |pos| transcript_scroll.set([pos.offset[1], pos.max[1]]))
+        .on_scroll_offset(move |pos| {
+            let end = pos.max[1];
+            let offset = pos.offset[1];
+            let reached_end_by_hand = offset + 1. >= end
+                && (matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum)
+                    || transcript_scroll.get().is_some_and(|previous|
+                        previous.reached_end_by_hand && (previous.end - end).abs() < 1.));
+            transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, reached_end_by_hand }));
+        })
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
             let changed = s.away_from_latest == at;
@@ -2633,11 +2574,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_user_run = None;
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
+    let opening = s.transcript_opening.is_some();
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,
     };
-    if s.older.is_some() {
+    if !opening && s.older.is_some() {
         let loading = s.earlier.is_pending();
         transcript = transcript.child(
             row()
@@ -2660,12 +2602,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label(if loading { "Loading…" } else { "Load earlier" }, LABEL, c.secondary)),
         );
     }
-    if in_worker && s.history_error.is_none() {
-        let notice = if s.worker_history_cached {
-            Some(("worker-history-cached", "Refreshing worker history…"))
-        } else if !s.history_loaded && s.history_pending() {
-            Some(("worker-history-loading", "Loading worker history…"))
-        } else if s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
+    if s.history_error.is_none() {
+        let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
+            Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
+        } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
             Some(("worker-history-empty", "No visible messages yet."))
         } else { None };
         if let Some((key, text)) = notice {
@@ -2674,8 +2614,25 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     let project_chat = matches!(s.page, Page::Project(_));
-    for (index, message) in s.older_messages.iter().chain(&s.messages).enumerate() {
+    let mut entries = s.older_messages.iter().chain(&s.messages)
+        .take(if opening { 0 } else { usize::MAX }).enumerate().peekable();
+    let mut latest_has_live_work = false;
+    while let Some((index, message)) = entries.next() {
         let entry = entry_key(message, index);
+        if in_worker && let Some(first) = &message.worker_activity {
+            let run = message.thread_run();
+            let mut activity = vec![first];
+            while run.is_some() && entries.peek().is_some_and(|(_, next)| {
+                next.thread_run() == run && next.worker_activity.is_some()
+            }) {
+                activity.push(entries.next().unwrap().1.worker_activity.as_ref().unwrap());
+            }
+            latest_has_live_work = activity.iter().any(|step| step.active);
+            transcript = transcript.child(worker_activity::group(s, &entry, &activity, column, &c));
+            previous_speaker = None;
+            rendered_entries += 1;
+            continue;
+        }
         if !message.merged_pull_requests.is_empty() {
             transcript = transcript.child(merge_events::row(message, &entry, column, &c));
             merge_run = message.thread_run().filter(|_| message.merge_starts_run);
@@ -2691,12 +2648,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
             transcript = transcript.child(row().key("unread-divider").w(column).min_h(18.)
                 .items_center().gap(10.).role("separator").label("New messages")
-                .child(line()).child(label("New messages", META, c.accent)).child(line()));
+                .child(line()).child(label("New messages", META, c.prose)).child(line()));
             unread_before = None;
             previous_speaker = None;
             previous_project_reply = None;
             merge_run = None;
         }
+        latest_has_live_work = message.streaming;
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
@@ -2817,6 +2775,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
+    if in_worker && !opening && !latest_has_live_work && s.history_error.is_none()
+        && let Some(status @ ("Starting" | "Working")) = s.worker_response_status()
+    {
+        transcript = transcript.child(worker_activity::receipt(s, status, column, &c));
+        rendered_entries += 1;
+    }
+
     let mut first_failed_used = false;
     for entry in s.outbox.entries(&s.page) {
         let primary_failed = entry.is_failed() && !first_failed_used;
@@ -2830,7 +2795,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
+    if !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
@@ -2853,7 +2818,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.)
         .child(transcript);
-    if s.away_from_latest && rendered_entries > 0 {
+    if !opening && s.away_from_latest && rendered_entries > 0 {
         stage = stage.child(
             row()
                 .pin(Some(0.), None, Some(0.), Some(10.))

@@ -1048,6 +1048,62 @@ it.effect("memory shell snapshots scope to one project", () =>
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("worker progress skips private and coordination rows before paging and replaces live items", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("worker-progress");
+      const prior = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const run = { ...prior, id: RunId.make("worker-progress-run"), ordinal: 2, status: "running" as const, completedAt: null };
+      const now = DateTime.makeUnsafe("2026-12-05T03:00:00.000Z");
+      yield* store.apply({
+        id: EventId.make("worker-progress-run"), type: "run.created",
+        threadId, runId: run.id, occurredAt: now, payload: run,
+      });
+      const put = (key: string, ordinal: number, fields: Record<string, unknown>) => store.apply({
+        id: EventId.make(`worker-progress:${key}:${String(fields.status)}`), type: "turn-item.updated",
+        threadId, runId: run.id, occurredAt: now, payload: {
+          id: TurnItemId.make(key), threadId, runId: run.id, nodeId: run.rootNodeId, ordinal,
+          nativeItemRef: null, providerThreadId: null, providerTurnId: null, parentItemId: null,
+          status: "completed", title: null, startedAt: now, completedAt: now, updatedAt: now,
+          ...fields,
+        } as OrchestrationV2TurnItem,
+      });
+      const reply = (key: string, ordinal: number, fields = {}) => put(key, ordinal, {
+        type: "assistant_message", messageId: MessageId.make(key), text: key, streaming: false, ...fields,
+      });
+      yield* reply("worker-ack", 100);
+      yield* put("worker-thought", 110, { type: "reasoning", text: "private placeholder", streaming: false });
+      yield* reply("promoted-thinking", 120, {
+        nativeItemRef: { driver: "claudeAgent", nativeId: "msg_123:thinking:1", strength: "strong" },
+      });
+      yield* put("worker-routing", 130, {
+        type: "dynamic_tool", toolName: "mcp__tot__worker_t3_thread_send", input: "private placeholder",
+      });
+      yield* put("worker-command", 140, { type: "command_execution", status: "running", input: "private placeholder" });
+      const recent = (beforePosition?: number) => store.getTimelinePage(threadId, {
+        view: "worker-progress", recent: true, limit: 2,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      const first = yield* recent();
+      assert.deepEqual(first.items.map((row) => row.sourceItemId), ["worker-ack", "worker-command"]);
+      assert.equal(first.items[1]?.item.status, "running");
+      yield* put("worker-command", 140, {
+        type: "command_execution", status: "failed", input: "private placeholder", exitCode: 1,
+      });
+      yield* reply("worker-final", 150);
+      const refreshed = yield* recent();
+      assert.deepEqual(refreshed.items.map((row) => row.sourceItemId), ["worker-command", "worker-final"]);
+      assert.equal(refreshed.items[0]?.item.status, "failed");
+      assert.equal(refreshed.items[0]?.position, first.items[1]?.position);
+      const older = yield* recent(refreshed.items[0]?.position);
+      assert.deepEqual(older.items.map((row) => row.sourceItemId), ["worker-ack"]);
+      const privateRead = yield* store.getTimelinePage(threadId, {
+        view: "worker-progress", limit: 1, itemId: TurnItemId.make("worker-thought"),
+      });
+      assert.lengthOf(privateRead.items, 0);
+    }),
+  );
+
   it.effect("project conversation shows accepted inputs before late replies across paging and reconnect", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

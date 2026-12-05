@@ -10,6 +10,8 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub queue_status: Option<QueueStatus>,
+    #[serde(skip)]
+    pub(crate) worker_activity: Option<WorkerActivity>,
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
     /// The host's message id; a sent message keeps the id the client chose for it.
@@ -95,6 +97,45 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorkerActivity {
+    pub title: &'static str,
+    pub status: &'static str,
+    pub active: bool,
+    pub exit_code: Option<i32>,
+}
+
+impl WorkerActivity {
+    fn from_item(item: &ThreadItem) -> Option<Self> {
+        if !item.worker_progress { return None; }
+        let title = match (item.kind.as_deref()?, item.title.as_deref()?) {
+            ("command_execution" | "dynamic_tool", "Command") => "Command",
+            ("dynamic_tool", "File read") => "File read",
+            ("file_search" | "dynamic_tool", "File search") => "File search",
+            ("file_change" | "dynamic_tool", "File edit") => "File edit",
+            ("web_search" | "dynamic_tool", "Web search") => "Web search",
+            ("dynamic_tool", "Tool call") => "Tool call",
+            ("subagent", "Subagent") => "Subagent",
+            ("todo_list" | "proposed_plan", "Plan update") => "Plan update",
+            _ => return None,
+        };
+        let (status, active) = match item.status.as_deref() {
+            Some("running") => ("Running", true),
+            Some("pending") => ("Pending", true),
+            Some("waiting") => ("Waiting", true),
+            Some("completed") => ("Completed", false),
+            Some("failed") => ("Failed", false),
+            Some("cancelled") => ("Cancelled", false),
+            Some("interrupted") => ("Stopped", false),
+            _ => ("No status", false),
+        };
+        let exit_code = (title == "Command").then(|| {
+            item.text.as_deref()?.strip_prefix("Exit code ")?.parse().ok()
+        }).flatten();
+        Some(Self { title, status, active, exit_code })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadItem {
@@ -102,6 +143,10 @@ pub struct ThreadItem {
     streaming: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
+    title: Option<String>,
+    status: Option<String>,
+    #[serde(default)]
+    worker_progress: bool,
     queue_status: Option<QueueStatus>,
     item_id: Option<Value>,
     message_id: Option<String>,
@@ -126,6 +171,7 @@ pub struct ThreadItem {
 
 impl ThreadItem {
     pub fn present(self, project: bool) -> Option<Message> {
+        let worker_activity = (!project).then(|| WorkerActivity::from_item(&self)).flatten();
         let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
         let mut sender = self.sender_thread_id;
@@ -139,6 +185,7 @@ impl ThreadItem {
                 Some("agent") => "agent",
                 _ => "user",
             },
+            _ if worker_activity.is_some() => "worker_activity",
             _ => return None,
         };
 
@@ -167,10 +214,11 @@ impl ThreadItem {
             sender.get_or_insert_with(|| id.into());
             text = body.trim_start();
         }
-        (role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
+        (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
             streaming: self.streaming,
             role: role.into(),
-            text: text.into(),
+            text: if worker_activity.is_some() { String::new() } else { text.into() },
+            worker_activity,
             queue_status: self.queue_status,
             sender_thread_id: sender,
             sender_label,
@@ -273,6 +321,21 @@ impl Message {
 
     pub fn chronology(&self) -> Option<(&str, u64)> {
         Some((self.created_at.as_deref()?, self.position.unwrap_or(u64::MAX)))
+    }
+
+    pub(crate) fn completed_reply_id(&self) -> Option<&str> {
+        if self.role != "assistant" || self.streaming || self.text.trim().is_empty() && self.photos.is_empty() {
+            return None;
+        }
+        self.id.as_deref().or(self.delivery_id.as_deref())
+    }
+
+    pub(crate) fn worker_seed_id(&self) -> Option<&str> {
+        if self.streaming || !matches!(self.role.as_str(), "user" | "agent")
+            || (self.text.trim().is_empty() && self.photos.is_empty()) {
+            return None;
+        }
+        self.id.as_deref()
     }
 
     pub(crate) fn matches_reply(&self, id: &str) -> bool {

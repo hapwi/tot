@@ -1184,7 +1184,8 @@ describe("CodexAdapterV2 native protocol logging", () => {
           method: "thread/event",
           params: {
             id: "evt-1",
-            http_headers: { Authorization: "Bearer secret-codex-token" },
+            http_headers: { Authorization: "Bearer secret-codex-token", "X-Workspace": "synthetic-header-value" },
+            env: { WORKSPACE: "synthetic-environment-value" },
             usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
           },
         },
@@ -1210,7 +1211,8 @@ describe("CodexAdapterV2 native protocol logging", () => {
             method: "thread/event",
             params: {
               id: "evt-1",
-              http_headers: { Authorization: "[REDACTED]" },
+              http_headers: { Authorization: "[REDACTED]", "X-Workspace": "[REDACTED]" },
+              env: { WORKSPACE: "[REDACTED]" },
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },

@@ -1,3 +1,4 @@
+import { workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
@@ -869,6 +870,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
 }
 
 function timelineItem(input: {
+  readonly workerProgress?: boolean;
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
@@ -887,7 +889,8 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const raw = turnItemText(input.row.item);
+  const progress = input.workerProgress && workerProgressDescription(input.row.item);
+  const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(input.row.item);
   const text = raw !== null && input.row.item.type === "user_message" &&
     input.row.sourceThreadId.startsWith("tot-project-bot:") && input.row.item.creationSource === "server" &&
     input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(raw) : raw;
@@ -906,7 +909,8 @@ function timelineItem(input: {
     creationSource: message?.creationSource ?? null,
     type: input.row.item.type,
     status: input.row.item.status,
-    title: input.row.item.title,
+    title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
+    ...(progress ? { workerProgress: true as const } : {}),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
@@ -2718,6 +2722,7 @@ const make = Effect.gen(function* () {
           items: page.map((row) =>
             timelineItem({
               row,
+              workerProgress: view === "worker-progress",
               maxChars,
               messagesByThreadId,
               merge: mergesByItem.get(row.item.id),
