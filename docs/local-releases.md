@@ -1,6 +1,6 @@
 # Local desktop releases
 
-Local builds publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. GitHub Actions is optional. Workflows are currently manual-only to preserve account usage.
+For Stable, local builds can publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. Stable packaging is manual. [Latest snapshots](desktop-update-channels.md) build only in GitHub Actions.
 
 Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, npm, pinned pnpm 11.10.0, Go 1.27.3, and Git. Only the publishing machine needs authenticated `gh`.
 

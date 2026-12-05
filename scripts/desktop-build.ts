@@ -1,7 +1,7 @@
 import { withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
-import { mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
+import { assertSnapshotConfig, mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
 import { stageHostBundle } from "./host-bundle.ts";
 import {
   chmod,
@@ -376,12 +376,7 @@ export async function packageDesktop({
       throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
 
     const sequence = buildIdentity?.sequence;
-    if (snapshot) {
-      const feed = new URL(environment.TOT_SNAPSHOT_BASE_URL ?? "");
-      if (feed.protocol !== "https:" || feed.username || feed.password || feed.search || feed.hash ||
-          !feed.pathname.endsWith("/") || !/^[A-Za-z0-9_-]{43}$/.test(environment.TOT_SNAPSHOT_PUBLIC_KEY ?? ""))
-        throw new Error("Latest packaging needs a pinned Ed25519 key and an HTTPS feed base ending in /.");
-    }
+    if (snapshot) assertSnapshotConfig(environment);
     const runeBinary = buildRuneBinary
       ? await buildRuneBinary({ root, target, rustTarget: rust })
       : (() => {

@@ -139,14 +139,34 @@ Protect origin and public-key variables along with the signing environment.
 Key or origin changes require a trusted bootstrap build. A client that does
 not have this configuration stays on Stable.
 
-The existing **Tot release** workflow accepts a manual `snapshot` input.
-Use it from main with `releaseTag` and `verifyMacVersion` empty. This stages
-Artifacts on the private workflow only. Each target must pass package verification
-and an isolated startup check before `scripts/desktop-snapshot.ts` signs its
-descriptor using the protected `TOT_SNAPSHOT_SIGNING_KEY`. macOS signing
-and notarization use the same credentials as Stable. Parallel build jobs can
-finish independently. Neither a successful job nor downloading its artifact
-changes Latest.
+### Building Latest snapshots
+
+**Tot Latest snapshots** checks the exact `main` commit selected by GitHub
+Actions at 00:17, 06:17, 12:17 and 18:17 UTC. GitHub can delay or drop scheduled
+runs. A later tick checks the current tip without replaying the missed commits.
+A queued run whose commit is no longer the tip skips packaging. Runs serialize
+with each other, not with Stable. Use **Run workflow** on `main` only when
+authorized to check sooner. Do not build Latest locally.
+
+Each platform skips an unchanged commit when GitHub records a successful job
+and upload for that exact commit and target in this workflow. A failed, canceled
+or incomplete platform can retry on the next tick even when the other platform
+is already current. If GitHub cannot read build history, the check fails before
+queuing either build. An authorized rerun of failed jobs uses the original
+commit. Successful build history is not proof that the artifact is still
+available. Private Actions artifacts are retained for seven days.
+
+Set the `TOT_SNAPSHOT_BASE_URL` and `TOT_SNAPSHOT_PUBLIC_KEY` Actions variables
+after choosing the HTTPS distribution base and Ed25519 key. Without them, the
+workflow skips packaging. Configure the matching Ed25519 private PEM as the
+`TOT_SNAPSHOT_SIGNING_KEY` Actions secret. Mac also requires the [Developer ID
+and notarization secrets](local-releases.md) used by Stable. Each target must
+pass package verification and isolated startup before the workflow signs its
+descriptor and uploads it with its payloads. A Mac build without a valid
+Developer ID signature and a stapled notarization ticket fails. Neither a
+successful job nor downloading its artifact changes Latest.
+
+### Publishing Latest snapshots
 
 After separate authorization to distribute that exact run, copy each platform's
 versioned files to `snapshots/<sequence>-<commit>/` below the configured HTTPS

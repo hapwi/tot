@@ -1,5 +1,20 @@
 import { execFileSync } from "node:child_process";
 
+export const SNAPSHOT_WORKFLOW = ".github/workflows/latest-snapshots.yml";
+export const SNAPSHOT_REPOSITORY = "hapwi/tot";
+
+export function isSnapshotEvent(event: string | undefined) {
+  return event === "schedule" || event === "workflow_dispatch";
+}
+
+export function assertSnapshotConfig(environment: NodeJS.ProcessEnv) {
+  const feed = URL.parse(environment.TOT_SNAPSHOT_BASE_URL ?? "");
+  if (!feed || feed.protocol !== "https:" || feed.username || feed.password || feed.search ||
+      feed.hash || !feed.pathname.endsWith("/") ||
+      !/^[A-Za-z0-9_-]{43}$/.test(environment.TOT_SNAPSHOT_PUBLIC_KEY ?? ""))
+    throw new Error("Latest packaging needs a pinned Ed25519 key and an HTTPS feed base ending in /.");
+}
+
 export function snapshotIdentity(
   root: string,
   sourceCommit: string,
@@ -9,9 +24,11 @@ export function snapshotIdentity(
   const run = environment.GITHUB_RUN_ID;
   const attempt = environment.GITHUB_RUN_ATTEMPT;
   if (
-    environment.GITHUB_REPOSITORY !== "hapwi/tot" ||
+    environment.GITHUB_ACTIONS !== "true" ||
+    environment.GITHUB_REPOSITORY !== SNAPSHOT_REPOSITORY ||
     environment.GITHUB_REF !== "refs/heads/main" ||
-    environment.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    environment.GITHUB_WORKFLOW_REF !== `${SNAPSHOT_REPOSITORY}/${SNAPSHOT_WORKFLOW}@refs/heads/main` ||
+    !isSnapshotEvent(environment.GITHUB_EVENT_NAME) ||
     environment.GITHUB_SHA !== sourceCommit ||
     !/^[a-f0-9]{40}$/.test(sourceCommit) ||
     !/^[1-9]\d*$/.test(run ?? "") ||
@@ -19,13 +36,13 @@ export function snapshotIdentity(
     git("status", "--porcelain", "--untracked-files=normal")
   )
     throw new Error(
-      "Latest packaging requires a clean, full, manually dispatched hapwi/tot main checkout.",
+      "Latest packaging requires a clean, exact main checkout in the Tot Latest snapshots workflow.",
     );
   const sequence = mainSequence(sourceCommit, git);
   if (!sequence) throw new Error("Could not determine Latest snapshot order on main.");
   return {
     channel: "snapshot" as const,
-    sourceRepository: "hapwi/tot",
+    sourceRepository: SNAPSHOT_REPOSITORY,
     sourceBranch: "main",
     sourceCommit,
     sequence,

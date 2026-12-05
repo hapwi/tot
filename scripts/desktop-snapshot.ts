@@ -24,7 +24,7 @@ async function asset(path: string) {
   return { name: basename(path), size, sha256: hash.digest("hex") };
 }
 
-async function assembleSnapshot(target: string, directory: string) {
+async function assembleSnapshot(target: string, directory: string, signingKey: string) {
   const root = resolve(import.meta.dirname, "..");
   const { verifyReleaseAssets } = await import("./release-verify.ts");
   const verified = await verifyReleaseAssets({ root, target });
@@ -32,9 +32,6 @@ async function assembleSnapshot(target: string, directory: string) {
   execFileSync(process.execPath, [join(root, "scripts/release-smoke.ts"), target], {
     cwd: root,
     stdio: "inherit",
-    env: Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => key !== "TOT_SNAPSHOT_SIGNING_KEY"),
-    ),
   });
   const descriptor = JSON.parse(
     await readFile(join(root, `out/desktop-artifact-${target}.json`), "utf8"),
@@ -68,7 +65,7 @@ async function assembleSnapshot(target: string, directory: string) {
   };
   const signed = signSnapshot(
     payload,
-    process.env.TOT_SNAPSHOT_SIGNING_KEY ?? "",
+    signingKey,
     process.env.TOT_SNAPSHOT_PUBLIC_KEY ?? "",
   );
   const storage = join(directory, "snapshots", `${payload.sequence}-${payload.sourceCommit}`);
@@ -82,5 +79,8 @@ async function assembleSnapshot(target: string, directory: string) {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename)
-  await assembleSnapshot(process.argv[2], process.argv[3]);
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  const signingKey = process.env.TOT_SNAPSHOT_SIGNING_KEY ?? "";
+  delete process.env.TOT_SNAPSHOT_SIGNING_KEY;
+  await assembleSnapshot(process.argv[2], process.argv[3], signingKey);
+}
