@@ -65,6 +65,7 @@ import {
   nativeFailureToolNames,
   NATIVE_FAILURE_EVIDENCE_LIMIT,
   PROJECT_UPDATE_PREFIX,
+  stripProjectUpdatePrefix,
   RunId,
   MessageId,
   RuntimeRequestId,
@@ -5591,7 +5592,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             run_id: string | null;
             run_status: OrchestrationV2Run["status"] | null;
             queued_input: number;
-            project_update: string | null;
             reply_text: string | null;
             has_attachments: number | null;
             streaming: number | null;
@@ -5615,7 +5615,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND json_extract(m.payload_json, '$.creationSource') IS 'server'
                   AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
             )
-            SELECT m.message_id, m.run_id, m.run_status, m.project_update,
+            SELECT m.message_id, m.run_id, m.run_status,
               CASE WHEN m.run_status = 'queued' AND m.role = 'user'
                 AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
               CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
@@ -5648,18 +5648,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           .map((item) => [item.message_id, item]));
         const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
           .map((item) => item.turn_item_id));
-        const index: { message_id: string; id: TurnItemId; stripPrefix?: true }[] = [];
+        const index: { message_id: string; id: TurnItemId }[] = [];
         let previous: { runId: string | null; text: string } | undefined;
         for (const message of messages) {
           const item = itemsByMessage.get(message.message_id);
           if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
-            const replyText = message.reply_text ?? "";
-            const stripPrefix = message.project_update === "coordination" && replyText.startsWith(PROJECT_UPDATE_PREFIX);
-            const text = (stripPrefix ? replyText.slice(PROJECT_UPDATE_PREFIX.length) : replyText).trim();
+            const text = stripProjectUpdatePrefix(message.reply_text ?? "", Boolean(message.streaming)).trim();
             if (text && !message.has_attachments && previous && previous.runId === message.run_id &&
                 (previous.text === text || (message.streaming && previous.text.startsWith(text)))) continue;
             previous = text && !message.has_attachments && !message.streaming ? { runId: message.run_id, text } : undefined;
-            index.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id), ...(stripPrefix ? { stripPrefix: true } : {}) });
+            index.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) });
             continue;
           }
           if (message.queued_input !== 1 && notificationIds.size === 0) continue;
@@ -5688,8 +5686,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               : yield* decodeTurnItemPayload(payload);
             return { position: row.position, sourceItemId: row.id, sourceThreadId: threadId,
               visibility: payload === undefined ? "synthetic" as const : "local" as const,
-              item: row.stripPrefix && item.type === "assistant_message"
-                ? { ...item, text: item.text.slice(PROJECT_UPDATE_PREFIX.length) }
+              item: item.type === "assistant_message"
+                ? { ...item, text: stripProjectUpdatePrefix(item.text, item.streaming) }
                 : item };
           }),
         );

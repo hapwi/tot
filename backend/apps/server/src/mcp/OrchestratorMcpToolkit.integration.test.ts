@@ -2504,12 +2504,13 @@ describe("orchestrator MCP toolkit", () => {
               status: "running",
               timedOut: true,
             });
-            const steerCall = yield* invoke("t3_thread_send", {
+            const steerArgs = {
               threadId: activeThread.threadId,
               message: "Include the latest parent guidance before finishing.",
               mode: "steer",
               clientRequestId: "managed-active-steer-1",
-            });
+            };
+            const steerCall = yield* invoke("t3_thread_send", steerArgs);
             const steered = yield* decodeThreadSendResult(steerCall.structuredContent).pipe(
               Effect.orDie,
             );
@@ -2551,6 +2552,38 @@ describe("orchestrator MCP toolkit", () => {
               interruptedWaitCall.structuredContent,
             ).pipe(Effect.orDie);
             expect(interruptedWait.status).toBe("interrupted");
+            const replayedSteer = yield* invoke("t3_thread_send", steerArgs);
+            expect(
+              replayedSteer.structuredContent,
+              JSON.stringify(declaredFailure(replayedSteer)),
+            ).toMatchObject({
+              threadId: activeThread.threadId,
+              messageId: steered.messageId,
+              runId: activeRun.id,
+              status: "interrupted",
+              delivery: "steered",
+            });
+            for (const mode of ["steer", "restart"] as const) {
+              const freshSend = yield* invoke("t3_thread_send", {
+                ...steerArgs,
+                mode,
+                clientRequestId: `fresh-idle-${mode}`,
+              });
+              expect(declaredFailure(freshSend)).toMatchObject({ code: "thread_not_sendable" });
+            }
+            const afterSendRetries = yield* orchestrator.getThreadProjection(activeThread.threadId);
+            expect(afterSendRetries.runs.map((run) => run.id)).toEqual([activeRun.id]);
+            expect(
+              afterSendRetries.messages
+                .filter((message) => message.text === steerArgs.message)
+                .map((message) => message.id),
+            ).toEqual([steered.messageId]);
+            const wrongThread = yield* invoke("t3_thread_send", {
+              ...steerArgs,
+              threadId: emptyThread.threadId,
+            });
+            expect(declaredFailure(wrongThread)).toMatchObject({ code: "orchestration_error" });
+            expect((yield* orchestrator.getThreadProjection(emptyThread.threadId)).runs).toHaveLength(1);
             const repeatedInterruptCall = yield* invoke("t3_thread_interrupt", {
               threadId: activeThread.threadId,
               runId: activeRun.id,
