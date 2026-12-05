@@ -10,7 +10,7 @@ import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from 
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
-import type { ChatProjection, ChatSubagent } from "./contracts.ts";
+import type { ChatProjection, ChatRun, ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3, listMcpTools } from "../t3.ts";
@@ -147,6 +147,71 @@ function workerRunTaskId({ thread }: ChatProjection, run: ChatProjection["runs"]
   return run.delegatedTaskId ??
     (run.ordinal === 1 && thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
 }
+
+function directProjectUserInput(projection: ChatProjection, run: ChatRun, messageId: string) {
+  return projection.messages.find((message) =>
+    message.id === messageId && message.runId === run.id && message.threadId === projection.thread.id &&
+    message.role === "user" && message.createdBy === "user" && message.creationSource === "server" &&
+    !message.delegatedCompletion && !message.notification && !message.scheduledTaskId &&
+    !message.senderThreadId && !message.context?.totProjectHandoff,
+  );
+}
+
+const explicitContinuation = /(?:^|[.!?]\s+)(?:(?:yes|yeah|sure)[, ]+)?(?:(?:please|just) )?(?:resume|continue|keep (?:working|going)|(?:do not|don['’]?t) stop working)\b/i;
+const stopWorkingNegation = /\b(?:do not|don['’]?t) stop working\b/gi;
+const limitsContinuation = /\b(?:stop|pause|hold|wait|cancel|defer|instead|only|before|approval|do not|don['’]?t|never|not|no longer)\b/i;
+
+function earlierContinuationInstruction(
+  store: Store,
+  environmentId: string,
+  projection: ChatProjection,
+  run: ChatRun,
+  currentMessageId: string,
+  readUnderInput: (messageId: string) => boolean,
+  evidence: unknown,
+) {
+  if (typeof evidence !== "string" || !explicitContinuation.test(evidence) ||
+      limitsContinuation.test(evidence.replace(stopWorkingNegation, "")))
+    return undefined;
+  const { id: threadId, projectId } = projection.thread;
+  const inputs = projection.turnItems.filter((item) => item.type === "user_message")
+    .filter((item) => item.threadId === threadId && item.runId === run.id)
+    .toSorted((a, b) => b.ordinal - a.ordinal);
+  if (inputs[0]?.messageId !== currentMessageId || projection.messages.some((message) =>
+    message.threadId === threadId && message.runId === run.id && message.role === "user" &&
+    message.createdBy === "user" && !inputs.some((item) => item.messageId === message.id)))
+    return undefined;
+  for (const { messageId } of inputs) {
+    const message = directProjectUserInput(projection, run, messageId);
+    const binding = actingFor(store, { environmentId, threadId, messageId });
+    if (!message || !binding || binding.route !== "persona" || binding.projectId !== projectId ||
+        binding.stopped || continuationGate(store, binding.originId) || store.get(`report-only:${binding.originId}`) ||
+        !store.get(`project-conversation:${messageId}`) ||
+        store.get(`persona-request-kind:${threadId}:${messageId}`) !== "user")
+      return undefined;
+    if (messageId !== currentMessageId && message.text.trim() === evidence.trim() && readUnderInput(messageId))
+      return message.text;
+    if (limitsContinuation.test(message.text) || /\b(?:resume|continue)\b/i.test(message.text)) return undefined;
+  }
+}
+
+function isExactQuestionWake(
+  projection: ChatProjection,
+  run: ChatRun,
+  threadId: string,
+  requestId: string,
+  assignmentDispatch: string,
+) {
+  const parentId = projection.thread.id;
+  const wake = projection.messages.find((message) =>
+    message.id === run.userMessageId && message.id === `message:delegated-task-question:${parentId}:${requestId}` &&
+    message.runId === run.id && message.threadId === parentId &&
+    message.createdBy === "agent" && message.creationSource === "server" &&
+    message.notification?.outcome === "updated",
+  )?.notification?.source;
+  return wake?.kind === "delegated_task" && wake.childThreadId === threadId && wake.taskIds.length === 1 &&
+    assignmentDispatch === `project-bot-delegate:${wake.taskIds[0]}`;
+}
 export class NativeMcp {
   chat: T3ChatCoordinator;
   readonly worktreeCleanup: ProjectWorktreeCleanup;
@@ -154,6 +219,7 @@ export class NativeMcp {
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
+  private workerControlReads = new Set<string>();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
   private childStates = new Map<
@@ -831,6 +897,7 @@ export class NativeMcp {
         throw new Error("Choose a pending user question on the worker's current run.");
       if (target.stopped || store.get(`stopped-run:${latest.id}`) ||
           continuationGate(store, target.originId) ||
+          (target.taskId && continuationGate(store, target.taskId)) ||
           worker.runs.some((run) => run.status === "queued" && run.queueHeld) ||
           (terminalRunStatuses.has(latest.status) &&
             !(latest.status === "completed" && request.responseCapability.type === "message")))
@@ -840,8 +907,12 @@ export class NativeMcp {
       const userTurn = input && (input === activeRun.userMessageId ||
         projection.messages.some((message) => message.id === input && message.runId === activeRun.id)) &&
         store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+      // A follow-up can rebind the worker run without changing who received this question wake.
+      const exactWake = sender?.route === "child" && sender.threadId === threadId &&
+        isExactQuestionWake(projection, activeRun, threadId, requestId, sender.dispatch);
       if (!sender || sender.stopped || continuationGate(store, sender.originId) ||
-          (!userTurn && ownerRequestId(store, sender.originId) !== ownerRequestId(store, target.originId)))
+          (sender.taskId && continuationGate(store, sender.taskId)) ||
+          (!userTurn && !exactWake && ownerRequestId(store, sender.originId) !== ownerRequestId(store, target.originId)))
         throw new Error("A background response can answer only questions from its own assignment.");
       return this.client(claims).rpc("tools/call", {
         name, arguments: { threadId, requestId, answers },
@@ -938,28 +1009,39 @@ export class NativeMcp {
       return this.projectWorkers(projection, guardInventory, args);
     }
     if (workerControl && isRecord(claims)) {
-      const authorizeChange = async () => {
-        const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
+      const session = this.chat.requireSession();
+      const invokingRunId = activeRun && activeRun.id;
+      const readKey = (messageId: string) => JSON.stringify([
+        session.id, session.epoch, projection.thread.id, invokingRunId, args.threadId, args.runId, messageId,
+      ]);
+      const continuation = args.action === "resume" || args.action === "follow-up";
+      const authorizeChange = async (exactRun = false) => {
+        const current = continuation ? await this.childScope(claims, true) : projection;
+        assertCurrent();
+        const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, current);
+        if (run.id !== invokingRunId) throw new Error("The project request is no longer authorized to continue.");
+        const environmentId = this.chat.requireSession().environmentId;
         const binding = projectBotBinding(
           this.chat.store,
-          this.chat.requireSession().environmentId,
-          projection,
+          environmentId,
+          current,
           run.id,
         );
-        if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
+        if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId) ||
+            this.chat.store.get(`report-only:${binding.originId}`))
           throw new Error("The project request is no longer authorized to continue.");
         const messageId = binding.messageId ?? run.userMessageId;
-        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
+        const kind = this.chat.store.get(`persona-request-kind:${current.thread.id}:${messageId}`);
         let userText: string | undefined;
-        if (kind === "user" && sourceWorkId) {
+        if (kind === "user" && sourceWorkId && messageId) {
           if (this.chat.store.get(`project-conversation:${messageId}`)) {
             // Direct project sends exist solely in the project thread. Only this bound,
             // server-recorded human message can authorize a change.
-            userText = projection.messages.find((message) =>
-              message.id === messageId && message.threadId === projection.thread.id &&
-              message.role === "user" && message.createdBy === "user" &&
-              message.creationSource === "server" && !message.delegatedCompletion,
-            )?.text;
+            userText = directProjectUserInput(current, run, messageId)?.text;
+            if (exactRun && args.modelSelection === undefined && args.mode !== "restart" && userText &&
+                typeof args.evidence === "string" && !userText.includes(args.evidence.trim()))
+              userText = earlierContinuationInstruction(this.chat.store, environmentId, current, run, messageId,
+                (id) => this.workerControlReads.has(readKey(id)), args.evidence);
           } else {
             userText = this.chat.work(sourceWorkId)?.request;
             if (userText === undefined) {
@@ -980,13 +1062,21 @@ export class NativeMcp {
         workerControlEvidence(userText, args.evidence);
         return args.action === "pause" ? binding.originId : undefined;
       };
-      const resume = args.action === "resume";
-      const pauseOriginId = resume || args.action === "read" || args.action === "list"
+      const pauseOriginId = continuation || args.action === "read" || args.action === "list"
         ? undefined : await authorizeChange();
       const result = await controlProjectWorker(
         this.chat, args, assertCurrent, projection.thread.id, pauseOriginId, undefined,
-        resume ? authorizeChange : undefined,
+        continuation ? authorizeChange : undefined,
       );
+      if (args.action === "read" && activeRun && ["paused", "completed", "running"].includes(result.status) &&
+          "supportsExactControl" in result && result.supportsExactControl && typeof args.runId === "string") {
+        const binding = projectBotBinding(this.chat.store, session.environmentId, projection, activeRun.id);
+        if (binding?.messageId && !binding.stopped) {
+          const oldest = this.workerControlReads.values().next().value;
+          if (this.workerControlReads.size >= 128 && oldest !== undefined) this.workerControlReads.delete(oldest);
+          this.workerControlReads.add(readKey(binding.messageId));
+        }
+      }
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     if (applyWorker && activeRun) {
