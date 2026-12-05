@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
+
 ### Desktop
 
 - Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
