@@ -471,3 +471,58 @@ fn composer_activity_fixture_snapshots() {
             .try_run().unwrap();
     }
 }
+
+fn unfinished_fixture() -> super::State {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog = serde_json::from_value(serde_json::json!({
+        "environmentId": "env",
+        "projectBots": [{"id":"project","projectId":"repo","name":"Tot","threadId":"bot-thread",
+            "workers":[{"threadId":"paused", "title":"Check the settings migration", "status":"interrupted", "paused":true}]}],
+        "unfinishedWork": [
+            {"id":"held","title":"iPhone install","status":"On hold","reason":"Waiting for you to resume it."},
+            {"id":"blocked","title":"Integrate the fix","status":"Blocked","reason":"The integration branch has conflicts.",
+             "projectId":"repo","target":{"kind":"worker","threadId":"child"}},
+            {"id":"review","title":"Keyboard navigation fix","status":"In review","reason":"Waiting for the maintainer to review the pull request.",
+             "projectId":"repo","target":{"kind":"pull-request","url":"https://github.com/example/project/pull/17"}}
+        ]
+    })).unwrap();
+    s.in_flight = true;
+    s
+}
+
+#[test]
+fn in_flight_shows_saved_unfinished_work_without_a_running_worker() {
+    for width in [390., 1050.] {
+        let mut rt = Runtime::new(unfinished_fixture(), view, (width, 740.), Env::new(true, 1.));
+        settle(&mut rt);
+        let items = rt.elements();
+        let blocked = items.iter().find(|item| item.key.as_deref() == Some("unfinished/blocked"));
+        assert_eq!(blocked.and_then(|item| item.label.as_deref()),
+            Some("Integrate the fix. Tot · Blocked. The integration branch has conflicts."));
+        assert!(find(&rt, "unfinished/held").is_some(), "a hold without a worker is still visible");
+        assert!(find(&rt, "unfinished/review").is_some(), "the recorded review has a PR to open");
+        assert!(find(&rt, "worker/paused").is_some(), "paused worker remains separate from task status");
+        press(&mut rt, "unfinished/blocked");
+        assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
+    }
+}
+
+#[test]
+#[ignore]
+fn unfinished_work_fixture_snapshots() {
+    let Ok(dir) = std::env::var("TOT_FLIGHT_SNAP_DIR") else { return };
+    for (name, size, dims, theme) in [
+        ("flight-narrow", "390x740", (390., 740.), "light"),
+        ("flight-wide", "1050x740", (1050., 740.), "dark"),
+    ] {
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("In flight fixture", dims, || unreachable!(), view)
+        };
+        let out = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(unfinished_fixture)
+            .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+            .try_run().unwrap();
+    }
+}
