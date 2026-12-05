@@ -2682,12 +2682,20 @@ fn sidebar_offer_card<S: 'static>(
     let desktop_offer = s.desktop_offer_for_notes();
     let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
     let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
+    let ready_desktop = match &s.client_update_phase {
+        ClientUpdatePhase::Ready { offer, staged }
+            if plan.desktop.as_deref() == Some(offer.version.as_str()) => Some(staged),
+        _ => None,
+    };
+    let ready_to_install = ready_desktop.is_some() && count == 1;
     let lifecycle_visible = matches!(&s.client_update_phase,
         ClientUpdatePhase::Downloading { .. }
         | ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Installing { .. }
         | ClientUpdatePhase::Error { context: ErrorContext::Download | ErrorContext::Install, .. });
     let title = if count > 1 {
         format!("Update {count} devices?")
+    } else if ready_to_install {
+        "Ready to install".to_owned()
     } else if count == 1 {
         if plan.desktop.is_some() && local_hosted {
             "Update this desktop & host?".to_owned()
@@ -2719,7 +2727,7 @@ fn sidebar_offer_card<S: 'static>(
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
     }
-    if lifecycle_visible {
+    if lifecycle_visible && ready_desktop.is_none() {
         details = details.child(super::settings_system::desktop_update_status(s, c));
     }
 
@@ -2761,14 +2769,26 @@ fn sidebar_offer_card<S: 'static>(
     }
 
     if row_count > 0 {
-        details = details.child(well_box(rows, c, 8.));
+        details = details.child(well_box(rows, c, 8.).fill(c.card));
+    }
+    if let Some(staged) = ready_desktop {
+        details = details.child(
+            txt(&staged.verified_summary, META, c.secondary).w_full().wrap()
+                .role("status").label(&staged.verified_summary),
+        );
     }
 
     // Clear restart confirmation copy.
     if count > 0 {
         let resumes_threads = s.update_policy.as_ref().is_some_and(|p| p.enabled);
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
-        let restart_copy = if restarts_any_host && plan.desktop.is_some() {
+        let restart_copy = if count == 1 && local_hosted && plan.desktop.is_some() {
+            if resumes_threads {
+                "Tot and its host will restart on this computer. Eligible threads can resume."
+            } else {
+                "Tot and its host will restart on this computer, interrupting active runs."
+            }
+        } else if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
                 "Tot reopens after installation. Eligible threads can resume."
             } else {
@@ -2824,8 +2844,15 @@ fn sidebar_offer_card<S: 'static>(
     } else if row_count == 0 && !checking && !lifecycle_visible && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
     }
+    // Other paired clients may not have a remote update controller.
+    details = details.child(
+        txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
+            .w_full()
+            .wrap()
+            .key("sidebar-update-no-remote-clients-note"),
+    );
     if let Some(offer) = desktop_offer {
-        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
+        details = details.children(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
     }
     for target in &plan.hosts {
         if let Some(from) = &target.from_version {
@@ -2834,18 +2861,17 @@ fn sidebar_offer_card<S: 'static>(
             ));
         }
     }
-    // Other paired clients may not have a remote update controller.
-    details = details.child(
-        txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
-            .w_full()
-            .wrap()
-            .key("sidebar-update-no-remote-clients-note"),
-    );
 
     let mut footer = row()
+        .key("sidebar-update-actions")
         .w_full()
+        .flex_wrap()
         .gap(8.)
         .items_center()
+        .justify_between()
+        .pt(10.)
+        .border_sides([1., 0., 0., 0.], c.edge_soft)
+        .instant_changes()
         .child(secondary_button(
             "sidebar-update-open-settings".into(),
             "Update settings",
@@ -2853,13 +2879,12 @@ fn sidebar_offer_card<S: 'static>(
             false,
             c,
             open_settings,
-        ))
-        .child(el().grow(1.));
+        ));
 
     if count > 0 {
         footer = footer.child(primary_button(
             "sidebar-update-confirm",
-            "Update & restart",
+            if ready_to_install { "Install & restart" } else { "Update & restart" },
             checking || s.update_controls_locked(),
             c,
             move |root: &mut S| {
@@ -2971,7 +2996,7 @@ fn sidebar_run_card<S: 'static>(
     if let Some(offer) = s.desktop_offer_for_notes()
         && run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version)
     {
-        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
+        details = details.children(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
     } else if let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,

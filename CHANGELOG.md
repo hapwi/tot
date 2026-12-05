@@ -2,16 +2,25 @@
 
 ## Unreleased
 
-### Maintenance
+### Projects and workers
 
-- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
+- If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
+### Desktop
+
+- Updates keeps Download next to the available version and says when it is checking the release. The install dialog puts the device, version, and restart impact ahead of the release notes.
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
+- Project bot headers no longer show a Queued badge. Queued work is still visible in Team and In flight.
+- Project bot progress messages no longer show internal update markers.
+
 ### iPhone development build
+
+- If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.

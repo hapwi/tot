@@ -1756,6 +1756,89 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     assert_eq!(text.as_deref(), Some("Check for updates"));
 }
 
+#[test]
+fn desktop_download_shows_held_release_check_and_recovers_for_retry() {
+    let (release, wait) = std::sync::mpsc::channel::<bool>();
+    let wait = Mutex::new(wait);
+    let (origin, requests) = spawn_http_server(move |req| {
+        let headers = vec![
+            ("Content-Type".into(), "application/json".into()),
+            ("x-tot-instance".into(), "inst-42".into()),
+        ];
+        if req.path == "/api/desktop-updates?current=1.14.0&refresh=1" {
+            if !wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap() {
+                return (503, "Unavailable", headers, br#"{"error":"Fixture release source unavailable"}"#.to_vec());
+            }
+            return (200, "OK", headers, br#"{"available":false}"#.to_vec());
+        }
+        (404, "Not Found", headers, b"{}".to_vec())
+    });
+    let scratch = ScratchDir::new("held-download");
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new(&origin, "inst-42", "", None, None).unwrap(),
+        AppearanceStore::new(None),
+        fleet_test_env(scratch.path().join("work"), "1.14.0"),
+    );
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Updates;
+    let offer = ClientUpdateOffer {
+        version: "1.14.1".into(),
+        snapshot: None,
+        returning_to_stable: false,
+        release_url: "https://github.com/hapwi/tot/releases/tag/v1.14.1".into(),
+        history: Default::default(),
+        stable_label_version: None,
+    };
+    surfaces.client_update_phase = ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 };
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, true, &Default::default(), 0.))
+        },
+        (360., 700.),
+        Env::new(true, 1.),
+    );
+    settle_frames(&mut rt);
+    let element = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap();
+    let action = "client-updates-download";
+    let before = element(&rt, action).rect;
+    assert_eq!(element(&rt, action).label.as_deref(), Some("Download update"));
+    click_key(&mut rt, action);
+    assert_eq!(element(&rt, action).label.as_deref(), Some("Checking release…"));
+    assert_eq!(element(&rt, action).rect, before);
+    if let Some(output) = std::env::var_os("TOT_UPDATE_DIALOG_CAPTURES") {
+        settle_frames(&mut rt);
+        let gpu = rune::render::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 360, 700);
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        rune::render::write_png(&PathBuf::from(output).join("360-held-download.png"), 360, 700,
+            &target.read(&gpu.device)).unwrap();
+    }
+    click_key(&mut rt, action);
+    assert!(rt.state.surfaces.desktop_offer_for_notes().is_some_and(|current| current.version == "1.14.1"));
+    assert!(!has_key(&rt, "client-updates-progress-track"));
+    release.send(false).unwrap();
+    pump_until(&mut rt, |s| !s.surfaces.update_check_pending());
+    assert!(rt.elements().iter().any(|el| el.role == "alert"
+        && el.label.as_deref().is_some_and(|label| label.contains("Fixture release source unavailable"))));
+
+    let retry = "client-updates-retry-download";
+    assert_eq!(element(&rt, retry).label.as_deref(), Some("Retry download"));
+    click_key(&mut rt, retry);
+    assert_eq!(element(&rt, retry).label.as_deref(), Some("Checking release…"));
+    release.send(true).unwrap();
+    pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Current { .. }));
+    assert!(rt.elements().iter().any(|el| el.role == "status" && el.label.as_deref() == Some("Up to date")));
+    assert!(!has_key(&rt, retry));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.iter().filter(|req| req.path == "/api/desktop-updates?current=1.14.0&refresh=1").count(), 2);
+    assert!(requests.iter().all(|req| !req.path.contains("/direct/")));
+}
+
 // ---------------------------------------------------------------------------
 // 10. Ordered durable fleet updates, recovery verification, no duplicate starts & sidebar UI
 // ---------------------------------------------------------------------------
@@ -1947,6 +2030,106 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
     );
     rt.frame(1. / 60.);
     rt
+}
+
+#[test]
+fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes() {
+    use super::update_notes::{NoteSection, UpdateHistory};
+
+    let output = std::env::var_os("TOT_UPDATE_DIALOG_CAPTURES").map(PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    let scratch = ScratchDir::new("sidebar-confirm");
+    for (width, height) in [(1100, 734), (320, 540)] {
+        let mut surfaces = DesktopSurfacesState::with_stores(
+            DesktopClient::new("http://127.0.0.1:1", "inst-42", "", None, None).unwrap(),
+            AppearanceStore::new(None),
+            fleet_test_env(scratch.path().join("work"), "1.14.0"),
+        );
+        surfaces.fleet.coordinates_local_host_override = Some(true);
+        surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+        if let ClientUpdatePhase::Ready { staged, .. } = &mut surfaces.client_update_phase {
+            staged.verified_summary = "Verified package signature, integrity, and version.".into();
+        }
+        surfaces.toggle_sidebar_update_popover();
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                let mut root = rune::col().w_full().h_full().padding(12.).items_start().fill(c.chrome);
+                if s.surfaces.sidebar_update_open() {
+                    root = root.child(fleet::sidebar_update_card(
+                        &s.surfaces, |st: &mut HarnessState| &mut st.surfaces,
+                        |st| st.surfaces.open_updates(), &c, cx.window_size(),
+                    ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
+                }
+                root
+            },
+            (width as f32, height as f32),
+            Env::new(true, 1.),
+        );
+        let mut capture = gpu.as_ref().map(|gpu| (
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT),
+            rune::render::Offscreen::new(&gpu.device, width, height),
+        ));
+        let mut inspect = |rt: &mut Runtime<HarnessState>, name: &str| {
+            settle_frames(rt);
+            if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+                rune::render::write_png(&output.join(format!("{width}-{name}.png")), width, height,
+                    &target.read(&gpu.device)).unwrap();
+            }
+        };
+        inspect(&mut rt, "ready-empty-notes");
+        assert!(!has_key(&rt, "sidebar-update-notes"));
+        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Ready to install")));
+        for text in ["This desktop & host", "v1.14.0 → v1.14.1",
+            "Verified package signature, integrity, and version.",
+            "Tot and its host will restart on this computer, interrupting active runs."] {
+            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(text)), "{text}");
+        }
+        rt.update(|s, _| if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
+            offer.history = UpdateHistory {
+                sections: vec![NoteSection {
+                    title: "v1.14.1".into(),
+                    notes: Some(SanitizedNotes {
+                        items: (1..=12).map(|n| format!("{n}. Project chats keep the latest replies visible while the host reconnects.")).collect(),
+                        more: 0,
+                        shortened: false,
+                    }),
+                    full_notes_url: None,
+                    shortened: false,
+                }],
+                ..Default::default()
+            };
+        });
+        settle_frames(&mut rt);
+        click_key(&mut rt, "sidebar-update-notes");
+        inspect(&mut rt, "ready-long-notes");
+        let element = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap();
+        let install = element(&rt, "sidebar-update-confirm");
+        assert_eq!(install.label.as_deref(), Some("Install & restart"));
+        for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
+            let [x, y, w, h] = element(&rt, key).rect;
+            assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
+        }
+        let notes = element(&rt, "sidebar-update-notes-scroll");
+        assert_eq!(notes.role, "region");
+        let heading_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
+            .find(|el| el.role == "heading" && el.text.as_deref() == Some("v1.14.1")).unwrap().rect[1];
+        let before = heading_y(&rt);
+        rt.update(|_, tx| tx.focus("sidebar-update-notes-scroll", true));
+        rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
+        for _ in 0..20 { rt.frame(1. / 60.); }
+        assert!(heading_y(&rt) < before);
+        assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
+
+        click_key(&mut rt, "sidebar-update-close");
+        assert!(!rt.state.surfaces.sidebar_update_open());
+        assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
+        assert!(rt.state.surfaces.fleet.run.is_none());
+        assert!(!rt.state.surfaces.take_pending_quit());
+    }
 }
 
 #[test]
