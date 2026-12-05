@@ -484,6 +484,102 @@ fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
     assert_eq!(rt.state.page, Page::Project("idle".into()));
 }
 
+fn main_activity_fixture() -> State {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.messages = numbered_replies(0, 45);
+    s.editor = TextEdit::new("Keep this unsent draft");
+    s.editor.set_caret(9);
+    s.catalog.activity_workers = Some(serde_json::from_value(json!([
+        {"threadId":"child","rootThreadId":"bot-thread","title":"Check the panel with a long task title"}
+    ])).unwrap());
+    s.catalog.unfinished_work = Some(vec![]);
+    s
+}
+
+#[test]
+fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
+    for width in [390., 690., 1280.] {
+        let mut s = main_activity_fixture();
+        if width == 390. {
+            let workers: Vec<_> = (0..14).map(|i| serde_json::from_value(json!({
+                "threadId":format!("child-{i}"), "title":format!("Verify worker {i}"),
+                "status":"running", "driverKind":"Codex"
+            })).unwrap()).collect();
+            s.catalog.project_bots[0].workers.extend(workers);
+        }
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 360.));
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
+        let entries = |rt: &Runtime<State>| rt.elements().into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("entry/")))
+            .map(|e| (e.key, e.rect)).collect::<Vec<_>>();
+        let before = entries(&rt);
+        assert!(!before.is_empty());
+        let composer = find(&rt, "composer");
+        let assert_chat = |rt: &Runtime<State>| {
+            assert_eq!(rt.state.page, Page::Main);
+            assert!(!rt.state.in_flight, "the composer card must not select the sidebar destination");
+            assert_eq!(rt.state.editor.text, "Keep this unsent draft");
+            assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (9, 9));
+        };
+        for close in ["button", "escape", "outside"] {
+            press(&mut rt, "composer-activity");
+            settle(&mut rt);
+            assert_chat(&rt);
+            let [x, y, w, h] = find(&rt, "flight-inspector").expect("in-chat activity inspector");
+            assert!(x >= 0. && y >= 0. && x + w <= width && y + h <= 760.);
+            assert!(find(&rt, "worker/child").is_some());
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("close-flight-inspector")));
+            if width == 390. && close == "button" {
+                let done = find(&rt, "close-flight-inspector");
+                let [x, y, w, h] = find(&rt, "flight-list").unwrap();
+                assert_eq!(rt.scroll_at_bottom("flight-list"), Some(false));
+                rt.wheel(x + w / 2., y + h / 2., -1600.);
+                settle(&mut rt);
+                assert_eq!(rt.scroll_at_bottom("flight-list"), Some(true));
+                assert_eq!(find(&rt, "close-flight-inspector"), done);
+            }
+            match close {
+                "button" => press(&mut rt, "close-flight-inspector"),
+                "escape" => { rt.key(KeyEvent { key: Key::Escape, mods: Default::default() }); }
+                _ => {
+                    rt.pointer_down(1., 1.);
+                    rt.pointer_up(1., 1.);
+                }
+            }
+            settle(&mut rt);
+            assert!(find(&rt, "flight-inspector").is_none());
+            assert_chat(&rt);
+            assert_eq!(find(&rt, "composer"), composer);
+            assert_eq!(entries(&rt), before, "{width}: closing with {close} moved the transcript");
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn main_activity_inspector_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_FLIGHT_SNAP_DIR") else { return };
+    let script = format!("{dir}/inspect.json");
+    std::fs::write(&script, r#"[{"t":0.1,"type":"tap","key":"composer-activity"},{"t":0.7,"type":"tap","key":"close-flight-inspector"}]"#).unwrap();
+    for (size, theme) in [("1280x760", "dark"), ("690x620", "light"), ("390x760", "dark")] {
+        for (state, at) in [("open", "0.6"), ("closed", "1.0")] {
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS, families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new("Main chat activity fixture", (1280., 760.), main_activity_fixture, view)
+            };
+            let out = format!("{dir}/{size}-{state}.png");
+            rune::App::new(spec)
+                .args(["--script", &script, "--at", at, "--snap", &out, "--size", size, "--theme", theme].map(String::from))
+                .try_run().unwrap();
+        }
+    }
+}
+
 #[test]
 fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
     for width in [390., 820., 1280.] {
@@ -1978,7 +2074,7 @@ fn assert_main_prompt_pending(rt: &Runtime<State>) {
     )), "routine delivery status must not be visible");
     let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
     assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
-        "1 worker in progress, Message pending. Open work in flight"
+        "1 worker in progress, Message pending. Inspect work in flight"
     } else {
         "Message pending"
     }));
@@ -2030,7 +2126,7 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     settle(&mut rt);
                 } else if has_workers {
                     press(&mut rt, "composer-activity");
-                    assert!(rt.state.in_flight);
+                    assert!(rt.state.show_flight_inspector);
                     rt.update(|s, _| {
                         let mut refreshed = catalog();
                         refreshed.activity_workers = serde_json::from_value(json!([{
@@ -2044,8 +2140,8 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     });
                     settle(&mut rt);
                     press(&mut rt, "unfinished/held");
-                    assert!(rt.state.in_flight && rt.state.page == Page::Main);
-                    rt.update(|s, _| assert!(s.back()));
+                    assert!(rt.state.show_flight_inspector && rt.state.page == Page::Main);
+                    press(&mut rt, "close-flight-inspector");
                     settle(&mut rt);
                 }
                 assert_main_prompt_pending(&rt);
