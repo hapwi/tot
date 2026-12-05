@@ -1,5 +1,25 @@
 import Foundation
 
+private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let query = request.url?.query ?? ""
+        let supported = query == "threadId=project&environmentId=native&updates=1"
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+        precondition(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+        let response = HTTPURLResponse(url: request.url!, statusCode: supported ? 200 : 501,
+            httpVersion: nil, headerFields: ["X-Tot-Instance": "fixture",
+                "Content-Type": supported ? "text/event-stream" : "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if supported {
+            client?.urlProtocol(self, didLoad: Data("event: thread-changed\ndata: threads\n\n".utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 // Foundation-only checks of the wire handling. Build and run with the command in MAC-HANDOFF.md.
 // No UI or live backend is required. The state sample is shaped from Tot's web `State` type
 // (`web/src/lib/api.ts` at Tot 3e43433a); it is not a captured response.
@@ -35,6 +55,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--host-events") { try await hostEvents(); return }
+        if CommandLine.arguments.contains("--thread-updates") { try await hostEvents(); try await threadUpdates(); return }
         if CommandLine.arguments.contains("--live-host") { try await liveHost(); return }
         try fidelity()
         try directSteeringReceipts()
@@ -51,6 +72,45 @@ struct ProtocolChecks {
     }
 
     @MainActor
+    static func threadUpdates() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ThreadEventsResponse.self]
+        let record = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "fixture",
+            origin: "https://fixture.invalid", deviceId: "phone", accessToken: "fixture", expiresAt: nil, scopes: ["read"])
+        let api = BackendClient(record: record, configuration: config)
+        defer { api.close() }
+        let start = ContinuousClock.now
+        let live = api.threadRefreshes(query: "project&environmentId=native", working: { false })
+        var signals = live.updates.makeAsyncIterator()
+        check(await signals.next() != nil)
+        check(start.duration(to: .now) < .seconds(3), "Live updates must not wait on the idle poll")
+        // EOF wakes a read and a reconnect opens a replacement subscription.
+        check(await signals.next() != nil)
+        live.stop()
+        check(await signals.next() == nil)
+
+        let fallback = api.threadRefreshes(query: "external", working: { true })
+        var polling = fallback.updates.makeAsyncIterator()
+        check(await polling.next() != nil, "An unsupported stream wakes a history read")
+        check(await polling.next() != nil, "Older or external hosts keep polling")
+        fallback.stop()
+        check(await polling.next() == nil)
+        var cursors: [Int] = []
+        let caughtUp = try await WorkerTranscript.Page.forward(from: 0) { cursor in
+            cursors.append(cursor)
+            let next = cursor == 0 ? 50 : 55
+            let rows = (cursor + 1...next).map { ["position": $0, "itemId": "reply-\($0)"] }
+            return try JSONDecoder().decode(WorkerTranscript.Page.self, from: JSONSerialization.data(
+                withJSONObject: ["items": rows, "nextPosition": next, "hasMore": cursor == 0]))
+        }
+        check(cursors == [0, 50] && caughtUp.items.compactMap(\.position) == Array(1...55))
+        let stuck = try JSONDecoder().decode(WorkerTranscript.Page.self,
+            from: Data(#"{"items":[],"nextPosition":49,"hasMore":true}"#.utf8))
+        check(stuck.continueAfter(49) == nil, "A repeated cursor must not loop")
+        print("Scoped thread events: immediate wake, EOF recovery, cancellation, fallback and forward cursor boundaries.")
+    }
+
+    @MainActor
     static func hostEvents() async throws {
         struct Revision: Decodable { let rev: Int }
         let wire = [
@@ -58,6 +118,7 @@ struct ProtocolChecks {
             "event: thread", #"data: {"type":"snapshot","runs":[],"replies":[],"activity":[]}"#, "",
             "event: agent-terminals", #"data: {"terminals":[],"canStop":true}"#, "",
             "event: user-message", #"data: {"id":"message"}"#, "",
+            "event: thread-changed", "data: threads", "",
             "event: change", #"data: {"rev":2,"topics":["work"]}"#, "", ""
         ].joined(separator: "\n")
         let bytes = AsyncStream<UInt8> { continuation in
@@ -75,7 +136,7 @@ struct ProtocolChecks {
             }
             check(false, "A closed stream must still reconnect.")
         } catch let TotError.message(message) where message == "Connection closed. Reconnecting…" {}
-        check(received == [.initialRevision, .thread, .userMessage, .change])
+        check(received == [.initialRevision, .thread, .userMessage, .threadChanged, .change])
         check(revisions == [1, 2], "Desktop terminal updates must not interrupt host revisions.")
         print("Host events: desktop notifications are skipped and chat updates continue.")
     }

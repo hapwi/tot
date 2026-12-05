@@ -123,16 +123,20 @@ enum WorkerTranscript {
         let artifacts: [Publication]
         let items: [Item]
         let historyBefore: Int?
+        let nextPosition: Int?
+        let hasMore: Bool
         let thread: Thread?
         let recentRuns: [Run]?
 
-        private enum Key: String, CodingKey { case items, historyBefore, thread, recentRuns, artifacts }
+        private enum Key: String, CodingKey { case items, historyBefore, nextPosition, hasMore, thread, recentRuns, artifacts }
         // Thread chrome is optional presentation; an unexpected field never hides the transcript.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
             artifacts = ((try? container.decodeIfPresent([Lossy<Publication>].self, forKey: .artifacts)) ?? []).compactMap(\.value)
             items = try container.decode([Lossy<Item>].self, forKey: .items).compactMap(\.value)
             historyBefore = try? container.decodeIfPresent(Int.self, forKey: .historyBefore)
+            nextPosition = try? container.decodeIfPresent(Int.self, forKey: .nextPosition)
+            hasMore = (try? container.decode(Bool.self, forKey: .hasMore)) ?? false
             thread = try? container.decodeIfPresent(Thread.self, forKey: .thread)
             recentRuns = ((try? container.decodeIfPresent([Lossy<Run>].self, forKey: .recentRuns)) ?? []).compactMap(\.value)
         }
@@ -141,8 +145,41 @@ enum WorkerTranscript {
             try container.encode(artifacts, forKey: .artifacts)
             try container.encode(items, forKey: .items)
             try container.encodeIfPresent(historyBefore, forKey: .historyBefore)
+            try container.encodeIfPresent(nextPosition, forKey: .nextPosition)
+            try container.encode(hasMore, forKey: .hasMore)
             try container.encodeIfPresent(thread, forKey: .thread)
             try container.encodeIfPresent(recentRuns, forKey: .recentRuns)
+        }
+
+        func continueAfter(_ position: Int) -> Int? {
+            guard hasMore, let nextPosition, nextPosition > position else { return nil }
+            return nextPosition
+        }
+
+        @MainActor
+        static func forward(from position: Int, load: (Int) async throws -> Page) async throws -> Page {
+            var cursor = position
+            var page = try await load(cursor)
+            guard page.continueAfter(cursor) != nil else { return page }
+            let historyBefore = page.historyBefore
+            var items = page.items
+            while let next = page.continueAfter(cursor) {
+                try Task.checkCancellation()
+                cursor = next
+                page = try await load(cursor)
+                items.append(contentsOf: page.items)
+            }
+            return Page(page, items: items, historyBefore: historyBefore)
+        }
+
+        private init(_ tail: Page, items: [Item], historyBefore: Int?) {
+            artifacts = tail.artifacts
+            self.items = items
+            self.historyBefore = historyBefore
+            nextPosition = tail.nextPosition
+            hasMore = tail.hasMore
+            thread = tail.thread
+            recentRuns = tail.recentRuns
         }
     }
     struct Thread: Codable, Equatable, Sendable {
@@ -441,7 +478,9 @@ enum WorkerTranscript {
         case .before(let cursor):
             try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)")
         case .after(let cursor):
-            try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(cursor)")
+            try await WorkerTranscript.Page.forward(from: cursor) { position in
+                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)")
+            }
         }
     }
 

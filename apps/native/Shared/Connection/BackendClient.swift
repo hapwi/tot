@@ -6,6 +6,7 @@ final class BackendClient {
         case initialRevision = "message"
         case change
         case thread
+        case threadChanged = "thread-changed"
         case userMessage = "user-message"
         case hostUpdate = "host-update"
     }
@@ -33,12 +34,14 @@ final class BackendClient {
     private var warmedSettings = false
     private var closed = false
     private let session: URLSession
+    private let eventProtocolClasses: [AnyClass]?
 
     init(record: ConnectionRecord, configuration: URLSessionConfiguration = .ephemeral) {
         settingsData.totalCostLimit = 12 * 1024 * 1024
         self.record = record
         projectFolders = ProjectFolders(record: record)
         let config = configuration
+        eventProtocolClasses = config.protocolClasses
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 45
@@ -242,11 +245,57 @@ final class BackendClient {
     }
 
     func events(_ receive: @MainActor (Event, Data) async throws -> Void) async throws {
-        var req = try request("/api/events?userMessages=1")
+        try await events(path: "/api/events?userMessages=1", receive)
+    }
+
+    func threadRefreshes(query: String, working: @escaping @MainActor () -> Bool)
+        -> (updates: AsyncStream<Void>, stop: () -> Void) {
+        let (updates, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var live = false
+        let subscription = Task {
+            var delay = 1
+            while !Task.isCancelled {
+                do {
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1") { event, _ in
+                        guard event == .threadChanged else { return }
+                        live = true
+                        delay = 1
+                        wake.yield()
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    live = false
+                    wake.yield()
+                    // Older hosts can return history JSON, while external workers have no
+                    // Tot-owned stream. Keep the history fallback without probing those hosts.
+                    if case .http(let status, _) = error as? TotError, [401, 403, 404, 501].contains(status) { return }
+                    if case .message(let message) = error as? TotError, message == Self.notAnEventStream { return }
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    delay = min(delay * 2, 30)
+                }
+            }
+        }
+        let recovery = Task {
+            while !Task.isCancelled {
+                // Live updates drive the hot path. Periodic reads also repair status or
+                // history changes that don't produce a native thread event.
+                do { try await Task.sleep(for: .seconds(live ? 20 : working() ? 1 : 5)) } catch { return }
+                wake.yield()
+            }
+        }
+        wake.onTermination = { _ in subscription.cancel(); recovery.cancel() }
+        return (updates, { wake.finish() })
+    }
+
+    private static let notAnEventStream = "The backend did not open an event stream."
+
+    private func events(path: String, _ receive: @MainActor (Event, Data) async throws -> Void) async throws {
+        var req = try request(path)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         // The host sends a heartbeat every 25 seconds. A silent connection must reconnect.
         req.timeoutInterval = 65
         let streamConfig = URLSessionConfiguration.ephemeral
+        streamConfig.protocolClasses = eventProtocolClasses
         streamConfig.httpShouldSetCookies = false
         streamConfig.urlCache = nil
         let streamSession = URLSession(configuration: streamConfig, delegate: NoRedirectDelegate(), delegateQueue: nil)
@@ -273,7 +322,7 @@ final class BackendClient {
         deadline.cancel()
         try validate(response)
         guard (response as? HTTPURLResponse)?.mimeType == "text/event-stream" else {
-            throw TotError.message("The backend did not open an event stream.")
+            throw TotError.message(Self.notAnEventStream)
         }
         try await Self.consumeEvents(bytes, receive: receive)
     }

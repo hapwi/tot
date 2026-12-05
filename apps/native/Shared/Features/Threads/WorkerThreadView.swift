@@ -18,6 +18,7 @@ struct WorkerThreadView: View {
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
+    var sendingMessageId: String? = nil
     var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
@@ -85,8 +86,12 @@ struct WorkerThreadView: View {
 
     private struct RefreshKey: Equatable {
         let scene: ScenePhase
-        let working: Bool
-        let sentMessageRevision: Int
+        let connection: ObjectIdentifier?
+        let thread: String
+    }
+    private struct SentKey: Equatable {
+        let scene: ScenePhase
+        let revision: Int
     }
 
     var body: some View {
@@ -170,15 +175,27 @@ struct WorkerThreadView: View {
         .onChange(of: requests.isEmpty, initial: true) { _, empty in
             if !empty { openedQuestion = true }
         }
-        .task(id: RefreshKey(scene: scenePhase, working: activelyUpdating, sentMessageRevision: sentMessageRevision)) {
-            guard scenePhase == .active else { return }
-            if sentMessageRevision > 0 { await read() }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(activelyUpdating ? 1 : 5))
-                guard !Task.isCancelled else { return }
-                await read()
+        .task(id: RefreshKey(scene: scenePhase, connection: store.api.map(ObjectIdentifier.init), thread: threadQuery)) {
+            guard scenePhase == .active, let api = store.api else { return }
+            let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
+            defer { feed.stop() }
+            for await _ in feed.updates {
+                await reconcileUpdate(from: api)
             }
         }
+        .task(id: SentKey(scene: scenePhase, revision: sentMessageRevision)) {
+            guard sentMessageRevision > 0, scenePhase == .active, let api = store.api else { return }
+            await reconcileUpdate(from: api)
+        }
+    }
+
+    private func reconcileUpdate(from api: BackendClient) async {
+        // Keep the dirty signal until a first read, earlier page, or expanded item finishes.
+        while reading, !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+        guard !Task.isCancelled, store.api === api else { return }
+        await read()
     }
 
     // Rows are measured while hidden, then shown at the final offset in one paint.
@@ -374,7 +391,8 @@ struct WorkerThreadView: View {
         switch row {
         case .message(let item): itemView(item)
         case .outgoing(let echo):
-            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
+            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
+                                 sending: sendingMessageId == echo.id)
         case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
@@ -665,7 +683,8 @@ struct PhoneChannelView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var uploading = false
-    @State private var sending = false
+    @State private var sendingMessageId: String?
+    private var sending: Bool { sendingMessageId != nil }
     @AppStorage private var savedAttempt: Data
     @State private var outgoing: [WorkerTranscript.Echo] = []
     @State private var error: String?
@@ -715,14 +734,15 @@ struct PhoneChannelView: View {
         Group {
             if let reference {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
-                                 sentMessageRevision: sentMessageRevision, outgoing: outgoing,
+                                 sentMessageRevision: sentMessageRevision, sendingMessageId: sendingMessageId, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages)
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
                     ForEach(outgoing) { echo in
-                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
+                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
+                                             sending: sendingMessageId == echo.id)
                     }
                         .padding(.horizontal, 16)
                 }.defaultScrollAnchor(.bottom)
@@ -972,9 +992,9 @@ struct PhoneChannelView: View {
             ?? Submission(text: bodyText, draftText: self.text, files: files)
         guard let recovery = try? JSONEncoder().encode(submission) else { return }
         savedAttempt = recovery
-        sending = true
+        sendingMessageId = submission.id
         error = nil
-        defer { sending = false }
+        defer { sendingMessageId = nil }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
         outgoing.removeAll { $0.id == submission.id }
         outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files))
@@ -995,6 +1015,9 @@ struct PhoneChannelView: View {
             Task { try? await store.refresh() }
         } catch {
             guard store.api === api else { return }
+            // The connection can lose the response after the host accepted the message.
+            // A matching durable message already reconciled this exact send.
+            guard savedAttempt == recovery else { return }
             sendMotion.cancel()
             outgoing.removeAll { $0.id == submission.id }
             restoreAttempt()
@@ -1011,7 +1034,7 @@ struct PhoneChannelView: View {
             AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
             return true
         }
-        guard !sending, let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
+        guard let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
               let item = received[saved.id],
               WorkerTranscript.Echo(id: saved.id, text: saved.text, photos: saved.files).isAcknowledged(by: item) else { return }
         if text == saved.draftText && pendingFiles == saved.files {
@@ -1019,6 +1042,7 @@ struct PhoneChannelView: View {
             pendingFiles = []
         }
         savedAttempt = Data()
+        error = nil
     }
 
     private func restoreAttempt() {
@@ -1114,6 +1138,7 @@ private struct ChannelMessageBubble: View {
     let text: String
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
+    var sending = false
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
@@ -1128,6 +1153,7 @@ private struct ChannelMessageBubble: View {
                         else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
                     }
             }
+            if sending { Text("Sending…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
         }
         .padding(.leading, 48)
         .frame(maxWidth: .infinity, alignment: .trailing)
