@@ -538,10 +538,14 @@ function isBlockingRun(run: OrchestrationV2Run): boolean {
   );
 }
 
+function isPendingUserDecision(request: OrchestrationV2ThreadProjection["runtimeRequests"][number]) {
+  return request.status === "pending" && request.kind !== "dynamic_tool_call" &&
+    request.kind !== "auth_refresh";
+}
+
 function hasPendingUserDecision(projection: OrchestrationV2ThreadProjection, runId: RunId | undefined) {
   return projection.runtimeRequests.some((request) => {
-    if (request.status !== "pending" || request.kind === "dynamic_tool_call" ||
-        request.kind === "auth_refresh") return false;
+    if (!isPendingUserDecision(request)) return false;
     const owner = projection.nodes.find((node) => node.id === request.nodeId)?.runId;
     return owner == null || owner === runId;
   });
@@ -4934,6 +4938,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.deliveryIntent,
         command.createdBy,
       );
+      const projectConversation = command.threadId.startsWith("tot-project-bot:");
+      const directProjectSend = projectConversation && command.createdBy === "user" &&
+        command.deliveryIntent === "auto";
+      const queuedProjectInput = directProjectSend ? (() => {
+        const userMessages = new Set(projection.messages.filter((message) => message.createdBy === "user")
+          .map((message) => message.id));
+        return projection.runs.find((run) =>
+          run.status === "queued" && (run.queueHeld === true || userMessages.has(run.userMessageId)));
+      })() : undefined;
       if (dispatchMode.type === "steer_active") {
         const targetRunId = dispatchMode.targetRunId;
         const target = projection.runs.find((run) => run.id === targetRunId);
@@ -4941,6 +4954,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           projection.providerTurns.filter((candidate) => candidate.nodeId === target?.rootNodeId),
           target?.activeAttemptId,
         );
+        const hasSteeringDecision = Effect.gen(function* () {
+          for (const request of projection.runtimeRequests.filter(isPendingUserDecision)) {
+            // A bounded command read can omit the node of a historical question.
+            const owner = projection.nodes.find((node) => node.id === request.nodeId)?.runId ??
+              (yield* projectionStore.getRuntimeResponseContext(command.threadId, request.id)
+                .pipe(mapDispatchError(command))).node?.runId;
+            if (owner == null || owner === targetRunId) return true;
+          }
+          return false;
+        });
         // The client may still show a running turn while its completion is being
         // projected. Preserve the submission as a new turn when steering is too late.
         if (
@@ -4956,8 +4979,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (isNativeMaintenanceCommand(command) ||
             isGoalCommand(command) ||
             turn?.status !== "running" ||
-            (command.threadId.startsWith("tot-project-bot:") &&
-              hasPendingUserDecision(projection, targetRunId)) ||
+            (directProjectSend && (queuedProjectInput !== undefined ||
+              (yield* stopReachedRun(command, command.threadId, targetRunId)))) ||
+            (projectConversation && (yield* hasSteeringDecision)) ||
             projection.turnItems.some(
               (item) =>
                 item.runId === targetRunId &&
@@ -5169,7 +5193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.worktreePath === null
           ? latestRun
           : undefined;
-      const queueBehindRun = activeRun ?? worktreeMissingRun;
+      const queueBehindRun = activeRun ?? worktreeMissingRun ?? queuedProjectInput;
       const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
       const shouldQueue =
         queueBehindRun !== undefined &&

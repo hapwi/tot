@@ -13,6 +13,11 @@
 - Expand worker steps to see safe command previews, file names, and known tool actions. A search with confirmed no matches no longer counts as a failed step. Real errors, stopped work, and confirmed provider retries stay visible.
 - If an agent loses the acknowledgment for an accepted mid-turn message, retrying with the same request ID can recover it after the turn ends without sending another message.
 
+### Project chat
+
+- Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
+- Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
 ### Desktop
 
 - Tot waits for its conversation service on a slow host startup. Reopening Tot no longer prevents that service from restarting after a crash.
