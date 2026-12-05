@@ -4537,7 +4537,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         if (child && !consultation && childProjection && params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(childProjection, claims.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            childProjection,
+            claims.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (isShadcnTool(params.name) && !consultation) {
@@ -4792,7 +4798,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         assertInvocation = this.nativeMcp.invocationGuard(claims);
         if (params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(projection, session.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            projection,
+            session.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);
