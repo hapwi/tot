@@ -5,6 +5,7 @@
 ### Desktop
 
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
+- What's new appears directly in Settings → Updates when release notes are available. Scroll the inset to read earlier versions.
 
 ### Development and packaging
 
