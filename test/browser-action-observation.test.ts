@@ -16,7 +16,7 @@ import type { McpTool, McpResult } from "../src/shared/worker-mcp.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
-import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
+import { nativeProjection, nativeProviderThread, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 
 const fields: Record<string, Record<string, unknown>> = {
   click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] }, x: { type: "number" }, y: { type: "number" } },
@@ -661,7 +661,27 @@ test("parent cancellation and runtime/session generation changes stop compound o
   }
 });
 
-test("an unresolved child adopts one known device and a locked route never moves", async (t) => {
+function browserChild(f: ReturnType<typeof gateway>) {
+  const claims = { threadId: "child", runtimeProviderSessionId: "child-provider-session" };
+  const child = nativeProjection({
+    thread: nativeThread(claims.threadId, {
+      lineage: {
+        parentThreadId: "thread",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread",
+      },
+    }),
+    runs: [nativeRun("child-run", claims.threadId, "running", { providerThreadId: "child-provider" })],
+    providerThreads: [nativeProviderThread("child-provider", {
+      appThreadId: claims.threadId,
+      providerSessionId: claims.runtimeProviderSessionId,
+    })],
+  });
+  f.projections.set(claims.threadId, child);
+  return { child, claims };
+}
+
+test("a child routes browser actions by its own accepted request, not the parent's current device", async (t) => {
   const f = gateway(t);
   const seen: unknown[] = [];
   f.chat.nativeMcp.browsers = {
@@ -674,69 +694,52 @@ test("an unresolved child adopts one known device and a locked route never moves
       };
     },
   } as any;
-  const child = nativeProjection({
-    thread: nativeThread("child", {
-      lineage: {
-        parentThreadId: "thread",
-        relationshipToParent: "subagent",
-        rootThreadId: "thread",
-      },
-    }),
-    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
-    providerThreads: f.projection.providerThreads,
-  });
-  f.projections.set("child", child);
-  const claims = { threadId: "child" };
+  const { claims } = browserChild(f);
+  const act = () => f.invoke("tot_browser_act", input, claims);
   f.store.set("desktop-browser-thread:child", { binding: "unresolved" });
-  f.store.set("desktop-browser-thread:thread", { binding: "device", clientId: "mac-device" });
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
-  assert.deepEqual(seen, ["mac-device"]);
-  assert.deepEqual(f.store.get("desktop-browser-thread:child"), {
-    binding: "device",
-    clientId: "mac-device",
-  });
+  f.store.set("desktop-browser-thread:thread", { binding: "device", clientId: "parent-device" });
+  assert.match((await act()).content[0].text, /browser is unresolved/);
+  assert.deepEqual(seen, []);
+
+  const receipt = {
+    taskId: "only",
+    childThreadId: "child",
+    threadId: "thread",
+    environmentId: "native",
+    accepted: true,
+    sourceWorkId: "mac-work",
+  };
+  f.store.set("chat-child-receipt:only", receipt);
+  f.store.set("work-client:mac-work", { browserClientId: "mac-device" });
+  assert.equal((await act()).isError, false);
   f.store.set("desktop-browser-thread:thread", { binding: "host", clientId: null });
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal((await act()).isError, false);
   assert.deepEqual(seen, ["mac-device", "mac-device"]);
+  f.store.delete("chat-child-receipt:only");
   f.store.set("desktop-browser-thread:child", { clientId: null });
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal((await act()).isError, false);
   assert.equal(seen.at(-1), null);
   assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: null });
-  f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:thread");
-  f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:child");
+  f.store.delete("desktop-browser-thread:child");
+  f.store.set("chat-child-receipt:only", receipt);
+  f.store.set("work-client:mac-work", { clientId: "browserless:phone", nativePreview: false });
   Object.assign(f.chat.nativeMcp.browsers!, {
     backgroundClientId: (hostOnly: boolean) => {
       assert.equal(hostOnly, true);
       return "hosting-device";
     },
   });
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal((await act()).isError, false);
   assert.equal(seen.at(-1), "hosting-device");
   f.store.set("work-client:mac-work", { browserClientId: "disconnected:mac" });
-  f.store.set("chat-child-receipt:only", {
-    taskId: "only",
-    childThreadId: "child",
-    sourceWorkId: "mac-work",
-  });
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
+  assert.match((await act()).content[0].text, /browser is unresolved/);
   assert.equal(seen.length, 4);
 });
 
 test("children receive compound tool but must validate ancestry and provider on every invocation", async (t) => {
   const f = gateway(t);
-  const child = nativeProjection({
-    thread: nativeThread("child", {
-      lineage: {
-        parentThreadId: "thread",
-        relationshipToParent: "subagent",
-        rootThreadId: "thread",
-      },
-    }),
-    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
-    providerThreads: f.projection.providerThreads,
-  });
-  f.projections.set("child", child);
-  const claims = { threadId: "child" };
+  const { child, claims } = browserChild(f);
+  f.store.set("desktop-browser-thread:child", { binding: "host", clientId: null });
   assert.ok(
     (await f.invoke("", {}, claims)).tools.some((tool: McpTool) => tool.name === "tot_browser_act"),
   );
@@ -747,6 +750,8 @@ test("children receive compound tool but must validate ancestry and provider on 
     2,
     "one child projection and one ancestry read, no duplicate scope lookup",
   );
+  const wrongProvider = await f.invoke("tot_browser_act", input, { threadId: claims.threadId });
+  assert.match(wrongProvider.content[0].text, /child provider session is no longer active/);
   child.runs[0]!.status = "cancelled";
   assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
   child.runs[0]!.status = "running";
@@ -757,27 +762,17 @@ test("children receive compound tool but must validate ancestry and provider on 
 
 test("child cancellation observed during an action prevents its snapshot", async (t) => {
   const f = gateway(t);
-  const child = nativeProjection({
-    thread: nativeThread("child", {
-      lineage: {
-        parentThreadId: "thread",
-        relationshipToParent: "subagent",
-        rootThreadId: "thread",
-      },
-    }),
-    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
-    providerThreads: f.projection.providerThreads,
-  });
-  f.projections.set("child", child);
+  const { child, claims } = browserChild(f);
+  f.store.set("desktop-browser-thread:child", { binding: "host", clientId: null });
   f.after(() =>
     f.chat.nativeMcp.observeChildState({
       childThreadId: "child",
       id: "child-task",
-      runId: "run",
+      runId: child.runs[0]!.id,
       status: "cancelled",
     } as any),
   );
-  const result = await f.invoke("tot_browser_act", input, { threadId: "child" });
+  const result = await f.invoke("tot_browser_act", input, claims);
   assert.equal(result.structuredContent.action.status, "success");
   assert.equal(result.isError, true);
   assert.equal(f.calls.length, 1);
