@@ -537,9 +537,8 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
-        let in_flight = self.in_flight;
         self.refresh.request(move || {
-            let catalog = host.catalog(in_flight, settled_project.as_deref())?;
+            let catalog = host.catalog(false, settled_project.as_deref())?;
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {

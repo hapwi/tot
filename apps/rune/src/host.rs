@@ -1383,6 +1383,40 @@ mod tests {
         thread,
     };
     #[test]
+    fn in_flight_legacy_attention_falls_back_without_requesting_settled_workers() {
+        for unsupported in ["403 Forbidden", "404 Not Found"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let fixture = thread::spawn(move || {
+                let catalog = r#"{"environmentId":"env","projectBots":[{"id":"bot","projectId":"repo","name":"Project"}],"unfinishedWork":[{"id":"item","title":"Saved blocker","status":"Blocked","reason":"Fixture","projectId":"repo"}]}"#;
+                for (path, status, body) in [
+                    ("/api/in-flight", unsupported, "{}"),
+                    ("/api/act-as?inFlight=1", "200 OK", catalog),
+                ] {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line.trim().is_empty() { break; }
+                    }
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let host = Host::new(Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+            let snapshot = host.attention().unwrap_or_else(|err| panic!("{}", err.message));
+            assert_eq!(snapshot.environment_id.as_deref(), Some("env"));
+            assert_eq!(snapshot.project_ids, ["repo"]);
+            assert_eq!(snapshot.items[0].title, "Saved blocker");
+            assert!(snapshot.items[0].controls.is_none());
+            fixture.join().unwrap();
+        }
+    }
+
+    #[test]
     fn image_attachment_routes_stay_on_the_host_and_require_exact_ids() {
         let host = Host::new(Connection {
             endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new(),

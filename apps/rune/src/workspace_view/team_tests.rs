@@ -504,6 +504,29 @@ fn unfinished_fixture() -> super::State {
 }
 
 #[test]
+fn in_flight_regular_catalog_keeps_the_settled_scope_without_duplicate_attention() {
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::Duration};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, request) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut first = String::new();
+        BufReader::new(&mut socket).read_line(&mut first).unwrap();
+        arrived.send(first).unwrap();
+        let body = r#"{"projectBots":[]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.in_flight = true;
+    s.refresh_catalog();
+    assert_eq!(request.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "GET /api/act-as?settledProject=project HTTP/1.1\r\n");
+    server.join().unwrap();
+}
+
+#[test]
 fn in_flight_does_not_report_empty_while_attention_is_unresolved() {
     use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::{Duration, Instant}};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
