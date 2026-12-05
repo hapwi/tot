@@ -21,6 +21,7 @@
 
 - Your message appears immediately without a delivery label. Main Tot shows when it is queued or starting, separately from workers already in progress.
 - Late replies stay in chronological order and are marked when they belong to an earlier request.
+- Answer controls keep their labels while the host records a response.
 
 ### Live Voice
 
