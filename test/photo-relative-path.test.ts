@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { T3 } from "../src/t3.ts";
 import { Store } from "../src/store.ts";
-import { photoBytes, photoPreviewIds, uploadPhoto } from "../src/photos.ts";
+import { nativePhotoPreview, photoBytes, photoPreviewIds, uploadPhoto } from "../src/photos.ts";
 
 test("saved photos use a file name and stay readable when the data directory moves", async (t) => {
   const parent = mkdtempSync(join(tmpdir(), "tot-photo-paths-"));
@@ -69,14 +69,29 @@ test("a queued native attachment can reuse only the preview of its claimed uploa
       id, path: `${id}.png`, name: "same-name.png", mimeType: "image/png", type: "image",
       sizeBytes: 500, uploadedAt: 0, claimed: id === "other" ? "different-request" : "request",
       providerSessionId: "session",
+      imageDimensions: id === "portrait" ? { width: 80, height: 150 } : { width: 210, height: 100 },
     });
     store.set(`chat-upload:session:${id}`, {
-      attachmentId: `native-${id}`, relativeUrl: "/fixture", expiresAt: 0,
+      attachmentId: `pending-${id}`, relativeUrl: "/fixture", expiresAt: 0,
       phase: id === "pending" ? "prepared" : "uploaded",
     });
   }
-  assert.deepEqual([...photoPreviewIds(store, "request")].map(([native, photo]) => [native, photo.id]), [
-    ["native-portrait", "portrait"], ["native-landscape", "landscape"],
-  ]);
+  const previews = photoPreviewIds(store, "request");
+  const file = {
+    id: "thread-db742dd0-444b-4b32-830b-a05f1f5eb8a8-png", name: "same-name.png",
+    mimeType: "image/png", type: "image", sizeBytes: 500,
+  };
+  assert.deepEqual(nativePhotoPreview(previews, { ...file, claimedUploadId: "pending-portrait" }), {
+    previewPhotoId: "portrait", imageDimensions: { width: 80, height: 150 },
+  });
+  assert.deepEqual(nativePhotoPreview(previews, {
+    ...file, id: "thread-38ba4022-136a-4ca5-85fd-18e69db89fa5-png", claimedUploadId: "pending-landscape",
+  }), {
+    previewPhotoId: "landscape", imageDimensions: { width: 210, height: 100 },
+  });
+  assert.deepEqual(nativePhotoPreview(previews, file), {});
+  for (const claimedUploadId of ["pending-other", "pending-pending", "does-not-exist"])
+    assert.deepEqual(nativePhotoPreview(previews, { ...file, claimedUploadId }), {});
+  assert.deepEqual(nativePhotoPreview(previews, { ...file, sizeBytes: 499, claimedUploadId: "pending-portrait" }), {});
   assert.equal(photoPreviewIds(store, "different-request").size, 0);
 });

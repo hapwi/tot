@@ -4,13 +4,14 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts";
+import { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import {
   createPendingAttachmentId,
@@ -92,7 +93,7 @@ describe("AttachmentClaims", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("claims a pending upload into the thread store and rewrites the id", () =>
+  it.effect("keeps each image's exact upload id when the thread claim rewrites its id", () =>
     Effect.gen(function* () {
       const pending = yield* stagePendingUpload({
         name: "screenshot.png",
@@ -100,22 +101,31 @@ describe("AttachmentClaims", () => {
         mimeType: "image/png",
       });
       const config = yield* ServerConfig.ServerConfig;
+      const second = yield* stagePendingUpload({
+        name: pending.name,
+        bytes: new Uint8Array([4, 3, 2, 1]),
+        mimeType: "image/png",
+      });
 
       const claimed = yield* claimPendingAttachments({
         threadId: "thread-claims-1",
-        attachments: [pending],
+        attachments: [pending, second],
       });
 
-      expect(claimed.attachments).toHaveLength(1);
-      const attachment = claimed.attachments[0]!;
-      expect(attachmentIsPendingUpload(attachment)).toBe(false);
-      expect(parseThreadSegmentFromAttachmentId(attachment.id)).toBe("thread-claims-1");
-      expect(claimed.claimedPaths).toHaveLength(1);
-      expect(NodeFS.existsSync(claimed.claimedPaths[0]!)).toBe(true);
+      expect(claimed.attachments).toHaveLength(2);
+      expect(new Set(claimed.attachments.map((attachment) => attachment.id)).size).toBe(2);
+      for (const [index, upload] of [pending, second].entries()) {
+        const attachment = claimed.attachments[index]!;
+        expect(attachmentIsPendingUpload(attachment)).toBe(false);
+        expect(parseThreadSegmentFromAttachmentId(attachment.id)).toBe("thread-claims-1");
+        expect(Schema.decodeUnknownSync(ChatAttachment)(JSON.parse(JSON.stringify(attachment))))
+          .toHaveProperty("claimedUploadId", upload.id);
+        expect(NodeFS.existsSync(claimed.claimedPaths[index]!)).toBe(true);
+      }
       const pendingFiles = NodeFS.readdirSync(config.attachmentsDir).filter((entry) =>
         entry.startsWith("pending-"),
       );
-      expect(pendingFiles).toHaveLength(1);
+      expect(pendingFiles).toHaveLength(2);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -134,6 +144,11 @@ describe("AttachmentClaims", () => {
       });
       expect(claimed.attachments[0]).toBe(stored);
       expect(claimed.claimedPaths).toHaveLength(0);
+      const forged = yield* claimPendingAttachments({
+        threadId: "thread-claims-2",
+        attachments: [{ ...stored, claimedUploadId: ChatAttachmentId.make(createPendingAttachmentId()) }],
+      });
+      expect(forged.attachments[0]).toEqual(stored);
     }).pipe(Effect.provide(layerTest)),
   );
 

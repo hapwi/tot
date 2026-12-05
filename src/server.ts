@@ -168,7 +168,7 @@ import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
-import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds } from "./photos.ts";
+import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
 import { antigravitySetupStatus } from "./antigravity-setup.ts";
@@ -3547,15 +3547,10 @@ const server = createServer(async (req, res) => {
           return {
             ...item,
             ...(item.attachments?.length ? {
-              photos: item.attachments.map((file) => {
-                const draft = previews?.get(file.id);
-                const samePhoto = draft && file.type === "image" &&
-                  file.mimeType === draft.mimeType && file.sizeBytes === draft.sizeBytes;
-                return {
-                  ...file, threadId, itemId: item.itemId,
-                  ...(samePhoto ? { previewPhotoId: draft.id } : {}),
-                };
-              }),
+              photos: item.attachments.map((file) => ({
+                ...file, threadId, itemId: item.itemId,
+                ...nativePhotoPreview(previews, file),
+              })),
             } : {}),
             ...(clientRequestId ? { clientRequestId } : {}),
             ...(projectConversation && item.type === "user_message" && item.status === "pending"

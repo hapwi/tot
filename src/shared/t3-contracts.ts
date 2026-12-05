@@ -669,6 +669,7 @@ export interface T3Tools {
           mimeType: string;
           sizeBytes: number;
           type: "image" | "file";
+          claimedUploadId?: string;
         }>;
         mergeStartsRun?: boolean;
         projectActivityOnly?: true;

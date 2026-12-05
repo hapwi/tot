@@ -77,6 +77,13 @@ pub struct Attachment {
     pub item_id: Option<String>,
     pub url: Option<String>,
     pub preview_photo_id: Option<String>,
+    pub image_dimensions: Option<ImageDimensions>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ImageDimensions {
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Attachment {

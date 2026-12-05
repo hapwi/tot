@@ -2935,24 +2935,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let composer = row()
-                .key("composer")
-                .py(5.)
-                .w(column)
-                .min_h(52.)
+            let input_row = row()
+                .key("composer-input-row")
+                .w_full()
                 .items_center()
                 .gap(8.)
                 .pl(if attach.is_some() { 6. } else { 16. })
                 .pr(4.)
-                .radius(16.)
-                .continuous_corners()
-                .fill(c.composer)
-                .border_gradient(1., c.edge_top, c.edge)
-                .shadow(4., 16., c.shadow)
-                .on_background_press_tx(|s: &mut State, tx| {
-                    s.browser.composer_focused();
-                    tx.focus("message", false);
-                })
                 .children(attach.map(El::self_end))
                 .child(
                     rune::auto_grow(text_input(&s.editor, BODY)
@@ -3037,6 +3026,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })),
                     None => None,
                 }.map(El::self_end));
+            let composer = col()
+                .key("composer")
+                .w(column)
+                .min_h(52.)
+                .py(5.)
+                .gap(3.)
+                .radius(16.)
+                .continuous_corners()
+                .fill(c.composer)
+                .border_gradient(1., c.edge_top, c.edge)
+                .shadow(4., 16., c.shadow)
+                .on_background_press_tx(|s: &mut State, tx| {
+                    s.browser.composer_focused();
+                    tx.focus("message", false);
+                })
+                .children(composer_files::draft_strip(s, &c, column))
+                .child(input_row);
             #[cfg(not(target_os = "ios"))]
             if let Some(status) = composer_dictation::status(s, &c, column) {
                 body = body.child(status);

@@ -79,7 +79,6 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
     if !s.accepts_attachments() {
         return composer;
     }
-    let entries = s.attachments.entries(&s.page);
     let note = s
         .attachment_note
         .as_ref()
@@ -120,33 +119,6 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
     if let Some(note) = note {
         stack = stack.child(text(note.to_owned()).font(META).color(c.waiting).key("attachment-note").wrap());
     }
-    if !entries.is_empty() {
-        let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
-            .role("list").label(format!("Draft attachments ({})", entries.len()));
-        let strip_limit = (width - 2. * (DRAFT_INSET + TRAY_PAD) - TRAY_MARK - DRAFT_GAP).max(1.);
-        let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
-        for item in entries {
-            let card_width = if item.is_image() && item.error().is_none() {
-                DRAFT_TILE
-            } else {
-                strip_limit.min(if item.error().is_some() { 232. } else { 200. })
-            };
-            strip_width += card_width;
-            chips = chips.child(draft_chip(s, item, c, card_width));
-        }
-        let marker = col().w(TRAY_MARK).center().gap(2.).a11y_hidden()
-            .child(icon(&ATTACH, 13.).color(c.secondary))
-            .child(text(entries.len().to_string()).font(META).color(c.secondary));
-        let strip = col().key("attachment-strip").size(strip_width.min(strip_limit), DRAFT_TILE)
-            .scroll_x().scroll_edge_fade(10.).child(chips);
-        let tray = super::well(row().key("attachment-drawer").px(TRAY_PAD).pt(5.).pb(9.)
-            .gap(DRAFT_GAP).items_center(), c, 12.)
-            .fill(c.well.mix(c.raised, 0.2))
-            .shadow(1., 4., c.shadow.alpha(0.55))
-            .child(marker)
-            .child(strip);
-        stack = stack.child(row().w_full().pl(DRAFT_INSET).mb(-10.).child(tray));
-    }
     stack = stack.child(composer);
     if let Some((page, count)) = &s.file_hover && page == &s.page {
         let hint = match count {
@@ -161,6 +133,30 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
             .child(text(hint).font(NAME).color(c.text)));
     }
     stack
+}
+
+pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
+    let entries = s.attachments.entries(&s.page);
+    if !s.accepts_attachments() || entries.is_empty() { return None; }
+    let limit = (width - 2. * DRAFT_INSET).max(1.);
+    let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
+    let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
+        .role("list").label("Draft attachments");
+    for item in entries {
+        let card_width = limit.min(if item.is_image() && item.error().is_none() {
+            DRAFT_TILE
+        } else if item.error().is_some() {
+            216.
+        } else {
+            176.
+        });
+        strip_width += card_width;
+        chips = chips.child(draft_chip(s, item, c, card_width));
+    }
+    Some(row().w_full().px(DRAFT_INSET).pt(4.).child(
+        col().key("attachment-strip").size(strip_width.min(limit), DRAFT_TILE)
+            .scroll_x().scroll_edge_fade(10.).child(chips),
+    ))
 }
 
 fn kind_icon(image: bool, c: &Colors) -> El {
@@ -192,10 +188,8 @@ fn names(name: &str, detail: String, detail_color: rune::Color, c: &Colors) -> E
 
 /// Draft cards sit in from the composer's edge, in line with its inner controls.
 const DRAFT_INSET: f32 = 10.;
-const DRAFT_TILE: f32 = 52.;
+const DRAFT_TILE: f32 = 48.;
 const DRAFT_GAP: f32 = 6.;
-const TRAY_PAD: f32 = 6.;
-const TRAY_MARK: f32 = 24.;
 
 /// A draft card's recessed surface (sent cards keep [`chip_frame`]).
 fn draft_frame(key: String, c: &Colors) -> El {
@@ -270,7 +264,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         if item.is_uploading() {
             open = open.child(
                 row()
-                    .absolute(5., 31.)
+                    .absolute(5., DRAFT_TILE - 20.)
                     .h(16.)
                     .px(5.)
                     .items_center()
@@ -280,7 +274,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
             );
         }
         let remove = remove_draft_button(item, c)
-            .absolute(DRAFT_TILE - 25., 3.)
+            .absolute(DRAFT_TILE - 23., 2.)
             .size(22., 22.)
             .radius(11.)
             .fill(c.chrome.alpha(0.86))
@@ -376,6 +370,10 @@ fn remove_draft_button(item: &DraftAttachment, c: &Colors) -> El {
 
 fn fit_picture(image: &Image, bounds: (f32, f32), max_scale: f32) -> (f32, f32) {
     let [w, h] = image.size().unwrap_or([1, 1]).map(|value| value as f32);
+    fit_dimensions((w, h), bounds, max_scale)
+}
+
+fn fit_dimensions((w, h): (f32, f32), bounds: (f32, f32), max_scale: f32) -> (f32, f32) {
     let scale = (bounds.0 / w).min(bounds.1 / h).min(max_scale);
     (w * scale, h * scale)
 }
@@ -395,7 +393,7 @@ fn preview_placeholder(v: &Viewer, c: &Colors) -> El {
 fn sent_preview_body(v: &Viewer, bounds: (f32, f32), scale: f32, c: &Colors) -> El {
     let stage = v.thumbnail.as_ref().map_or(bounds, |image| fit_picture(image, bounds, f32::INFINITY));
     let body = if let Some(image) = &v.picture {
-        preview_picture(v, image, fit_picture(image, stage, 2.), c)
+        preview_picture(v, image, fit_picture(image, stage, 1. / scale), c)
     } else if let Some(image) = &v.thumbnail {
         let fitted = fit_picture(image, stage, f32::INFINITY);
         let native = fit_picture(image, stage, 1. / scale);
@@ -476,10 +474,14 @@ pub(super) fn generation_status(s: &State, c: &Colors) -> Option<El> {
 
 /// A sent message's files, read-only, keyed under its own entry.
 pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32, trailing: bool, c: &Colors) -> El {
+    let gap = 8.;
+    let paired = width >= 264. && files.iter().filter(|file| file.is_image()).take(2).count() == 2;
+    let photo_width = width.min(232.).min(if paired { (width - gap) / 2. } else { width });
     let mut chips = row()
         .key(format!("{key}/files"))
         .max_w(width)
-        .gap(6.)
+        .gap(gap)
+        .items_start()
         .flex_wrap();
     if trailing {
         chips = chips.justify_end();
@@ -491,25 +493,43 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
         let name = if file.name.is_empty() { "Attachment" } else { file.name.as_str() };
         let tile_key = format!("{key}/file/{index}");
         let tile = if file.is_image() {
-            let (width, height) = (width.min(176.), 104.);
-            let frame = el().key(tile_key).size(width, height).clip_rounded(10.).fill(c.pill).center();
-            let (frame, label, help) = match s.media.thumbnail(file) {
+            let thumbnail = s.media.thumbnail(file);
+            let dimensions = file.image_dimensions.filter(|d| d.width > 0 && d.height > 0)
+                .map(|d| (d.width as f32, d.height as f32))
+                .or_else(|| match &thumbnail {
+                    Thumbnail::Ready(image) => image.size().map(|[w, h]| (w as f32, h as f32)),
+                    _ => None,
+                });
+            let (width, height) = dimensions.map_or((photo_width.min(160.), 100.), |size| {
+                fit_dimensions(size, (photo_width, 156.), 1.)
+            });
+            let frame = el().size(width, height).clip_rounded(10.).center();
+            let (frame, label, help) = match thumbnail {
                 Thumbnail::Ready(image) => (frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
                     format!("Preview {name}"), format!("Preview {name}")),
-                Thumbnail::Loading => (frame
+                Thumbnail::Loading => (frame.fill(c.pill)
                         .children(s.activity.motion_allowed(s.surfaces.motion_enabled()).then(|| image_shimmer(width, height, c)))
-                        .child(text("Loading image…").font(META).color(c.secondary).role("status")),
+                        .children((width >= 104. && height >= 24.)
+                            .then(|| text("Loading image…").font(META).color(c.secondary).role("status"))),
                     format!("Loading {name}"), format!("Preview {name}")),
-                Thumbnail::Failed(error) => (frame.child(col().px(6.).gap(4.).items_center()
-                        .child(text("Image unavailable").font(NAME).color(c.text).max_lines(1))
-                        .child(text("Open for details").font(META).color(c.secondary).max_lines(1))),
+                Thumbnail::Failed(error) => (frame.fill(c.pill).child(if width >= 124. && height >= 52. {
+                    col().gap(4.).items_center()
+                        .child(text("Image unavailable").font(NAME).color(c.text))
+                        .child(text("Open for details").font(META).color(c.secondary))
+                } else if width >= 72. && height >= 24. {
+                    text("Unavailable").font(META).color(c.secondary)
+                } else {
+                    kind_icon(true, c)
+                }),
                     format!("{name}, image unavailable. Open for details"),
                     error.to_owned()),
-                Thumbnail::Unrequested => (frame.child(kind_icon(true, c)),
+                Thumbnail::Unrequested => (frame.fill(c.pill).child(kind_icon(true, c)),
                     format!("Preview {name}"), format!("Preview {name}")),
             };
             let file = file.clone();
-            frame.role("button").focusable(true).cursor(Cursor::Pointer)
+            el().key(tile_key).size(width.max(24.), height.max(24.)).center().radius(10.)
+                .focus_border(c.accent).child(frame)
+                .role("button").focusable(true).cursor(Cursor::Pointer)
                 .label(label).help(help)
                 .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file))
         } else {
@@ -565,16 +585,19 @@ mod tests {
     }
 
     #[test]
-    fn attachment_drawer_stays_compact_and_reveals_keyboard_focus() {
+    fn attachment_strip_stays_inside_composer_and_reveals_keyboard_focus() {
         for size in [(1040., 680.), (390., 640.)] {
             let mut rt = Runtime::new(drawer_fixture(1), view, size, Env::new(true, 1.));
             settle(&mut rt);
             let composer = find(&rt, "composer").unwrap();
             let status = find(&rt, "composer-activity").unwrap();
-            let single = find(&rt, "attachment-drawer").unwrap();
-            assert!(single[2] <= 100. && single[3] < 70., "{size:?}: {single:?}");
-            assert!(single[0] > composer[0] && status[1] + status[3] <= single[1]);
-            assert!(single[1] + single[3] > composer[1], "the tray meets the composer");
+            let input = find(&rt, "composer-input-row").unwrap();
+            let single = find(&rt, "attachment-strip").unwrap();
+            assert!(single[2] <= 48. && single[3] <= 48., "{size:?}: {single:?}");
+            assert_eq!(status[0], composer[0]);
+            assert!(status[1] + status[3] <= composer[1]);
+            assert!(single[0] >= composer[0] + 8. && single[1] >= composer[1]);
+            assert!(single[1] + single[3] <= input[1], "the previews are inside the composer above input");
 
             let files = drawer_fixture(10).attachments.take_ready(&Page::Main);
             let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
@@ -585,10 +608,12 @@ mod tests {
             settle(&mut rt);
             assert_eq!(find(&rt, "composer").unwrap(), composer);
             assert_eq!(find(&rt, "composer-activity").unwrap(), status);
-            let full = find(&rt, "attachment-drawer").unwrap();
+            let full = find(&rt, "attachment-strip").unwrap();
             assert!(full[2] > single[2] && full[0] + full[2] <= composer[0] + composer[2] - 8.);
             assert_eq!(full[3], single[3]);
-            assert!(rt.accessibility_tree().nodes.iter().any(|(_, n)| n.label() == Some("Draft attachments (11)")));
+            let nodes = rt.accessibility_tree().nodes;
+            assert!(nodes.iter().any(|(_, n)| n.label() == Some("Draft attachments")));
+            assert_eq!(nodes.iter().filter(|(_, n)| n.label() == Some("Attach photos or files")).count(), 1);
 
             let leading = format!("draft-open/{}", rt.state.attachments.entries(&Page::Main)[0].id);
             let last = format!("remove-attachment/{first}");
@@ -611,8 +636,11 @@ mod tests {
 
             rt.update(|s, _| { s.attachments.take_ready(&Page::Main); });
             settle(&mut rt);
-            assert!(find(&rt, "attachment-drawer").is_none());
-            assert_eq!(find(&rt, "composer").unwrap(), composer);
+            assert!(find(&rt, "attachment-strip").is_none());
+            let empty = find(&rt, "composer").unwrap();
+            assert_eq!(empty[0], composer[0]);
+            assert_eq!(empty[1] + empty[3], composer[1] + composer[3]);
+            assert_eq!(find(&rt, "composer-input-row").unwrap(), input);
             assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
         }
     }
@@ -654,7 +682,8 @@ mod tests {
             s.rail_hidden = true;
             s.messages = serde_json::from_value(serde_json::json!([{
                 "id": "fixture", "role": "user", "text": "Photo",
-                "photos": [{"id": "photo", "type": "image", "name": "Portrait.png", "mimeType": "image/png"}],
+                "photos": [{"id": "photo", "type": "image", "name": "Portrait.png", "mimeType": "image/png",
+                    "imageDimensions":{"width":1000,"height":1250}}],
             }])).unwrap();
             let file = s.messages[0].photos[0].clone();
             let (release, wait) = mpsc::channel();
@@ -697,10 +726,14 @@ mod tests {
                 rt.invalidate();
                 settle(rt);
             };
+            settle(&mut rt);
+            let slot = find(&rt, "entry/fixture/file/0").unwrap();
+            assert!((slot[2] / slot[3] - 0.8).abs() < 0.01);
             if warm {
                 assert!(super::super::chat_media::load_visible(&mut rt.state));
                 poll(&mut rt);
                 assert_eq!(rt.state.media.preview(&file).unwrap().size(), Some([282, 352]));
+                assert_eq!(find(&rt, "entry/fixture/file/0").unwrap(), slot);
             } else {
                 settle(&mut rt);
             }
