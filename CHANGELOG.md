@@ -6,6 +6,11 @@
 
 - Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
 
+### Chat
+
+- Follow-ups in Tot and project bot chat can steer as soon as a starting provider turn is ready. Stops and held or earlier queued messages still take precedence.
+- Project chat keeps internal Tot handoff briefs in activity while showing direct user messages and the bot’s replies in the conversation.
+
 ### Desktop
 
 - On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.

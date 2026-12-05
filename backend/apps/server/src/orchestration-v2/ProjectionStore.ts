@@ -5610,6 +5610,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
                 AND m.role = 'assistant'
               WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+                AND NOT (m.role = 'user'
+                  AND json_extract(m.payload_json, '$.creationSource') IS 'server'
+                  AND json_type(m.payload_json, '$.context.totProjectHandoff') IS 'object')
                 AND NOT (m.run_id IS NULL AND m.role = 'user'
                   AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
                   AND json_extract(m.payload_json, '$.creationSource') IS 'server'
