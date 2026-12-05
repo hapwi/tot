@@ -60,6 +60,15 @@ struct ThreadWindow {
 }
 
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn set_history_fixture_timeout(&mut self, timeout: std::time::Duration) {
+        self.client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap();
+    }
+
     pub fn history_page(
         &self,
         thread: Option<&str>,
