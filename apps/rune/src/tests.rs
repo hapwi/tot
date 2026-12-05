@@ -1330,7 +1330,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.transcript_scroll.set([214., 300.]);
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., reached_end_by_hand: false }));
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -1341,7 +1341,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     }
     s.open(Page::Project("bot-11".into()));
     assert!(s.history_loaded);
-    assert_eq!(s.restore_scroll, Some(Some(214.)));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.saved_y), Some(214.));
     server.join().unwrap();
 }
 
@@ -3273,6 +3273,11 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.messages[0].streaming = true;
     assert!(!s.mark_visible_reply_read());
     s.messages[0].streaming = false;
+    assert!(!s.mark_visible_reply_read(), "no receipt before geometry");
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.palette.open = true;
+    assert!(!s.mark_visible_reply_read(), "the command palette covers the transcript");
+    s.palette.open = false;
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["main"], "reply");
     s.read_receipts.clear();
@@ -3313,6 +3318,255 @@ fn opening_an_unread_chat_reveals_a_divider_before_its_first_unread_reply() {
     assert!(find(&rt, "unread-divider").is_some(), "the marker stays for this visit after the receipt advances");
 }
 
+fn numbered_replies(start: usize, end: usize) -> Vec<Message> {
+    serde_json::from_value(json!((start..end).map(|i| json!({
+        "role": "assistant", "id": format!("reply-{i}"), "text": format!("Reply {i}"),
+    })).collect::<Vec<_>>())).unwrap()
+}
+
+#[test]
+fn unread_opening_hides_a_cached_page_until_the_first_unread_reply_can_land() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = numbered_replies(0, 40);
+    s.open(Page::Main);
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "entry/reply-39").is_none(), "stale history painted before the unread boundary was known");
+}
+
+#[test]
+fn unread_worker_return_lands_on_the_first_unseen_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.read_receipts.insert("worker:child".into(), "reply-10".into());
+    s.open(Page::Worker { project: "project".into(), thread: "child".into() });
+    s.worker_history.cancel();
+    s.next_read = f64::MAX;
+    s.recent_loaded(HistoryPage {
+        messages: numbered_replies(0, 40), tracked_send: None, older: None,
+    });
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, viewport_y, _, _] = find(&rt, "transcript").unwrap();
+    let [_, divider_y, _, divider_h] = find(&rt, "unread-divider").expect("worker has no unread divider");
+    let [_, reply_y, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!((0. ..= 32.).contains(&(divider_y - viewport_y)), "divider must land at the top");
+    assert!(reply_y >= divider_y + divider_h);
+    assert_eq!(rt.state.read_receipts["worker:child"], "reply-10");
+}
+
+#[test]
+fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let worker = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.page = worker.clone();
+    s.history_loaded = true;
+    let assignment = || serde_json::from_value(json!({
+        "role": "agent", "id": "assignment", "text": "Review the panel.",
+    })).unwrap();
+    s.messages = vec![assignment()];
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    assert!(s.mark_visible_reply_read());
+    assert_eq!(s.read_receipts["worker:child"], "assignment");
+    s.open(Page::Main);
+    s.open(worker);
+    s.worker_history.cancel();
+    let mut messages = vec![assignment()];
+    messages.extend(numbered_replies(0, 30));
+    s.recent_loaded(HistoryPage { messages, tracked_send: None, older: None });
+    s.history_error = None;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    let [_, first, ..] = find(&rt, "entry/reply-0").unwrap();
+    assert!(first > line && first - line < 50.);
+    assert_eq!(rt.state.read_receipts["worker:child"], "assignment");
+}
+
+#[test]
+fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.next_read = f64::MAX;
+    s.open(Page::Main);
+    s.recent_loaded(HistoryPage {
+        messages: numbered_replies(20, 50), tracked_send: None,
+        older: Some(HistoryCursor::Main("earlier".into())),
+    });
+    let (release, wait) = std::sync::mpsc::channel();
+    s.earlier.request((), move |_| {
+        wait.recv().unwrap();
+        Ok(HistoryPage { messages: numbered_replies(0, 20), older: None, tracked_send: None })
+    });
+    let mut rt = Runtime::new(s, view, (1120., 700.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert!(find(&rt, "transcript-opening").is_some());
+    assert!(find(&rt, "entry/reply-20").is_none());
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+    release.send(()).unwrap();
+    pump(&mut rt, "unread boundary page", |s| s.transcript_opening.is_none());
+    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    let [_, first, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, viewport starts at {top}");
+    assert!(first > line && first - line < 50.);
+    let separator = rt.elements().into_iter().find(|node| node.key.as_deref() == Some("unread-divider")).unwrap();
+    assert_eq!((&*separator.role, separator.label.as_deref()), ("separator", Some("New messages")));
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+
+    rt.update(|s, _| s.older_messages[8].text = "An earlier card now takes up more room.\n\n".repeat(14));
+    settle(&mut rt);
+    assert!((find(&rt, "entry/reply-11").unwrap()[1] - first).abs() <= 1., "growth above the viewport moved the first unread reply");
+}
+
+#[test]
+fn unread_receipt_survives_an_unrelated_or_stale_page_and_a_concurrent_read() {
+    let root = std::env::temp_dir().join(format!("tot-viewport-receipts-{}", uuid::Uuid::new_v4()));
+    let store = || crate::startup_cache::ReadReceiptStore::in_root(&root, "fixture");
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.read_receipt_store = Some(store());
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts = store().initialize(&HashMap::from([("main".into(), "reply-10".into())])).unwrap();
+    s.open(Page::Main);
+    s.messages = numbered_replies(25, 50);
+    let mut tx = Tx::default();
+    assert!(s.place_unread_divider());
+    assert!(s.unread_visit.is_none(), "a disjoint window does not establish what is unread");
+    assert!(s.land_transcript(&mut tx));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., reached_end_by_hand: false }));
+    assert!(!s.mark_visible_reply_read(), "unknown order must not overwrite the saved receipt");
+
+    s.messages = numbered_replies(0, 50);
+    store().record("main", "reply-55").unwrap();
+    assert!(s.mark_visible_reply_read());
+    assert_eq!(s.read_receipts["main"], "reply-55");
+    assert_eq!(store().load().unwrap()["main"], "reply-55");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unread_opening_reconnects_without_a_late_jump_after_timeout() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-39".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    s.messages = numbered_replies(0, 30);
+    s.open(Page::Main);
+    s.transcript_opening.as_mut().unwrap().expires = Instant::now();
+    let mut rt = Runtime::new(s, view, (1100., 700.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert!(find(&rt, "entry/reply-29").is_some());
+    assert!(find(&rt, "unread-divider").is_none());
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+    rt.update(|_, tx| tx.scroll_key_to("entry/reply-18", 40.));
+    settle(&mut rt);
+    let position = find(&rt, "entry/reply-18").unwrap()[1];
+    rt.update(|s, _| {
+        s.history_error = Some(HistoryNotice::Reconnecting);
+    });
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.history_error = None;
+    });
+    settle(&mut rt);
+    assert!((find(&rt, "entry/reply-18").unwrap()[1] - position).abs() <= 1.);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+}
+
+#[test]
+fn unread_opening_accepts_history_ahead_of_the_catalog() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-10".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = numbered_replies(0, 40);
+    s.next_read = f64::MAX;
+    s.open(Page::Main);
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    assert!((line - top - 16.).abs() < 2.);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+}
+
+#[test]
+fn unread_opening_without_a_boundary_restores_the_saved_offset_or_latest() {
+    for saved in [Some(430.), None] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply-39".into());
+        s.transcript_opening = Some(TranscriptOpening::new(saved, true));
+        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.next_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        assert!(find(&rt, "unread-divider").is_none());
+        let position = rt.state.transcript_scroll.get().unwrap();
+        match saved {
+            Some(y) => {
+                assert!((position.offset - y).abs() < 1.);
+                assert!(!rt.state.read_receipts.contains_key("main"));
+            }
+            None => {
+                assert!(position.at_end());
+                assert_eq!(rt.state.read_receipts["main"], "reply-39");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn unread_worker_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_UNREAD_SNAP_DIR") else { return; };
+    for (name, size, loaded) in [
+        ("worker-loading-wide", "1120x734", false),
+        ("worker-unread-wide", "1120x734", true),
+        ("worker-unread-narrow", "390x734", true),
+    ] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.open(Page::Worker { project: "project".into(), thread: "child".into() });
+        s.worker_history.cancel();
+        s.next_read = f64::MAX;
+        s.read_receipts.insert("worker:child".into(), "reply-10".into());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        if loaded {
+            let mut rows = numbered_replies(0, 45);
+            rows[11].text = "First unread reply. The transcript opened here without showing the latest message first.".into();
+            rows[12].text = "This is the next reply. Scroll down to continue reading the thread.".into();
+            s.recent_loaded(HistoryPage { messages: rows, older: None, tracked_send: None });
+        } else {
+            s.worker_history.request(move || {
+                let _ = wait.recv();
+                Ok(HistoryPage { messages: vec![], older: None, tracked_send: None })
+            }, None);
+        }
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS, families: crate::APP_FAMILIES, poll: Some(poll),
+            ..rune::AppSpec::new("Unread worker fixture", (1120., 734.), || unreachable!(), view)
+        };
+        let out = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
+            .try_run().unwrap();
+        drop(release);
+    }
+}
+
 #[test]
 fn a_reply_in_an_open_chat_keeps_its_divider_until_the_composer_is_active() {
     let mut s = state("http://127.0.0.1:1", false);
@@ -3326,7 +3580,7 @@ fn a_reply_in_an_open_chat_keeps_its_divider_until_the_composer_is_active() {
     ])).unwrap();
     s.capture_live_unread(Some("seen".into()));
     assert!(s.place_unread_divider());
-    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, reveal: false, live: true }) if before == "first"));
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, live: true }) if before == "first"));
     assert!(!s.clear_live_unread_if_active());
     s.editor.focused = true;
     s.window_focused = false;
@@ -4125,8 +4379,10 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
             assert!(start.elapsed() < Duration::from_secs(3));
             thread::sleep(Duration::from_millis(2));
         };
-        rt.state.recent_loaded(page);
-        rt.invalidate();
+        rt.update(|s, tx| {
+            s.recent_loaded(page);
+            s.land_transcript(tx);
+        });
         settle(&mut rt);
         let keys = ["entry/images/file/0", "entry/images/file/1"];
         let cold = keys.map(|key| find(&rt, key).unwrap());
