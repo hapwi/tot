@@ -39,6 +39,7 @@ const ANNOUNCEMENT_FRAME_MS = 40;
 const ANNOUNCEMENT_SILENCE = Buffer.alloc(BYTES_PER_SECOND * ANNOUNCEMENT_FRAME_MS / 1_000).toString("base64");
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
 const REPLY_INDICATOR_MS = 8_000;
+const DELEGATION_CAPTION_WAIT_MS = 3_000;
 const UNCONFIRMED_READBACK = "Voice couldn’t confirm it spoke the reply.";
 const MAX_FRAME = 64 * 1024;
 const SPOKEN_LIMIT = 900;
@@ -324,17 +325,29 @@ export class LiveTranscript {
     return joinFragments(this.caller);
   }
 
+  get delegationPending() {
+    return this.boundaries.some((boundary) => boundary.kind === "delegated");
+  }
+
   /** Bubbles that are complete, in spoken order, each once. `ending` closes everything. */
   take(now: number, ending = false): TranscriptGroup[] {
     const groups: TranscriptGroup[] = [];
     while (this.boundaries.length) {
       const boundary = this.boundaries[0]!;
       const next = this.boundaries[1];
-      const settled = now - boundary.createdAt >= this.timing.settleMs;
-      const resumed = this.caller.some((entry) => entry.start >= boundary.at);
-      const ready = ending || (settled && (boundary.kind === "delegated" || Boolean(next) || resumed ||
-        now - this.lastTotArrival >= this.timing.totIdleMs));
-      if (!ready) break;
+      if (!ending) {
+        const age = now - boundary.createdAt;
+        if (age < this.timing.settleMs) break;
+        if (boundary.kind === "delegated") {
+          // The delegation carries an offset, not words. Allow delayed captions to settle,
+          // without letting a missing caption block later turns indefinitely.
+          if (age < DELEGATION_CAPTION_WAIT_MS) {
+            const words = this.caller.filter((entry) => entry.start < boundary.at);
+            if (!words.length || words.some((entry) => now - entry.arrived < this.timing.settleMs)) break;
+          }
+        } else if (!next && !this.caller.some((entry) => entry.start >= boundary.at) &&
+                   now - this.lastTotArrival < this.timing.totIdleMs) break;
+      }
       this.boundaries.shift();
       let cutoff = boundary.at;
       const continuation = this.caller.find((entry) => entry.start >= cutoff);
@@ -388,7 +401,7 @@ type Dispatch = {
   results: Set<string>;
 };
 /** News for GPT-Live. `summary` is the verified text alone, for a ready-result announcement. */
-type Item = { dispatch: Dispatch; content: string; kind: "result" | "progress" | "accepted" | "ask"; summary: string; resumed?: true; sessionWideRetry?: true };
+type Item = { dispatch: Dispatch; content: string; kind: "result" | "progress" | "accepted" | "ask"; summary: string; sessionWideRetry?: true };
 type CommentaryAttempt = {
   item: Item;
   id: string;
@@ -431,7 +444,7 @@ export type LiveTiming = {
   totIdleMs: number;
   /** Results wait until the caller has been quiet this long and Tot isn't speaking. */
   gapMs: number;
-  /** Queued audio is cleared only after GPT-Live hears the caller and stops this long. */
+  /** Quiet time before adding commentary or releasing an explicit playback stop. */
   yieldMs: number;
   /** An announcement closes once its audio has played out and GPT-Live is quiet this long. */
   announceQuietMs: number;
@@ -510,10 +523,9 @@ export class LiveVoiceCall {
   private replyExpectedAt = -Infinity;
   /** After an explicit stop, Tot's audio is dropped until its current speech ends. */
   private muteOutput = false;
-  private awaitingHostAnswer = false;
+  /** Suppress unverified model audio only for the current host-read question. */
+  private hostReadAwaited: string | null = null;
   private suppressedHostAudioAt = -Infinity;
-  /** Caller words heard while Tot's audio was still queued on the client. */
-  private overlap: { since: number; words: string[] } | null = null;
   private submissions: Promise<void> = Promise.resolve();
   private repliesDirty = false;
   private repliesReadAt = -Infinity;
@@ -601,6 +613,7 @@ export class LiveVoiceCall {
     this.upstream = up;
     this.transcript = new LiveTranscript(this.timing);
     this.muteOutput = false;
+    this.hostReadAwaited = null;
     this.suppressedHostAudioAt = -Infinity;
     const resume = this.opened
       ? {
@@ -799,21 +812,18 @@ export class LiveVoiceCall {
         this.notice = null;
         this.totCaption = "";
         this.caption = { speaker: "you", text: this.transcript.open.slice(-400) };
-        if (this.isHostRead(this.transcript.open)) this.awaitingHostAnswer = true;
-        // Words heard over Tot's queued audio, unless they repeat Tot's recent words (echo).
-        if (overlapping && heard && !backchannel(heard) && !normalized(this.recentTot).includes(heard)) {
-          this.overlap ??= { since: now, words: [] };
-          this.overlap.words.push(heard);
+        if (heard && !backchannel(heard)) {
+          const question = this.transcript.open;
+          this.hostReadAwaited = this.isHostRead(question) ? normalized(question) : null;
         }
         this.resetIdle();
         break;
       }
       case "session.output_transcript.delta": {
-        if (typeof event.delta !== "string") break;
+        if (typeof event.delta !== "string" || (up.mode === "full" && this.hostReadAwaited)) break;
         const start = typeof event.start_ms === "number" ? event.start_ms : now;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         if (!this.transcript.addTot(event.delta, start, end, eventId, now)) break;
-        if (up.mode === "full" && this.awaitingHostAnswer) break;
         this.lastMeaningful = now;
         this.totCaption = (this.totCaption + event.delta).slice(-400);
         this.recentTot = (this.recentTot + event.delta).slice(-600);
@@ -823,7 +833,7 @@ export class LiveVoiceCall {
       case "session.output_audio.delta": {
         if (typeof event.delta !== "string") break;
         const audio = Buffer.from(event.delta, "base64");
-        if (up.mode === "full" && this.awaitingHostAnswer) {
+        if (up.mode === "full" && this.hostReadAwaited) {
           if (audio.some((byte) => byte !== 0)) this.suppressedHostAudioAt = now;
           break;
         }
@@ -847,7 +857,7 @@ export class LiveVoiceCall {
         if (commentary && !commentary.audioForwarded && this.transcript.lastCallerArrival <= commentary.at) {
           commentary.audioForwarded = true;
           const { item } = commentary;
-          if (item.summary && item.kind !== "progress" && !item.resumed)
+          if (item.summary && item.kind !== "progress")
             this.remember({ caller: item.dispatch.text, tot: item.summary }, item.dispatch.id);
         }
         break;
@@ -1064,8 +1074,6 @@ export class LiveVoiceCall {
         this.lastGroup = { ...group, kind: "delegated", at: this.now() };
         continue;
       } else {
-        if (group.caller && !this.dispatches.some((dispatch) => !dispatch.finished && this.isHostRead(dispatch.text)) &&
-            !this.outbox.some((item) => this.isHostRead(item.dispatch.text))) this.awaitingHostAnswer = false;
         this.save(group);
       }
       if (group.caller) this.lastGroup = { ...group, at: this.now() };
@@ -1082,7 +1090,6 @@ export class LiveVoiceCall {
     const live = this.live;
     if (live) {
       this.commit();
-      this.yieldCheck();
       if (this.lastCommentary?.item.kind === "result" && !this.lastCommentary.audioForwarded &&
           this.now() - this.lastCommentary.at >= this.timing.resultStartMs) this.deferUnplayedResult();
     }
@@ -1243,7 +1250,8 @@ export class LiveVoiceCall {
 
   /** Gives GPT-Live one queued item at a safe gap: the caller quiet, Tot not speaking. */
   private flushOutbox(up: Upstream) {
-    if (!this.outbox.length || up.announced?.length) return;
+    // A pending delegation could rebind a readback to a newer ID for the same request.
+    if (!this.outbox.length || up.announced?.length || this.transcript.delegationPending) return;
     const now = this.now();
     const callerGap = this.transcript.open ? Math.max(this.timing.gapMs, Math.min(this.timing.totIdleMs, 1_800)) : this.timing.gapMs;
     if (now - this.transcript.lastCallerArrival < callerGap || now < this.playbackUntil ||
@@ -1256,10 +1264,10 @@ export class LiveVoiceCall {
       (!waitingForSpeech || (previous.item.dispatch === item.dispatch &&
         (previous.item.kind === "progress" || previous.item.kind === "accepted") &&
         item.kind !== "progress")) &&
-      (!this.awaitingHostAnswer || (item.kind === "result" && this.isHostRead(item.dispatch.text))));
+      (!this.hostReadAwaited || (item.kind === "result" && normalized(item.dispatch.text) === this.hostReadAwaited)));
     if (nextIndex < 0) return;
     const next = this.outbox.splice(nextIndex, 1)[0]!;
-    if (this.isHostRead(next.dispatch.text)) this.awaitingHostAnswer = false;
+    if (this.hostReadAwaited === normalized(next.dispatch.text)) this.hostReadAwaited = null;
     // A delegation ID belongs to the session that created it; a woken session gets plain context.
     const delegation = !next.sessionWideRetry && next.dispatch.generation === up.generation ? next.dispatch.delegation : null;
     const id = `tot-${randomUUID()}`;
@@ -1296,7 +1304,6 @@ export class LiveVoiceCall {
     this.caption = null;
     this.replyExpectedAt = -Infinity;
     this.totCaption = "";
-    this.overlap = null;
     this.early = [];
     this.earlyBytes = 0;
     this.clearTimer("idle");
@@ -1349,36 +1356,6 @@ export class LiveVoiceCall {
     if (up || !this.announceResults || this.client.readyState !== WebSocket.OPEN) return;
     if (this.outbox.some((item) => item.kind === "result" && !this.unannounceable.has(item)))
       this.connect("announce", this.history);
-  }
-
-  /**
-   * Clears the client's queued audio only once GPT-Live has heard at least two of the caller's
-   * own words over Tot and isn't sending speech. Words that repeat Tot's recent speech are echo.
-   */
-  private yieldCheck() {
-    const overlap = this.overlap;
-    if (!overlap) return;
-    const now = this.now();
-    if (now >= this.playbackUntil || now - overlap.since > 3_000) {
-      this.overlap = null;
-      return;
-    }
-    // A cough or a single "mm" isn't enough; the caller's own words are.
-    if (overlap.words.join(" ").split(" ").length < 2) return;
-    if (now - this.lastOutputAt < this.timing.yieldMs) return;
-    this.overlap = null;
-    const interrupted = this.lastCommentary;
-    if (interrupted?.audioForwarded && interrupted.item.kind === "result" && !interrupted.item.resumed &&
-        interrupted.item.summary && this.lastOutputAt >= interrupted.at) {
-      const item = interrupted.item;
-      this.outbox.push({
-        ...item,
-        resumed: true,
-        content: `The caller interrupted this earlier result. Once you answer their new request, finish the one important point they missed. Briefly relate it to their earlier question, without repeating details. Quoted verified result: ${JSON.stringify(item.summary)}`.slice(0, COMMENTARY_CHARS),
-      });
-      this.lastCommentary = null;
-    }
-    this.flushClient();
   }
 
   /** The caller asked Tot to stop: clear queued audio and ask GPT-Live to stop speaking. */

@@ -85,7 +85,7 @@ test("transcript fragments become one bubble across a pause, a late fragment and
   groups.delegate("del_1", 4_100, now + 10);
   assert.deepEqual(groups.take(now + 20), [], "a delegation settles before its words are sent");
   groups.addCaller(" please", 4_000, 4_090, "c4", now + 30);
-  assert.deepEqual(groups.take(now + 70), [
+  assert.deepEqual(groups.take(now + 80), [
     { kind: "delegated", caller: "Can you check the weather in Phoenix please", tot: "", delegation: "del_1" },
   ]);
   assert.deepEqual(groups.take(now + 1_000), [], "each bubble is taken once");
@@ -154,11 +154,15 @@ test("a delegation waits for delayed caller captions before closing its transcri
   const groups = new LiveTranscript({ settleMs: 600, totIdleMs: 3_000 });
   groups.delegate("d1", 2_000, 0);
   assert.deepEqual(groups.take(700), [], "the provider can delegate before sending the words");
-  assert.equal(groups.addCaller("Check the preview.", 1_000, 1_800, "late", 900), true);
-  assert.deepEqual(groups.take(900), [
+  assert.equal(groups.addCaller("Check", 1_000, 1_300, "late", 900), true);
+  assert.deepEqual(groups.take(1_000), [], "do not dispatch the first late fragment on its own");
+  assert.equal(groups.addCaller(" the preview.", 1_300, 1_800, "late_tail", 1_100), true);
+  assert.deepEqual(groups.take(1_700), [
     { kind: "delegated", caller: "Check the preview.", tot: "", delegation: "d1" },
   ]);
   assert.deepEqual(groups.take(3_000), []);
+  groups.delegate("d2", 4_000, 3_000);
+  assert.deepEqual(groups.take(6_000), [{ kind: "delegated", caller: "", tot: "", delegation: "d2" }]);
 });
 
 class FakeChat {
@@ -454,6 +458,9 @@ test("a second delegation of the same words reuses the dispatch; a genuine follo
   assert.equal(h.chat.submits.length, 1);
   const [, id] = h.chat.submits[0]!;
   h.chat.set(id, { status: "completed", messages: [{ text: "The build passed.", done: true }] });
+  await wait(100);
+  assert.deepEqual(h.upstream.inbox.of("session.commentary.append"), [], "wait instead of using the older delegation ID");
+  h.advance(3_000);
   const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length && h.upstream.inbox.of("session.commentary.append"), "result");
   assert.equal(result.delegation_id, "del_2", "the result goes to the delegation GPT-Live is waiting on");
   h.tot("The build passed.", 2_000);
@@ -541,7 +548,7 @@ test("approvals stay in the chat without an unsupported spoken progress claim", 
   assert.equal(h.inbox.of("state").at(-1)!.phase, "needs-input");
 });
 
-test("echo or a brief cue never cuts Tot off; the caller's own words do once GPT-Live yields", async (t) => {
+test("echo, a local cue and caller captions never flush GPT-Live playback", async (t) => {
   const h = await harness(t);
   h.tot("The deploy finished and every check passed on the first try.", 100);
   // GPT-Live keeps streaming speech until `talking` is cleared.
@@ -564,12 +571,15 @@ test("echo or a brief cue never cuts Tot off; the caller's own words do once GPT
   h.caller(" wait, hold on", 1_000);
   await wait(150);
   assert.equal(h.inbox.of("flush").length, 0, "no flush while GPT-Live keeps talking");
-  // GPT-Live stops sending speech: the queued tail is cleared once.
+  // GPT-Live stops sending speech. Let its queued PCM drain and relay the next reply.
   talking = false;
   await stream;
-  await until(() => h.inbox.of("flush").length === 1, "flush");
   await wait(100);
-  assert.equal(h.inbox.of("flush").length, 1);
+  assert.equal(h.inbox.of("flush").length, 0);
+  const priorFrames = h.inbox.binaries();
+  h.tot("Sure, go ahead.", 1_600);
+  h.audio(100);
+  await until(() => h.inbox.binaries() > priorFrames, "next reply after the caller interrupts");
 });
 
 test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async (t) => {
@@ -711,7 +721,7 @@ test("a named project status question reads the host directly, without a project
   assert.deepEqual(h.chat.submits, []);
 });
 
-test("an interrupted verified readback resumes once after the caller's new turn", async (t) => {
+test("a caller can interrupt a verified readback without a local flush or duplicate commentary", async (t) => {
   const h = await harness(t);
   h.caller("What's the project status?", 100, 400);
   h.send({ type: "session.delegation.created", delegation: { id: "status" }, offset_ms: 500 });
@@ -724,13 +734,12 @@ test("an interrupted verified readback resumes once after the caller's new turn"
   h.audio(1_500);
   await until(() => h.inbox.binaries() === 1, "result audio");
   h.caller("wait which project", 1_000, 1_400);
-  await until(() => h.inbox.of("flush").length === 1, "interrupted audio");
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
+  await wait(100);
+  assert.equal(h.inbox.of("flush").length, 0);
   h.tot("NFL Pick'em.", 1_500, 1_800);
-  const continuation = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "resume readback");
-  assert.match(continuation.content, /earlier result.*preview is ready and has not shipped/);
-  await wait(300);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
+  h.audio(60);
+  await until(() => h.inbox.binaries() === 2, "answer to the interruption");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 });
 
 test("an explicit stop clears audio and asks GPT-Live to stop; mute frames still flow", async (t) => {
