@@ -36,6 +36,7 @@ enum WorkerTranscript {
         var nextTextOffset: Int?
         var clientRequestId: String?
         var attachments: [Attachment]? = nil
+        var projectActivityOnly: Bool? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
             guard let itemId else { return [] }
@@ -59,7 +60,7 @@ enum WorkerTranscript {
 
         var id: String { itemId ?? "position:\(position ?? 0)" }
 
-        var isUser: Bool { type == "user_message" || createdBy == "user" }
+        var isUser: Bool { projectActivityOnly != true && (type == "user_message" || createdBy == "user") }
         var isAssistant: Bool { type == "assistant_message" }
         func presented(inProjectBot: Bool) -> Item {
             guard inProjectBot, type == "user_message", creationSource == "server", let text else { return self }
@@ -203,9 +204,12 @@ enum WorkerTranscript {
                 }
                 return item
             }
-            let terminal = projected.last { $0.isAssistant && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let terminal = projected.last {
+                $0.isAssistant && $0.projectActivityOnly != true &&
+                    !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
             let work = projected.filter { $0 != terminal }
-            if work.contains(where: { !$0.isAssistant }) {
+            if work.contains(where: { !$0.isAssistant || $0.projectActivityOnly == true }) {
                 let completeRun = items.first?.position == 0 && prompts[runId ?? ""] == 1 && !runsWithVisuals.contains(runId)
                 var elapsed = ""
                 if completeRun, boundary != "history",
@@ -257,6 +261,7 @@ enum WorkerTranscript {
     static func label(_ item: Item) -> String {
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         switch item.type {
+        case "assistant_message" where item.projectActivityOnly == true: return "Coordination reply"
         case "command_execution": return commandSummary(text)
         case "file_change": return "Edit \(text.split(separator: "\n").first.map(String.init) ?? "file")"
         case "reasoning": return "Thinking"

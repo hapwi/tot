@@ -60,3 +60,20 @@ test("T3-style turn folds keep one work section, source messages, final replies 
   assert.equal(last.label, "Stopped");
   assert.equal(input[1].status, "running", "source records remain unchanged");
 });
+
+test("keeps routine bot replies in activity while preserving the user answer and failed evidence", () => {
+  const coordination = {
+    itemId: "logistics", runId: "internal", type: "assistant_message", projectActivityOnly: true,
+    text: "I reserved the merge slot.", status: "completed",
+  } as const;
+  const failure = { itemId: "failed", runId: "internal", type: "error", text: "Registry unavailable.", status: "failed" };
+  const question = { itemId: "question", runId: "input", type: "user_message", text: "What did the checks show?" };
+  const answer = { itemId: "answer", runId: "input", type: "assistant_message", text: "The sync test passed." };
+  const rows = agentTurns([coordination, failure, question, answer], [], []);
+  assert.deepEqual(rows.map((row) => row.kind === "message" ? row.item.text : row.kind),
+    ["turn", "What did the checks show?", "The sync test passed."]);
+  const activity = rows[0];
+  assert.ok(activity?.kind === "turn");
+  assert.deepEqual(activity.items, [coordination, failure]);
+  assert.equal(activity.failed, true);
+});

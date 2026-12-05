@@ -652,6 +652,48 @@ test("a steered project bot turn retains both requests and publishes one reply",
   assert.deepEqual([...f.replies.keys()], ["act-as-reply:shared-run"]);
 });
 
+test("internal replies and exact worker duplicates never replace a visible project unread anchor", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const accepted = await f.threads.send(bot.id, "Check the calendar.", "unread", "unread", [], { projectConversation: true });
+  const threadId = accepted.threadId!;
+  const check = () => (f.threads as unknown as {
+    check(scope: Set<string>): Promise<void>;
+  }).check(new Set([threadId]));
+  const key = `project-last-reply:${threadId}` as const;
+  const add = (runId: string, id: string, role: "user" | "assistant", text: string, second: number,
+      update?: "coordination" | "report") => {
+    const at = `2026-12-05T02:00:0${second}.000Z`;
+    const notice = update ? { notification: { source: { kind: "delegated_task", taskIds: ["task"] },
+      outcome: "updated", summary: "Worker message", projectUpdate: update } } : {};
+    f.projection.messages.push(nativeMessage(id, {
+      threadId, runId, role, text, createdAt: at, updatedAt: at, ...(update ? { createdBy: "agent", creationSource: "server" } : {}),
+      ...notice,
+    } as Parameters<typeof nativeMessage>[1]));
+    if (role === "assistant") f.projection.turnItems.push({ id: `item:${id}`, messageId: id, runId, type: "assistant_message", text } as typeof f.projection.turnItems[number]);
+  };
+  f.projection.runs.push(
+    nativeRun("direct", threadId, "completed", { userMessageId: accepted.messageId! }),
+    nativeRun("routine", threadId, "completed", { userMessageId: "note" }),
+    nativeRun("report", threadId, "completed", { userMessageId: "report-in" }),
+  );
+  add("direct", "prior-visible", "assistant", "The calendar check is underway.", 1);
+  await check();
+  assert.equal(f.store.get(key)?.id, "prior-visible");
+  add("routine", "note", "user", "I reserved the merge slot.", 2, "coordination");
+  add("routine", "hidden-reply", "assistant", "The merge slot is yours.", 3);
+  await check();
+  assert.equal(f.store.get(key)?.id, "prior-visible");
+  f.restart();
+  await check();
+  assert.equal(f.store.get(key)?.id, "prior-visible");
+  add("report", "report-in", "user", "Calendar access denied.", 4, "report");
+  add("report", "first-report", "assistant", "The calendar account needs read access.", 5);
+  add("report", "repeated-final", "assistant", "The calendar account needs read access.", 6);
+  await check();
+  assert.equal(f.store.get(key)?.id, "first-report");
+});
+
 test("a direct project reply after a main-chat request stays in the project across restart", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
@@ -700,6 +742,41 @@ test("automatic project follow-through posts the result without echoing its prog
 
 I checked all 18 workspaces.`],
   ]);
+});
+
+test("a project bot relays identical commentary and final text once to Main", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const request = await f.threads.send(bot.id, "Verify the toolbar.", "one-reply", "one-reply");
+  const threadId = request.threadId!;
+  const run = nativeRun("one-reply-run", threadId, "running", { userMessageId: request.messageId! });
+  f.projection.runs.push(run);
+  const text = "The toolbar passed its check.";
+  f.projection.turnItems.push({ id: "commentary", runId: run.id, type: "assistant_message", text });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  const original = `act-as-progress:${run.id}:commentary`;
+  assert.deepEqual(f.recorded, [original]);
+  run.status = "completed";
+  f.projection.turnItems.push({ id: "final", runId: run.id, type: "assistant_message", text });
+  await check();
+  assert.deepEqual(f.recorded, [original]);
+  assert.equal(f.store.get(`act-as-result:${request.messageId}`)?.messageId, original);
+});
+
+test("a persona's failed turn retains the exact terminal error through relay and reconnect", async (t) => {
+  const f = fixture(t);
+  const request = await f.threads.send("reviewer", "Check the browser session.", "persona-error", "persona-error");
+  const run = nativeRun("error-run", request.threadId!, "failed", { userMessageId: request.messageId! });
+  f.projection.runs.push(run);
+  const symptom = "Browser request timed out before a result was received.";
+  f.projection.turnItems.push({
+    id: "error-item", type: "error", runId: run.id, status: "failed", failure: { message: symptom },
+  } as typeof f.projection.turnItems[number]);
+  f.restart();
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  assert.deepEqual([...f.replies.values()], [`[[act-as:reviewer]]\n\nCode Reviewer could not finish (failed).\n\n${symptom}`]);
 });
 
 test("a late worker result reaches main chat once after the bot already replied", async (t) => {

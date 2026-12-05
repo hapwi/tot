@@ -812,6 +812,93 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("worker notes are searchable and replayable without creating lead runs", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("tot-project-bot:note-fixture");
+    const projectId = ProjectId.make("project:worker-notes");
+    const projectStore = yield* ProjectStore.ProjectStoreV2;
+    const at = DateTime.formatIso(yield* DateTime.now);
+    yield* projectStore.apply({
+      sequence: 1, eventId: EventId.make("note-fixture-project"), aggregateKind: "project", aggregateId: projectId,
+      occurredAt: at, commandId: null, causationEventId: null, correlationId: null, metadata: {},
+      type: "project.created",
+      payload: {
+        projectId, title: "Worker notes fixture", workspaceRoot: "/notes",
+        defaultModelSelection: modelSelection, scripts: [], createdAt: at, updatedAt: at,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("create-bot-for-note"), threadId,
+      projectId, title: "Verify a deployment", modelSelection,
+      runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+      createdBy: "user", creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch", commandId: CommandId.make("request-for-note"), threadId,
+      messageId: MessageId.make("message:request-for-note"), text: "Verify the deployment.",
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    const parent = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request", commandId: CommandId.make("delegate-for-note"),
+      parentThreadId: threadId, parentRunId: parent.id, parentNodeId: parent.rootNodeId!,
+      task: "Read the exact deployment receipt.", modelSelection,
+      runtimeMode: "approval-required", interactionMode: "default", createdBy: "agent", creationSource: "mcp",
+    });
+    const task = (yield* orchestrator.getThreadRecords(threadId, ["subagents"])).subagents[0]!;
+    const senderThreadId = task.childThreadId!;
+    const attempted = {
+      type: "project.worker-note.record" as const, threadId, senderThreadId, taskId: task.id,
+      commandId: CommandId.make("wrong-worker-note"), messageId: MessageId.make("message:wrong-worker-note"),
+      text: "This must not be recorded from an unrelated thread.",
+    };
+    yield* orchestrator.dispatch({ ...attempted, senderThreadId: ThreadId.make("unrelated-worker") }).pipe(Effect.flip);
+    const recovered = "Deployment read timed out. The exact retry returned HTTP 200 and the expected receipt.";
+    const noteMeasurements: number[] = [], oldMeasurements: number[] = [];
+    const sample = (type: "note" | "old", n: number) => Effect.gen(function* () {
+      const commandId = CommandId.make(`note-fixture:${type}:${n}`);
+      const messageId = MessageId.make(`message:note-fixture:${type}:${n}`);
+      const text = n === 0 && type === "note" ? recovered : "Worker owns the isolated checkout.";
+      const before = performance.now();
+      const receipt = yield* type === "note"
+        ? orchestrator.dispatch({ ...attempted, commandId, messageId, text })
+        : orchestrator.dispatch({
+            type: "message.dispatch", threadId, commandId, messageId, text, senderThreadId,
+            attachments: [], dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent", creationSource: "server",
+            notification: { source: { kind: "delegated_task", taskIds: [task.id] }, outcome: "updated", summary: "Worker message" },
+          });
+      (type === "note" ? noteMeasurements : oldMeasurements).push(performance.now() - before);
+      assert.deepEqual(receipt.storedEvents.map(({ event }) => event.type), type === "note"
+        ? ["message.updated", "turn-item.updated"]
+        : ["run.created", "run-attempt.created", "node.updated", "checkpoint-scope.created", "message.updated"]);
+      return { commandId, messageId };
+    });
+    for (let n = 0; n < 5; n++) {
+      yield* sample("old", n);
+      yield* sample("note", n);
+    }
+    const note = { ...attempted, commandId: CommandId.make("note-fixture:note:0"),
+      messageId: MessageId.make("message:note-fixture:note:0"), text: recovered };
+    const sequence = yield* orchestrator.getThreadEventSequence(threadId);
+    const replay = yield* orchestrator.dispatch(note);
+    assert.deepEqual(replay.storedEvents.map(({ event }) => event.type), ["message.updated", "turn-item.updated"]);
+    assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
+    const records = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+    assert.equal(records.runs.length, 6);
+    const stored = records.messages.filter((message) => message.id === note.messageId);
+    assert.deepEqual(stored.map((message) => [message.runId, message.text]), [[null, recovered]]);
+    const activity = yield* orchestrator.getTimelinePage(threadId, { view: "activity", limit: 40 });
+    assert.include(activity.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const project = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
+    assert.notInclude(project.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const search = yield* orchestrator.searchThread({ threadId, query: "exact retry returned" });
+    assert.equal(search.totalMatches, 1);
+    if (process.env.TOT_WAKE_MEASUREMENT) console.log(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("wakes the parent once when its delegated task asks a question", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

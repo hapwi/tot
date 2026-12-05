@@ -59,6 +59,7 @@ import {
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
+  PROJECT_UPDATE_PREFIX,
   RunId,
   MessageId,
   RuntimeRequestId,
@@ -5465,13 +5466,50 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     ) =>
       Effect.gen(function* () {
         const [messages, turnItems] = yield* Effect.all([
-          sql<{ message_id: string; run_status: OrchestrationV2Run["status"] | null; queued_input: number }>`
-            SELECT m.message_id, r.status AS run_status,
-              CASE WHEN r.status = 'queued' AND m.role = 'user'
-                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input
-            FROM orchestration_v2_projection_messages m
-            LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-            WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+          sql<{
+            message_id: string;
+            run_id: string | null;
+            run_status: OrchestrationV2Run["status"] | null;
+            queued_input: number;
+            project_update: string | null;
+            reply_text: string | null;
+            has_attachments: number | null;
+            streaming: number | null;
+          }>`
+            WITH project_messages AS (
+              SELECT m.message_id, m.run_id, m.role, m.created_at, m.payload_json, r.status AS run_status,
+                CASE WHEN m.role = 'assistant'
+                  AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
+                  AND json_extract(origin.payload_json, '$.creationSource') = 'server'
+                  AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
+                  AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
+                  THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
+              FROM orchestration_v2_projection_messages m
+              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+              LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = m.thread_id
+                AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
+                AND m.role = 'assistant'
+              WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+                AND NOT (m.run_id IS NULL AND m.role = 'user'
+                  AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
+                  AND json_extract(m.payload_json, '$.creationSource') IS 'server'
+                  AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
+            )
+            SELECT m.message_id, m.run_id, m.run_status, m.project_update,
+              CASE WHEN m.run_status = 'queued' AND m.role = 'user'
+                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
+              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
+              CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
+              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
+            FROM project_messages m
+            WHERE m.project_update IS NOT 'coordination'
+              OR json_array_length(m.payload_json, '$.attachments') > 0
+              OR substr(json_extract(m.payload_json, '$.text'), 1, ${PROJECT_UPDATE_PREFIX.length}) = ${PROJECT_UPDATE_PREFIX}
+              OR EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_messages steer
+                WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
+                  AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+              )
             ORDER BY m.created_at, m.message_id`,
           sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string }>`
             SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type,
@@ -5490,15 +5528,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           .map((item) => [item.message_id, item]));
         const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
           .map((item) => item.turn_item_id));
-        const index = messages.flatMap((message) => {
+        const index: { message_id: string; id: TurnItemId; stripPrefix?: true }[] = [];
+        let previous: { runId: string | null; text: string } | undefined;
+        for (const message of messages) {
           const item = itemsByMessage.get(message.message_id);
-          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn"))
-            return [{ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) }];
-          if (message.queued_input !== 1 && notificationIds.size === 0) return [];
+          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
+            const replyText = message.reply_text ?? "";
+            const stripPrefix = message.project_update === "coordination" && replyText.startsWith(PROJECT_UPDATE_PREFIX);
+            const text = (stripPrefix ? replyText.slice(PROJECT_UPDATE_PREFIX.length) : replyText).trim();
+            if (text && !message.has_attachments && previous && previous.runId === message.run_id &&
+                (previous.text === text || (message.streaming && previous.text.startsWith(text)))) continue;
+            previous = text && !message.has_attachments && !message.streaming ? { runId: message.run_id, text } : undefined;
+            index.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id), ...(stripPrefix ? { stripPrefix: true } : {}) });
+            continue;
+          }
+          if (message.queued_input !== 1 && notificationIds.size === 0) continue;
           const id = deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) });
-          return message.queued_input === 1 || notificationIds.has(id)
-            ? [{ message_id: message.message_id, id }] : [];
-        });
+          if (message.queued_input !== 1 && !notificationIds.has(id)) continue;
+          previous = undefined;
+          index.push({ message_id: message.message_id, id });
+        }
         const matching = index.map((row, position) => ({ ...row, position }))
           .filter((row) => options.itemId !== undefined
             ? row.id === options.itemId
@@ -5518,7 +5567,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? yield* queuedProjectConversationItem(threadId, row)
               : yield* decodeTurnItemPayload(payload);
             return { position: row.position, sourceItemId: row.id, sourceThreadId: threadId,
-              visibility: payload === undefined ? "synthetic" as const : "local" as const, item };
+              visibility: payload === undefined ? "synthetic" as const : "local" as const,
+              item: row.stripPrefix && item.type === "assistant_message"
+                ? { ...item, text: item.text.slice(PROJECT_UPDATE_PREFIX.length) }
+                : item };
           }),
         );
         return { items, totalItems: index.length, hasMore: matching.length > page.length };

@@ -1,3 +1,4 @@
+import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
@@ -97,6 +98,7 @@ type Item = {
   output?: unknown;
   outputOmitted?: boolean;
   status?: unknown;
+  failure?: { message?: string };
 };
 type Run = {
   id: string;
@@ -133,8 +135,58 @@ type ProjectBotPhase = {
 const awaitingProjectRunStart = (status: string) =>
   status === "queued" || status === "preparing" || status === "starting";
 
+function projectReplyRoute(projection: ChatProjection, runId: string) {
+  if (!projection.thread.id.startsWith("tot-project-bot:")) return undefined;
+  const origin = projection.runs.find((run) => run.id === runId)?.userMessageId;
+  if (projectWorkerUpdateKind(projection.messages.find((message) => message.id === origin)) !== "coordination")
+    return undefined;
+  const firstUserAt = projection.messages.reduce((first, message) =>
+    message.runId === runId && message.role === "user" && message.createdBy === "user"
+      ? Math.min(first, Date.parse(message.createdAt)) : first, Infinity);
+  return (message: ChatMessage | undefined, text: string) => {
+    if (text.startsWith(PROJECT_UPDATE_PREFIX)) return text.slice(PROJECT_UPDATE_PREFIX.length);
+    if (message && (message.attachments?.length || Date.parse(message.createdAt) >= firstUserAt)) return text;
+    return null;
+  };
+}
+
+function mostRecentProjectReply(projection: ChatProjection) {
+  const byId = new Map(projection.messages.map((message) => [message.id, message]));
+  const runs = new Map(projection.runs.map((run) => [run.id, run]));
+  const replyIds = new Set(projection.turnItems.flatMap((item) =>
+    item.type === "assistant_message" ? [item.messageId] : []));
+  const routes = new Map<string, ReturnType<typeof projectReplyRoute>>();
+  let previous: { runId: string | null; text: string } | undefined;
+  let latest: ChatMessage | undefined;
+  for (const message of projection.messages.toSorted((a, b) =>
+    (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id))) {
+    const run = message.runId ? runs.get(message.runId) : undefined;
+    if (run?.status === "rolled_back") continue;
+    if (message.role !== "assistant") {
+      if (message.role === "user" && (!message.notification ||
+          (message.notification.outcome === "completed" &&
+            ["delegated_task", "monitor"].includes(message.notification.source.kind ?? ""))))
+        previous = undefined;
+      continue;
+    }
+    const classified = projectWorkerUpdateKind(run?.userMessageId ? byId.get(run.userMessageId) : undefined);
+    if (message.streaming || (classified && !replyIds.has(message.id))) continue;
+    if (message.runId && !routes.has(message.runId))
+      routes.set(message.runId, projectReplyRoute(projection, message.runId));
+    const route = message.runId ? routes.get(message.runId) : undefined;
+    const text = route ? route(message, message.text)?.trim() : message.text.trim();
+    const hasAttachments = Boolean(message.attachments?.length);
+    if (!text && !hasAttachments) continue;
+    if (classified && text && !hasAttachments && previous?.runId === message.runId && previous?.text === text)
+      continue;
+    previous = classified && text && !hasAttachments ? { runId: message.runId, text } : undefined;
+    latest = message;
+  }
+  return latest;
+}
+
 function publicReplies(
-  projection: { messages?: readonly ChatMessage[] },
+  projection: ChatProjection,
   items: Item[],
   runId: string,
 ) {
@@ -167,7 +219,11 @@ function publicReplies(
         text: message.text,
         attachments: attachments(message),
       });
-  return replies.filter((reply) => reply.text.trim() || reply.attachments.length);
+  const route = projectReplyRoute(projection, runId);
+  return replies.flatMap((reply) => {
+    const text = route ? route(reply.messageId ? byId.get(reply.messageId) : undefined, reply.text) : reply.text;
+    return text !== null && (text.trim() || reply.attachments.length) ? [{ ...reply, text }] : [];
+  });
 }
 
 // One provider run can receive a user steer after waking for a worker. Preserve both
@@ -1258,7 +1314,7 @@ export class PersonaThreads {
       const owner = this.actAs.threadOwner(thread.id);
       if (!owner || (owner.projectBot && owner.projectId !== thread.projectId)) return false;
       const reply = thread.latestVisibleMessage;
-      const replyChanged = !thread.activeRunId && reply?.role === "assistant" &&
+      const replyChanged = !owner.projectBot && !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
       const status = thread.activityRunStatus ?? thread.status;
       const state = status === "running" ? "working" : status === "waiting" ? "waiting" : "idle";
@@ -1489,7 +1545,9 @@ export class PersonaThreads {
         const projection = await read(threadId);
         if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
           continue;
-        const reply = projection.messages.findLast(m => m.role === "assistant" && !m.streaming && (m.text.trim() || m.attachments?.length));
+        const reply = bot.projectBot ? mostRecentProjectReply(projection) : projection.messages.findLast(
+          (message) => message.role === "assistant" && !message.streaming && (message.text.trim() || message.attachments?.length),
+        );
         if (reply && this.recordProjectReply(threadId, reply.id, reply.updatedAt)) this.actAs.changed();
         if (bot.projectBot) {
           this.deferredProjectResults.delete(threadId);
@@ -1788,14 +1846,13 @@ export class PersonaThreads {
           // Earlier commentary is progress, not part of the completed outcome.
           const finalReply = replies.at(-1);
           const reply = String(finalReply?.text ?? "").trim();
-          const alreadyPublished =
-            run.status === "completed" &&
-            Boolean(
-              finalReply?.id &&
-              pending.progressIds?.includes(finalReply.id) &&
-              pending.progressHashes?.[finalReply.id] ===
-                createHash("sha256").update(reply).digest("hex"),
-            );
+          const hash = createHash("sha256").update(reply).digest("hex");
+          const sameReply = projectBot && reply && replies.at(-2)?.text.trim() === reply
+            ? replies.at(-2) : undefined;
+          const publishedReply = run.status === "completed" && [finalReply, sameReply].find(
+            (item) => item?.id && pending.progressIds?.includes(item.id) && pending.progressHashes?.[item.id] === hash,
+          );
+          const alreadyPublished = Boolean(publishedReply);
           const publicImages = new Map(
             replies.flatMap((item) =>
               item.attachments.map((attachment) => [attachment.id, attachment] as const),
@@ -1806,12 +1863,16 @@ export class PersonaThreads {
           );
           const replyId = handoff && !foreground ? handoff.summaryId : `act-as-reply:${run.id}`;
           const workerUpdateDelivered = this.workerUpdateDelivered(replyId);
+          const failure = run.status === "failed" && outcomeItems.findLast(
+            (item) => item.type === "error" && item.status === "failed",
+          )?.failure?.message;
+          const failureDetail = failure && !reply.includes(failure) ? `\n\n${failure}` : "";
           const raw =
             run.status === "completed"
               ? reply || (publicImages.size || visuals.published ? "" : `${name} finished without a reply.`)
               : run.status === "rolled_back"
                 ? `${name}’s run was rolled back.`
-                : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
+                : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}${failureDetail}`;
           const text = await this.main.terminals?.sharePreviewLinks(
             raw, pending.threadId, previewProject,
           ) ?? raw;
@@ -1819,8 +1880,8 @@ export class PersonaThreads {
             text,
             runId: run.id,
             messageId:
-              !workerUpdateDelivered && alreadyPublished && !attachments.length
-                ? `act-as-progress:${run.id}:${finalReply!.id}`
+              !workerUpdateDelivered && publishedReply && !attachments.length
+                ? `act-as-progress:${run.id}:${publishedReply.id}`
                 : replyId,
             delivered: false,
           };

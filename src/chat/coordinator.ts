@@ -1953,6 +1953,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     return [...ids];
   }
+  private nativeChildCloseoutPending = false;
+
   receiveNativeChildren(children: ChatSubagent[], snapshot = false) {
     const session = this.requireSession();
     for (const child of children) {
@@ -1990,7 +1992,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       // A check deferred while this child ran becomes ready now; recovery sends it at most once.
       else if (prior?.phase === "pending") closeoutReady = true;
     }
-    if (closeoutReady) queueMicrotask(() => this.recover());
+    if (closeoutReady && !this.nativeChildCloseoutPending) {
+      this.nativeChildCloseoutPending = true;
+      queueMicrotask(() => {
+        this.nativeChildCloseoutPending = false;
+        this.recover();
+      });
+    }
     // A verified V2 snapshot replaces the old quarantine for native child activity.
     if (snapshot && session.nativeChildGate)
       this.saveSession({

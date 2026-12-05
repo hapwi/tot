@@ -264,7 +264,7 @@ export class NativeMcp {
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
           const schema = send.inputSchema;
-          const { resumeRunId: _resume, ...properties } = isRecord(schema?.properties)
+          const { resumeRunId: _resume, projectUpdate: _projectUpdate, projectDiagnostic: _projectDiagnostic, ...properties } = isRecord(schema?.properties)
             ? schema.properties : {};
           return {
             ...send,
@@ -1145,7 +1145,7 @@ export class NativeMcp {
       if (typeof args.message === "string" && activeRun)
         workerReport = {
           clientRequestId: createHash("sha256")
-            .update(JSON.stringify([environmentId, projection.thread.id, activeRun.id, parentId, args.message]))
+            .update(JSON.stringify([environmentId, projection.thread.id, activeRun.id, parentId, args.message, ...(args.projectUpdate || args.projectDiagnostic ? [args.projectUpdate ?? null, args.projectDiagnostic ?? null] : [])]))
             .digest("hex").slice(0, 40),
           assertCurrent: assertReport,
         };

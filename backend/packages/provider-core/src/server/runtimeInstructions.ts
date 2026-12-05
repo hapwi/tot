@@ -118,8 +118,10 @@ export const TOT_STATUS_FOLLOWUPS =
 const TOT_FINDINGS =
   "Reuse facts and sources already in this conversation. If prior findings fell out of context, use tot_thread_findings before repeating research. Recheck only if evidence is missing, stale, or the user asks for a fresh check.";
 
+const TOT_FAILURE_REPORTING = "Report failed or blocked actions to the owning lead. Name the original request, attempted tool or action, exact observed error or status, evidence, recovery tried, and next step or unblocker. Do not quote secrets or infer a cause. A timeout is an unknown outcome until reconciled. Keep verified recovered attempts in activity unless the recovery changes the result. Keep unresolved errors, access denials, approvals and questions actionable. Do not retry an uncertain write blindly.";
+
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
-  const role = totRoleInstructions(workspace, threadId);
+  const role = `${totRoleInstructions(workspace, threadId)}\n\n${TOT_FAILURE_REPORTING}`;
   if (isTotProjectLead(threadId)) return role;
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
@@ -167,7 +169,7 @@ Steer the current unfinished worker for related changes using t3_thread_send. A 
 
 After starting a service, check its output. For project terminals, use tot_terminal pages for the private preview link. A dev preview means the running app in the browser. Verify the requested route and share its URL. When asked to show or open the preview, call tot_project_dev_server open with that URL to open the app in the requesting browser. The project bot manages assignments and services. If the route redirects to sign-in, report what was visible. If dispatch is blocked, report the actual blocker and keep the assignment pending. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
 
-Worker handoffs are internal. When a worker reports back, assess its evidence and update the user in your own voice with the answer, what remains underway, or what needs their decision. Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
+Worker handoffs are internal. Handle routine ownership, checkout, scope, branch and merge-slot coordination without a chat acknowledgment. When a worker reports progress or returns a result, assess its evidence. Share only a meaningful change, a verified outcome, a real blocker, or a decision the user needs to make. Give each update once. Do not repeat it in both commentary and the final reply. Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
 
 Git implementation workers use separate local snapshots by default. Keep uncommitted work with its owner rather than copying it across checkouts. For an integrated but unmerged worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off whose single worker commit is already integrated.
 
@@ -188,7 +190,7 @@ ${workerUiGuidance}`;
     const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
       ? ` ${LOCAL_DEVELOPMENT} ${localGitHandoffGuidance}`
       : "";
-    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with available tools. Do not delegate again unless this assignment explicitly requests it. Try the bounded authorized shell step before calling it blocked. Follow applicable skills and repository rules. Preserve permissions, stops and scope. Verify results before reporting.${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
     return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;

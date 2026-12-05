@@ -13,6 +13,7 @@ import {
   type OrchestrationV2TurnItem,
   NodeId,
   ProjectId,
+  PROJECT_UPDATE_PREFIX,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -1250,6 +1251,116 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         view: "project-conversation", itemId: merge, limit: 1,
       });
       assert.deepEqual(retained.items, withNotice.items.filter((row) => row.sourceItemId === merge));
+    }),
+  );
+
+  it.effect("project conversation routes explicit coordination without losing reports or activity", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("project-worker-routing");
+      const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const at = (second: number) => DateTime.makeUnsafe(`2026-12-04T22:14:${String(second).padStart(2, "0")}Z`);
+      type Notice = NonNullable<import("@t3tools/contracts").OrchestrationV2ConversationMessage["notification"]>;
+      const notice = (detail: string, projectUpdate?: "coordination" | "report"): Notice => ({
+        source: { kind: "delegated_task", taskIds: [NodeId.make("owned-assignment")] },
+        outcome: "updated", summary: "Worker message", detail, ...(projectUpdate ? { projectUpdate } : {}),
+      });
+      const run = (name: string, ordinal: number) => ({
+        ...original, id: RunId.make(name), userMessageId: MessageId.make(name),
+        ordinal, status: "completed" as const,
+      });
+      const init = (record: ReturnType<typeof run>, second: number) => store.apply({
+        id: EventId.make(`run:${record.id}`), type: "run.created",
+        threadId, runId: record.id, occurredAt: at(second), payload: record,
+      });
+      const append = (
+        record: ReturnType<typeof run>, id: string, second: number, text: string,
+        options: { user?: true; notification?: Notice; streaming?: boolean } = {},
+      ) => Effect.gen(function* () {
+        const messageId = MessageId.make(id);
+        const itemId = TurnItemId.make(`turn-item:message:${encodeURIComponent(id)}`);
+        const role = options.user || options.notification ? "user" : "assistant";
+        const message = {
+          id: messageId, threadId, runId: record.id, nodeId: record.rootNodeId, role, text,
+          attachments: [], streaming: options.streaming ?? false, createdAt: at(second), updatedAt: at(second),
+          createdBy: options.user ? "user" as const : "agent" as const,
+          creationSource: "server" as const,
+          ...(options.notification ? { notification: options.notification } : {}),
+        } as const;
+        yield* store.apply({
+          id: EventId.make(`event:message:${id}:${second}`), type: "message.updated",
+          threadId, runId: record.id, occurredAt: at(second), payload: message,
+        });
+        const base = {
+          id: itemId, threadId, runId: record.id, nodeId: record.rootNodeId,
+          providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
+          ordinal: 200 + second, startedAt: at(second), completedAt: at(second),
+          updatedAt: at(second), status: "completed" as const, title: null,
+        };
+        yield* store.apply({
+          id: EventId.make(`event:item:${id}:${second}`), type: "turn-item.updated",
+          threadId, runId: record.id, occurredAt: at(second), payload: options.notification
+            ? { ...base, type: "notification", ...options.notification }
+            : options.user
+              ? { ...base, ...message, id: itemId, messageId, type: "user_message", inputIntent: "steer" }
+              : { ...base, type: "assistant_message", messageId, text, streaming: message.streaming },
+        });
+        return itemId;
+      });
+      const history = run("legacy-report", 2);
+      const internalOnly = run("checkout-coordination", 3);
+      const internal = run("owner-coordination", 4);
+      const report = run("sync-blocker", 5);
+      const completion = run("completed-outcome", 6);
+      for (const [offset, record] of [history, internalOnly, internal, report, completion].entries()) yield* init(record, offset);
+      yield* append(history, history.userMessageId, 5, "Old note", { notification: notice("Old note") });
+      const historic = yield* append(history, "historic", 6, "Existing reply about the checkout.");
+      const note = "Keep the owner in the same checkout. The merge slot is next.";
+      const internalNote = yield* append(internalOnly, internalOnly.userMessageId, 7, note, { notification: notice(note, "coordination") });
+      const internalOnlyReply = yield* append(internalOnly, "internal-only-reply", 8, "I recorded the isolated checkout.");
+      yield* append(internal, internal.userMessageId, 7, note, { notification: notice(note, "coordination") });
+      const internalReply = yield* append(internal, "internal-reply", 8, "The branch owner will keep the merge slot.");
+      const escalation = yield* append(internal, "real-decision", 9, PROJECT_UPDATE_PREFIX + "Should I keep the existing test data?");
+      const blocker = "CI cannot read the test registry. Which account should it use?";
+      yield* append(report, report.userMessageId, 10, blocker, { notification: notice(blocker, "report") });
+      const first = yield* append(report, "known-blocker", 11, blocker);
+      const duplicate = yield* append(report, "same-blocker-in-final", 12, blocker);
+      const user = yield* append(internal, "user-steer", 13, "Keep the test data.", { user: true });
+      const reply = yield* append(internal, "reply-to-user", 14, "I will keep the test data.");
+      yield* append(completion, completion.userMessageId, 15, "Worker finished", {
+        notification: { ...notice("Worker finished"), outcome: "completed" },
+      });
+      const done = yield* append(completion, "verified-outcome", 16, "The sync fix passed its regression check.");
+      const errorId = TurnItemId.make("exact-worker-error");
+      yield* store.apply({
+        id: EventId.make("routing-test-error"), type: "turn-item.updated", threadId,
+        runId: internal.id, occurredAt: at(17), payload: {
+          id: errorId, threadId, runId: internal.id, nodeId: internal.rootNodeId,
+          providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
+          ordinal: 217, startedAt: at(17), completedAt: at(17), updatedAt: at(17),
+          status: "failed", title: null, type: "error",
+          failure: { class: "unknown", code: null, retryable: null, message: "The local verification process exited unexpectedly." },
+        },
+      });
+
+      const project = yield* store.getTimelinePage(threadId, { view: "project-conversation", limit: 20 });
+      assert.deepEqual(project.items.filter(({ item }) => item.type !== "notification").map((row) => row.sourceItemId),
+        [historic, escalation, first, user, reply, done]);
+      const promoted = project.items.find((row) => row.sourceItemId === escalation)?.item;
+      assert.equal(promoted?.type === "assistant_message" && promoted.text, "Should I keep the existing test data?");
+      const tail = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, limit: 2 });
+      const older = yield* store.getTimelinePage(threadId, { view: "project-conversation", recent: true, beforePosition: tail.items[0]!.position, limit: 20 });
+      assert.deepEqual([...older.items, ...tail.items], project.items);
+      const exact = yield* store.getTimelinePage(threadId, { view: "project-conversation", itemId: internalReply, limit: 1 });
+      assert.deepEqual(exact.items, []);
+
+      const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 40 });
+      assert.includeMembers(activity.items.map((row) => row.sourceItemId),
+        [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done]);
+      const storedNote = activity.items.find((row) => row.sourceItemId === internalNote)?.item;
+      assert.equal(storedNote?.type === "notification" && storedNote.detail, note);
+      const errorItem = activity.items.find((row) => row.sourceItemId === errorId)?.item;
+      assert.equal(errorItem?.type === "error" && errorItem.failure.message, "The local verification process exited unexpectedly.");
     }),
   );
 

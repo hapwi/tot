@@ -1,4 +1,6 @@
 import { workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
+import { projectWorkerMessage } from "./projectWorkerMessage.ts";
+import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
@@ -874,6 +876,7 @@ function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
+  readonly projectCoordination?: { readonly firstUserAt: number };
   readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
@@ -889,11 +892,21 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const progress = input.workerProgress && workerProgressDescription(input.row.item);
-  const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(input.row.item);
-  const text = raw !== null && input.row.item.type === "user_message" &&
+  const item = input.row.item;
+  const progress = input.workerProgress && workerProgressDescription(item);
+  const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(item);
+  const explicitProjectReply = item.type === "assistant_message" && input.projectCoordination &&
+    raw?.startsWith(PROJECT_UPDATE_PREFIX);
+  const projectActivityOnly =
+    (item.type === "notification" && item.projectUpdate === "coordination") ||
+    (item.type === "user_message" && projectWorkerUpdateKind(message) === "note") ||
+    (item.type === "assistant_message" && input.projectCoordination && !explicitProjectReply &&
+      !(message && DateTime.toEpochMillis(message.createdAt) >= input.projectCoordination.firstUserAt) &&
+      !message?.attachments.length);
+  const visibleText = explicitProjectReply && raw !== null ? raw.slice(PROJECT_UPDATE_PREFIX.length) : raw;
+  const text = visibleText !== null && !projectActivityOnly && input.row.item.type === "user_message" &&
     input.row.sourceThreadId.startsWith("tot-project-bot:") && input.row.item.creationSource === "server" &&
-    input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(raw) : raw;
+    input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(visibleText) : visibleText;
   const textTruncated = text !== null && text.length > end;
   return {
     position: input.row.position,
@@ -904,6 +917,7 @@ function timelineItem(input: {
     runId: input.row.item.runId,
     messageId,
     ...input.merge,
+    ...(projectActivityOnly ? { projectActivityOnly: true } : {}),
     ...(message?.attachments.length ? { attachments: message.attachments } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
@@ -2656,6 +2670,30 @@ const make = Effect.gen(function* () {
             .filter((row) => row.sourceThreadId === target.thread.id)
             .map((row) => row.item.runId),
         );
+        const projectInputs = new Map<RunId, {
+          firstUserAt: number;
+        }>();
+        if (view !== "project-conversation" && input.threadId.startsWith("tot-project-bot:") &&
+            target.thread.forkedFrom === null) {
+          const replyRuns = [...new Set(page.flatMap(({ sourceThreadId, item }) =>
+            sourceThreadId === target.thread.id && item.type === "assistant_message" && item.runId !== null
+              ? [item.runId] : []))];
+          if (replyRuns.length) {
+            const { messages } = yield* threadManagement.getThreadRecords(target.thread.id, ["messages"], {
+              messageRunIds: replyRuns, messageRoles: ["user"],
+            }).pipe(Effect.mapError(threadManagementFailure));
+            const origins = new Map(target.runs.map((run) => [run.id, run.userMessageId]));
+            for (const message of messages)
+              if (message.runId !== null && message.id === origins.get(message.runId) &&
+                  projectWorkerUpdateKind(message) === "coordination")
+                projectInputs.set(message.runId, { firstUserAt: Infinity });
+            for (const message of messages) {
+              const route = message.runId === null ? undefined : projectInputs.get(message.runId);
+              if (route && message.createdBy === "user")
+                route.firstUserAt = Math.min(route.firstUserAt, DateTime.toEpochMillis(message.createdAt));
+            }
+          }
+        }
         const taskIds = new Set<NodeId>();
         if (
           parent !== undefined &&
@@ -2719,16 +2757,19 @@ const make = Effect.gen(function* () {
             .toSorted((left, right) => right.ordinal - left.ordinal)
             .slice(0, input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT)
             .map(threadRun),
-          items: page.map((row) =>
-            timelineItem({
+          items: page.map((row) => {
+            const route = row.sourceThreadId === target.thread.id && row.item.runId !== null
+              ? projectInputs.get(row.item.runId) : undefined;
+            return timelineItem({
               row,
               workerProgress: view === "worker-progress",
+              ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,
               merge: mergesByItem.get(row.item.id),
               ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
-            }),
-          ),
+            });
+          }),
           nextPosition: page.at(-1)?.position ?? null,
           hasMore: timeline.hasMore,
         } satisfies OrchestratorMcpThreadReadResult;
@@ -2751,6 +2792,8 @@ const make = Effect.gen(function* () {
           target.thread.id.startsWith("tot-project-bot:") &&
           parent?.thread.lineage.parentThreadId === target.thread.id &&
           parent.thread.lineage.relationshipToParent === "subagent";
+        if ((input.projectUpdate !== undefined || input.projectDiagnostic !== undefined) && !workerReport)
+          return yield* failure("invalid_request", "Only a project worker can classify a message to its owning project bot.");
         let workerTaskId: NodeId | undefined;
         if (workerReport) {
           let sourceRun = ThreadManagementService.latestActiveRun(parent);
@@ -2784,6 +2827,19 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "thread-send",
         });
+        const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
+        if (report?.update === "note" && workerTaskId !== undefined && parent) {
+          yield* threadManagement.dispatch({
+            type: "project.worker-note.record",
+            commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            threadId: input.threadId, senderThreadId: parent.thread.id, taskId: workerTaskId,
+            messageId, text: report.text,
+          }).pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
+          return {
+            threadId: input.threadId, messageId, runId: null, taskId: workerTaskId,
+            status: "recorded", delivery: "recorded",
+          } satisfies OrchestratorMcpThreadSendResult;
+        }
         const result = yield* threadManagement
           .sendToThread({
             projectId: target.thread.projectId,
@@ -2796,12 +2852,14 @@ const make = Effect.gen(function* () {
             ...(workerReport || input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             ...(workerTaskId === undefined ? {} : { notification: {
-              source: { kind: "delegated_task" as const, taskIds: [workerTaskId] },
+              source: { kind: "delegated_task" as const, taskIds: [workerTaskId], ...(parent ? { childThreadId: parent.thread.id } : {}) },
               outcome: "updated" as const,
-              summary: "Worker message",
+              summary: report?.update === "coordination" ? "Worker coordination" : "Worker message",
+              detail: report?.text ?? input.message,
+              projectUpdate: report?.update ?? "report",
             } }),
             messageId,
-            text: input.message,
+            text: report?.text ?? input.message,
             attachments: [],
             mode,
             createdBy: "agent",

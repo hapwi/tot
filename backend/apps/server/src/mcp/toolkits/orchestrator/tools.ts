@@ -234,7 +234,7 @@ export const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. `resumeRunId` atomically continues only the latest interrupted or cancelled run, or a failed run with a usage limit. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
+    "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. `resumeRunId` atomically continues only the latest interrupted or cancelled run, or a failed run with a usage limit. A project worker sending to its owning bot can set projectUpdate to report for meaningful progress, a reproducible failure or a blocker, coordination for internal logistics needing its lead to act, or note for searchable activity that needs no response. Use projectDiagnostic for failed calls, unknown outcomes, blocked approvals or access, and verified retries. Report unresolved diagnostics even if note was selected. A record-only note saves once and starts no turn. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
