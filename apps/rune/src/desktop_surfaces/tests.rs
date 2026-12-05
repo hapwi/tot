@@ -733,11 +733,18 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
 pub(super) fn spawn_disposable_http(
     handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
 ) -> (String, thread::JoinHandle<()>) {
+    spawn_disposable_http_with_concurrency(false, handler)
+}
+
+fn spawn_disposable_http_with_concurrency(
+    concurrent: bool,
+    handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(false).unwrap();
     let addr = listener.local_addr().unwrap();
     let handler = Arc::new(handler);
-    let handle = thread::spawn(move || {
+    let handle = thread::spawn(move || thread::scope(|scope| {
         for stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -765,19 +772,28 @@ pub(super) fn spawn_disposable_http(
                 let _ = reader.read_exact(&mut body_bytes);
             }
             let body_str = String::from_utf8_lossy(&body_bytes).into_owned();
-            let (status, resp_body) = handler(&method, &path, &body_str);
-            let mut stream = stream;
-            let resp = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                resp_body.len(),
-                resp_body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            if path == "/__shutdown" {
+            let shutdown = path == "/__shutdown";
+            let handler = handler.clone();
+            let respond = move || {
+                let (status, resp_body) = handler(&method, &path, &body_str);
+                let mut stream = stream;
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            };
+            if concurrent && !shutdown {
+                scope.spawn(respond);
+            } else {
+                respond();
+            }
+            if shutdown {
                 break;
             }
         }
-    });
+    }));
     (format!("http://{addr}"), handle)
 }
 
@@ -1703,6 +1719,86 @@ fn settings_visual_fixture() {
             assert!(!sidebar.elements().iter().any(|el| el.text.as_deref() == Some("No updates available")));
         }
     }
+}
+
+#[test]
+fn held_update_check_keeps_settings_responsive() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    let held = Arc::new(AtomicBool::new(true));
+    let pending = Arc::new(AtomicUsize::new(0));
+    let desktop_checks = Arc::new(AtomicUsize::new(0));
+    let (origin, fixture) = spawn_disposable_http_with_concurrency(true, {
+        let (held, pending, desktop_checks) = (held.clone(), pending.clone(), desktop_checks.clone());
+        move |method, path, body| match (method, path) {
+            ("GET", "/api/desktop-updates?current=1.11.0&refresh=1" | "/api/desktop-updates?current=1.12.0") => {
+                if path.ends_with("refresh=1") {
+                    desktop_checks.fetch_add(1, Ordering::SeqCst);
+                }
+                pending.fetch_add(1, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while held.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                (200, r#"{"available":false}"#.into())
+            }
+            ("GET", "/api/host-app-update") => (200, r#"{"instanceId":"inst-1","backendVersion":"1.12.0"}"#.into()),
+            ("GET", "/api/host-app-update-policy") => (200, r#"{"instanceId":"inst-1","available":true,"enabled":false}"#.into()),
+            ("POST", "/api/host-app-update-policy") => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap()["enabled"], true);
+                (200, r#"{"instanceId":"inst-1","available":true,"enabled":true}"#.into())
+            }
+            ("GET", "/api/linked-host-updates") => (200, "[]".into()),
+            ("GET", "/__shutdown") => (200, "{}".into()),
+            _ => (404, "{}".into()),
+        }
+    });
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    surfaces.updates_data = None;
+    surfaces.settings_tab = SettingsTab::Updates;
+    let work_dir = surfaces.client_update_env.work_dir.clone();
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, false, &Default::default(), 0.)
+        },
+        (1100., 900.),
+        Env::new(true, 1.),
+    );
+    let pump = |rt: &mut Runtime<HarnessState>, pred: &dyn Fn(&DesktopSurfacesState) -> bool, message: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            rt.update(|s, _| { s.surfaces.poll(-1.); });
+            rt.frame(1. / 60.);
+            if pred(&rt.state.surfaces) { break; }
+            assert!(Instant::now() < until, "{message}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    rt.frame(0.);
+    click_key(&mut rt, "client-updates-check");
+    pump(&mut rt, &|_| pending.load(Ordering::SeqCst) == 2, "both release lookups should be held");
+    click_key(&mut rt, "client-updates-check");
+    click_key(&mut rt, "settings-tab-appearance");
+    assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Appearance);
+    click_key(&mut rt, "settings-tab-updates");
+    pump(&mut rt, &|s| s.updates_data.as_ref().and_then(|d| d.policy.as_ref()).is_some(),
+        "recovery policy did not load while both release lookups were held");
+    click_key(&mut rt, "updates-recovery-toggle");
+    let recovery_enabled = |s: &DesktopSurfacesState| s.updates_data.as_ref().and_then(|d| d.policy.as_ref()).is_some_and(|p| p.enabled);
+    pump(&mut rt, &recovery_enabled, "recovery toggle did not save while both release lookups were held");
+    assert!(rt.state.surfaces.update_check_pending());
+    assert_eq!(desktop_checks.load(Ordering::SeqCst), 1, "duplicate clicks and navigation must not start another desktop check");
+    held.store(false, Ordering::SeqCst);
+    pump(&mut rt, &|s| !s.update_check_pending(), "the held check did not settle");
+    assert!(matches!(rt.state.surfaces.client_update_phase, self_update::ClientUpdatePhase::Current { .. }));
+    assert!(recovery_enabled(&rt.state.surfaces), "the release response must not undo a saved recovery toggle");
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    fixture.join().unwrap();
+    if work_dir.exists() { std::fs::remove_dir_all(work_dir).unwrap(); }
 }
 
 #[test]
