@@ -2039,7 +2039,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
     let output = std::env::var_os("TOT_UPDATE_DIALOG_CAPTURES").map(PathBuf::from);
     let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
     let scratch = ScratchDir::new("sidebar-confirm");
-    for (width, height) in [(1100, 734), (320, 540)] {
+    for (width, height) in [(1100, 734), (320, 390)] {
         let mut surfaces = DesktopSurfacesState::with_stores(
             DesktopClient::new("http://127.0.0.1:1", "inst-42", "", None, None).unwrap(),
             AppearanceStore::new(None),
@@ -2102,33 +2102,67 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                 ..Default::default()
             };
         });
-        settle_frames(&mut rt);
-        click_key(&mut rt, "sidebar-update-notes");
         inspect(&mut rt, "ready-long-notes");
         let element = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
-            .find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap();
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & restart"));
         for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
         }
-        let notes = element(&rt, "sidebar-update-notes-scroll");
-        assert_eq!(notes.role, "region");
         let heading_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
             .find(|el| el.role == "heading" && el.text.as_deref() == Some("v1.14.1")).unwrap().rect[1];
-        let before = heading_y(&rt);
-        rt.update(|_, tx| tx.focus("sidebar-update-notes-scroll", true));
-        rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
-        for _ in 0..20 { rt.frame(1. / 60.); }
-        assert!(heading_y(&rt) < before);
+        let check_notes = |rt: &mut Runtime<HarnessState>| {
+            let panel = element(rt, "sidebar-update-popover").rect;
+            let details = element(rt, "sidebar-update-details").rect;
+            let settings = element(rt, "sidebar-update-open-settings").rect;
+            let notes = element(rt, "sidebar-update-notes-scroll");
+            assert_eq!(notes.role, "region");
+            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 175., "{width}×{height}: {:?}", notes.rect);
+            assert!(details[1] + details[3] <= notes.rect[1]);
+            assert!(notes.rect[1] + notes.rect[3] + 12. <= settings[1] + 1.);
+            assert!(settings[1] + settings[3] <= panel[1] + panel[3]);
+            let before = heading_y(rt);
+            rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
+            settle_frames(rt);
+            let after_wheel = heading_y(rt);
+            assert!(after_wheel < before, "the wheel must scroll the notes at {width}×{height}");
+            rt.update(|_, tx| tx.focus("sidebar-update-notes-scroll", true));
+            rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
+            settle_frames(rt);
+            assert!(heading_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
+            assert_eq!(element(rt, "sidebar-update-details").rect, details);
+            assert_eq!(element(rt, "sidebar-update-open-settings").rect, settings);
+        };
+        check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
 
+        click_key(&mut rt, "sidebar-update-notes");
+        settle_frames(&mut rt);
+        assert!(!has_key(&rt, "sidebar-update-notes-scroll"));
         click_key(&mut rt, "sidebar-update-close");
         assert!(!rt.state.surfaces.sidebar_update_open());
         assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
         assert!(rt.state.surfaces.fleet.run.is_none());
         assert!(!rt.state.surfaces.take_pending_quit());
+
+        rt.update(|s, _| {
+            s.surfaces.fleet.run = Some(serde_json::from_value(json!({
+                "id": "fixture", "origin": "fixture", "instance_id": "fixture", "started_at_ms": 0,
+                "connected_host": { "target": { "instance": "fixture", "name": "Fixture (host)", "version": "1.14.1" },
+                    "status": { "Running": { "detail": "Reconnecting…", "progress": null,
+                        "request_id": null, "ambiguous_start": false } }, "started_at_ms": 0 },
+                "desktop": { "version": "1.14.1", "coordinates_local_host": false,
+                    "status": "Waiting", "started_at_ms": 0 }
+            })).unwrap());
+            s.surfaces.toggle_sidebar_update_popover();
+        });
+        inspect(&mut rt, "updating-long-notes");
+        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Updating Tot")));
+        check_notes(&mut rt);
+        inspect(&mut rt, "updating-scrolled-notes");
     }
 }
 
