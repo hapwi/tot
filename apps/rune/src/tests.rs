@@ -2638,7 +2638,7 @@ struct AttachmentHost {
     history: Vec<Value>,
     worker_history: Vec<Value>,
     attachment_reads: Vec<String>,
-    hold_native_media: Option<std::sync::mpsc::Receiver<()>>,
+    hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     catalog: Option<Value>,
     interrupted_history: usize,
     stall_history: Option<std::sync::mpsc::Receiver<()>>,
@@ -2708,10 +2708,18 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 }
                 if path.starts_with("/api/photo?id=") || path.contains("&attachmentId=") {
                     h.attachment_reads.push(path.clone());
-                    let id = path.rsplit('=').next().unwrap_or("").trim_start_matches("native-");
+                    let raw_id = path.rsplit('=').next().unwrap_or("");
+                    let id = match raw_id {
+                        "bot-thread-67c77424-cf37-4d9c-9f1c-ae029263ce55-png" => "photo-1",
+                        "bot-thread-111f1f21-bfae-4c2d-ab9d-be46348dae03-png" => "photo-2",
+                        _ => raw_id.trim_start_matches("native-"),
+                    };
                     let encoded = h.uploads.iter().find(|u| u.0 == id)
                         .map(|u| (u.2.clone(), u.3.clone()));
-                    let wait = if path.contains("&attachmentId=") { h.hold_native_media.take() } else { None };
+                    let wait = if path.contains("&attachmentId=") && h.hold_native_media.as_ref()
+                        .is_some_and(|(held, _)| *held == raw_id) {
+                        h.hold_native_media.take().map(|(_, wait)| wait)
+                    } else { None };
                     drop(h);
                     if let Some(wait) = wait { let _ = wait.recv_timeout(Duration::from_secs(3)); }
                     if let Some((mime, bytes)) = encoded {
@@ -3004,7 +3012,9 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     let remove_key = format!("remove-attachment/{third}");
     let remove = find(&rt, &remove_key).unwrap();
     let composer = find(&rt, "composer").unwrap();
-    assert!(!overlaps(remove, composer), "Remove {remove:?} overlaps composer {composer:?}");
+    let input = find(&rt, "composer-input-row").unwrap();
+    assert!(remove[1] >= composer[1] && remove[1] + remove[3] <= input[1],
+        "Remove {remove:?} must sit inside the composer above the input {input:?}");
     rt.update(|_, tx| tx.focus(&remove_key, true));
     rt.frame(0.);
     rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
@@ -3085,6 +3095,10 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
 #[test]
 fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
     use std::sync::{Arc, Mutex, mpsc};
+    let native_ids = [
+        "bot-thread-67c77424-cf37-4d9c-9f1c-ae029263ce55-png",
+        "bot-thread-111f1f21-bfae-4c2d-ab9d-be46348dae03-png",
+    ];
     for size in [(430., 740.), (1160., 770.)] {
         let fixture = Arc::new(Mutex::new(AttachmentHost::default()));
         let endpoint = serve_attachment_host(fixture.clone());
@@ -3093,15 +3107,13 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
         s.page = page.clone();
         s.next_read = f64::MAX;
         s.catalog.ordered_chat_delivery = true;
-        for (name, width, height, color) in [
-            ("Portrait.png", 80, 150, [70, 120, 180, 255]),
-            ("Landscape.png", 210, 70, [180, 105, 80, 255]),
-        ] {
+        let sizes = [(80, 150), (210, 100)];
+        for ((width, height), color) in sizes.into_iter().zip([[70, 120, 180, 255], [180, 105, 80, 255]]) {
             let png = rune::FramePixels {
                 width, height, scale: 1.,
                 rgba: color.repeat((width * height) as usize).into(),
             }.to_png().unwrap();
-            s.attachments.add_png(page.clone(), name, png, &s.host, None);
+            s.attachments.add_png(page.clone(), "Pasted image.png", png, &s.host, None);
         }
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.poll = Some(poll);
@@ -3122,25 +3134,31 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
             settle(rt);
         }
         warm(&mut rt, &uploads);
-        assert!(rt.state.send());
+        press(&mut rt, "send-button");
         let id = rt.state.outbox.entries(&page)[0].id.clone();
         pump(&mut rt, "project enqueue", |_| fixture.lock().unwrap().sends.len() == 1);
         let slot = |rt: &Runtime<State>, item: &str| {
             [0, 1].map(|i| find(rt, &format!("entry/{item}/file/{i}")).unwrap()[2..].to_vec())
         };
         let before = slot(&rt, &id);
+        for (index, (w, h)) in sizes.into_iter().enumerate() {
+            let [width, height] = before[index].as_slice() else { unreachable!() };
+            assert!(*width <= w as f32 && *height <= h as f32);
+            assert!((width / height - w as f32 / h as f32).abs() < 0.001);
+        }
         let decoded: Vec<_> = uploads.iter().map(|file| rt.state.media.preview(file).unwrap().id()).collect();
         let (release, hold) = mpsc::channel();
         {
             let mut host = fixture.lock().unwrap();
-            host.hold_native_media = Some(hold);
+            host.hold_native_media = Some((native_ids[1], hold));
             host.worker_history = vec![json!({
                 "type":"user_message", "itemId":"native-queued-item", "clientRequestId":id,
                 "queueStatus":"queued", "text":"Review these attachments.",
-                "photos":uploads.iter().map(|file| json!({
-                    "id":format!("native-{}",file.id),"type":"image","name":file.name,
+                "photos":uploads.iter().zip(native_ids).zip(sizes).map(|((file, native_id), (width, height))| json!({
+                    "id":native_id,"type":"image","name":file.name,
                     "mimeType":file.mime_type,"sizeBytes":file.size_bytes,
-                    "threadId":"bot-thread","itemId":"native-queued-item","previewPhotoId":file.id,
+                    "threadId":"bot-thread","itemId":"native-queued-item",
+                    "previewPhotoId":file.id,"imageDimensions":{"width":width,"height":height},
                 })).collect::<Vec<_>>(),
             })];
         }
@@ -3153,11 +3171,60 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
         let after: Vec<_> = rt.state.messages[0].photos.iter()
             .filter_map(|file| rt.state.media.preview(file).map(|image| image.id())).collect();
         eprintln!("{size:?}: queued native echo, loaded images {}/2, loading placeholder {loading}", after.len());
-        drop(release);
         assert_eq!(after, decoded, "the exact queued echo must retain decoded thumbnails");
         assert!(!loading);
         assert_eq!(slot(&rt, &id), before);
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Queued")));
+
+        {
+            let mut host = fixture.lock().unwrap();
+            let message = &mut host.worker_history[0];
+            message.as_object_mut().unwrap().remove("queueStatus");
+            message["itemId"] = json!("native-delivered-item");
+            for file in message["photos"].as_array_mut().unwrap() {
+                file["itemId"] = json!("native-delivered-item");
+            }
+            message["photos"].as_array_mut().unwrap().push(json!({
+                "id":"unrelated","type":"image","name":uploads[0].name,
+                "mimeType":uploads[0].mime_type,"sizeBytes":uploads[0].size_bytes,
+                "threadId":"bot-thread","itemId":"native-delivered-item",
+                "imageDimensions":{"width":80,"height":150},
+            }));
+        }
+        rt.state.next_read = 0.;
+        pump(&mut rt, "delivered history", |s| s.messages[0].queue_status.is_none());
+        settle(&mut rt);
+        let verify = |rt: &Runtime<State>| {
+            assert_eq!(slot(rt, &id), before);
+            for (file, image) in rt.state.messages[0].photos.iter().zip(&decoded) {
+                assert_eq!(rt.state.media.preview(file).map(|i| i.id()), Some(*image));
+            }
+            assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Loading image…")));
+        };
+        pump(&mut rt, "unrelated missing image", |_| {
+            fixture.lock().unwrap().attachment_reads.iter().any(|url| url.ends_with("attachmentId=unrelated"))
+        });
+        let start = Instant::now();
+        while !rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.label() == Some("Pasted image.png, image unavailable. Open for details")
+        }) {
+            assert!(start.elapsed() < Duration::from_secs(3), "missing image must report its own failure");
+            rt.frame(0.05);
+            thread::sleep(Duration::from_millis(5));
+        }
+        verify(&rt);
+        rt.state.switch_conversation(Page::Main);
+        rt.state.switch_conversation(page.clone());
+        settle(&mut rt);
+        verify(&rt);
+        pump(&mut rt, "navigation refresh", |s| !s.history_pending());
+        settle(&mut rt);
+        verify(&rt);
+        assert!(!fixture.lock().unwrap().attachment_reads.iter().any(|url| {
+            native_ids.iter().any(|id| url.ends_with(id))
+        }));
+
+        drop(release);
         press(&mut rt, &format!("entry/{id}/file/0"));
         assert!(rt.state.media.viewer.is_some());
         if let Ok(dir) = std::env::var("TOT_PROJECT_CHAT_SNAP_DIR") {
@@ -3173,12 +3240,13 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
             };
             let mut s = rt.state;
             s.catalog_error = None;
+            s.messages[0].photos.truncate(2);
             s.catalog.activity_workers_current = Some(true);
             s.catalog.activity_workers = serde_json::from_value(json!([{
                 "threadId":"worker-fixture","rootThreadId":"bot-thread","title":"Review the fixture"
             }])).unwrap();
             s.attachments.restore(page.clone(), uploads);
-            snap(s, "queued-and-drawer");
+            snap(s, "sent-and-composer");
         }
     }
 }

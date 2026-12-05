@@ -2937,24 +2937,45 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let composer = row()
-                .key("composer")
-                .py(5.)
-                .w(column)
-                .min_h(52.)
+            let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
+                Some(stop) => Some(stop),
+                None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
+                    .key("send-button")
+                    .center()
+                    .role("button")
+                    .label(if !ready && sending {
+                        "Message pending"
+                    } else {
+                        "Send message"
+                    })
+                    .focusable(true)
+                    .disabled(!ready)
+                    .child(send_face.child(send_icon))
+                    .on_press_tx(|s: &mut State, tx| {
+                        if s.send() {
+                            tx.focus_when_shown("message", false);
+                            tx.scroll_to_bottom("transcript");
+                        }
+                    })),
+                None => None,
+            };
+            let actions = row()
+                .items_center()
+                .self_end()
+                .children({
+                    #[cfg(not(target_os = "ios"))]
+                    { composer_dictation::button(s, &c) }
+                    #[cfg(target_os = "ios")]
+                    { None::<El> }
+                })
+                .children(action);
+            let input_row = row()
+                .key("composer-input-row")
+                .w_full()
                 .items_center()
                 .gap(8.)
                 .pl(if attach.is_some() { 6. } else { 16. })
                 .pr(4.)
-                .radius(16.)
-                .continuous_corners()
-                .fill(c.composer)
-                .border_gradient(1., c.edge_top, c.edge)
-                .shadow(4., 16., c.shadow)
-                .on_background_press_tx(|s: &mut State, tx| {
-                    s.browser.composer_focused();
-                    tx.focus("message", false);
-                })
                 .children(attach.map(El::self_end))
                 .child(
                     rune::auto_grow(text_input(&s.editor, BODY)
@@ -2983,11 +3004,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             #[cfg(target_os = "macos")]
                             if automatic_period(s, ev) { return true; }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
-                            #[cfg(not(target_os = "ios"))]
-                            if ev.key == Key::Escape && s.dictation.phase().is_some() {
-                                s.dictation.cancel();
-                                return true;
-                            }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -3011,34 +3027,29 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .children({
+                .child(actions);
+            #[cfg(not(target_os = "ios"))]
+            let input_row = composer_dictation::recording_controls(s, &c).unwrap_or(input_row);
+            let composer = col()
+                .key("composer")
+                .w(column)
+                .min_h(52.)
+                .py(5.)
+                .gap(3.)
+                .radius(16.)
+                .continuous_corners()
+                .fill(c.composer)
+                .border_gradient(1., c.edge_top, c.edge)
+                .shadow(4., 16., c.shadow)
+                .on_background_press_tx(|s: &mut State, tx| {
+                    s.browser.composer_focused();
                     #[cfg(not(target_os = "ios"))]
-                    { [composer_dictation::cancel_button(s, &c), composer_dictation::button(s, &c)].into_iter().flatten() }
+                    tx.focus(composer_dictation::focus_key(s), false);
                     #[cfg(target_os = "ios")]
-                    { std::iter::empty::<El>() }
+                    tx.focus("message", false);
                 })
-                .children(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
-                    Some(stop) => Some(stop),
-                    None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
-                        .key("send-button")
-                        .center()
-                        .role("button")
-                        .label(if !ready && sending {
-                            "Message pending"
-                        } else {
-                            "Send message"
-                        })
-                        .focusable(true)
-                        .disabled(!ready)
-                        .child(send_face.child(send_icon))
-                        .on_press_tx(|s: &mut State, tx| {
-                            if s.send() {
-                                tx.focus_when_shown("message", false);
-                                tx.scroll_to_bottom("transcript");
-                            }
-                        })),
-                    None => None,
-                }.map(El::self_end));
+                .children(composer_files::draft_strip(s, &c, column))
+                .child(input_row);
             #[cfg(not(target_os = "ios"))]
             if let Some(status) = composer_dictation::status(s, &c, column) {
                 body = body.child(status);

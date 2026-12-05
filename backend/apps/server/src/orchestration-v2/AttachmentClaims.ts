@@ -70,7 +70,10 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
       });
     }
     if (!input.attachments.some(attachmentIsPendingUpload)) {
-      return { attachments: input.attachments, claimedPaths: [] } satisfies ClaimedAttachments;
+      return {
+        attachments: input.attachments.map(withoutClaimedUpload),
+        claimedPaths: [],
+      } satisfies ClaimedAttachments;
     }
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -80,7 +83,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
       (attachment) =>
         Effect.gen(function* () {
           if (!attachmentIsPendingUpload(attachment)) {
-            return attachment;
+            return withoutClaimedUpload(attachment);
           }
           const claim = planAttachmentClaim({
             attachmentsDir: serverConfig.attachmentsDir,
@@ -110,6 +113,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             ...attachment,
             id: ChatAttachmentId.make(claim.finalId),
             mimeType: attachment.mimeType.toLowerCase(),
+            ...(attachment.type === "image" ? { claimedUploadId: attachment.id } : {}),
           };
           const expectedPath = resolveAttachmentPath({
             attachmentsDir: serverConfig.attachmentsDir,
@@ -143,3 +147,9 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     return { attachments, claimedPaths } satisfies ClaimedAttachments;
   },
 );
+
+function withoutClaimedUpload(attachment: ChatAttachment): ChatAttachment {
+  if (attachment.type !== "image" || !("claimedUploadId" in attachment)) return attachment;
+  const { claimedUploadId: _, ...file } = attachment;
+  return file;
+}
