@@ -885,6 +885,43 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
 }
 
 #[test]
+fn team_running_cards_keep_neutral_surfaces_and_distinct_interaction_states() {
+    for (size, dark) in [((390., 740.), false), ((1400., 860.), true)] {
+        let mut s = team_inset_fixture();
+        s.show_team = true;
+        let colors = s.surfaces.colors(dark);
+        let mut rt = Runtime::new(s, view, size, Env::new(dark, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        let card = |rt: &Runtime<super::State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("team/build") && !e.exiting).unwrap();
+        let idle = card(&rt);
+        assert_eq!((idle.fill, idle.border_color), (colors.panel, Some(colors.edge_soft)));
+        assert!(!idle.focus_visible);
+        let [x, y, _, _] = idle.rect;
+        rt.pointer_move(x + 4., y + 12.);
+        settle(&mut rt);
+        assert!(card(&rt).hover > 0.99);
+        rt.pointer_move(0., 0.);
+        for _ in 0..64 {
+            if card(&rt).focused { break; }
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+        }
+        assert!(card(&rt).focus_visible);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "build".into() });
+        if size.0 < 1000. {
+            rt.update(|s, _| s.show_team = true);
+        }
+        settle(&mut rt);
+        assert_eq!(card(&rt).fill, colors.active);
+        assert_ne!(card(&rt).fill, idle.fill);
+    }
+}
+
+#[test]
 fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() {
     for size in [(390., 740.), (1400., 860.)] {
         let mut s = team_inset_fixture();
@@ -966,6 +1003,7 @@ fn team_inset_native_snapshots() {
     for (layout, dims, size, theme) in [
         ("desktop", (1540., 800.), "1540x800", "dark"),
         ("narrow", (390., 740.), "390x740", "light"),
+        ("narrow-dark", (390., 740.), "390x740", "dark"),
     ] {
         for show_team in [false, true] {
             let mut s = team_inset_fixture();

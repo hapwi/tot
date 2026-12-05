@@ -276,7 +276,6 @@ pub(super) struct Fleet {
     pub(super) run: Option<FleetRun>,
     pub sidebar_open: bool,
     pub feedback: Option<String>,
-    pub notes_open: bool,
     pub sidebar_notes_open: bool,
     pub host_notes_open: Option<String>,
     pub host_read_error: Option<String>,
@@ -1183,9 +1182,7 @@ impl DesktopSurfacesState {
                     offer,
                     checked_at_ms: self_update::now_ms(),
                 };
-                if self.fleet.notes_open || self.fleet.sidebar_notes_open {
-                    self.open_latest_notes();
-                }
+                self.load_visible_latest_notes();
             }
             Ok(None) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
                 self.client_update_phase = ClientUpdatePhase::Current {
@@ -2310,6 +2307,7 @@ impl DesktopSurfacesState {
     /// Settings › Updates › Check for updates. The last confirmed results stay in place until
     /// fresh ones land, so the page, its cards and the sidebar indicator never blink.
     pub(super) fn refresh_update_page(&mut self) {
+        self.load_visible_latest_notes();
         self.request_update_policy();
         if self.update_check_pending() || self.update_controls_locked() || !self.scopes().can_read {
             return;
@@ -2823,9 +2821,7 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(txt("No updates available", META, c.secondary).wrap());
     }
     if let Some(offer) = desktop_offer {
-        details = details.child(super::settings_system::desktop_notes_disclosure(
-            s, offer, write, c, true,
-        ));
+        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
     }
     for target in &plan.hosts {
         if let Some(from) = &target.from_version {
@@ -2971,7 +2967,7 @@ fn sidebar_run_card<S: 'static>(
     if let Some(offer) = s.desktop_offer_for_notes()
         && run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version)
     {
-        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c, true));
+        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c));
     } else if let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,

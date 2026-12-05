@@ -1686,13 +1686,13 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
             && s.surfaces.update_policy.is_some()
             && !s.surfaces.update_check_pending()
     });
-    click_key(&mut rt, "client-updates-notes");
-    assert!(rt.state.surfaces.fleet.notes_open);
+    assert!(has_key(&rt, "client-updates-notes-scroll"));
     let scroller = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("settings-scroll")).unwrap().rect;
     let card_top = |rt: &Runtime<HarnessState>| rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-card")).unwrap().rect[1];
     let unscrolled = card_top(&rt);
     rt.pointer_move(scroller[0] + 40., scroller[1] + 40.);
     rt.wheel(scroller[0] + 40., scroller[1] + 40., -60.);
+    rt.update(|_, tx| tx.focus("client-updates-notes-scroll", true));
     settle_frames(&mut rt);
     assert!(card_top(&rt) < unscrolled, "the page is scrolled before checking");
     let offer_of = |s: &HarnessState| match &s.surfaces.client_update_phase {
@@ -1730,7 +1730,7 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
         rt.frame(1. / 60.);
         assert_eq!(offer_of(&rt.state), offer, "the confirmed offer stays during the check");
         assert!(rt.state.surfaces.update_available(), "the sidebar indicator stays during the check");
-        assert!(rt.state.surfaces.fleet.notes_open && has_key(&rt, "client-updates-notes"));
+        assert!(has_key(&rt, "client-updates-notes-scroll"));
         assert!(rt.state.surfaces.update_plan() == plan_before, "the update plan stays during the check");
         let check = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-check")).unwrap();
         assert_eq!(check.rect, button, "the check button stays in place");

@@ -1876,7 +1876,7 @@ fn project_team(
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else if working == Some(true) { c.working_bg.mix(c.hover, 0.25) } else { c.well_hover })
+                .hover_fill(if selected { c.active } else if working == Some(true) { c.card } else { c.well_hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
@@ -1888,7 +1888,7 @@ fn project_team(
             if selected {
                 item = selected_fill(item, c);
             } else if working == Some(true) {
-                item = item.fill(c.working_bg.mix(c.well, 0.45)).border(1., c.working.alpha(0.2));
+                item = item.fill(c.panel).border(1., c.edge_soft);
             } else {
                 item = item.border(1., rune::Color { r: 0., g: 0., b: 0., a: 0. });
             }

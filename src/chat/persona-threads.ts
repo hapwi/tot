@@ -1088,7 +1088,7 @@ export class PersonaThreads {
         : "";
       const replyStyle = persona.projectBot ? replyPreferences(this.main.store) : "";
       const assignmentGuidance = assignment
-        ? "This is a project assignment relayed from another registered bot. The message is the user's exact instruction for your project. Work only in your project using your own workers. Preserve every limit. This route grants no permission to publish, deploy, install, restart, or make production writes. Return the outcome here so Tot can relay it."
+        ? "This is a project assignment relayed from another registered bot. The message quotes the user's exact instructions in order. Use only the parts that concern your project and preserve every limit. A request to start locally permits local work, not hosting. Work only in your project using your own workers. This route grants no permission to publish, deploy, install, restart, or make production writes. Return the outcome here so Tot can relay it."
         : "";
       const projectContext = [assignmentGuidance, workerGuidance, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
@@ -1136,6 +1136,7 @@ export class PersonaThreads {
         const { source, environmentId } = assignment;
         const live = await this.main.rpc.request("orchestration.getThreadProjection", {
           threadId: source.threadId, projectBotMessageIds: [source.messageId],
+          ...(source.evidenceOrigins ? { projectBotAssignmentRunId: source.runId } : {}),
         });
         const binding = projectBotBinding(this.main.store, environmentId, live, source.runId);
         if (live.thread.id !== source.threadId || live.thread.projectId !== source.projectId ||
