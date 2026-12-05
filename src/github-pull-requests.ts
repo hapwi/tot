@@ -233,7 +233,7 @@ const listQuery = `query($owner: String!, $repo: String!, $limit: Int!, $states:
 } ${listFragment}`;
 const searchQuery = `query($q: String!, $limit: Int!) {
   search(query: $q, type: ISSUE_ADVANCED, first: $limit) {
-    nodes { ...Row }
+    nodes { ...Row ... on PullRequest { repository { nameWithOwner } } }
     pageInfo { hasNextPage }
   }
 } ${listFragment}`;
@@ -259,20 +259,22 @@ function listSummary(row: Record<string, unknown>) {
   return summary({ ...row, labels: nodes(row.labels), statusCheckRollup: checks });
 }
 
-function listResult(repository: string, connection: unknown): PullRequestList {
+function listResult(repository: string, connection: unknown, search = false): PullRequestList {
   const { nodes: rows, pageInfo } = object(connection);
   const hasMore = object(pageInfo).hasNextPage;
   if (!Array.isArray(rows) || typeof hasMore !== "boolean")
     throw new GitHubError("GitHub returned an unreadable list.");
   return {
     repository,
-    pullRequests: rows.filter((row) => row !== null).map(listSummary),
+    pullRequests: rows.filter(isRecord).filter((row) =>
+      !search || text(object(row.repository).nameWithOwner).toLowerCase() === repository.toLowerCase()
+    ).map(listSummary),
     hasMore,
   };
 }
 
 function searchTerms(search: string, repository: string, state: PullRequestFilter) {
-  const stateSpecified = /(?:^|\s)(?:state:(?:open|closed)|is:(?:open|closed))(?=\s|$)/i.test(search);
+  const stateSpecified = /(?:^|\s)(?:state:(?:open|closed)|is:(?:open|closed|merged))(?=\s|$)/i.test(search);
   const qualifier = !stateSpecified && (state === "open" || state === "closed") ? `state:${state}` : "";
   return [`( ${search} )`, state === "merged" ? "is:merged" : "", `repo:${repository}`, qualifier, "type:pr"]
     .filter(Boolean)
@@ -423,6 +425,7 @@ export class GitHubPullRequests {
     string,
     { at: number; value: Promise<{ nameWithOwner: string; canWrite: boolean; mergeMethods: MergeMethod[] }> }
   >();
+  private listReads = new Map<string, Map<string, Promise<PullRequestList>>>();
   private store: Pick<Store, "get">;
   private run: Run;
 
@@ -485,6 +488,23 @@ export class GitHubPullRequests {
       ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
       : 30;
     const search = (options.search ?? "").trim().slice(0, 200);
+    const key = JSON.stringify([state, search, limit]);
+    let reads = this.listReads.get(root);
+    if (!reads) {
+      reads = new Map();
+      this.listReads.set(root, reads);
+    }
+    const pending = reads.get(key);
+    if (pending) return pending;
+    const read = this.readList(root, state, search, limit).finally(() => {
+      reads.delete(key);
+      if (reads.size === 0 && this.listReads.get(root) === reads) this.listReads.delete(root);
+    });
+    reads.set(key, read);
+    return read;
+  }
+
+  private async readList(root: string, state: PullRequestFilter, search: string, limit: number) {
     const args = ["api", "graphql", "-F", `limit=${limit}`];
     if (search) {
       const { nameWithOwner } = await this.repository(root);
@@ -492,7 +512,7 @@ export class GitHubPullRequests {
         [...args, "-f", `query=${searchQuery}`, "-f", `q=${searchTerms(search, nameWithOwner, state)}`],
         root,
       );
-      return listResult(nameWithOwner, object(object(JSON.parse(output)).data).search);
+      return listResult(nameWithOwner, object(object(JSON.parse(output)).data).search, true);
     }
     const output = await this.run(
       [
@@ -582,6 +602,7 @@ export class GitHubPullRequests {
         await this.run(["pr", "reopen", target, ...base], root);
         break;
     }
+    this.listReads.delete(root);
     return this.detail(projectId, target);
   }
 }

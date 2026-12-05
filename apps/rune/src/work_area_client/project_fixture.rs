@@ -5,7 +5,7 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc,
     },
     thread,
@@ -16,6 +16,7 @@ pub(crate) struct Fixture {
     stop: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
     updated: Arc<AtomicBool>,
+    pull_revision: Arc<AtomicU8>,
 }
 
 impl Fixture {
@@ -26,10 +27,12 @@ impl Fixture {
         let (stop, signal) = mpsc::channel();
         let updated = Arc::new(AtomicBool::new(false));
         let updated_for_server = updated.clone();
+        let pull_revision = Arc::new(AtomicU8::new(0));
+        let pulls_for_server = pull_revision.clone();
         let worker = thread::spawn(move || {
             loop {
                 if let Ok((stream, _)) = server.accept() {
-                    respond(stream, updated_for_server.load(Ordering::Relaxed));
+                    respond(stream, updated_for_server.load(Ordering::Relaxed), pulls_for_server.load(Ordering::Relaxed));
                 }
                 if signal.recv_timeout(Duration::from_millis(2)).is_ok() {
                     break;
@@ -41,11 +44,16 @@ impl Fixture {
             stop,
             worker: Some(worker),
             updated,
+            pull_revision,
         }
     }
 
     pub fn update_file(&self) {
         self.updated.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_pull_revision(&self, revision: u8) {
+        self.pull_revision.store(revision, Ordering::Relaxed);
     }
 
     pub fn client(&self) -> WorkAreaClient {
@@ -66,7 +74,7 @@ impl Drop for Fixture {
     }
 }
 
-fn respond(mut stream: TcpStream, updated: bool) {
+fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -107,8 +115,9 @@ fn respond(mut stream: TcpStream, updated: bool) {
     .iter()
     .all(|header| headers.contains(header));
     let detail = json!({
-        "number":17, "title":"Local fixture PR", "status":"open", "canWrite":true,
-        "headSha":"fixture-head", "changedFiles":1,
+        "number":17, "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
+        "status": if pull_revision == 0 { "open" } else { "merged" }, "canWrite":true,
+        "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":1,
         "files":[{"path":"src/first.rs","additions":1}],
     });
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -133,6 +142,10 @@ fn respond(mut stream: TcpStream, updated: bool) {
             status = "302 Found";
             extra = "Location: /api/artifact?id=visual%26id\r\n";
             String::new()
+        }
+        "/api/workbench/github/pull-requests" | "/api/workbench/github/pull-request" if pull_revision >= 2 => {
+            status = if pull_revision == 2 { "502 Bad Gateway" } else { "403 Forbidden" };
+            json!({"error": "Fixture read failed"}).to_string()
         }
         "/api/workbench/github/pull-requests" => json!({"pullRequests":[detail]}).to_string(),
         "/api/workbench/github/pull-request" => detail.to_string(),

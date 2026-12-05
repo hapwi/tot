@@ -795,7 +795,8 @@ fn pull_request_list<S: 'static>(
         list = list.child(error_state("pulls-error", error, c, move |s: &mut S| {
             get_mut(s).load_pull_requests(tab_id, false)
         }));
-    } else if let Some(found) = shown {
+    }
+    if let Some(found) = shown {
         if found.pull_requests.is_empty() {
             let title = if !pulls.applied_search.is_empty() {
                 "No matching pull requests. Try a different search.".to_owned()
@@ -825,7 +826,7 @@ fn pull_request_list<S: 'static>(
                 )));
             }
         }
-    } else {
+    } else if pulls.error.is_none() {
         list = list.child(state_message(
             "pulls-loading",
             "Loading pull requests…",
@@ -997,6 +998,9 @@ fn pull_request_detail<S: 'static>(
             c.muted,
         ),
     };
+    let refresh_error = pull.detail.as_ref().and(pull.error.as_ref()).map(|error| {
+        error_state("pull-refresh-error", error, c, move |s: &mut S| get_mut(s).load_pull_request(tab_id))
+    });
     col()
         .key(format!("pull-detail-{}", pull.number))
         .w_full()
@@ -1004,6 +1008,7 @@ fn pull_request_detail<S: 'static>(
         .min_w(0.)
         .min_h(0.)
         .child(bar)
+        .children(refresh_error)
         .child(col().w_full().grow(1.).min_h(0.).min_w(0.).child(body))
 }
 
@@ -1314,8 +1319,9 @@ fn conversation<S: 'static>(
             }
         });
     }
+    let writable = pr.can_write && pull.error.is_none();
     let live = models::is_live(pr);
-    if live && pr.can_write {
+    if live && writable {
         list = list.child(merge_box(tab_id, pull, pr, c, get_mut));
     }
     if summary.status == "merged" {
@@ -1348,7 +1354,7 @@ fn conversation<S: 'static>(
         }
         list = list.child(merged);
     }
-    if summary.status == "closed" && pr.can_write {
+    if summary.status == "closed" && writable {
         list = list.child(
             row()
                 .key("pull-closed")
@@ -1391,9 +1397,9 @@ fn conversation<S: 'static>(
                 .child(para(error, META, c.error)),
         );
     }
-    if pr.can_write {
+    if writable {
         list = list.child(comment_form(tab_id, pull, pr, c, get_mut));
-    } else {
+    } else if !pr.can_write {
         list = list.child(para(
             "Your GitHub account on the Tot host can read this repository but can’t change its pull requests.",
             META,

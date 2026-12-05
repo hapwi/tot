@@ -277,3 +277,63 @@ fn project_parity_markdown_media_line_anchor_and_active_file_refresh() {
         Some((70, 1))
     );
 }
+
+#[test]
+fn inset_pulls_refresh_visible_reads_and_recover_without_manual_refresh() {
+    let fixture = Fixture::start();
+    let (mut rt, _) = runtime(&fixture);
+    let wa = &mut rt.state.wa;
+    wa.open_inset_pulls("demo", "Demo");
+    let id = wa.inset_pull_project().unwrap().0;
+    let settle = |wa: &mut WorkAreaState| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            wa.poll_project_views(false);
+            let extra = wa.extra_mut(id).unwrap();
+            if !extra.pulls.loading && extra.pull.as_ref().is_none_or(|pull| !pull.loading) { return; }
+            assert!(Instant::now() < deadline, "pull request read did not settle");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    let refresh = |wa: &mut WorkAreaState, visible| {
+        wa.refresh_visible_pulls(visible, false, Instant::now() + Duration::from_secs(31));
+    };
+    refresh(wa, true);
+    settle(wa);
+    let first = |wa: &mut WorkAreaState| wa.extra_mut(id).unwrap().pulls.shown()
+        .and_then(|list| list.pull_requests.first()).map(|pr| pr.title.clone());
+    assert_eq!(first(wa).as_deref(), Some("Local fixture PR"));
+    fixture.set_pull_revision(1);
+    refresh(wa, false);
+    assert!(!wa.extra_mut(id).unwrap().pulls.loading);
+    refresh(wa, true);
+    settle(wa);
+    assert_eq!(first(wa).as_deref(), Some("Updated fixture PR"));
+    fixture.set_pull_revision(2);
+    refresh(wa, true);
+    settle(wa);
+    assert!(wa.extra_mut(id).unwrap().pulls.error.is_some());
+    assert_eq!(first(wa).as_deref(), Some("Updated fixture PR"));
+    fixture.set_pull_revision(3);
+    refresh(wa, true);
+    settle(wa);
+    assert_eq!(first(wa), None);
+    assert!(wa.extra_mut(id).unwrap().pulls.error.is_some());
+    fixture.set_pull_revision(0);
+    refresh(wa, true);
+    settle(wa);
+    assert_eq!(first(wa).as_deref(), Some("Local fixture PR"));
+    assert!(wa.extra_mut(id).unwrap().pulls.error.is_none());
+
+    wa.open_pull_request(id, 17);
+    settle(wa);
+    let status = |wa: &mut WorkAreaState| wa.extra_mut(id).unwrap().pull.as_ref().unwrap().detail
+        .as_ref().map(|detail| detail.summary.status.clone());
+    assert_eq!(status(wa).as_deref(), Some("open"));
+    wa.extra_mut(id).unwrap().pull.as_mut().unwrap().confirming_merge = true;
+    fixture.set_pull_revision(1);
+    refresh(wa, true);
+    settle(wa);
+    assert_eq!(status(wa).as_deref(), Some("merged"));
+    assert!(!wa.extra_mut(id).unwrap().pull.as_ref().unwrap().confirming_merge);
+}
