@@ -117,28 +117,35 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         }
         stack = stack.child(chips);
     }
-    let note = note.map(|note| {
-        text(note.to_owned()).font(META).color(c.waiting).key("attachment-note").wrap()
-    });
+    if let Some(note) = note {
+        stack = stack.child(text(note.to_owned()).font(META).color(c.waiting).key("attachment-note").wrap());
+    }
     if !entries.is_empty() {
-        let drawer_width = (width - 16.).max(1.);
-        let mut chips = row().key("draft-attachments").w_full().gap(6.).flex_wrap()
-            .role("list").label("Draft attachments");
+        let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
+            .role("list").label(format!("Draft attachments ({})", entries.len()));
+        let strip_limit = (width - 2. * (DRAFT_INSET + TRAY_PAD) - TRAY_MARK - DRAFT_GAP).max(1.);
+        let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
         for item in entries {
-            chips = chips.child(draft_chip(s, item, c, (drawer_width - 20.).clamp(1., 300.)));
+            let card_width = if item.is_image() && item.error().is_none() {
+                DRAFT_TILE
+            } else {
+                strip_limit.min(if item.error().is_some() { 232. } else { 200. })
+            };
+            strip_width += card_width;
+            chips = chips.child(draft_chip(s, item, c, card_width));
         }
-        let drawer = col().key("attachment-drawer").w(drawer_width)
-            .px(10.).pt(7.).pb(13.).gap(6.).mb(-10.)
-            .radius(12.).continuous_corners()
-            .fill(c.well.mix(c.raised, 0.45))
-            .border_gradient(1., c.well_top, c.well_rim)
-            .shadow(2., 7., c.shadow.alpha(0.7))
-            .child(text("Attachments").font(META).color(c.muted))
-            .child(chips)
-            .children(note);
-        stack = stack.child(drawer);
-    } else {
-        stack = stack.children(note);
+        let marker = col().w(TRAY_MARK).center().gap(2.).a11y_hidden()
+            .child(icon(&ATTACH, 13.).color(c.secondary))
+            .child(text(entries.len().to_string()).font(META).color(c.secondary));
+        let strip = col().key("attachment-strip").size(strip_width.min(strip_limit), DRAFT_TILE)
+            .scroll_x().scroll_edge_fade(10.).child(chips);
+        let tray = super::well(row().key("attachment-drawer").px(TRAY_PAD).pt(5.).pb(9.)
+            .gap(DRAFT_GAP).items_center(), c, 12.)
+            .fill(c.well.mix(c.raised, 0.2))
+            .shadow(1., 4., c.shadow.alpha(0.55))
+            .child(marker)
+            .child(strip);
+        stack = stack.child(row().w_full().pl(DRAFT_INSET).mb(-10.).child(tray));
     }
     stack = stack.child(composer);
     if let Some((page, count)) = &s.file_hover && page == &s.page {
@@ -185,6 +192,10 @@ fn names(name: &str, detail: String, detail_color: rune::Color, c: &Colors) -> E
 
 /// Draft cards sit in from the composer's edge, in line with its inner controls.
 const DRAFT_INSET: f32 = 10.;
+const DRAFT_TILE: f32 = 52.;
+const DRAFT_GAP: f32 = 6.;
+const TRAY_PAD: f32 = 6.;
+const TRAY_MARK: f32 = 24.;
 
 /// A draft card's recessed surface (sent cards keep [`chip_frame`]).
 fn draft_frame(key: String, c: &Colors) -> El {
@@ -218,7 +229,7 @@ fn small_button(key: String, name: String, c: &Colors) -> El {
 
 /// One draft file: images render as compact rounded thumbnail tiles with a corner remove button
 /// (matching T3 Code); other files and failed uploads keep a readable horizontal chip with Retry.
-fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
+fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
     let (detail, color) = match &item.status {
         DraftStatus::Uploading => match size_label(item.size) {
             size if size.is_empty() => ("Uploading…".to_owned(), c.muted),
@@ -231,12 +242,11 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
     if item.is_image() && item.error().is_none() {
         let preview = match &item.status {
             DraftStatus::Ready(a) => s.media.preview(a)
-                .map(|im| el().size(60., 60.).radius(10.).clip_rounded(10.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+                .map(|im| el().size(DRAFT_TILE, DRAFT_TILE).radius(9.).clip_rounded(9.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
             _ => None,
         }
-        .unwrap_or_else(|| el().size(60., 60.).radius(10.).continuous_corners().fill(c.pill).center().child(kind_icon(true, c)));
+        .unwrap_or_else(|| el().size(DRAFT_TILE, DRAFT_TILE).radius(9.).continuous_corners().fill(c.pill).center().child(kind_icon(true, c)));
         let open_id = item.id.clone();
-        let remove_id = item.id.clone();
         let help = if detail.is_empty() {
             format!("Preview {}", item.name)
         } else {
@@ -244,11 +254,12 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
         };
         let mut open = el()
             .key(format!("draft-open/{}", item.id))
-            .size(60., 60.)
-            .radius(10.)
+            .size(DRAFT_TILE, DRAFT_TILE)
+            .radius(9.)
             .continuous_corners()
-            .clip_rounded(10.)
+            .clip_rounded(9.)
             .border_gradient(1., c.well_top, c.well_rim)
+            .focus_border(c.accent)
             .cursor(Cursor::Pointer)
             .role("button")
             .focusable(true)
@@ -259,7 +270,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
         if item.is_uploading() {
             open = open.child(
                 row()
-                    .absolute(6., 38.)
+                    .absolute(5., 31.)
                     .h(16.)
                     .px(5.)
                     .items_center()
@@ -268,33 +279,18 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
                     .child(text("…").font(META).color(c.text)),
             );
         }
-        let remove = el()
-            .key(format!("remove-attachment/{}", item.id))
-            .press_on_return()
-            .absolute(40., 3.)
-            .size(17., 17.)
-            .center()
-            .radius(9.)
+        let remove = remove_draft_button(item, c)
+            .absolute(DRAFT_TILE - 25., 3.)
+            .size(22., 22.)
+            .radius(11.)
             .fill(c.chrome.alpha(0.86))
             .hover_fill(c.raised)
             .focus_fill(c.raised)
             .border(1., c.edge)
-            .cursor(Cursor::Pointer)
-            .role("button")
-            .label(format!("Remove {}", item.name))
-            .help(format!("Remove {}", item.name))
-            .focusable(true)
-            .child(icon(&REMOVE, 10.).color(c.text))
-            .on_press(move |s: &mut State| {
-                let page = s.page.clone();
-                s.attachments.remove(&page, &remove_id, &s.host);
-                if s.attachments.entries(&page).is_empty() {
-                    s.attachment_note = None;
-                }
-            });
+            .child(icon(&REMOVE, 10.).color(c.text));
         return el()
             .key(format!("draft-attachment/{}", item.id))
-            .size(60., 60.)
+            .size(DRAFT_TILE, DRAFT_TILE)
             .role("listitem")
             .label(format!("{}, {state}", item.name))
             .child(open)
@@ -330,7 +326,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
         .child(names(&item.name, detail, color, c).pr(2.))
         .on_press(move |s: &mut State| super::chat_media::open_draft(s, &open_id));
     let mut chip = draft_frame(format!("draft-attachment/{}", item.id), c)
-        .max_w(max_w)
+        .w(width)
         .pl(2.)
         .gap(2.)
         .role("listitem")
@@ -346,6 +342,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
                 .items_center()
                 .radius(7.)
                 .hover_fill(c.well_hover)
+                .focus_fill(c.well_hover)
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label(format!("Retry uploading {}", item.name))
@@ -357,18 +354,24 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
                 }),
         );
     }
+    chip.child(remove_draft_button(item, c).child(icon(&REMOVE, 12.).color(c.secondary)))
+}
+
+fn remove_draft_button(item: &DraftAttachment, c: &Colors) -> El {
     let id = item.id.clone();
-    chip.child(
-        small_button(format!("remove-attachment/{}", item.id), format!("Remove {}", item.name), c)
-            .child(icon(&REMOVE, 12.).color(c.secondary))
-            .on_press(move |s: &mut State| {
-                let page = s.page.clone();
-                s.attachments.remove(&page, &id, &s.host);
-                if s.attachments.entries(&page).is_empty() {
-                    s.attachment_note = None;
-                }
-            }),
-    )
+    let key = format!("remove-attachment/{id}");
+    small_button(key.clone(), format!("Remove {}", item.name), c)
+        .focus_border(c.accent)
+        .on_press_tx(move |s: &mut State, tx| {
+            let page = s.page.clone();
+            s.attachments.remove(&page, &id, &s.host);
+            if s.attachments.entries(&page).is_empty() {
+                s.attachment_note = None;
+            }
+            if tx.focused() == Some(key.as_str()) {
+                tx.focus("message", false);
+            }
+        })
 }
 
 fn fit_picture(image: &Image, bounds: (f32, f32), max_scale: f32) -> (f32, f32) {
@@ -539,6 +542,99 @@ mod tests {
         }
         rt.invalidate();
         settle(rt);
+    }
+
+    fn drawer_fixture(count: usize) -> State {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.rail_hidden = true;
+        s.history_loaded = true;
+        s.next_read = f64::MAX;
+        s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            state: "running".into(), ..Default::default()
+        }));
+        s.attachments.restore(Page::Main, (0..count).map(|i| {
+            let (name, mime) = if i % 3 == 0 {
+                (format!("Screenshot {}.png", i + 1), "image/png")
+            } else {
+                (format!("Project notes {}.pdf", i + 1), "application/pdf")
+            };
+            serde_json::from_value(serde_json::json!({"id": format!("file-{i}"), "name": name,
+                "mimeType": mime, "sizeBytes": 81200})).unwrap()
+        }).collect());
+        s
+    }
+
+    #[test]
+    fn attachment_drawer_stays_compact_and_reveals_keyboard_focus() {
+        for size in [(1040., 680.), (390., 640.)] {
+            let mut rt = Runtime::new(drawer_fixture(1), view, size, Env::new(true, 1.));
+            settle(&mut rt);
+            let composer = find(&rt, "composer").unwrap();
+            let status = find(&rt, "composer-activity").unwrap();
+            let single = find(&rt, "attachment-drawer").unwrap();
+            assert!(single[2] <= 100. && single[3] < 70., "{size:?}: {single:?}");
+            assert!(single[0] > composer[0] && status[1] + status[3] <= single[1]);
+            assert!(single[1] + single[3] > composer[1], "the tray meets the composer");
+
+            let files = drawer_fixture(10).attachments.take_ready(&Page::Main);
+            let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+            rt.update(|s, tx| {
+                s.attachments.restore(Page::Main, files);
+                tx.focus("message", false);
+            });
+            settle(&mut rt);
+            assert_eq!(find(&rt, "composer").unwrap(), composer);
+            assert_eq!(find(&rt, "composer-activity").unwrap(), status);
+            let full = find(&rt, "attachment-drawer").unwrap();
+            assert!(full[2] > single[2] && full[0] + full[2] <= composer[0] + composer[2] - 8.);
+            assert_eq!(full[3], single[3]);
+            assert!(rt.accessibility_tree().nodes.iter().any(|(_, n)| n.label() == Some("Draft attachments (11)")));
+
+            let leading = format!("draft-open/{}", rt.state.attachments.entries(&Page::Main)[0].id);
+            let last = format!("remove-attachment/{first}");
+            let key = |key| KeyEvent { key, mods: Default::default() };
+            rt.update(|_, tx| tx.focus(&leading, true));
+            settle(&mut rt);
+            for _ in 0..rt.state.attachments.entries(&Page::Main).len() * 2 - 1 {
+                rt.key(key(Key::Tab));
+                settle(&mut rt);
+            }
+            let remove = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(last.as_str())).unwrap();
+            let strip = find(&rt, "attachment-strip").unwrap();
+            assert!(remove.focused && remove.rect[0] >= strip[0] && remove.rect[0] + remove.rect[2] <= strip[0] + strip[2] + 1.,
+                "{size:?}: keyboard focus follows the attachment into view");
+            rt.key(key(Key::Text(" ".into())));
+            settle(&mut rt);
+            assert!(rt.state.attachments.entries(&Page::Main).iter().all(|item| item.id != first));
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+            assert_eq!(find(&rt, "composer").unwrap(), composer);
+
+            rt.update(|s, _| { s.attachments.take_ready(&Page::Main); });
+            settle(&mut rt);
+            assert!(find(&rt, "attachment-drawer").is_none());
+            assert_eq!(find(&rt, "composer").unwrap(), composer);
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes native visual evidence to TOT_DRAWER_SNAP_DIR"]
+    fn attachment_drawer_native_snapshots() {
+        let dir = std::env::var("TOT_DRAWER_SNAP_DIR").unwrap();
+        for (name, size, theme, count) in [
+            ("wide-single", "1040x680", "dark", 1),
+            ("wide-mixed", "1040x680", "light", 4),
+            ("narrow-overflow", "390x640", "dark", 10),
+        ] {
+            let spec = rune::AppSpec {
+                fonts: crate::APP_FONTS, families: crate::APP_FAMILIES,
+                ..rune::AppSpec::new("Attachment drawer fixture", (1040., 680.), || unreachable!(), view)
+            };
+            let out = format!("{dir}/{name}.png");
+            rune::App::new(spec).init(move || drawer_fixture(count))
+                .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+                .try_run().unwrap();
+        }
     }
 
     #[test]

@@ -4,8 +4,9 @@
 
 ### Desktop
 
-- Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
+- Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
 - Settings stays responsive during an update check. You can change recovery settings or switch to an available update channel without waiting for a release lookup.
+- Running workers in Project team use neutral cards with a small status spinner, leaving the selected worker easier to spot.
 
 ### Development and packaging
 
