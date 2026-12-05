@@ -230,7 +230,7 @@ impl Browser {
         }));
         let index = if !message["localTabId"].is_null() {
             let index = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
-                .position(|tab| tab.local_id == id && tab.artifact.is_none()));
+                .position(|tab| tab.local_id == id && tab.shareable()));
             let Some(index) = index else {
                 session.send(json!({ "type": "closed", "threadId": key.thread_id, "tabId": key.tab_id }));
                 return false;
@@ -265,7 +265,7 @@ impl Browser {
         let op = message["operation"].as_str().unwrap_or_default();
         if op == "list" {
             if self.tabs.len() > TAB_LIMIT { return (fail("failed"), false); }
-            let tabs: Vec<_> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.artifact.is_none())
+            let tabs: Vec<_> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.shareable())
                 .map(|(i, tab)| json!({
                     "localTabId": tab.local_id.to_string(), "url": page_url(tab),
                     "selected": self.active == i, "binding": tab.binding.as_ref().map(|b| &b.key),
@@ -273,7 +273,7 @@ impl Browser {
             return (json!({ "tabs": tabs, "ownedTabCleanup": true }), false);
         }
         let Some(id) = local_id(&message["localTabId"]) else { return (fail("failed"), false); };
-        let Some(index) = self.tabs.iter().position(|tab| tab.local_id == id && tab.artifact.is_none()) else {
+        let Some(index) = self.tabs.iter().position(|tab| tab.local_id == id && tab.shareable()) else {
             return (if op == "close" { json!({ "status": "already-closed" }) } else { fail("changed") }, false);
         };
         let tab = &self.tabs[index];
@@ -374,7 +374,7 @@ impl Browser {
 
     fn device_action(&mut self, session: &Session, request: &str, message: &Value) {
         let Some(index) = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
-            .position(|t| t.local_id == id && t.artifact.is_none())) else {
+            .position(|t| t.local_id == id && t.shareable())) else {
             return reply(session, request, fail("changed"));
         };
         let tab = &self.tabs[index];
@@ -398,6 +398,7 @@ impl Browser {
             if args.keys().any(|k| !matches!(k.as_str(), "url" | "reload" | "readiness" | "timeoutMs")) {
                 return reply(session, request, fail("unsupported"));
             }
+            let guard = binding.command_guard(session);
             match (args.get("url").and_then(Value::as_str).and_then(safe_url), args.get("reload")) {
                 (Some(url), None) => {
                     let tab = &mut self.tabs[index];
@@ -406,12 +407,12 @@ impl Browser {
                     tab.title.clear();
                     tab.error = None;
                     if self.active == index { self.sync_address(); }
-                    self.send(Cmd::DeviceNavigate { id, url: Some(url), live: session.guard() });
+                    self.send(Cmd::DeviceNavigate { id, url: Some(url), guard });
                 }
                 (None, Some(Value::Bool(true))) if !args.contains_key("url") => {
                     if !self.opened.contains(&id) { return reply(session, request, fail("unavailable")); }
                     self.tabs[index].loading = true;
-                    self.send(Cmd::DeviceNavigate { id, url: None, live: session.guard() });
+                    self.send(Cmd::DeviceNavigate { id, url: None, guard });
                 }
                 _ => return reply(session, request, fail("failed")),
             }
@@ -534,6 +535,22 @@ impl Browser {
         })
     }
 
+    pub(super) fn privatize_sign_in(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| tab.id == id) else { return; };
+        if tab.private_sign_in || tab.bot_controlled() || tab.floating || !tab.shareable() { return; }
+        tab.private_sign_in = true;
+        self.device.tab_closed(tab);
+        tab.binding.take();
+        self.device.pending.retain(|pending| {
+            if pending.id != id { return true; }
+            reply(&pending.session, &pending.request_id, fail("protected"));
+            false
+        });
+        if self.annotation_pending.as_ref().is_some_and(|pending| pending.tab == id) {
+            self.annotation_pending = None;
+        }
+    }
+
     pub(super) fn user_input(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false; };
         if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) { return false; }
@@ -652,6 +669,55 @@ mod tests {
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
             "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["status"], "closed");
         assert_eq!(browser.tabs.len(), 2);
+    }
+
+    #[test]
+    fn private_sign_in_revokes_agent_access_and_protects_sign_in_popups() {
+        use crate::browser_engine::Event;
+
+        let (session, outgoing) = Session::fixture();
+        let mut browser = Browser::new();
+        browser.new_tab("https://sign-in.example/verify");
+        let id = browser.tab().unwrap().id;
+        let local_id = browser.tab().unwrap().local_id;
+        browser.device.session = Some(session.clone());
+        let key = json!({"threadId":"thread", "tabId":"existing"});
+        let mut open = key.clone();
+        open["type"] = json!("open");
+        open["localTabId"] = json!(local_id);
+        assert!(browser.device_command(&session, &open, true));
+        outgoing.try_recv().unwrap();
+        let guard = browser.tab().unwrap().binding.as_ref().unwrap().command_guard(&session);
+        let pending = browser.queue_device_action(&session, "pending-snapshot", 0, None, false);
+        assert!(guard.live());
+
+        browser.privatize_sign_in(id);
+        assert_eq!(browser.tab().unwrap().id, id);
+        assert_eq!(browser.tab().unwrap().url, "https://sign-in.example/verify");
+        assert!(!guard.live());
+        let closed: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(closed["type"], "closed");
+        let blocked: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(blocked["result"]["error"], "protected");
+        browser.finish_device_action(pending, Some(json!({"visibleText":"credential fixture"})));
+        assert!(outgoing.try_recv().is_err());
+
+        assert!(!browser.device_command(&session, &open, true));
+        let blocked: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(blocked["type"], "closed");
+        let popup = next_tab_id();
+        browser.apply(Event::OpenTab { id: popup, opener: id, url: "https://provider.example/".into() });
+        assert_eq!(browser.tab().unwrap().id, popup);
+        assert!(browser.tab().unwrap().private_sign_in);
+        let (list, _) = browser.manage_device_tabs(&session, &json!({"operation":"list"}), true);
+        assert_eq!(list["tabs"], json!([]));
+        let local_id = browser.tab().unwrap().local_id;
+        let (close, _) = browser.manage_device_tabs(&session, &json!({"operation":"close","localTabId":local_id}), true);
+        assert_eq!(close["status"], "already-closed");
+        assert_eq!(browser.tabs.len(), 2);
+        browser.close_tab(1);
+        browser.close_tab(0);
+        assert!(browser.tabs.is_empty());
     }
 
     #[test]

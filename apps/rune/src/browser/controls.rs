@@ -41,6 +41,20 @@ impl Viewport {
 }
 
 impl Browser {
+    fn private_sign_in_target(&self) -> Option<TabId> {
+        let tab = self.tab()?;
+        let url = reqwest::Url::parse(&tab.url).ok()?;
+        (tab.shareable() && tab.committed && !tab.loading && tab.error.is_none()
+            && !tab.floating && !tab.bot_controlled() && url.scheme() == "https"
+            && url.has_host() && url.username().is_empty() && url.password().is_none())
+            .then_some(tab.id)
+    }
+    fn begin_private_sign_in(&mut self) {
+        let Some(id) = self.private_sign_in_target() else { return; };
+        self.dismiss_panel();
+        self.privatize_sign_in(id);
+        self.send(Cmd::Focus { id });
+    }
     pub(super) fn current_page(&self) -> Option<Page> {
         let tab = self.tab()?;
         Page::new(&tab.url, &tab.title)
@@ -104,7 +118,8 @@ impl Browser {
         Some(url.to_string())
     }
     fn begin_annotation(&mut self) {
-        if self.current_page().is_none() || self.engine.is_none() { return; }
+        if self.current_page().is_none() || self.engine.is_none()
+            || self.tab().is_some_and(|tab| tab.private_sign_in) { return; }
         self.dismiss_panel();
         self.panel = Some(Panel::Annotate);
         self.annotation_comment = TextEdit::new("");
@@ -117,6 +132,7 @@ impl Browser {
     pub(super) fn attach_annotation(&mut self) {
         if self.annotation_pending.is_some() { return; }
         let (Some(target), Some(tab)) = (self.annotation_target.clone(), self.tab()) else { return; };
+        if tab.private_sign_in { return; }
         let (id, url) = (tab.id, tab.url.clone());
         let request = next_tab_id();
         // Keep the composer draft clean like T3 Code: only carry an explicit annotation comment,
@@ -256,7 +272,7 @@ pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
             .on_press_tx(move |s: &mut S, tx| {
                 if let Err(error) = tx.open_url(&page.url) { get(s).notice = Some(error.to_string()); }
             });
-        let ready = b.tab().is_some_and(|tab| tab.error.is_none());
+        let ready = b.tab().is_some_and(|tab| tab.error.is_none() && !tab.private_sign_in);
         [super::tool("browser-toolbar-annotate", "Annotate page", &crate::icons::ANNOTATE, ready, c,
              move |s: &mut S| get(s).begin_annotation()),
          super::tool("browser-toolbar-screenshot", "Attach screenshot to draft", &CAMERA,
@@ -434,6 +450,11 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
         .child(close)
 }
 
+pub(super) fn private_sign_in_status(c: &ThemeColors) -> El {
+    bar(c).child(text("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")
+        .font(NOTE).color(c.secondary).w_full().wrap().role("status"))
+}
+
 pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     bar(c).child(text(b.notice.as_deref().unwrap_or_default()).font(NOTE).color(c.secondary).grow(1.).min_w(0.).single_line())
         .child(super::tool("browser-notice-close", "Dismiss notice", &CLOSE, true, c, move |s: &mut S| get(s).notice = None))
@@ -451,6 +472,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
     let zoom = tab.map_or(DEFAULT_ZOOM, |t| t.zoom);
     let viewport = tab.map_or(Viewport::Fit, |t| t.viewport);
     let floating = tab.is_some_and(|tab| tab.floating);
+    let private = tab.is_some_and(|tab| tab.private_sign_in);
     let site = tab.and_then(|tab| super::library::site_host(&tab.url));
     let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
     let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(8.);
@@ -458,21 +480,23 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         .border_sides([0., 0., 0., 1.], c.edge_soft).scroll(ScrollSpec::default())
         .child(row().w_full().items_center().child(text("Browser controls").font(ROW).color(c.text).grow(1.).min_w(0.).px(8.).single_line())
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
+        .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
+            b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
         .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| { get(s).dismiss_panel(); get(s).navigate(HOME); }))
         .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
-            web && b.engine.is_some(), c, move |s: &mut S, _| {
+            web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
                 get(s).on_active(|id| Cmd::Float { id, active: !floating });
                 get(s).dismiss_panel();
             }))
-        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && b.engine.is_some(), c, move |s: &mut S, _| {
+        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::VideoPictureInPicture { id });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-float-current-video", "Float current video", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
+        .child(button("browser-float-current-video", "Float current video", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::PrepareFloatVideo { id });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-annotate", "Annotate page", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
+        .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
         .child(button("browser-menu-find", "Find in page", web, c, move |s: &mut S, tx| get(s).open_find(tx)))
         .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
             if let Some(page) = get(s).current_page() { tx.copy(page.url); }
@@ -527,7 +551,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             get(s).on_active(|id| Cmd::Reload { id, hard: true });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-devtools", "Developer tools", web, c, move |s: &mut S, _| {
+        .child(button("browser-devtools", "Developer tools", web && !private, c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::DevTools { id });
             get(s).dismiss_panel();
         }))
