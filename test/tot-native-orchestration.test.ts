@@ -670,6 +670,42 @@ test("private setup children register projects without a browser session, retain
   assert.equal(f.nativeCalls.length, 2);
 });
 
+test("a legacy child receipt keeps its requesting device when the main chat changes computers", async (t) => {
+  const f = fixture(t);
+  f.projections.set("child", nativeProjection({
+    thread: nativeThread("child", {
+      lineage: { parentThreadId: "thread", relationshipToParent: "subagent", rootThreadId: "thread" },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "child-provider" })],
+    providerThreads: [
+      { id: "child-provider", providerInstanceId: "fixture-provider", providerSessionId: "child-session" },
+    ] as ChatProjection["providerThreads"],
+  }));
+  f.store.set("work-client:input", {
+    clientId: "mac-window", bootId: "fixture", browserClientId: "mac", nativePreview: true,
+  });
+  f.store.set("desktop-browser-thread:thread", { binding: "device", clientId: "linux" });
+  f.store.set("chat-child-receipt:task", {
+    taskId: "task", childThreadId: "child", sessionId: "session", environmentId: "native",
+    threadId: "thread", sourceWorkId: "input", accepted: true,
+  });
+  const routed: string[] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (client: string) => {
+      routed.push(client);
+      return { content: [] };
+    },
+  } as never;
+  const open = () => f.invoke("tot_browser_open", {}, {
+    threadId: "child", runtimeProviderSessionId: "child-session",
+  });
+  assert.notEqual((await open()).result.isError, true);
+  assert.deepEqual(routed, ["mac"]);
+  f.store.set("work-client:input", null);
+  assert.match((await open()).result.content[0].text, /device binding/);
+  assert.deepEqual(routed, ["mac"]);
+});
+
 test("project bots and workers can use the request browser and workers can attach screenshots", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
@@ -726,8 +762,34 @@ test("project bots and workers can use the request browser and workers can attac
   } as never;
   assert.equal((await open()).result.structuredContent?.tabId, "bot-tab");
   assert.deepEqual(routed, [["request-desktop", threadId, "preview_open", { url: "https://example.com" }]]);
+  const pins: unknown[][] = [];
+  Object.assign(f.chat.nativeMcp.browsers, {
+    workerTabClient: (owner: string, tab: string) =>
+      owner === threadId && tab === "bot-tab" ? "request-desktop" : undefined,
+    pin: async (client: string, owner: string, tab: string) => {
+      pins.push([client, owner, tab]);
+      return { tabId: tab, run: async () => ({ content: [] }) };
+    },
+  });
+  f.store.set("work-client:input", { browserClientId: "other-desktop" });
+  const act = () => f.invoke("tot_browser_act", {
+    action: { kind: "click", input: { tabId: "bot-tab" } },
+    observation: { tabId: "bot-tab" },
+  }, claims);
+  const actionCatalog = f.chat.nativeMcp.tools.bind(f.chat.nativeMcp);
+  t.mock.method(f.chat.nativeMcp, "tools", async (scope: unknown) =>
+    (await actionCatalog(scope)).map((tool) =>
+      ["preview_click", "preview_snapshot"].includes(tool.name)
+        ? { ...tool, inputSchema: { type: "object", properties: { tabId: { type: "string" } } } }
+        : tool,
+    ),
+  );
+  assert.notEqual((await act()).result.isError, true);
+  assert.deepEqual(pins, [["request-desktop", threadId, "bot-tab"]]);
   f.store.set("stop:input", true);
   assert.equal((await open()).result.isError, true);
+  assert.equal((await act()).result.isError, true);
+  assert.equal(pins.length, 1);
   f.store.set("stop:input", null);
   assert.equal(routed.length, 1);
   const workerId = "calendar-worker";
@@ -3854,6 +3916,7 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   browsers.register({
     instanceId: "22222222-2222-4222-8222-222222222222", label: "Paired Mac", engine: "rune-webkit",
   }, { device: { deviceId: "mac" } } as never);
+  t.mock.method(browsers, "workerTabClient", () => "retired-linux-electron");
   t.mock.method(browsers, "call", async (clientId: string, _thread: string, action: string, { url }: { url: string }) => {
     assert.equal(action, "preview_open");
     const page = { device: browsers.client(clientId).label, url };
@@ -3864,13 +3927,15 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   f.store.set(`persona-request-kind:${threadId}:routine-input`, "routine");
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "routine-input", "original-schedule");
   const url = "https://example.test/routine";
-  const open = async () => (await f.invoke("tot_browser_open", { url }, claims)).result;
+  const open = async (tabId?: string) => (await f.invoke("tot_browser_open", { url, tabId }, claims)).result;
   assert.match((await open()).content[0].text, /not registered with the host/);
 
   run.userMessageId = "rebound-occurrence";
   f.store.set(`persona-request-kind:${threadId}:rebound-occurrence`, "routine");
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "rebound-occurrence", "original-schedule", host.clientId);
   assert.deepEqual((await open()).structuredContent, { device: "Linux host", url });
+  assert.deepEqual((await open("saved-electron-tab")).structuredContent, { device: "Linux host", url },
+    "an old tab ID cannot route the rebound occurrence back to its retired profile");
   assert.deepEqual(f.store.get("work-client:original-schedule"), source);
   run.userMessageId = "routine-input";
   assert.match((await open()).content[0].text, /not registered with the host/);
@@ -4412,6 +4477,29 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   assert.deepEqual(await readWorker({ search: "fixture" }), { providers: ["regular"], revision: "r2" });
   assert.deepEqual(regular.seen.at(-1), { search: "fixture" });
   assert.equal(lists - beforeSearch, 0, "search reuses the already verified current backend schema");
+});
+
+test("main-chat routine browsing uses the creation device until a future occurrence is explicitly rebound", async (t) => {
+  const f = fixture(t);
+  f.store.set("work-kind:input", "routine-control");
+  f.store.set("routine-browser:input", { sourceWorkId: "schedule-creation" });
+  f.store.set("work-client:schedule-creation", {
+    clientId: "mac-window", bootId: "fixture", browserClientId: "mac", nativePreview: true,
+  });
+  const routed: string[] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (client: string) => {
+      routed.push(client);
+      return { content: [] };
+    },
+    callHost: async () => assert.fail("an unrelated host profile is not a fallback"),
+  } as never;
+  const open = () => f.invoke("tot_browser_open", {});
+  assert.notEqual((await open()).result.isError, true);
+  assert.deepEqual(routed, ["mac"]);
+  f.store.set("routine-browser:input", { sourceWorkId: "schedule-creation", browserClientId: "linux" });
+  assert.notEqual((await open()).result.isError, true);
+  assert.deepEqual(routed, ["mac", "linux"]);
 });
 
 test("native browser calls and delegated children retain the requesting desktop", async (t) => {

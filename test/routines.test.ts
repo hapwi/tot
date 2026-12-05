@@ -254,6 +254,17 @@ test("a persona's host browser rebind persists and applies only to new occurrenc
   );
 });
 
+test("a main-chat routine can explicitly replace its old source browser for future occurrences", async (t) => {
+  const f = fixture(t);
+  const routine = f.create();
+  f.scheduler.hostBrowserClientId = () => "host-browser";
+  f.scheduler.command({ action: "update", id: routine.id, useHostBrowser: true }, "rebind-input");
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls[0]?.browserClientId, "host-browser");
+  assert.equal(f.calls[0]?.sourceWorkId, "user-source");
+});
+
 test("Tot owns durable schedules and idempotent create identities without T3 projects", (t) => {
   const f = fixture(t),
     routine = f.create();
@@ -618,6 +629,7 @@ test("routine dispatch uses a Tot system control and the existing journal, never
   const run: RoutineRun = {
     id: "routine-run-fixture",
     routineId: routine.id,
+    sourceWorkId: routine.sourceWorkId,
     title: routine.title,
     prompt: routine.prompt,
     timeZone: routine.timeZone,
@@ -650,6 +662,14 @@ test("routine dispatch uses a Tot system control and the existing journal, never
   const runner = new RoutineChatRunner(chat);
   await runner.start(run, () => true);
   assert.equal(dispatched, 1);
+  const { NativeMcp } = await import("../src/chat/native-mcp.ts");
+  const native = new NativeMcp(chat);
+  native.browsers = {} as never;
+  assert.equal(native.browserReachable(run.id), false, "an occurrence cannot invent a desktop");
+  f.store.set("work-client:user-source", {
+    clientId: "mac-window", bootId: "fixture", browserClientId: "mac-browser", nativePreview: true,
+  });
+  assert.equal(native.browserReachable(run.id), true, "an occurrence keeps its scheduling request's desktop");
   assert.equal(f.store.get(`work-kind:${run.id}`), "routine-control");
   assert.equal(f.store.get(`work-source:${run.id}`)?.environmentId, "tot");
   assert.equal((event as { kind: string }).kind, "tot-routine");

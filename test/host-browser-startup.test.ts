@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -67,6 +68,20 @@ test("the local host accepts its desktop browser while the Chat runtime is still
   assert.equal(identity.status, 200);
   const { instanceId } = await identity.json();
   assert.ok(instanceId);
+  const headers = { origin: base, "x-tot-request": "1", "content-type": "application/json" };
+  const windowKey = "94ae44ce-1b82-4e23-a94d-32b247bdfb59";
+  const registerWindow = (browserClientId: string) => fetch(base + "/api/workbench/client", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ windowKey, nativePreview: true, browserClientId }),
+  });
+  // This Electron instance was registered before the host restarted and has not reconnected.
+  const retiredElectronId = createHash("sha256")
+    .update("local:324fe418-9866-4ec6-89a5-29d2d23331db")
+    .digest("hex");
+  const stale = await registerWindow(retiredElectronId);
+  const staleWindow = await stale.json();
+  assert.equal(stale.status, 200, staleWindow.error);
   const registration = await fetch(base + "/api/desktop-browser", {
     method: "POST",
     headers: { origin: base, "x-tot-request": "1", "content-type": "application/json" },
@@ -78,13 +93,16 @@ test("the local host accepts its desktop browser while the Chat runtime is still
     }),
   });
   assert.equal(registration.status, 200);
-  const { ticket } = await registration.json();
+  const { clientId, ticket } = await registration.json();
   peer = new WebSocket(base.replace("http:", "ws:") + "/api/desktop-browser/socket", [
     "tot-browser-v1",
     `ticket.${ticket}`,
   ]);
   const [message] = await once(peer, "message");
   assert.equal(JSON.parse(String(message)).type, "ready");
+  const refreshed = await registerWindow(clientId);
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).clientToken, staleWindow.clientToken);
   const resumed = once(child, "message");
   child.send("release runtime");
   assert.equal((await resumed)[0], "runtime started");

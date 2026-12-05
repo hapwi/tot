@@ -40,7 +40,7 @@ type Tab = DesktopBrowserKey & {
   observationRequired?: boolean;
 };
 type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
-type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit" };
+type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit"; hosting?: true };
 const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
   preview_status: "status", preview_navigate: "navigate", preview_snapshot: "snapshot",
   preview_wait_for: "wait_for", preview_click: "click", preview_type: "type",
@@ -343,7 +343,7 @@ export class DesktopBrowsers {
       };
       this.clients.set(id, client);
     }
-    if (input.hosting === true) this.store.set("desktop-browser-host-client", id);
+    if (input.hosting === true) client.hosting = true;
     return { clientId: id };
   }
   /**
@@ -358,7 +358,15 @@ export class DesktopBrowsers {
       (client) => client.response && !client.response.destroyed,
     );
     if (host && connected.some((client) => client.id === host)) return host;
-    if (hostOnly && (host || this.hostHasDesktop))
+    const hosts = connected.filter((client) => client.hosting);
+    if (hosts.length === 1) {
+      const selected = hosts[0]!.id;
+      this.store.set("desktop-browser-host-client", selected);
+      return selected;
+    }
+    if (hosts.length > 1)
+      throw new Error("More than one Tot host browser is connected. No browser was selected.");
+    if (hostOnly && (host || this.hostHasDesktop || [...this.clients.values()].some((client) => client.hosting)))
       throw new Error(
         "The host computer's Tot browser is offline. Open Tot on the host computer, then retry; no other computer's browser was used.",
       );
@@ -380,8 +388,21 @@ export class DesktopBrowsers {
       );
     return client;
   }
+  windowBrowser(id: unknown, access: WorkClientAccess) {
+    // An ID from a previous host process has no authority until this device registers it again.
+    if (typeof id === "string" && /^[a-f0-9]{64}$/.test(id) && !this.clients.has(id))
+      return { id, pending: true };
+    return { id: this.client(id, access).id, pending: false };
+  }
+  registeredOnDevice(id: string, deviceId: string) {
+    return this.clients.get(id)?.device === deviceId;
+  }
   connected(id: string) {
-    const client = this.client(id);
+    const client = this.clients.get(id);
+    if (!client)
+      throw new Error(
+        "The saved Tot browser is not registered with the host. Reconnect that desktop. If the browser was replaced, send a new request from the replacement or explicitly rebind the routine. No other browser was used.",
+      );
     if (!client.response || client.response.destroyed)
       throw new Error(
         `Tot's browser on ${client.label} is disconnected. Keep Tot open on that computer.`,
@@ -493,6 +514,11 @@ export class DesktopBrowsers {
     const client = this.client(id, access);
     const previous = client.response;
     client.response = response;
+    if (client.hosting) {
+      const host = this.store.get<string>("desktop-browser-host-client");
+      const incumbent = host ? this.clients.get(host)?.response : undefined;
+      if (!incumbent || incumbent.destroyed) this.store.set("desktop-browser-host-client", client.id);
+    }
     for (const tab of this.tabs.values())
       if (tab.clientId === client.id && tab.attached) {
         tab.attached = false;

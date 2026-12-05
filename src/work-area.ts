@@ -67,6 +67,7 @@ export class WorkArea {
       projectId?: unknown;
     },
     access: WorkClientAccess,
+    pendingBrowserId?: string,
   ) {
     const now = Date.now();
     const environmentId = this.t3.connection()?.environmentId;
@@ -121,6 +122,7 @@ export class WorkArea {
       client.nativePreview && typeof input.browserClientId === "string"
         ? input.browserClientId
         : undefined;
+    client.pendingBrowserId = client.nativePreview ? pendingBrowserId : undefined;
     client.visible = input.visible === true;
     client.open = input.open === true;
     // Context only: a project on another computer may be current, but its files stay unavailable here.
@@ -149,6 +151,9 @@ export class WorkArea {
       browserClientId:
         client.browserClientId ??
         (client.nativePreview ? `disconnected:${client.clientId}` : undefined),
+      ...(client.pendingBrowserId && {
+        pendingBrowser: { id: client.pendingBrowserId, deviceId: client.device },
+      }),
       bootId: this.bootId,
       environmentId: client.environmentId,
     });

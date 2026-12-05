@@ -222,6 +222,14 @@ test("a registered project bot checks and changes routines only for its project"
   assert.deepEqual((await f.call({ action: "history", id: own.id })).structuredContent, { history: [] });
   await assert.rejects(f.call({ action: "history", id: persona.id }), /owned by this project/);
   await assert.rejects(f.call({ action: "delete", id: other.id, evidence: f.args.evidence }), /owned by this project/);
+  const statement = "Switch this routine to the Tot host's browser";
+  const rebind = { action: "update", useHostBrowser: true, evidence: statement };
+  f.direct(statement);
+  f.scheduler.hostBrowserClientId = () => "registered-host";
+  await assert.rejects(f.call({ ...rebind, id: other.id }), /owned by this project/);
+  const rebound = (await f.call({ ...rebind, id: own.id })).structuredContent;
+  assert.deepEqual(rebound, { ...own, browserClientId: "registered-host" });
+  f.direct(f.args.evidence);
   await f.call({ action: "pause", id: own.id, evidence: f.args.evidence });
   await f.call({ action: "resume", id: own.id, evidence: f.args.evidence });
   await f.call({ action: "delete", id: own.id, evidence: f.args.evidence });
