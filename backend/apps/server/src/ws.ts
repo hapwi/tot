@@ -1780,11 +1780,16 @@ const layerWsRpc = (
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
                     const detail = userFacingDispatchErrorMessage(cause);
+                    const rejectedBeforeCommit = command.type === "thread.delete" && (
+                      cause instanceof Orchestrator.OrchestratorCommandRejectedError ||
+                      cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                    );
                     return new OrchestrationV2DispatchCommandError({
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(rejectedBeforeCommit ? { rejectedBeforeCommit } : {}),
                       cause,
                     });
                   }),

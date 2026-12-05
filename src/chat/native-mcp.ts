@@ -912,8 +912,7 @@ export class NativeMcp {
       return this.projectWorkers(projection, guardInventory, args);
     }
     if (workerControl && isRecord(claims)) {
-      let pauseOriginId: string | undefined;
-      if (args.action !== "read" && args.action !== "list") {
+      const authorizeChange = async () => {
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
         const binding = projectBotBinding(
           this.chat.store,
@@ -953,9 +952,15 @@ export class NativeMcp {
             !projection.messages.some((m) => m.id === messageId && m.runId === run.id))
           throw new Error("Ask whether to resume at reset or continue on another model.");
         workerControlEvidence(userText, args.evidence);
-        if (args.action === "pause") pauseOriginId = binding.originId;
-      }
-      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
+        return args.action === "pause" ? binding.originId : undefined;
+      };
+      const resume = args.action === "resume";
+      const pauseOriginId = resume || args.action === "read" || args.action === "list"
+        ? undefined : await authorizeChange();
+      const result = await controlProjectWorker(
+        this.chat, args, assertCurrent, projection.thread.id, pauseOriginId, undefined,
+        resume ? authorizeChange : undefined,
+      );
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     if (applyWorker && activeRun) {

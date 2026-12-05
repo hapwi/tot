@@ -17,7 +17,7 @@ import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
-import { controlProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
+import { controlProjectWorker, dismissProjectWorker, pausedForDiscard, projectWorkerQuestions } from "../src/chat/project-worker-control.ts";
 import { rememberStoppedAgent } from "../src/job-control.ts";
 import {
   isTotConversationThread,
@@ -2887,6 +2887,89 @@ test("native owner retires an exact pause and cancels only an exact queued messa
   assert.equal(commands.length, 1, "stopping an already-paused run must not restart, re-interrupt or release others");
 });
 
+test("an exact settled cancellation is inspectable but cannot be resumed", async (t) => {
+  const { f, sender, post, source, claims, steer, delivery } = contextualAssignmentFixture(t);
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: "yeah" });
+  const relayed = await delivery.send(
+    sender.id, "Resume the release worker to finish the publication record only.", "release-approval",
+    "input", [], { fromTot: true, workerControlEvidence: "yeah", workerBriefEvidence: "yeah" },
+  );
+  assert.equal(relayed.delivered, true);
+  steer();
+  await post("other-task", "The send button is slow.");
+  const threadId = "cancelled-release";
+  const runId = "cancelled-release-run";
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender", settledAt: "2026-01-01T00:00:00.000Z",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: [nativeRun(runId, threadId, "cancelled")],
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "release",
+    route: "child", dispatch: "accepted",
+  });
+  const read = await f.invoke("tot_worker_control", { action: "read", threadId, runId }, claims);
+  assert.equal(read.result.structuredContent?.status, "cancelled", read.result.content[0].text);
+  assert.equal(read.result.structuredContent?.supportsExactControl, false);
+  const resume = await f.invoke("tot_worker_control", { action: "resume", threadId, runId, evidence: "yeah" }, claims);
+  assert.match(resume.result.content[0].text, /cancelled and settled.*cannot be resumed/);
+  assert.deepEqual(f.nativeCalls, []);
+  const missing = await f.invoke("tot_worker_control", { action: "read", threadId, runId: "other" }, claims);
+  assert.equal(missing.result.isError, true);
+});
+
+test("worker delete preserves held work and retries only after a confirmed native rejection", async (t) => {
+  const f = fixture(t);
+  const threadId = "pending-worker";
+  const run = nativeRun("worker-done", threadId, "completed");
+  const held = nativeRun("worker-held", threadId, "queued", { queueHeld: true });
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "project",
+      lineage: { parentThreadId: "tot-project-bot:fixture", rootThreadId: "tot-project-bot:fixture", relationshipToParent: "subagent" },
+    }),
+    runs: [run, held],
+  });
+  const attempts: string[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    assert.fail(`Delete must never send ${command.type} through the interrupt path`);
+  });
+  t.mock.method(f.chat.rpc, "request", async (method: string, command: ChatCommand) => {
+    if (method === "orchestration.getThreadProjection") return projection;
+    assert.equal(method, "orchestration.dispatchCommand");
+    assert.equal(command.type, "thread.delete");
+    if (command.type !== "thread.delete") assert.fail("Expected delete");
+    attempts.push(command.commandId);
+    if (attempts.length === 1) {
+      projection.runs[1]!.status = "queued";
+      throw Object.assign(new Error("Worker deletion blocked. The worker changed."), { publicTag: "OrchestrationV2DispatchCommandError", rejectedBeforeCommit: true });
+    }
+    if (attempts.length === 2) throw new Error("Lost response");
+    projection.thread.deletedAt = "2026-01-01T00:00:00.000Z";
+    return { sequence: 3 };
+  });
+  const dismiss = () => dismissProjectWorker(f.chat, { threadId });
+  await assert.rejects(dismiss, /held messages.*queued-message controls/i);
+  assert.deepEqual(attempts, []);
+  assert.equal(f.store.get(`stopped-run:${held.id}`), null);
+  assert.equal(f.store.get(`closed-worker:native:${threadId}`), null);
+
+  held.status = "completed";
+  await assert.rejects(dismiss, /held messages.*queued-message controls/i);
+  assert.equal(attempts.length, 1);
+  held.status = "completed";
+  await assert.rejects(dismiss, /deletion is unconfirmed/i);
+  assert.equal(f.store.get(`closed-worker:native:${threadId}`), null);
+  assert.equal((await dismiss()).ok, true);
+  assert.equal((await dismiss()).ok, true);
+  assert.equal(attempts.length, 3);
+  assert.notEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[1], attempts[2]);
+  assert.ok(f.store.get(`closed-worker:native:${threadId}`));
+});
+
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
   const f = fixture(t);
   const threadId = "worker";
@@ -4357,6 +4440,48 @@ test("a named request to get work started preserves the local handoff and its pa
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
   assert.deepEqual(recipientCommands.map(({ text }) => text),
     [[request, contact, packaging, deferral, local, start].join("\n\n")]);
+});
+
+test("a cross-project start steer survives a later unrelated steer in the same run", async (t) => {
+  const { post, send, steer, source, recipientCommands } = contextualAssignmentFixture(t);
+  const request = "Can we host on studioservices.com and create a download page? Keep source files out of packaged builds. Add an App Store button but leave it disabled.";
+  const contact = "Can we use Rune for downloads on Studio Services? Can you tell that bot to start this work?";
+  const deferral = "Studio Services isn't set up yet. Then we can host there.";
+  const packaging = "Packaged apps must not include source code.";
+  const earlierStart = "Okay so the Studio Services work needs to be started still";
+  const repeat = "Okay we need the Studio Services work started";
+  const local = "Can we also start the Studio Services changes locally? Tell the bot.";
+  const earlier = "Okay so can you have the Studio Services stuff start talk to the bot about what we need and trying to do";
+  const start = "Also can you start the Studio Services stuff ?";
+  await post("original", request);
+  steer();
+  await post("contact", contact);
+  await post("packaging", packaging);
+  await post("deferral", deferral);
+  await post("earlier-start", earlierStart);
+  await post("local", local);
+  await post("repeat", repeat);
+  await post("earlier", earlier);
+  await post("other-turn", "Please record the published version.");
+  steer();
+  await post("start", start);
+  steer();
+  const subsequent = await post("unrelated", "The send button is slow.");
+  const quotes = [request, contact, packaging, earlierStart, local, repeat, earlier, start];
+  const projected = source.messages.find((message) => message.id === subsequent.id)!;
+  for (const text of ["Pause the Studio Services work.", "Do not publish.", "Use a different project instead."]) {
+    projected.text = text;
+    const held = await send(quotes);
+    assert.equal(held.isError, true, held.content[0].text);
+  }
+  projected.text = "The send button is slow.";
+  assert.deepEqual(recipientCommands, []);
+
+  const sent = await send(quotes);
+  assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
+  assert.equal((await send(quotes)).structuredContent?.assignmentId, sent.structuredContent?.assignmentId);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, contact, packaging, deferral, earlierStart, local, repeat, earlier, start].join("\n\n")]);
 });
 
 test("a coordinator reply resumes only its verified cross-project handoff", async (t) => {

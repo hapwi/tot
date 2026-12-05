@@ -1,5 +1,5 @@
 import { nativeFailureWakeDetail } from "./nativeFailureEvidence.ts";
-import { idleThreadDeletionAllowed } from "./IdleThreadDeletion.ts";
+import { idleThreadDeletionRejection } from "@t3tools/shared/idleThreadDeletion";
 import { verifyTotFactProof } from "../totFact.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
@@ -11278,11 +11278,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
-        if (command.expectedIdleRunIds !== undefined &&
-          !idleThreadDeletionAllowed(command.expectedIdleRunIds, projection)) {
+        const deletionBlock = command.expectedIdleRunIds === undefined
+          ? undefined
+          : idleThreadDeletionRejection(command.expectedIdleRunIds, projection);
+        if (deletionBlock) {
           return yield* new OrchestratorCommandRejectedError({
             commandId: command.commandId, commandType: command.type,
-            cause: "Close-out requires the inspected idle runs with no pending decisions or children.",
+            cause: `Worker deletion blocked. ${deletionBlock}`,
           });
         }
         return yield* mapDispatchError(command)(

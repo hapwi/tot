@@ -1144,7 +1144,7 @@ export class PersonaThreads {
             live.thread.runtimeMode !== source.runtimeMode || live.thread.interactionMode === "plan" ||
             !live.runs.some((run) => run.id === source.runId && ACTIVE.includes(run.status) && run.status !== "queued") ||
             !binding || binding.stopped ||
-            binding.originId !== (source.evidenceOrigins?.at(-1)?.workId ?? sourceWorkId) ||
+            binding.originId !== (source.invocationWorkId ?? source.evidenceOrigins?.at(-1)?.workId ?? sourceWorkId) ||
             binding.messageId !== source.messageId)
           throw new Error("The sending project request changed or stopped. No assignment was sent.");
         if (options.mayDispatch?.(live) === false) return { delivered: false };

@@ -11,7 +11,7 @@ import { projectAssignmentReply } from "./persona-tot-messages.ts";
 import { projectBotBinding, registeredProjectBotThreads } from "./project-bots.ts";
 import { assignmentProjectName, explicitlyAssignedProject, mentionsAssignmentProject, type ProjectNames } from "./specialist-routing.ts";
 
-const maxEvidenceTurns = 8;
+const maxEvidenceTurns = 12;
 const maxEvidenceLength = 4000;
 const evidenceTurn = { type: "string", minLength: 1, maxLength: maxEvidenceLength };
 
@@ -50,6 +50,7 @@ export type ProjectBotAssignment = {
     runId: string;
     messageId: string;
     workId: string;
+    invocationWorkId?: string;
     evidenceOrigins?: EvidenceOrigin[];
     runtimeMode: ChatProjection["thread"]["runtimeMode"];
   };
@@ -62,7 +63,9 @@ const deliveryKey = (assignment: ProjectBotAssignment) =>
   `act-as-delivered:project-bot:${assignment.source.workId}:${assignment.target.botId}`;
 
 export function assignmentSourceStopped(store: Store, assignment: ProjectBotAssignment) {
-  return [assignment.source, ...(assignment.source.evidenceOrigins ?? [])].some(({ runId, workId }) =>
+  const { source } = assignment;
+  return [source, ...(source.evidenceOrigins ?? []), ...(source.invocationWorkId
+    ? [{ runId: source.runId, workId: source.invocationWorkId }] : [])].some(({ runId, workId }) =>
     Boolean(store.get(`stopped-run:${runId}`) || store.get(`stop:${workId}`) ||
       store.get(`report-only:${workId}`) || continuationGate(store, workId)));
 }
@@ -161,6 +164,20 @@ function verifyEvidence(
     }
     return { text: text.trim(), workId };
   };
+  if (anchor === current && sparse) {
+    // The current run can contain several separate user steers. Use an earlier start
+    // only when it names this project exactly and the later inputs pass the same
+    // no-redirection/no-stop checks as a coordinator-reply continuation.
+    const latest = messages.find((message) => message.id === currentMessageId && message.runId === runId);
+    if (latest && evidence(latest).text !== quotes.at(-1)) {
+      const steers = userItems.filter((item) => item.runId === runId && item.threadId === threadId &&
+        item.inputIntent === "steer" && messages.some((message) => message.id === item.messageId &&
+          message.runId === runId && message.creationSource === "server" &&
+          kindOf(message.id) === "user" && message.text.trim() === quotes.at(-1)));
+      if (steers.length !== 1) throw missing();
+      anchorMessageId = steers[0]!.messageId;
+    }
+  }
   if (quotes.length === 1 && anchor === current) {
     const message = messages.find((item) => item.id === currentMessageId && item.runId === runId);
     if (!message) throw missing();
@@ -190,7 +207,7 @@ function verifyEvidence(
           (message.creationSource === "server" && (kind === "continuation" || kind === "routine"))) continue;
       const { text, workId } = evidence(message);
       if (!origins.length && (message.id !== anchorMessageId || run.id !== anchor.id)) {
-        if (anchor === current || run.ordinal < anchor.ordinal ||
+        if (anchorMessageId === currentMessageId || run.ordinal < anchor.ordinal ||
             assignmentContext(text, target) || packagingLimit(text)) throw missing();
         continue;
       }
@@ -220,8 +237,8 @@ function verifyEvidence(
 }
 
 function startSubject(text: string) {
-  const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?(?:(?:can|could) (?:we|you) (?:also )?)?/i, "");
-  return lead.match(/^(?:go ahead and )?start (?:the )?(.+?) (?:work|task|changes)(?: locally)?(?:\s*[.!?]\s*t{1,2}ell the bot)?\s*[.!?]?$/i)?.[1] ??
+  const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:also\s+)?(?:please\s+)?(?:(?:can|could) (?:we|you) (?:also )?)?/i, "");
+  return lead.match(/^(?:go ahead and )?start (?:the )?(.+?) (?:work|task|changes|stuff)(?: locally)?(?:\s*[.!?]\s*t{1,2}ell the bot)?\s*[.!?]?$/i)?.[1] ??
     lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1] ??
     text.match(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?we\s*need (?:the )?(.+?) (?:work|task|changes) started[.!]?$/i)?.[1] ??
     lead.match(/^have (?:the )?(.+?) (?:work|task|changes|stuff) start(?:[.!]?\s+(?:and )?talk to the bot about what we need(?: and (?:are )?trying to do)?)?[.!?]?$/i)?.[1];
@@ -456,6 +473,7 @@ export async function projectBotAssignment(
         runId: run.id,
         messageId,
         workId,
+        ...(binding.originId !== origins.at(-1)!.workId ? { invocationWorkId: binding.originId } : {}),
         ...(origins.length > 1 || continuation ? { evidenceOrigins: origins } : {}),
         runtimeMode: projection.thread.runtimeMode,
       },
