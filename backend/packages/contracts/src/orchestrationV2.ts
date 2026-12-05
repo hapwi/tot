@@ -1226,6 +1226,9 @@ export const OrchestrationV2FileChangeDetail = Schema.Struct({
 });
 export type OrchestrationV2FileChangeDetail = typeof OrchestrationV2FileChangeDetail.Type;
 
+export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+export const missingWorkspaceMessage = (path: string) => `Worktree folder is missing: ${path}`;
+
 export const OrchestrationV2ProviderFailureClass = Schema.Literals([
   "usage_limit",
   "provider_error",
@@ -2675,6 +2678,7 @@ export const OrchestrationV2Command = Schema.Union([
     expectedEmpty: Schema.optional(Schema.Boolean),
     /** Closeout may clear a historical binding only while its completed owner stays idle. */
     expectedIdle: Schema.optional(Schema.Boolean),
+    recoverMissingWorktreeRunId: Schema.optional(RunId),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request (#8160); absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),

@@ -22,6 +22,8 @@ import {
 } from "@t3tools/shared/threadPullRequests";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
   type ChatAttachment,
   CommandId,
   isProviderNativeSubagentThread,
@@ -2562,6 +2564,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadHasQueuedTurnStart(shell, DateTime.toEpochMillis(yield* DateTime.now)))
         return yield* new OrchestratorDispatchError({ commandId: command.commandId, commandType: command.type,
           cause: "The worktree owner is no longer completed and idle. Its binding was preserved." });
+    }
+    if (command.type === "thread.metadata.update" && command.recoverMissingWorktreeRunId !== undefined) {
+      const projection = yield* loadProjectionForCommand(
+        command,
+        ["runs", "turnItems", "runtimeRequests"],
+        { turnItemTypes: ["error"] },
+      );
+      const run = latestExecutedRun(projection.runs);
+      const failure = latestRootProviderFailure(run, projection.turnItems);
+      const shell = yield* projectionStore.getThreadShell(command.threadId).pipe(mapDispatchError(command));
+      const reject = (cause: string) => new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+      if (
+        command.worktreePath !== null || command.branch !== null ||
+        thread.worktreePath === null || thread.branch === null ||
+        command.expectedWorktreePath !== thread.worktreePath || command.expectedBranch !== thread.branch ||
+        thread.archivedAt !== null || thread.settledAt !== null || thread.settledOverride === "settled" ||
+        isProviderNativeSubagentThread(thread) ||
+        run?.id !== command.recoverMissingWorktreeRunId ||
+        failure?.code !== WORKSPACE_MISSING_ERROR_CODE ||
+        failure.message !== missingWorkspaceMessage(thread.worktreePath)
+      ) return yield* reject("This worker no longer has the selected missing worktree.");
+      if (
+        !shell || shell.activeRunId !== null ||
+        projection.runs.some((candidate) => candidate.status === "queued") ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
+        (yield* stopReachedRun(command, command.threadId, run.id))
+      ) return yield* reject("The worker is busy, stopped or waiting for a decision. Its workspace was not changed.");
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (
+        Option.isNone(project) || project.value.deletedAt !== null ||
+        (yield* fileSystem.stat(project.value.workspaceRoot).pipe(mapDispatchError(command))).type !== "Directory"
+      ) return yield* reject("The project folder is unavailable.");
+      if (yield* fileSystem.exists(thread.worktreePath).pipe(mapDispatchError(command)))
+        return yield* reject("The worktree is back. Send a follow-up to keep using it.");
     }
     if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
       const records = yield* projectionStore

@@ -4,6 +4,8 @@
 
 ### Host
 
+- When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
+
 - Chat no longer shows internal browser completion markers in Codex progress updates.
 - Follow-ups can reach a project bot while it handles a worker update. They still queue when the provider cannot accept a live correction or a decision is pending.
 - Project bots can recover the original request behind older worker updates. They still cannot continue a stopped worker or bypass a pending approval.

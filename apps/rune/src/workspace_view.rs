@@ -2746,6 +2746,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(queue) = turn_control::queue(s, &c, column) {
             body = body.child(col().w_full().px(margin).pt(6.).items_center().child(queue));
         }
+        if let Some(recovery) = turn_control::worktree_recovery(s, &c, column) {
+            body = body.child(col().w_full().px(margin).pt(6.).items_center().child(recovery));
+        }
         if in_worker && let Some(error) = turn_control::error(s) {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));

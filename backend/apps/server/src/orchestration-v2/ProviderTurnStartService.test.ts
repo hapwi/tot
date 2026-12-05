@@ -732,15 +732,15 @@ effectIt.effect("offers recovery when Git cannot recreate the missing checkout",
       harness.createWorktree.mockImplementation(({ cwd, refName, path }) =>
         Effect.suspend(() => {
           const result = spawnSync("git", ["worktree", "add", path!, refName], { cwd, encoding: "utf8" });
-          return result.status === 0
-            ? Effect.succeed({} as never)
-            : Effect.fail(new GitCommandError({
-                operation: "GitVcsDriver.createWorktree",
-                command: "git worktree add",
-                cwd,
-                detail: result.stderr.trim(),
-                reason: "branch_checked_out_in_worktree",
-              }));
+          if (result.status === 0) return Effect.succeed({} as never);
+          expect(result.stderr).toContain("is already used by worktree");
+          return Effect.fail(new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd,
+            detail: result.stderr.trim(),
+            reason: "branch_checked_out_in_worktree",
+          }));
         }),
       );
       return harness;

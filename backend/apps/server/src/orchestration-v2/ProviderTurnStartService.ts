@@ -12,6 +12,8 @@ import {
   type OrchestrationV2TurnItem,
   RunId,
   ThreadId,
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
@@ -455,21 +457,15 @@ export const layer: Layer.Layer<
       }
       const { worktreePath, branch } = projection.thread;
       if (worktreePath !== null && branch !== null) {
-        const exists = yield* fileSystem
-          .exists(worktreePath)
-          .pipe(Effect.orElseSucceed(() => true));
-        if (!exists && (yield* isManagedWorktreePath(worktreePath))) {
+        const isMissing = () =>
+          fileSystem.exists(worktreePath).pipe(Effect.map((exists) => !exists), Effect.orElseSucceed(() => false));
+        if ((yield* isMissing()) && (yield* isManagedWorktreePath(worktreePath))) {
           const project = yield* projects.getById(projection.thread.projectId).pipe(
             Effect.map(Option.getOrUndefined),
             Effect.orElseSucceed(() => undefined),
           );
           if (project !== undefined) {
-            yield* Effect.logWarning("provider turn start recreating missing worktree", {
-              threadId: projection.thread.id,
-              worktreePath,
-              branch,
-            });
-            yield* gitWorkflow.pruneWorktrees({ cwd: project.workspaceRoot }).pipe(
+            const recreation = yield* gitWorkflow.pruneWorktrees({ cwd: project.workspaceRoot }).pipe(
               Effect.andThen(
                 gitWorkflow.createWorktree({
                   cwd: project.workspaceRoot,
@@ -477,16 +473,37 @@ export const layer: Layer.Layer<
                   path: worktreePath,
                 }),
               ),
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.failCause(cause)
-                  : Effect.logWarning("provider turn start failed to recreate worktree", {
-                      threadId: projection.thread.id,
-                      worktreePath,
-                      cause: Cause.pretty(cause),
-                    }),
-              ),
+              Effect.result,
             );
+            if (recreation._tag === "Failure") {
+              if (input.willRetry === true) return yield* recreation.failure;
+              const stillMissing = yield* isMissing();
+              yield* Effect.logWarning("provider turn start failed to recreate worktree", {
+                threadId: projection.thread.id,
+                worktreePath,
+                cause: recreation.failure,
+              });
+              yield* settleRunBeforeStart({
+                signal: "worktree-recreate-failure",
+                status: "failed",
+                now: yield* DateTime.now,
+                providerInstanceId: run.providerInstanceId,
+                itemProviderThreadId: providerThread.id,
+                item: {
+                  type: "error",
+                  title: "Could not restore the worktree",
+                  failure: makeProviderFailure({
+                    cause: recreation.failure,
+                    class: "provider_error",
+                    ...(stillMissing ? {
+                      code: WORKSPACE_MISSING_ERROR_CODE,
+                      message: missingWorkspaceMessage(worktreePath),
+                    } : {}),
+                  }),
+                },
+              });
+              return;
+            }
           }
         }
       }

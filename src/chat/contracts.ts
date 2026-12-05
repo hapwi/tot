@@ -63,6 +63,17 @@ export function rootProviderFailure(projection: ChatProjection, run: ChatRun) {
   return latest?.failure;
 }
 
+export function missingWorktreePath(
+  thread: Pick<ChatThread, "worktreePath" | "branch">,
+  failure: ReturnType<typeof rootProviderFailure> | null,
+) {
+  const { worktreePath, branch } = thread;
+  return worktreePath && branch && failure?.code === "t3_workspace_missing" &&
+    failure.message === `Worktree folder is missing: ${worktreePath}`
+    ? worktreePath
+    : null;
+}
+
 export type ChatRuntimeRequest = ChatProjection["runtimeRequests"][number];
 export type ChatThreadEvent = ChatMethods["orchestration.subscribeThread"]["event"];
 export type ChatCommand = ChatMethods["orchestration.dispatchCommand"]["input"];

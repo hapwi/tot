@@ -3377,6 +3377,7 @@ type ChatRecord192 = {
   expectedBranch?: (string | null) | null;
   expectedEmpty?: boolean | null;
   expectedIdle?: boolean | null;
+  recoverMissingWorktreeRunId?: string;
   limitRecovery?: (ChatRecord191 | null) | null;
   linkedPullRequest?: (ChatRecord68 | null) | null;
 };

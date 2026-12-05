@@ -1,4 +1,4 @@
-//! Stop and cancel requests carry the identity captured from the verified run.
+//! Worker controls carry the identity captured from the verified run.
 use super::{Colors, META, label};
 use crate::{Page, State, host::Host};
 use rune::{Cursor, El, Latest, col, el, row};
@@ -25,6 +25,12 @@ pub(crate) enum Target {
         thread: String,
         run: String,
     },
+    RecoverWorktree {
+        environment: String,
+        thread: String,
+        run: String,
+        path: String,
+    },
     Queued {
         environment: String,
         thread: String,
@@ -43,6 +49,7 @@ pub(crate) struct WorkerDetail {
     supports_exact_control: bool,
     #[serde(default)]
     queue: Vec<QueuedRun>,
+    missing_worktree: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +64,18 @@ struct QueuedRun {
 }
 
 impl WorkerDetail {
+    fn recover_worktree(&self) -> Option<Target> {
+        if self.status != "failed" || !self.queue.is_empty() {
+            return None;
+        }
+        Some(Target::RecoverWorktree {
+            environment: self.environment_id.clone(),
+            thread: self.thread_id.clone(),
+            run: self.run_id.clone(),
+            path: self.missing_worktree.clone()?,
+        })
+    }
+
     fn queued(&self, run_id: &str) -> Option<Target> {
         (self.supports_exact_control
             && self
@@ -156,6 +175,14 @@ impl Target {
                 "/api/agent/stop",
                 json!({"threadId":thread,"runId":run,"stopMode":"stop"}),
             ),
+            Self::RecoverWorktree { environment, thread, run, path } => (
+                "/api/agent/native-control",
+                json!({
+                    "action": "recover-worktree",
+                    "environmentId": environment, "threadId": thread, "runId": run,
+                    "worktreePath": path,
+                }),
+            ),
             Self::Paused {
                 environment,
                 thread,
@@ -179,7 +206,8 @@ impl Target {
             Self::Main { .. } | Self::Submitted { .. } => None,
             Self::Project { thread, .. } | Self::Worker { thread, .. }
             | Self::Paused { thread, .. }
-            | Self::Queued { thread, .. } => Some(thread),
+            | Self::Queued { thread, .. }
+            | Self::RecoverWorktree { thread, .. } => Some(thread),
         }
     }
     fn visible_in(&self, page: &Page) -> bool {
@@ -230,15 +258,15 @@ impl Control {
                 .as_ref()
                 .is_some_and(|(sent, _)| sent == target)
     }
-    fn stop(&mut self, target: Target, host: Host, wake: Option<&rune::Waker>) {
+    fn send(&mut self, target: Target, host: Host, wake: Option<&rune::Waker>) {
         if self.busy(&target) {
             return;
         }
         let (answer, delivery) = mpsc::channel();
         let wake = wake.cloned();
         let requested = target.clone();
-        let started = std::thread::Builder::new().name("tot-interrupt".into()).spawn(move || {
-            let _ = answer.send(host.interrupt_turn(&requested));
+        let started = std::thread::Builder::new().name("tot-turn-control".into()).spawn(move || {
+            let _ = answer.send(host.send_turn_control(&requested));
             if let Some(wake) = wake { wake(); }
         });
         match started {
@@ -301,7 +329,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         match delivery.try_recv() {
             Ok(result) => Some((index, result)),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some((index, Err("The stop request was interrupted.".into()))),
+            Err(TryRecvError::Disconnected) => Some((index, Err("The worker control request was interrupted.".into()))),
         }
     });
     if let Some((index, result)) = completed {
@@ -316,6 +344,9 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                             detail.queue.retain(|entry| entry.run_id != *run)
                         }
                         Target::Paused { .. } => detail.status = "stopped".into(),
+                        Target::RecoverWorktree { run, .. } if run == &detail.run_id => {
+                            detail.missing_worktree = None
+                        }
                         _ => {}
                     }
                 }
@@ -325,6 +356,8 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 state.cooling = Some((target.clone(), now + 6.));
                 let message = if matches!(target, Target::Queued { .. }) {
                     "Waiting for the host to confirm cancellation."
+                } else if matches!(target, Target::RecoverWorktree { .. }) {
+                    "Waiting for the host to confirm the workspace change."
                 } else {
                     "Waiting for the host to confirm the stop."
                 };
@@ -395,7 +428,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .on_press(move |s: &mut State| {
                 if Target::current(s).as_ref() == Some(&target) {
                     s.turn_control
-                        .stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                        .send(target.clone(), s.host.clone(), s.wake.as_ref());
                 }
             }),
     )
@@ -427,7 +460,7 @@ pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
             )
             .on_press(move |s: &mut State| {
                 if Target::composer(s).as_ref() == Some(&target) {
-                    s.turn_control.stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                    s.turn_control.send(target.clone(), s.host.clone(), s.wake.as_ref());
                 }
             }),
     )
@@ -484,7 +517,7 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
                             == Some(&target)
                         {
                             s.turn_control
-                                .stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                                .send(target.clone(), s.host.clone(), s.wake.as_ref());
                         }
                     }),
             );
@@ -507,6 +540,43 @@ pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
     )
 }
 
+pub(super) fn worktree_recovery(s: &State, c: &Colors, width: f32) -> Option<El> {
+    let target = s.turn_control.detail(s)?.recover_worktree()?;
+    let pending = s.turn_control.pending_on(&target);
+    Some(
+        col()
+            .key("worker-worktree-recovery")
+            .w(width)
+            .gap(5.)
+            .px(12.)
+            .py(8.)
+            .radius(8.)
+            .fill(c.card)
+            .child(label("Worktree unavailable", META, c.text))
+            .child(label("Restore the worktree to keep using it, or switch this thread to the project’s shared folder. Switching won’t replay the failed message.", META, c.secondary).w_full())
+            .child(
+                row()
+                    .key("recover-worker-worktree")
+                    .min_h(32.)
+                    .px(8.)
+                    .items_center()
+                    .radius(7.)
+                    .role("button")
+                    .label("Use project folder")
+                    .focusable(true)
+                    .disabled(pending)
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(c.hover)
+                    .child(label(if pending { "Switching…" } else { "Use project folder" }, META, c.text))
+                    .on_press(move |s: &mut State| {
+                        if s.turn_control.detail(s).and_then(WorkerDetail::recover_worktree).as_ref() == Some(&target) {
+                            s.turn_control.send(target.clone(), s.host.clone(), s.wake.as_ref());
+                        }
+                    }),
+            ),
+    )
+}
+
 pub(super) fn error(s: &State) -> Option<&str> {
     if let Some((target, msg)) = &s.turn_control.error
         && s.can_operate
@@ -518,6 +588,9 @@ pub(super) fn error(s: &State) -> Option<&str> {
                     .and_then(|detail| detail.queued(run))
                     .as_ref()
                     == Some(target)
+            }
+            Target::RecoverWorktree { .. } => {
+                s.turn_control.detail(s).and_then(WorkerDetail::recover_worktree).as_ref() == Some(target)
             }
             Target::Submitted { .. } => target.visible_in(&s.page),
             _ => Target::current(s).as_ref() == Some(target),
@@ -550,6 +623,52 @@ mod tests {
         let (_sender, pending) = mpsc::channel();
         s.turn_control.sending.push((Target::Submitted { project: None, message: "main".into() }, pending));
         assert!(!s.turn_control.busy(&current));
+    }
+
+    #[test]
+    fn missing_worktree_recovery_uses_the_exact_failed_worker_and_path() {
+        let detail: WorkerDetail = serde_json::from_value(json!({
+            "environmentId":"env", "threadId":"worker", "runId":"failed", "status":"failed",
+            "missingWorktree":"/managed/checkout"
+        })).unwrap();
+        assert_eq!(detail.recover_worktree().unwrap().request(), (
+            "/api/agent/native-control",
+            json!({"action":"recover-worktree","environmentId":"env","threadId":"worker",
+                "runId":"failed","worktreePath":"/managed/checkout"}),
+        ));
+        let mut stale = detail;
+        stale.status = "running".into();
+        assert!(stale.recover_worktree().is_none());
+    }
+
+    #[test]
+    fn missing_worktree_recovery_fits_the_worker_view_and_disappears_when_read_only() {
+        use crate::tests::{find, settle, state};
+        use rune::{Env, Runtime};
+
+        for (size, embedded) in [((1040., 740.), false), ((390., 844.), true)] {
+            let mut s = state("http://127.0.0.1:1", embedded);
+            s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+            s.rail_hidden = true;
+            s.can_operate = true;
+            s.turn_control.worker_thread = Some("child".into());
+            s.turn_control.detail = Some(serde_json::from_value(json!({
+                "environmentId":"env", "threadId":"child", "runId":"run", "status":"failed",
+                "missingWorktree":"/managed/project/child",
+            })).unwrap());
+            let mut rt = Runtime::new(s, super::super::view, size, Env::new(true, 1.));
+            settle(&mut rt);
+            let card = find(&rt, "worker-worktree-recovery").unwrap();
+            let button = rt.elements().into_iter()
+                .find(|element| element.key.as_deref() == Some("recover-worker-worktree"))
+                .unwrap();
+            assert_eq!(button.label.as_deref(), Some("Use project folder"));
+            assert!(card[0] >= 0. && card[0] + card[2] <= size.0);
+            assert!(button.rect[1] + button.rect[3] <= size.1);
+            rt.update(|s, _| s.can_operate = false);
+            settle(&mut rt);
+            assert!(find(&rt, "recover-worker-worktree").is_none());
+        }
     }
 
     #[test]
