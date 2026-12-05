@@ -543,7 +543,7 @@ impl State {
     }
 
     fn clear_live_unread_if_active(&mut self) -> bool {
-        if self.editor.focused && self.window_focused
+        if !self.work_area_state.inset_pulls_open && self.editor.focused && self.window_focused
             && matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: true, .. } | UnreadVisit::Placed { live: true, .. })) {
             self.unread_visit = None;
             return true;
@@ -581,7 +581,7 @@ impl State {
 
     fn mark_visible_reply_read(&mut self) -> bool {
         if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
-            !workspace_view::conversation_shown(self) || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
+            !workspace_view::conversation_shown(self) || self.work_area_state.inset_pulls_open || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { .. } | UnreadVisit::Placed { reveal: true, .. })) { return false; }
         // Scroll geometry updates before the at-bottom notification is dispatched.
         let [offset, end] = self.transcript_scroll.get();
@@ -809,10 +809,16 @@ impl State {
         self.switch_conversation(page);
         self.capture_unread_visit();
     }
+    fn close_project_pulls(&mut self) {
+        self.work_area_state.inset_pulls_open = false;
+        self.restore_scroll = Some(self.away_from_latest.then(|| self.transcript_scroll.get()[0]));
+    }
+
     fn switch_conversation(&mut self, page: Page) {
         if self.page == page {
             return;
         }
+        self.work_area_state.inset_pulls_open = false;
         self.unread_visit = None;
         let scroll_y = self.away_from_latest.then(|| self.transcript_scroll.get()[0]);
         self.away_from_latest = false;
@@ -1281,6 +1287,8 @@ impl State {
             self.sidebar = false;
         } else if self.show_team {
             self.show_team = false;
+        } else if self.work_area_state.inset_pulls_open && workspace_view::conversation_shown(self) {
+            self.close_project_pulls();
         } else if self.work_area {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
@@ -1742,6 +1750,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.clear_live_unread_if_active();
     if unread_inputs_changed { changed |= s.place_unread_divider(); }
     if workspace_view::conversation_shown(s)
+        && !s.work_area_state.inset_pulls_open
         && !(s.narrow.get() && s.sidebar)
         && let Some(UnreadVisit::Placed { reveal, .. }) = &mut s.unread_visit
         && *reveal
@@ -1805,7 +1814,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let work_area_seen = s.window_actions.visible && s.work_area;
     let new_tab = work_area_seen && s.work_area_state.is_browser_visible() && s.browser.start_page_shown();
     let project = work_area_seen && s.work_area_state.is_project_visible();
-    if let Some(d) = s.work_area_state.refresh_live_pages(new_tab, project, std::time::Instant::now()) {
+    let wall_now = std::time::Instant::now();
+    let inset_seen = s.window_actions.visible && workspace_view::conversation_shown(s)
+        && s.phone_host.as_ref().is_none_or(|host| (host.visible)())
+        && !(s.narrow.get() && (s.sidebar || s.show_team))
+        && matches!(&s.page, Page::Project(id) if s.catalog.project_bots.iter().any(|bot|
+            &bot.id == id && s.work_area_state.inset_pull_project().is_some_and(|(_, project)|
+                bot.project_id.as_deref() == Some(project.project_id.as_str()))));
+    if let Some(d) = s.work_area_state.refresh_visible_pulls(inset_seen, project, wall_now) {
+        next_wake = next_wake.min(d);
+    }
+    if let Some(d) = s.work_area_state.refresh_live_pages(new_tab, project, wall_now) {
         next_wake = next_wake.min(d);
     }
     if s.surfaces.is_waiting_for_pairing() {

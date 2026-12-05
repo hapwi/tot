@@ -9,8 +9,8 @@ use super::models::{
 pub(crate) use super::artifact::ProjectArtifact;
 use super::avatars::PullAvatars;
 use crate::{
-    work_area::{ProjectSubView, WorkAreaState, WorkTabKind},
-    work_area_client::WorkAreaClient,
+    work_area::{ProjectSubView, ProjectTab, WorkAreaState, WorkTab, WorkTabKind},
+    work_area_client::{WorkAreaClient, WorkAreaReadError},
 };
 use rune::{Latest, TextEdit};
 use std::time::{Duration, Instant};
@@ -22,6 +22,8 @@ pub const LIVE_PAGES_PROJECT: Duration = Duration::from_secs(6);
 /// A failed read keeps the last verified list this long; a server is not gone because one
 /// discovery pass failed.
 const LIVE_PAGES_KEPT: Duration = Duration::from_secs(30);
+const PULL_REFRESH: Duration = Duration::from_secs(15);
+const PULL_RETRY: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,7 @@ pub struct PullRequestListState {
     pub list_key: String,
     pub loading: bool,
     pub error: Option<String>,
+    next_refresh: Option<Instant>,
 }
 
 impl Default for PullRequestListState {
@@ -74,6 +77,7 @@ impl Default for PullRequestListState {
             list_key: String::new(),
             loading: false,
             error: None,
+            next_refresh: None,
         }
     }
 }
@@ -94,6 +98,7 @@ pub struct PullRequestState {
     pub detail: Option<PullRequestDetail>,
     pub loading: bool,
     pub error: Option<String>,
+    next_refresh: Option<Instant>,
     pub tab: PullRequestTab,
     /// The changed file open full height, or the file list.
     pub file: Option<String>,
@@ -119,8 +124,9 @@ impl PullRequestState {
         Self {
             number,
             detail: None,
-            loading: true,
+            loading: false,
             error: None,
+            next_refresh: None,
             tab: PullRequestTab::Conversation,
             file: None,
             patches: None,
@@ -172,9 +178,9 @@ pub struct ProjectExtra {
 struct DetailJobs {
     brief: Latest<Result<Brief, String>>,
     artifact: Latest<(WorkAreaClient, Result<ProjectArtifact, String>)>,
-    pulls: Latest<(String, Result<PullRequestList, String>)>,
-    pulls_search: Latest<(String, Result<PullRequestList, String>)>,
-    pull: Latest<(u64, Result<PullRequestDetail, String>)>,
+    pulls: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
+    pulls_search: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
+    pull: Latest<(u64, Result<PullRequestDetail, WorkAreaReadError>)>,
     patch: Latest<(u64, String, Result<PatchResponse, String>)>,
     action: Latest<(u64, &'static str, Result<PullRequestDetail, String>)>,
 }
@@ -194,6 +200,20 @@ impl Default for DetailJobs {
 }
 
 impl ProjectExtra {
+    pub(crate) fn reset_pulls(&mut self, wake: Option<&rune::Waker>) {
+        self.jobs.pulls.cancel();
+        self.jobs.pulls_search.cancel();
+        self.jobs.pull.cancel();
+        self.jobs.patch.cancel();
+        self.jobs.action.cancel();
+        self.pulls = PullRequestListState::default();
+        self.pull = None;
+        self.avatars = PullAvatars::default();
+        if let Some(wake) = wake {
+            self.avatars.set_waker(wake);
+        }
+    }
+
     pub fn set_waker(&self, wake: &rune::Waker) {
         self.jobs.brief.set_waker(wake.clone());
         self.jobs.artifact.set_waker(wake.clone());
@@ -227,6 +247,62 @@ fn pr_number(number: u64) -> String {
 }
 
 impl WorkAreaState {
+    pub(crate) fn inset_pull_project(&self) -> Option<(u64, &ProjectTab)> {
+        let tab = self.inset_pulls.as_ref()?;
+        match &tab.kind {
+            WorkTabKind::Project(project) if self.inset_pulls_open => Some((tab.id, project)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn open_inset_pulls(&mut self, project_id: &str, title: &str) {
+        if !matches!(&self.inset_pulls, Some(WorkTab { kind: WorkTabKind::Project(project), .. }) if project.project_id == project_id) {
+            let mut project = ProjectTab::new(project_id.to_owned(), title.to_owned());
+            project.view = ProjectSubView::PullRequests;
+            if let Some(wake) = self.waker() {
+                project.extra.set_waker(wake);
+            }
+            self.inset_pulls = Some(WorkTab {
+                id: crate::browser_engine::next_tab_id(),
+                kind: WorkTabKind::Project(Box::new(project)),
+            });
+        }
+        self.inset_pulls_open = true;
+    }
+
+    pub(crate) fn refresh_visible_pulls(
+        &mut self,
+        inset_visible: bool,
+        work_visible: bool,
+        now: Instant,
+    ) -> Option<Duration> {
+        if self.capabilities.as_ref().is_some_and(|caps| !caps.pull_requests) {
+            return None;
+        }
+        let inset = inset_visible.then(|| self.inset_pull_project().map(|(id, _)| id)).flatten();
+        let work = (work_visible && self.picker.is_none()).then(|| self.active_tab()).flatten()
+            .and_then(|tab| matches!(&tab.kind, WorkTabKind::Project(project) if project.view == ProjectSubView::PullRequests).then_some(tab.id));
+        let mut next = None;
+        for id in [inset, work].into_iter().flatten() {
+            let Some(extra) = self.extra_mut(id) else { continue };
+            let (loading, due, detail) = match &extra.pull {
+                Some(pull) if pull.busy.is_some() => continue,
+                Some(pull) => (pull.loading, pull.next_refresh, true),
+                None => (extra.pulls.loading, extra.pulls.next_refresh, false),
+            };
+            if loading { continue; }
+            if let Some(due) = due.filter(|due| *due > now) {
+                let wait = due - now;
+                next = Some(next.map_or(wait, |current: Duration| current.min(wait)));
+            } else if detail {
+                self.load_pull_request(id);
+            } else {
+                self.load_pull_requests(id, false);
+            }
+        }
+        next
+    }
+
     fn extra_mut(&mut self, tab_id: u64) -> Option<&mut ProjectExtra> {
         self.project_tab_mut(tab_id).map(|p| &mut p.extra)
     }
@@ -335,7 +411,6 @@ impl WorkAreaState {
         };
         let pulls = &mut extra.pulls;
         pulls.loading = true;
-        pulls.error = None;
         let key = pulls.key();
         let (state, search, limit) = (
             pulls.filter.wire(),
@@ -359,14 +434,16 @@ impl WorkAreaState {
             if !search.is_empty() {
                 query.push(("search", &search));
             }
-            let result = client.get_value("/api/workbench/github/pull-requests", &query);
+            let result = client.read_pull_requests("/api/workbench/github/pull-requests", &query);
             (key, result)
         });
     }
 
     pub fn set_pull_request_filter(&mut self, tab_id: u64, filter: PullRequestFilter) {
         if let Some(extra) = self.extra_mut(tab_id) {
+            if extra.pulls.filter == filter { return; }
             extra.pulls.filter = filter;
+            extra.pulls.error = None;
             extra.pulls.limit = PULL_REQUEST_PAGE;
         }
         self.load_pull_requests(tab_id, false);
@@ -382,6 +459,7 @@ impl WorkAreaState {
             return;
         }
         extra.pulls.applied_search = search;
+        extra.pulls.error = None;
         extra.pulls.limit = PULL_REQUEST_PAGE;
         self.load_pull_requests(tab_id, true);
     }
@@ -395,6 +473,7 @@ impl WorkAreaState {
 
     pub fn more_pull_requests(&mut self, tab_id: u64) {
         if let Some(extra) = self.extra_mut(tab_id) {
+            if extra.pulls.loading || extra.pulls.limit >= 100 { return; }
             extra.pulls.limit = (extra.pulls.limit + PULL_REQUEST_PAGE).min(100);
         }
         self.load_pull_requests(tab_id, false);
@@ -404,6 +483,8 @@ impl WorkAreaState {
         let Some(extra) = self.extra_mut(tab_id) else {
             return;
         };
+        extra.jobs.pull.cancel();
+        extra.jobs.patch.cancel();
         extra.pull = Some(PullRequestState::new(number));
         self.load_pull_request(tab_id);
     }
@@ -417,7 +498,6 @@ impl WorkAreaState {
             extra.jobs.pull.cancel();
             extra.jobs.patch.cancel();
         }
-        self.load_pull_requests(tab_id, false);
     }
 
     pub fn load_pull_request(&mut self, tab_id: u64) {
@@ -431,17 +511,16 @@ impl WorkAreaState {
         let Some(pull) = extra.pull.as_mut() else {
             return;
         };
-        if pull.busy.is_some() {
+        if pull.busy.is_some() || pull.loading {
             return;
         }
         pull.loading = true;
-        pull.error = None;
         let number = pull.number;
         extra
             .jobs
             .pull
             .request((number, project_id), move |(n, pid)| {
-                let result = client.get_value(
+                let result = client.read_pull_requests(
                     "/api/workbench/github/pull-request",
                     &[("projectId", &pid), ("number", &pr_number(n))],
                 );
@@ -529,7 +608,7 @@ impl WorkAreaState {
         let Some(pull) = extra.pull.as_mut() else {
             return;
         };
-        if pull.busy.is_some() || !pull.detail.as_ref().is_some_and(|detail| detail.can_write) {
+        if pull.busy.is_some() || pull.error.is_some() || !pull.detail.as_ref().is_some_and(|detail| detail.can_write) {
             return;
         }
         if let PullRequestAction::Merge { method, head_sha } = &action
@@ -602,11 +681,13 @@ impl WorkAreaState {
     }
 
     /// Applies landed answers. True when something on screen changed.
-    pub(crate) fn poll_project_views(&mut self) -> bool {
+    pub(crate) fn poll_project_views(&mut self, work_open: bool) -> bool {
         let mut changed = false;
         let mut reload_patches = Vec::new();
-        let active = self.active_tab().map(|tab| tab.id);
-        for tab in &mut self.tabs {
+        let active = self.active_tab().filter(|_| work_open && self.picker.is_none()).map(|tab| tab.id);
+        let inset = self.inset_pull_project().map(|(id, _)| id);
+        let mut reload_lists = Vec::new();
+        for tab in self.tabs.iter_mut().chain(&mut self.inset_pulls) {
             let WorkTabKind::Project(project) = &mut tab.kind else {
                 continue;
             };
@@ -636,13 +717,17 @@ impl WorkAreaState {
             {
                 if extra.pulls.key() == key {
                     extra.pulls.loading = false;
+                    extra.pulls.next_refresh = Some(Instant::now() + if result.is_ok() { PULL_REFRESH } else { PULL_RETRY });
                     match result {
                         Ok(list) => {
                             extra.pulls.list = Some(list);
                             extra.pulls.list_key = key;
                             extra.pulls.error = None;
                         }
-                        Err(error) => extra.pulls.error = Some(error),
+                        Err(error) => {
+                            if !error.transient { extra.pulls.list = None; }
+                            extra.pulls.error = Some(error.message);
+                        }
                     }
                     changed = true;
                 }
@@ -650,7 +735,7 @@ impl WorkAreaState {
             let detail = extra.jobs.pull.take();
             let patch = extra.jobs.patch.take();
             let action = extra.jobs.action.take();
-            if active == Some(tab.id) && project.view == ProjectSubView::PullRequests {
+            if (active == Some(tab.id) || inset == Some(tab.id)) && project.view == ProjectSubView::PullRequests {
                 changed |= extra.avatars.poll(extra.pulls.shown(), extra.pull.as_ref());
             }
             let Some(pull) = &mut extra.pull else { continue };
@@ -659,12 +744,19 @@ impl WorkAreaState {
                 && pull.number == number
             {
                 pull.loading = false;
+                pull.next_refresh = Some(Instant::now() + if result.is_ok() { PULL_REFRESH } else { PULL_RETRY });
                 match result {
                     Ok(detail) => {
-                        accept_detail(pull, detail);
-                        refreshed = true;
+                        refreshed = accept_detail(pull, detail);
                     }
-                    Err(error) => pull.error = Some(error),
+                    Err(error) => {
+                        if !error.transient {
+                            pull.detail = None;
+                            pull.patches = None;
+                        }
+                        pull.confirming_merge = false;
+                        pull.error = Some(error.message);
+                    }
                 }
                 changed = true;
             }
@@ -700,16 +792,23 @@ impl WorkAreaState {
                         if matches!(name, "comment" | "approve" | "request-changes") {
                             pull.comment = TextEdit::new("");
                         }
-                        accept_detail(pull, detail);
-                        refreshed = true;
+                        refreshed |= accept_detail(pull, detail);
+                        pull.next_refresh = Some(Instant::now() + PULL_REFRESH);
+                        reload_lists.push(tab.id);
                     }
-                    Err(error) => pull.action_error = Some(error),
+                    Err(error) => {
+                        pull.action_error = Some(error);
+                        pull.next_refresh = None;
+                    }
                 }
                 changed = true;
             }
             if refreshed && let Some(file) = pull.file.clone() {
                 reload_patches.push((tab.id, file));
             }
+        }
+        for tab_id in reload_lists {
+            self.load_pull_requests(tab_id, false);
         }
         for (tab_id, file) in reload_patches {
             self.open_pull_request_file(tab_id, Some(file));
@@ -737,7 +836,15 @@ impl WorkAreaState {
 }
 
 /// Shows a refreshed pull request and keeps choices that still apply to it.
-fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) {
+fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool {
+    let head_changed = pull.detail.as_ref().is_none_or(|old| old.head_sha != detail.head_sha);
+    if head_changed {
+        pull.confirming_merge = false;
+        pull.patch_error = None;
+    }
+    if pull.file.as_ref().is_some_and(|path| !detail.files.iter().any(|file| &file.path == path)) {
+        pull.file = None;
+    }
     if !detail.merge_methods.contains(&pull.merge_method) {
         pull.merge_method = detail.merge_methods.first().cloned().unwrap_or_default();
     }
@@ -750,6 +857,7 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) {
     }
     pull.error = None;
     pull.detail = Some(detail);
+    head_changed
 }
 
 /// What an accepted action did, read from the pull request the host returned.

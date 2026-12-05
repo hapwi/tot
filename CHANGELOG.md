@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Removed unused sidebar, goal card, and worker panel code without changing the current interface.
+
 ### Host
 
 - When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
@@ -70,6 +74,7 @@
 
 ### Desktop
 
+- Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
 - Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.

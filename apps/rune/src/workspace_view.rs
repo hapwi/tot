@@ -2224,6 +2224,46 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
     let header_width = (column - leading_room).max(1.);
 
+    if !mini
+        && matches!(s.page, Page::Project(_))
+        && let Some((id, project_tab)) = s.work_area_state.inset_pull_project()
+        && project.and_then(|p| p.project_id.as_deref()) == Some(project_tab.project_id.as_str())
+    {
+        let supported = s.work_area_state.capabilities.as_ref().is_none_or(|caps| caps.pull_requests);
+        let back = recessed(row()
+            .key("project-pulls-back")
+            .h(if narrow { 44. } else { WORKER_BACK_H })
+            .role("button")
+            .label("Back to messages")
+            .help("Back to messages")
+            .focusable(true)
+            .press_on_return()
+            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                s.close_project_pulls();
+                tx.focus_when_shown("project-pulls-open", false);
+            })
+            .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary))
+            .child(label("Chat", META, c.secondary)), &c);
+        let bar = row().key("project-pulls-heading").w_full().min_h(if narrow { 46. } else { 30. })
+            .gap(10.).items_center().child(back)
+            .child(label("Pull requests", TITLE, c.text).shrink().min_w(0.).max_lines(1));
+        let header = col().w_full().pt(if narrow { 2. } else { DESKTOP_CHAT_HEADER_TOP })
+            .pb(if narrow { 4. } else { 9. }).border_sides([0., 0., 1., 0.], c.edge_soft);
+        let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
+            else { header.items_center() };
+        let panel = col().key("project-pulls-pane").grow(1.).shrink().min_w(0.).h_full()
+            .child(header.child(el().w(header_width).child(bar)))
+            .child(col().w_full().grow(1.).min_h(0.).child(
+                crate::work_area_project::view::pull_requests_view(
+                    id, project_tab, supported, &c, narrow || panel_width < 560.,
+                    |s: &mut State| &mut s.work_area_state,
+                ),
+            ));
+        let root = root.child(chat_slot(panel_frame(panel, &c)));
+        let root = if bench_split { root.child(work_space()) } else { root };
+        return finish(root, None, chat_dock);
+    }
+
     let mut header_col = col()
         .w(header_width)
         .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
@@ -2281,7 +2321,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     } else if in_worker {
         worker_role.as_deref()
-    } else if project.is_some() {
+    } else if project.is_some() && (header_width >= 330. || mini) {
         Some("Project bot")
     } else if persona.is_some() {
         Some("Persona")
@@ -2441,6 +2481,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .child(team_face));
 
+    }
+    if matches!(s.page, Page::Project(_))
+        && let Some((project, project_id)) = project.and_then(|p| p.project_id.as_ref().map(|id| (p, id)))
+    {
+        let (project_id, title) = (project_id.clone(), project.name.clone());
+        let face = recessed(row().size(30., 28.).justify_center()
+            .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary)), &c).px(0.);
+        heading = heading.child(el().key("project-pulls-open")
+            .size(if narrow { 44. } else { 30. }, if narrow { 44. } else { 28. })
+            .center().cursor(Cursor::Pointer)
+            .role("button").label("Pull requests").help("Pull requests")
+            .focusable(true).press_on_return()
+            .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                s.work_area_state.open_inset_pulls(&project_id, &title);
+                tx.focus_when_shown("project-pulls-back", false);
+            })
+            .child(face));
     }
     let header = col()
         .key("conversation-header")

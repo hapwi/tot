@@ -15,6 +15,11 @@ use std::{io::Read, sync::OnceLock, time::Duration};
 #[cfg(test)]
 pub(crate) mod project_fixture;
 
+pub(crate) struct WorkAreaReadError {
+    pub message: String,
+    pub transient: bool,
+}
+
 #[derive(Clone)]
 pub struct WorkAreaClient {
     origin: Url,
@@ -106,6 +111,10 @@ impl WorkAreaClient {
     }
 
     fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+        self.checked_response(request).map_err(|error| error.message)
+    }
+
+    fn checked_response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, WorkAreaReadError> {
         let mut request = request.header("origin", &self.request_origin);
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
@@ -115,7 +124,7 @@ impl WorkAreaClient {
         }
         let response = request
             .send()
-            .map_err(|_| "Could not reach the Tot host.")?;
+            .map_err(|_| WorkAreaReadError { message: "Could not reach the Tot host.".into(), transient: true })?;
         if !response.status().is_success() {
             let status = response.status();
             let detail = response
@@ -131,7 +140,10 @@ impl WorkAreaClient {
                         msg
                     }
                 });
-            return Err(detail.unwrap_or_else(|| format!("The host returned {status}.")));
+            return Err(WorkAreaReadError {
+                message: detail.unwrap_or_else(|| format!("The host returned {status}.")),
+                transient: matches!(status.as_u16(), 408 | 429 | 500 | 502 | 504),
+            });
         }
         if !self.instance.is_empty()
             && response
@@ -140,7 +152,7 @@ impl WorkAreaClient {
                 .and_then(|s| s.to_str().ok())
                 != Some(&self.instance)
         {
-            return Err("The host identity changed. Reconnect to Tot.".into());
+            return Err(WorkAreaReadError { message: "The host identity changed. Reconnect to Tot.".into(), transient: false });
         }
         Ok(response)
     }
@@ -277,6 +289,20 @@ impl WorkAreaClient {
         query: &[(&str, &str)],
     ) -> Result<T, String> {
         self.get_json(path, query)
+    }
+
+    pub(crate) fn read_pull_requests<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, WorkAreaReadError> {
+        let url = self.url(path, query).map_err(|message| WorkAreaReadError { message, transient: false })?;
+        self.checked_response(self.client.get(url).header("accept", "application/json"))?
+            .json()
+            .map_err(|_| WorkAreaReadError {
+                message: "The host returned an unreadable workbench response.".into(),
+                transient: true,
+            })
     }
 
     /// A JSON `POST` with the same origin, credential and host-identity checks as reads.

@@ -153,7 +153,7 @@ pub struct ProjectTab {
 }
 
 impl ProjectTab {
-    fn new(project_id: String, project_title: String) -> Self {
+    pub(crate) fn new(project_id: String, project_title: String) -> Self {
         Self {
             project_id,
             project_title,
@@ -336,6 +336,8 @@ pub struct WorkAreaState {
     host: Host,
     wake: Option<rune::Waker>,
     pub tabs: Vec<WorkTab>,
+    pub(crate) inset_pulls: Option<WorkTab>,
+    pub(crate) inset_pulls_open: bool,
     /// `None` shows the Launcher.
     pub active: Option<usize>,
     pub picker: Option<PickerKind>,
@@ -705,6 +707,8 @@ impl WorkAreaState {
             host,
             wake: None,
             tabs: vec![],
+            inset_pulls: None,
+            inset_pulls_open: false,
             active: None,
             picker: None,
             picker_filter: TextEdit::new(""),
@@ -739,13 +743,22 @@ impl WorkAreaState {
     pub(crate) fn waker(&self) -> Option<&rune::Waker> { self.wake.as_ref() }
 
     pub fn set_client(&mut self, client: WorkAreaClient) {
+        if !self.client.same_connection(&client) {
+            self.inset_pulls = None;
+            self.inset_pulls_open = false;
+            for tab in &mut self.tabs {
+                if let WorkTabKind::Project(project) = &mut tab.kind {
+                    project.extra.reset_pulls(self.wake.as_ref());
+                }
+            }
+        }
         self.client = client;
     }
 
     pub fn set_waker(&mut self, wake: rune::Waker) {
         self.capabilities_job.set_waker(wake.clone());
         self.project_jobs.set_waker(wake.clone());
-        for tab in &self.tabs {
+        for tab in self.tabs.iter().chain(&self.inset_pulls) {
             if let WorkTabKind::Project(p) | WorkTabKind::File(p) = &tab.kind {
                 p.extra.set_waker(&wake);
                 p.local.set_waker(&wake);
@@ -1119,7 +1132,7 @@ impl WorkAreaState {
     }
 
     pub(crate) fn project_tab_mut(&mut self, tab_id: u64) -> Option<&mut ProjectTab> {
-        self.tabs.iter_mut().find_map(|t| {
+        self.tabs.iter_mut().chain(&mut self.inset_pulls).find_map(|t| {
             if t.id == tab_id
                 && let WorkTabKind::Project(p) | WorkTabKind::File(p) = &mut t.kind
             {
@@ -1835,7 +1848,7 @@ impl WorkAreaState {
     }
 
     pub fn poll(&mut self, catalog: &Catalog, open: bool) -> bool {
-        let mut changed = self.poll_project_views();
+        let mut changed = self.poll_project_views(open);
         let active = self.active.filter(|_| open && self.picker.is_none());
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if let WorkTabKind::Record(r) = &mut tab.kind { changed |= r.poll(&self.host, active == Some(idx)); }

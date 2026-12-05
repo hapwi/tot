@@ -1719,3 +1719,30 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     assert_eq!(wa.refresh_live_pages(true, false, t6), Some(LIVE_PAGES_NEW_TAB));
     land_live_reads(&mut wa, &catalog, &server, 7);
 }
+
+#[test]
+fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
+    for width in [1240., 390.] {
+        let mut rt = app(width);
+        rt.state.catalog = sample_catalog();
+        let channel = crate::Page::Project(rt.state.catalog.project_bots[0].id.clone());
+        rt.state.open(channel.clone());
+        rt.state.editor = rune::TextEdit::new("Unsent project message");
+        rt.invalidate();
+        settle_app(&mut rt);
+        let nodes = rt.elements();
+        let rect = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap().rect;
+        let [x, y, w, h] = rect("project-pulls-open");
+        let [left, top, width, height] = rect("conversation-header");
+        assert!(x >= left && y >= top && x + w <= left + width && y + h <= top + height);
+        assert!(x > left + width / 2.);
+        assert!(on(&rt, "transcript"));
+        click_app(&mut rt, "project-pulls-open");
+        assert!(on(&rt, "project-pulls-back") && on(&rt, "pulls-loading"));
+        assert!(!on(&rt, "transcript") && !rt.state.work_area);
+        assert_eq!(rt.state.page, channel);
+        click_app(&mut rt, "project-pulls-back");
+        assert!(on(&rt, "transcript") && !on(&rt, "project-pulls-pane"));
+        assert_eq!(rt.state.editor.text, "Unsent project message");
+    }
+}
