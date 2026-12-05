@@ -612,8 +612,17 @@ fn in_flight_shows_saved_unfinished_work_without_a_running_worker() {
         assert!(find(&rt, "attention/Blocked/workspace").is_some());
         assert!(find(&rt, "attention-retry/held").is_none());
         assert!(find(&rt, "attention-retry/workspace").is_none());
+        assert!(find(&rt, "attention-dismiss/held").is_none());
+        assert!(find(&rt, "attention-dismiss/review").is_none());
         assert!(items.iter().any(|item| item.role == "button" &&
             item.label.as_deref() == Some("Draft retry in project chat for Integrate the fix")));
+        let [x, y, w, h] = find(&rt, "unfinished/blocked").unwrap();
+        let [retry_x, retry_y, _, _] = find(&rt, "attention-retry/blocked").unwrap();
+        if width == 390. {
+            assert!(retry_y >= y + h, "actions stack below the copy in a narrow window");
+        } else {
+            assert!(retry_x >= x + w && retry_y < y + h, "actions sit alongside the copy in a wide window");
+        }
         press(&mut rt, "attention-dismiss/blocked");
         settle(&mut rt);
         assert!(find(&rt, "attention-confirm/blocked").is_some());
@@ -628,8 +637,51 @@ fn in_flight_shows_saved_unfinished_work_without_a_running_worker() {
 }
 
 #[test]
-fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
-    use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, time::{Duration, Instant}};
+fn in_flight_dismiss_confirmation_follows_the_input_method() {
+    for width in [390., 1050.] {
+        let mut rt = Runtime::new(unfinished_fixture(), view, (width, 740.), Env::new(true, 1.));
+        settle(&mut rt);
+        let dismiss = "attention-dismiss/blocked";
+        let cancel = "attention-cancel/blocked";
+        let confirm = "attention-confirm/blocked";
+        let focus_is = |rt: &Runtime<super::State>, key: &str, visible: bool| {
+            let element = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert_eq!((element.focused, element.focus_visible), (true, visible), "{width}px: {key}");
+        };
+        let [x, y, w, h] = find(&rt, dismiss).unwrap();
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.frame(0.);
+        assert!(find(&rt, confirm).is_none(), "pressing down must not confirm or replace the button");
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(&mut rt);
+        focus_is(&rt, cancel, false);
+        assert!(rt.state.attention.acting.is_none());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(confirm) && e.role == "button" &&
+            e.label.as_deref() == Some("Confirm dismissal of Integrate the fix")));
+
+        press(&mut rt, cancel);
+        settle(&mut rt);
+        focus_is(&rt, dismiss, false);
+        assert!(find(&rt, confirm).is_none());
+        let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
+        rt.key(enter.clone());
+        settle(&mut rt);
+        focus_is(&rt, cancel, true);
+        rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+        rt.frame(0.);
+        focus_is(&rt, confirm, true);
+        rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
+        rt.frame(0.);
+        focus_is(&rt, cancel, true);
+        rt.key(enter);
+        settle(&mut rt);
+        focus_is(&rt, dismiss, true);
+        assert!(find(&rt, "unfinished/blocked").is_some() && rt.state.attention.acting.is_none());
+    }
+}
+
+fn attention_post_fixture(expected_action: &'static str, receipt: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -650,11 +702,48 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
         let mut input = vec![0; length];
         reader.read_exact(&mut input).unwrap();
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), serde_json::json!({
-            "action":"prepare-retry","id":"blocked","revision":"blocked-v1","environmentId":"env",
+            "action":expected_action,"id":"blocked","revision":"blocked-v1","environmentId":"env",
         }));
-        let body = r#"{"kind":"project-chat","botId":"project","threadId":"bot-thread","draft":"Review the saved blocker before retrying."}"#;
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{receipt}", receipt.len()).unwrap();
     });
+    (endpoint, server)
+}
+
+#[test]
+fn in_flight_confirm_dismiss_targets_only_the_selected_attention() {
+    use std::time::{Duration, Instant};
+    let (endpoint, server) = attention_post_fixture("dismiss", r#"{"kind":"dismissed","id":"blocked"}"#);
+    let mut s = unfinished_fixture();
+    s.host = state(&endpoint, false).host;
+    let mut rt = Runtime::new(s, view, (390., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "attention-dismiss/blocked");
+    assert!(rt.state.attention.acting.is_none());
+    let key = |key| KeyEvent { key, mods: Default::default() };
+    rt.key(key(Key::Tab));
+    rt.frame(0.);
+    assert_eq!(focused(&rt).as_deref(), Some("attention-confirm/blocked"));
+    rt.key(key(Key::Enter));
+    rt.frame(0.);
+    assert_eq!(rt.state.attention.acting, Some(("blocked".into(), "env".into())));
+    let started = Instant::now();
+    while rt.state.attention.acting.is_some() {
+        rt.update(|s, _| { crate::in_flight::poll(s, -1.); });
+        assert!(started.elapsed() < Duration::from_secs(3), "dismiss receipt did not arrive");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    server.join().unwrap();
+    settle(&mut rt);
+    assert!(rt.state.in_flight && rt.state.attention.action_error.is_none());
+    assert!(find(&rt, "unfinished/held").is_some());
+    assert!(find(&rt, "worker/paused").is_some());
+}
+
+#[test]
+fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
+    use std::time::{Duration, Instant};
+    let (endpoint, server) = attention_post_fixture("prepare-retry",
+        r#"{"kind":"project-chat","botId":"project","threadId":"bot-thread","draft":"Review the saved blocker before retrying."}"#);
     let mut s = unfinished_fixture();
     s.host = state(&endpoint, false).host;
     let project = Page::Project("project".into());
@@ -679,9 +768,15 @@ fn in_flight_retry_opens_the_exact_project_draft_without_sending() {
 #[ignore]
 fn unfinished_work_fixture_snapshots() {
     let Ok(dir) = std::env::var("TOT_FLIGHT_SNAP_DIR") else { return };
-    for (name, size, dims, theme) in [
-        ("flight-narrow", "390x740", (390., 740.), "light"),
-        ("flight-wide", "1050x740", (1050., 740.), "dark"),
+    let down = r#"[{"t":0.1,"type":"down","key":"attention-dismiss/blocked"}]"#;
+    let tap = r#"[{"t":0.1,"type":"tap","key":"attention-dismiss/blocked"},{"t":0.3,"type":"move","x":325,"y":70}]"#;
+    let enter = r#"[{"t":0.1,"focus_key":"attention-dismiss/blocked"},{"t":0.2,"type":"key","name":"Enter"}]"#;
+    for (name, size, dims, theme, input) in [
+        ("flight-narrow", "390x740", (390., 740.), "light", None),
+        ("flight-wide", "1050x740", (1050., 740.), "dark", None),
+        ("flight-pointer-pressed", "1050x740", (1050., 740.), "dark", Some((down, "0.25"))),
+        ("flight-pointer-confirm", "1050x740", (1050., 740.), "dark", Some((tap, "0.65"))),
+        ("flight-keyboard-confirm", "390x740", (390., 740.), "light", Some((enter, "0.65"))),
     ] {
         let spec = rune::AppSpec {
             fonts: crate::APP_FONTS,
@@ -689,8 +784,14 @@ fn unfinished_work_fixture_snapshots() {
             ..rune::AppSpec::new("In flight fixture", dims, || unreachable!(), view)
         };
         let out = format!("{dir}/{name}.png");
+        let script = format!("{dir}/{name}.json");
+        let mut args = vec!["--snap", &out, "--size", size, "--theme", theme, "--settle"];
+        if let Some((events, at)) = input {
+            std::fs::write(&script, events).unwrap();
+            args.extend(["--script", &script, "--at", at]);
+        }
         rune::App::new(spec).init(unfinished_fixture)
-            .args(["--snap", &out, "--size", size, "--theme", theme, "--settle"].map(String::from))
+            .args(args.into_iter().map(String::from).collect::<Vec<_>>())
             .try_run().unwrap();
     }
 }
