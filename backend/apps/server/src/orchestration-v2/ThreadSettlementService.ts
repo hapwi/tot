@@ -1,4 +1,7 @@
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
@@ -592,6 +595,14 @@ export const make = Effect.gen(function* () {
       case "thread.pull-request-synced":
       case "provider-session.detached":
         return worker.enqueue(event.threadId);
+      case "provider-thread.updated":
+        return backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])
+          ? Effect.void
+          : worker.enqueue(event.threadId);
+      case "turn-item.updated":
+        return turnItemUpdateCanEndBackgroundWork(event.payload)
+          ? worker.enqueue(event.threadId)
+          : Effect.void;
       case "provider-session.updated":
         return event.payload.status !== "starting" && event.payload.status !== "running"
           ? worker.enqueue(event.threadId)

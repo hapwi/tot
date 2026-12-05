@@ -1425,6 +1425,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.lengthOf(dismissedProjection.messages, 0);
 
       const settled = yield* seedQuestion("runtime-settle-question");
+      const waiting = yield* orchestrator.getThreadProjection(settled.threadId);
+      const blocked = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make("runtime-auto-settle-pending-question"),
+          threadId: settled.threadId,
+          snapshotAt: waiting.thread.updatedAt,
+        })
+        .pipe(Effect.flip);
+      assert.match(String(blocked.cause), /waiting on an approval or question/);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(settled.threadId)).runtimeRequests[0]?.status,
+        "pending",
+      );
       yield* orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make("runtime-settle-question-command"),
@@ -3628,6 +3642,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: "/tmp/runtime-layer-settle-automatic",
       });
+      const idleSnapshotAt = (yield* orchestrator.getThreadProjection(threadId)).thread.updatedAt;
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         createdBy: "user",
@@ -3690,6 +3705,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           });
         });
       yield* holdQueueAfterRestart("settle-automatic-restart");
+
+      const held = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(held.thread.updatedAt, idleSnapshotAt, "the queue changed in the same clock tick");
+      const rejected = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make("settle-automatic-preserve-held"),
+          threadId,
+          snapshotAt: idleSnapshotAt,
+        })
+        .pipe(Effect.flip);
+      assert.match(String(rejected.cause), /has a queued message/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map(
+          (run) => [run.status, run.queueHeld ?? false],
+        ),
+        [["cancelled", false], ["queued", true]],
+      );
 
       yield* orchestrator.dispatch({
         type: "thread.settle",
