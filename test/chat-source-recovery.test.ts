@@ -38,7 +38,7 @@ function fixture(t: test.TestContext) {
   store.set("discovery", {
     projects: [{ id: "project", title: "Project", workspaceRoot: "/project" }],
   });
-  t.mock.method(chat, "recover", () => {});
+  const recover = t.mock.method(chat, "recover", () => {});
   t.mock.method(chat, "refreshInstructions", async () => {});
   const old = nativeRun("old-run", "thread", "running", { userMessageId: "original" });
   chat.receiveRun(old);
@@ -77,7 +77,7 @@ function fixture(t: test.TestContext) {
     chat.receive({ kind: "snapshot", snapshotSequence: 102, projection });
     chat.receive({ kind: "synchronized" });
   };
-  return { store, chat, projection, steer, current, read, replay };
+  return { store, chat, projection, steer, current, read, recover, replay };
 }
 
 test("a historical task-reference steer cannot disconnect current-session control on replay", async (t) => {
@@ -212,6 +212,67 @@ test("a late native steer promoted to its own V2 run survives reconnect and repl
   assert.equal(chat.requireSession().activeRunId, "current-run");
   const context = await chat.tool("session", "tot_context", { kind: "current" });
   assert.equal((context as { sourceWorkId: string }).sourceWorkId, current.id);
+});
+
+test("replaying a promoted gateway steer lets Main drain its saved messages", async (t) => {
+  const { chat, store, projection, recover } = fixture(t);
+  const submitCommand = t.mock.method(chat, "command", async () => ({ sequence: 10 }));
+  const old = projection.runs[0];
+  const followupId = "gateway-followup-01";
+  const pendingId = "gateway-pending-001";
+  const stoppedId = "gateway-stopped-001";
+  chat.synchronized = true;
+  await chat.submit("Finish this follow-up", followupId);
+  const message = nativeMessage(followupId, {
+    text: "Finish this follow-up",
+    runId: old.id,
+  });
+  chat.receiveMessage(message);
+  chat.receiveRun({ ...old, status: "waiting" });
+
+  chat.synchronized = false;
+  await chat.submit("This is still queued", pendingId);
+  await chat.submit("Do not dispatch this", stoppedId);
+  const stop = { requestedAt: message.createdAt, completed: true };
+  store.set(`stop:${stoppedId}`, stop);
+  const next = nativeRun("followup-run", "thread", "queued", {
+    userMessageId: followupId,
+    ordinal: 2,
+  });
+  const events = [
+    { type: "run.created", payload: next },
+    { type: "message.updated", payload: { ...message, runId: next.id } },
+    { type: "run.updated", payload: { ...old, status: "completed" } },
+    { type: "run.updated", payload: { ...next, status: "starting" } },
+    { type: "run.updated", payload: { ...next, status: "completed" } },
+  ] as const;
+  for (const [i, event] of events.entries()) {
+    chat.receive({
+      kind: "event",
+      sequence: 11 + i,
+      event: { ...event, id: `event-${i}`, threadId: "thread", occurredAt: message.createdAt },
+    });
+    if (i === 0) assert.equal(chat.requireSession().activeRunId, old.id);
+  }
+  assert.equal(store.get("chat-cursor:session"), 15);
+  assert.equal(chat.requireSession().state, "idle");
+  assert.equal(store.get(`provider-input:${followupId}`)?.runId, next.id);
+  assert.equal(store.get(`provider-input:${followupId}`)?.commandSequence, 10);
+  assert.equal(chat.work(followupId).status, "completed");
+
+  chat.subscription = true;
+  recover.mock.restore();
+  chat.receive({ kind: "synchronized" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(chat.synchronized, true);
+  assert.deepEqual(store.get(`stop:${stoppedId}`), stop);
+  assert.deepEqual(
+    submitCommand.mock.calls.map(({ arguments: [command] }) =>
+      command.type === "message.dispatch" ? command.messageId : command.type,
+    ),
+    [followupId, pendingId],
+    "only the eligible saved message is sent, with no second dispatch of the accepted steer",
+  );
 });
 
 test("a live V2 follow-up retains its request and cannot rebind across source boundaries", (t) => {
