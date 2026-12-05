@@ -7,6 +7,7 @@ struct AttachmentViewer: View {
     @Environment(\.dismiss) private var dismiss
     let photo: Photo
     var linkedImage = false
+    var opensFilePreview = false
     @State private var attempt = 0
     @State private var file: URL?
     @State private var error: String?
@@ -55,6 +56,7 @@ struct AttachmentViewer: View {
                 #endif
                 file = url
                 if photo.mimeType.hasPrefix("video/") { player = AVPlayer(url: url) }
+                else if opensFilePreview { preview = url }
             } catch { self.error = error.localizedDescription }
         }
         .onDisappear {

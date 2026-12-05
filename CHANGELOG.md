@@ -14,6 +14,8 @@
 
 ### iPhone development build
 
+- Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
+- Tap a draft photo or file to preview it before sending. Tap its X to remove it.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
