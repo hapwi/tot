@@ -2307,12 +2307,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let bar = row().key("project-pulls-heading").w_full().min_h(if narrow { 46. } else { 30. })
             .gap(10.).items_center().child(back)
             .child(label("Pull requests", TITLE, c.text).shrink().min_w(0.).max_lines(1));
-        let header = col().w_full().pt(if narrow { 2. } else { DESKTOP_CHAT_HEADER_TOP })
+        let header = col().w_full().pl(if chat_docked { SIDEBAR_DOCK_CLEARANCE } else { 10. }).pr(10.)
+            .pt(if narrow { 2. } else { DESKTOP_CHAT_HEADER_TOP })
             .pb(if narrow { 4. } else { 9. }).border_sides([0., 0., 1., 0.], c.edge_soft);
-        let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
-            else { header.items_center() };
         let panel = col().key("project-pulls-pane").grow(1.).shrink().min_w(0.).h_full()
-            .child(header.child(el().w(header_width).child(bar)))
+            .child(header.child(bar))
             .child(col().w_full().grow(1.).min_h(0.).child(
                 crate::work_area_project::view::pull_requests_view(
                     id, project_tab, supported, &c, narrow || panel_width < 560.,
