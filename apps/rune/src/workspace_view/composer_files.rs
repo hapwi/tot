@@ -94,6 +94,9 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         })
         .on_drop_files(|s: &mut State, paths, tx| {
             s.file_hover = None;
+            #[cfg(not(target_os = "ios"))]
+            tx.focus(super::composer_dictation::focus_key(s), false);
+            #[cfg(target_os = "ios")]
             tx.focus("message", false);
             let page = s.page.clone();
             s.attach(page, paths);

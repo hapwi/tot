@@ -5,6 +5,7 @@
 ### Desktop
 
 - Draft previews sit inside the composer, with one paperclip and no counter. Sent photos keep their proportions without bars and stay visible while project chat refreshes.
+- Dictate sits closer to Send or Stop. While recording, the composer shows Cancel and Finish and keeps your draft and attachments. It restores the draft with the transcript when dictation finishes.
 
 ### Development and packaging
 
