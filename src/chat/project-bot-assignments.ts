@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { actingFor } from "../acting-for.ts";
+import { actingFor, type ActingFor } from "../acting-for.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectAuthorized } from "../connections.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -7,6 +7,7 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 import type { Store } from "../store.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
+import { projectAssignmentReply } from "./persona-tot-messages.ts";
 import { projectBotBinding, registeredProjectBotThreads } from "./project-bots.ts";
 import { assignmentProjectName, explicitlyAssignedProject, mentionsAssignmentProject, type ProjectNames } from "./specialist-routing.ts";
 
@@ -17,7 +18,7 @@ const evidenceTurn = { type: "string", minLength: 1, maxLength: maxEvidenceLengt
 export const projectBotAssignmentTool: McpTool = {
   name: "tot_project_assignment",
   description:
-    "Send work to another registered project bot only when the user explicitly assigns it there. Find its exact ID with tot_personas list. For a complete instruction in the current turn, quote that message as evidence. If the current user explicitly asks to start previously assigned work, quote the complete original instruction, the actual instruction to contact the named project if it was separate, every task-related correction or limit, and the live start in order. Unrelated messages need not be quoted when the live start names the project. The host checks intervening inputs. Do not quote worker notes, examples, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
+    "Send work to another registered project bot only when the user explicitly assigns it there. Find its exact ID with tot_personas list. Quote the full current user instruction, or quote the original instruction, separate contact instruction, task-related corrections and limits, and the user's explicit start in order. A reply from Tot to your handoff or blocker can retry only its linked user request. Quote the user, not Tot's reply. The host checks intervening inputs. Do not quote worker notes, examples, or inferred authority. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result is posted back in this project conversation.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -55,13 +56,24 @@ export type ProjectBotAssignment = {
   target: { botId: string; projectId: string };
 };
 const key = (id: string) => `project-bot-assignment:${id}`;
+const assignmentId = (environmentId: string, workId: string, targetBotId: string) =>
+  createHash("sha256").update(JSON.stringify([environmentId, workId, targetBotId])).digest("hex");
 const deliveryKey = (assignment: ProjectBotAssignment) =>
   `act-as-delivered:project-bot:${assignment.source.workId}:${assignment.target.botId}`;
 
 export function assignmentSourceStopped(store: Store, assignment: ProjectBotAssignment) {
-  return (assignment.source.evidenceOrigins ?? [assignment.source]).some(({ runId, workId }) =>
+  return [assignment.source, ...(assignment.source.evidenceOrigins ?? [])].some(({ runId, workId }) =>
     Boolean(store.get(`stopped-run:${runId}`) || store.get(`stop:${workId}`) ||
       store.get(`report-only:${workId}`) || continuationGate(store, workId)));
+}
+
+export function inheritedAssignmentStopped(store: Store, owner: ActingFor, targetBotId: string) {
+  if (!owner.originRunId) return false;
+  const assignment = store.get<ProjectBotAssignment>(key(
+    assignmentId(owner.environmentId, owner.originId, targetBotId),
+  ));
+  return Boolean(assignment && assignment.source.runId === owner.originRunId &&
+    assignmentSourceStopped(store, assignment));
 }
 
 function quotedTurns(value: unknown): string[] {
@@ -97,6 +109,33 @@ function verifyEvidence(
     ? "A cross-project assignment needs this run's complete, exact user instruction."
     : "Quote the complete original user instruction and its task-related follow-ups through this run's current instruction.");
   if (!current) throw missing();
+  let anchor = current;
+  let anchorMessageId = currentMessageId;
+  const kindOf = (messageId: string) => store.get(`persona-request-kind:${threadId}:${messageId}`);
+  while (kindOf(anchorMessageId) === "continuation") {
+    const input = messages.find((message) => message.id === anchorMessageId && message.runId === anchor.id);
+    const binding = actingFor(store, { ...exact, messageId: anchorMessageId });
+    if (
+      !input || input.creationSource !== "server" || input.createdBy !== "user" ||
+      input.notification || input.scheduledTaskId || input.delegatedCompletion ||
+      !store.get(`tot-handoff-sender:${session.environmentId}:${threadId}:${anchorMessageId}`) ||
+      !binding || binding.route !== "persona" || binding.projectId !== projectId || binding.stopped ||
+      continuationGate(store, binding.originId) || store.get(`report-only:${binding.originId}`)
+    ) throw missing();
+    const reply = projectAssignmentReply(store, session, {
+      threadId, messageId: anchorMessageId, sourceWorkId: binding.originId,
+    });
+    const origin = projection.runs.find((run) =>
+      run.id === reply?.runId && run.threadId === threadId && run.ordinal < anchor.ordinal);
+    const source = origin && projectBotBinding(store, session.environmentId, projection, origin.id);
+    if (
+      !origin || ["queued", "cancelled", "interrupted", "rolled_back"].includes(origin.status) ||
+      !source?.messageId || source.originId !== binding.originId || source.stopped ||
+      !messages.some((message) => message.id === source.messageId && message.runId === origin.id)
+    ) throw missing();
+    anchor = origin;
+    anchorMessageId = source.messageId;
+  }
   const evidence = (message: (typeof messages)[number]) => {
     const binding = actingFor(store, { ...exact, messageId: message.id });
     if (!binding || binding.projectId !== projectId || binding.route !== "persona" ||
@@ -122,7 +161,7 @@ function verifyEvidence(
     }
     return { text: text.trim(), workId };
   };
-  if (quotes.length === 1) {
+  if (quotes.length === 1 && anchor === current) {
     const message = messages.find((item) => item.id === currentMessageId && item.runId === runId);
     if (!message) throw missing();
     const { text, workId } = evidence(message);
@@ -146,11 +185,15 @@ function verifyEvidence(
     for (const item of items.toSorted((a, b) => b.ordinal - a.ordinal)) {
       const message = byId.get(item.messageId);
       if (!message) throw missing();
-      const kind = store.get(`persona-request-kind:${threadId}:${message.id}`);
+      const kind = kindOf(message.id);
       if (message.createdBy !== "user" ||
           (message.creationSource === "server" && (kind === "continuation" || kind === "routine"))) continue;
-      if (!origins.length && (message.id !== currentMessageId || run.id !== current.id)) throw missing();
       const { text, workId } = evidence(message);
+      if (!origins.length && (message.id !== anchorMessageId || run.id !== anchor.id)) {
+        if (anchor === current || run.ordinal < anchor.ordinal ||
+            assignmentContext(text, target) || packagingLimit(text)) throw missing();
+        continue;
+      }
       if (text === quotes[index]) {
         index--;
       } else {
@@ -158,6 +201,7 @@ function verifyEvidence(
         // to the immediately preceding genuine user instruction.
         if (!origins.length || !sparse || (combined && index === 0)) throw missing();
         if (!retainedLimit(text, target)) {
+          if (senderReleaseQuestion(text, target)) continue;
           if (assignmentContext(text, target) || (packagingScoped && packagingLimit(text))) throw missing();
           continue;
         }
@@ -179,7 +223,8 @@ function startSubject(text: string) {
   const lead = text.replace(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?(?:please\s+)?(?:(?:can|could) (?:we|you) (?:also )?)?/i, "");
   return lead.match(/^(?:go ahead and )?start (?:the )?(.+?) (?:work|task|changes)(?: locally)?(?:\s*[.!?]\s*t{1,2}ell the bot)?\s*[.!?]?$/i)?.[1] ??
     lead.match(/^the (.+) work (?:still needs to be started|needs to be started(?: still)?)[.!]?$/i)?.[1] ??
-    text.match(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?we\s*need (?:the )?(.+?) (?:work|task|changes) started[.!]?$/i)?.[1];
+    text.match(/^(?:(?:okay|ok|yes)[,!]?\s+)?(?:so\s+)?we\s*need (?:the )?(.+?) (?:work|task|changes) started[.!]?$/i)?.[1] ??
+    lead.match(/^have (?:the )?(.+?) (?:work|task|changes|stuff) start(?:[.!]?\s+(?:and )?talk to the bot about what we need(?: and (?:are )?trying to do)?)?[.!?]?$/i)?.[1];
 }
 
 function startInstruction(text: string, target: string, projects: readonly ProjectNames[]) {
@@ -191,7 +236,8 @@ function startInstruction(text: string, target: string, projects: readonly Proje
 
 const preference = /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L}\p{N}.+-]* if (?:possible|feasible)[.!?]?$/iu;
 const limit = /\b(?:(?:do not|don['’]?t|never|must not|no) (?:start|resume|send|forward|share|relay|disclose|give|contact|message|publish|host|deploy|install|restart|merge)|(?:local(?:ly)?|private) only|only (?:locally|in (?:the )?(?:local|private))|keep (?:it |the .*? )?(?:private|local)|(?:until|then) we can host)\b/i;
-const stop = /(?:^|[.!?]\s+|\b(?:please|also)\s+)(?:(?:can|could) (?:we|you) )?(?:wait|stop|pause|hold|defer|cancel|forget (?:it|this|that)|put (?:it|this|that) on hold|don['’]?t (?:do|start|send|touch|work on)|do not (?:do|start|send|touch|work on))\b|\b(?:instead|not yet|not ready|leave (?:it|this|that) alone)\b/i;
+const stop = /(?:^|[.!?]\s+|\b(?:please|also)\s+)(?:(?:can|could) (?:we|you) )?(?:wait|stop|pause|hold|defer|cancel|forget (?:it|this|that)|put (?:it|this|that) on hold|don['’]?t (?:do|start|send|touch|work on)|do not (?:do|start|send|touch|work on))\b|\b(?:not yet|not ready|leave (?:it|this|that) alone)\b/i;
+const redirection = /\binstead\b/i;
 
 function packagingLimit(text: string) {
   const instruction = text
@@ -207,16 +253,26 @@ function packagingSourceScope(text: string) {
 
 function retainedLimit(text: string, target: ProjectNames) {
   return /^(?:do not|don['’]t) (?:publish|deploy|install|restart|merge)[.!]?$/i.test(text) ||
-    (mentionsAssignmentProject(text, target) && !stop.test(text) &&
+    (mentionsAssignmentProject(text, target) && !stop.test(text) && !redirection.test(text) &&
       /\b(?:is not|isn['’]?t) set ?up yet\b/i.test(text) &&
       /\b(?:until|then) we can host there[.!?]?$/i.test(text));
 }
 
+function senderReleaseQuestion(text: string, target: ProjectNames) {
+  const releaseQuestion = text.match(/^also i (?:really )?need the next version shipped and released so i can start the work in ([^.?!]+)\. did you test (?:this )?to make sure project bots can message other bots(?: about what they are working on and what we need and work together until its done type of thing)?[.!?]?$/i);
+  return releaseQuestion && assignmentProjectName(releaseQuestion[1]!, [target]) === target.id;
+}
+
 function assignmentContext(text: string, target: ProjectNames) {
   const subject = startSubject(text);
+  const attachmentLayout = /\battach/i.test(text);
+  const redirect = text.split(/(?<=[.!?])\s+/).some((part) =>
+    redirection.test(part) && !(attachmentLayout &&
+      /^(?:also )?what if we (?:put|move) it (?:in|into) the compo+ser instead\s*\?$/i.test(part)));
   return mentionsAssignmentProject(text, target) ||
     (subject !== undefined && assignmentProjectName(subject, [target], true) === target.id) || preference.test(text) ||
-    limit.test(text) || stop.test(text) || /\b(?:that (?:agent|bot|project)|this (?:assignment|task|work))\b/i.test(text);
+    limit.test(text) || stop.test(text) || redirect ||
+    /\b(?:that (?:agent|bot|project)|this (?:assignment|task|work))\b/i.test(text);
 }
 
 function contextualHandoff(original: string, followup: string, projectId: string, projects: readonly ProjectNames[]) {
@@ -375,7 +431,8 @@ export async function projectBotAssignment(
     const combined = requestedQuotes.length > 1 &&
       explicitlyAssignedProject(requestedQuotes[0]!, projects) !== target.id &&
       contextualHandoff(requestedQuotes[0]!, requestedQuotes[1]!, target.id, projects);
-    const history = requestedQuotes.length === 1 ? projection : await chat.rpc.request(
+    const continuation = store.get(`persona-request-kind:${projection.thread.id}:${messageId}`) === "continuation";
+    const history = requestedQuotes.length === 1 && !continuation ? projection : await chat.rpc.request(
       "orchestration.getThreadProjection", { threadId: projection.thread.id, projectBotAssignmentRunId: run.id },
     );
     assertCurrent();
@@ -388,9 +445,7 @@ export async function projectBotAssignment(
         "The quoted instruction must explicitly assign this task to one unambiguous registered project. A mention is not a handoff.",
       );
     const workId = origins[0]!.workId;
-    const id = createHash("sha256")
-      .update(JSON.stringify([environmentId, workId, target.id]))
-      .digest("hex");
+    const id = assignmentId(environmentId, workId, target.id);
     const assignment: ProjectBotAssignment = {
       id,
       environmentId,
@@ -401,7 +456,7 @@ export async function projectBotAssignment(
         runId: run.id,
         messageId,
         workId,
-        ...(origins.length > 1 ? { evidenceOrigins: origins } : {}),
+        ...(origins.length > 1 || continuation ? { evidenceOrigins: origins } : {}),
         runtimeMode: projection.thread.runtimeMode,
       },
       target: { botId: target.id, projectId: target.projectId },

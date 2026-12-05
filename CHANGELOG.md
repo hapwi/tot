@@ -74,6 +74,10 @@
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
 
+### Project bot handoffs
+
+- Project bots can retry a handoff after Tot replies to a blocker, without asking you to repeat the original request. Your limits still apply.
+
 ## 1.14.1 - 2026-12-05
 
 ### Projects and workers

@@ -4,8 +4,9 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
 
-const maxAssignmentRuns = 256;
-const maxAssignmentInputs = 512;
+const maxAssignmentRuns = 512;
+const maxAssignmentInputs = 1024;
+const maxAssignmentBytes = 1024 * 1024;
 const activeAssignmentRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   ["running", "waiting", "starting", "preparing"].includes(run.status);
 
@@ -234,7 +235,7 @@ export const includeProjectBotAssignmentInputs = Effect.fn("includeProjectBotAss
   const throughRun = inputs.runs.find((run) => run.id === throughRunId);
   if (!throughRun || !activeAssignmentRun(throughRun) || inputs.runs.length !== rows.length ||
       messages.length > maxAssignmentInputs || turnItems.length > maxAssignmentInputs ||
-      Buffer.byteLength(JSON.stringify([messages, turnItems])) > 512 * 1024)
+      Buffer.byteLength(JSON.stringify([messages, turnItems])) > maxAssignmentBytes)
     return projection;
   const merge = <T extends { readonly id: string }>(recent: readonly T[], canonical: readonly T[]) =>
     [...new Map([...recent, ...canonical].map((row) => [row.id, row])).values()];
