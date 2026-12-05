@@ -159,7 +159,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
         for (method, path, expected_field, reply) in [
             (
                 "GET",
-                "/api/state?messages=1",
+                "/api/state?native=1&messages=1",
                 None::<(&str, &str)>,
                 r#"{"preferences":{"theme":"dark","lightPalette":"grove","darkPalette":"ocean","nickname":"Totty","motion":false,"detailedReplies":true,"progressUpdates":true,"promptSuggestions":false,"customInstructions":"Be concise.","hapstack":true},"service":{"version":"0.4.2"},"hapstack":{"version":"1.2.0","source":"bundled"}}"#,
             ),
@@ -342,6 +342,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
         updates.checked_release().and_then(|r| r.version.as_deref()),
         Some("0.4.3")
     );
+    assert!(!client.fetch_host_update_policy().unwrap().enabled);
     fixture.join().unwrap();
 }
 

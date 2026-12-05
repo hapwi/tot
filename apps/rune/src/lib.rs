@@ -81,6 +81,18 @@ enum HistoryNotice {
     Failed(String),
 }
 
+struct HistoryRetry {
+    at: f64,
+    delay: f64,
+}
+
+impl HistoryRetry {
+    fn after_failure(previous: Option<Self>, now: f64) -> Self {
+        let delay = previous.map_or(0.5, |retry| (retry.delay * 2.).min(5.));
+        Self { at: now + delay, delay }
+    }
+}
+
 struct CachedHistory {
     target: History,
     messages: Vec<Message>,
@@ -225,6 +237,7 @@ struct State {
     can_chat: bool,
     catalog_error: Option<String>,
     history_error: Option<HistoryNotice>,
+    history_retry: Option<HistoryRetry>,
     refresh: worker_history::ForegroundRead<Result<Catalog, String>>,
     history: Latest<Result<HistoryPage, HistoryError>>,
     worker_history: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
@@ -507,7 +520,8 @@ impl State {
     // Warm only the first few sidebar threads, one request at a time. A click
     // takes ownership of the same job, even if its response hasn't arrived.
     fn warm_recent_project(&mut self) {
-        if !self.catalog_loaded || self.history_pending() || self.earlier.is_pending()
+        if !self.catalog_loaded || !self.history_loaded || self.history_error.is_some()
+            || self.history_pending() || self.earlier.is_pending()
             || self.outbox.any_in_flight() || self.recent.iter().any(|slot| slot.job.is_pending()) || self.recent.len() >= 48 {
             return;
         }
@@ -553,7 +567,8 @@ impl State {
     fn restore_startup_cache(&mut self, cache: startup_cache::StartupCache) {
         let catalog = cache.read_catalog().and_then(|text| serde_json::from_str::<Catalog>(&text).ok());
         let has_cached_catalog = catalog.is_some();
-        if let Some(catalog) = catalog {
+        if let Some(mut catalog) = catalog {
+            catalog.activity_workers_current = Some(false);
             self.catalog = catalog;
             self.order_visited_projects();
         }
@@ -840,6 +855,8 @@ impl State {
                     self.transcript_scroll = Default::default();
                     self.transcript_opening = Some(TranscriptOpening::new(None, true));
                     self.history_loaded = false;
+                    self.history_error = None;
+                    self.history_retry = None;
                     self.worker_history_cached = false;
                     self.worker_history.cancel();
                     self.history.cancel();
@@ -1155,6 +1172,7 @@ impl State {
         self.transcript_scroll = Default::default();
         self.transcript_opening = Some(TranscriptOpening::new(None, true));
         self.history_error = None;
+        self.history_retry = None;
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
@@ -1769,6 +1787,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = worker_page.or_else(|| s.history.take()) {
         match result {
             Ok(page) => {
+                if s.history_retry.take().is_some()
+                    && s.catalog.activity_workers_current == Some(false)
+                    && !s.refresh.is_pending()
+                {
+                    s.refresh_catalog();
+                }
                 let previous_worker_reply = (s.page.is_worker() && s.history_loaded && s.transcript_opening.is_none())
                     .then(|| s.worker_history_boundary().map(str::to_owned)).flatten();
                 let updated = s.recent_loaded(page);
@@ -1791,6 +1815,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 changed |= s.reconcile();
             }
             Err(error) => {
+                let previous_retry = s.history_retry.take();
+                if matches!(error, HistoryError::BackendUnavailable) && !s.page.is_worker() {
+                    s.history_retry = Some(HistoryRetry::after_failure(previous_retry, now));
+                }
                 let notice = match error {
                     HistoryError::BackendUnavailable if s.history_loaded
                         && !s.page.is_worker() && !matches!(
@@ -2067,6 +2095,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.reply_changed = false;
         s.load();
     }
+    let history_retry_at = s.history_retry.as_ref()
+        .filter(|_| s.window_actions.visible && workspace_view::conversation_shown(s))
+        .map(|retry| retry.at);
+    if history_retry_at.is_some_and(|at| now >= at) && !s.history_pending() {
+        s.load();
+    }
     if now >= s.next_read {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
@@ -2154,6 +2188,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.chat_updates.as_ref().is_some_and(|updates| updates.pending()) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
+    if let Some(at) = history_retry_at && !s.history_pending() {
+        next_wake = next_wake.min(Duration::from_secs_f64((at - now).max(0.)));
+    }
     if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
@@ -2204,6 +2241,9 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.history.set_waker(w.clone());
     s.loading_mark.set_waker(w.clone());
     s.earlier.set_waker(w.clone());
+    s.transcript_opening = Some(TranscriptOpening::new(None, true));
+    s.refresh_catalog();
+    s.load();
     s.surfaces.set_waker(w.clone());
     s.surfaces.startup_load();
     s.attention.set_waker(w.clone());
@@ -2219,9 +2259,6 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
             s.browser.start_device_browser(s.host.clone(), hosting, s.wake.clone());
         }
     }
-    s.transcript_opening = Some(TranscriptOpening::new(None, true));
-    s.refresh_catalog();
-    s.load();
 }
 fn workspace(
     host: Host,
@@ -2400,6 +2437,7 @@ impl State {
             expanded_messages: HashSet::new(),
             catalog_error: None,
             history_error: None,
+            history_retry: None,
             refresh: Default::default(),
             wake: None,
             history: Latest::default(),
