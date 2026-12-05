@@ -3055,9 +3055,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           const failed = items.findLast((item) => item.nativeItemRef?.nativeId === "tool-error")!;
           assert.equal(failed.status, kind === "cancelled" ? "cancelled" : "failed");
           assert.equal(failed.toolNonExecutionKind, kind);
+          assert.equal(failed.attemptFailureSource, kind === undefined ? "claude-result" : undefined);
           const ok = items.findLast((item) => item.nativeItemRef?.nativeId === "tool-ok")!;
           assert.equal(ok.status, "completed");
           assert.equal(ok.toolNonExecutionKind, undefined);
+          assert.equal(ok.attemptFailureSource, undefined);
           const node = harness.events.findLast(
             (event) =>
               event.type === "node.updated" && event.node.nativeItemRef?.nativeId === "tool-error",

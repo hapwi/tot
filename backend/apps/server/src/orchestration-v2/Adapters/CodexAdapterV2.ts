@@ -543,6 +543,14 @@ export const projectCodexDynamicToolItem = Effect.fn("CodexAdapterV2.projectDyna
   },
 );
 
+// Only the item/completed handler (or its MCP-app capture) calls this. An
+// interrupted turn can synthesize failed tool rows without an observed outcome.
+function withCodexAttemptFailure(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  const commandExit = item.type === "command_execution" && item.status === "completed" &&
+    item.exitCode !== undefined && item.exitCode !== 0;
+  return item.status === "failed" || commandExit ? { ...item, attemptFailureSource: "codex-completion" } : item;
+}
+
 function codexNativeItemRef(nativeItemId: string) {
   return {
     driver: CODEX_PROVIDER,
@@ -4060,7 +4068,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem,
+                turnItem: withCodexAttemptFailure(turnItem),
               });
               if ((yield* Ref.get(settledTurns)).has(nativeTurnId)) {
                 yield* releaseSettledTurnIfIdle(nativeTurnId);
@@ -5047,7 +5055,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
+                turnItem: withCodexAttemptFailure(artifacts.turnItem),
               });
               if (settled) {
                 if (
@@ -5136,7 +5144,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem,
+                turnItem: withCodexAttemptFailure(turnItem),
               });
               if (settled) {
                 yield* releaseSettledTurnIfIdle(payload.turnId);

@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -177,7 +178,7 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
       model: "gpt-5.4",
     }),
     runs: [
-      makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
+      { ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }), userMessageId: MessageId.make("message:active-request") },
       makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
     ],
     visibleTurnItems: [],
@@ -192,6 +193,14 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getNativeAttemptObservations: (threadId, runId) => {
+            expect(threadId).toBe(parentThreadId);
+            expect(runId).toBe(activeRunId);
+            return Effect.succeed({ total: 1, items: [{
+              itemId: TurnItemId.make("item:attempt"), source: "claude-result", action: "tool",
+              outcome: "failed", observedAt: DateTime.formatIso(now), tool: "Read",
+            }] });
+          },
           getTimelinePage: () => Effect.succeed({ items: [], totalItems: 0, hasMore: false }),
           getThreadRecords: (threadId) =>
             threadId === parentThreadId
@@ -231,6 +240,16 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
     expect(result.thread.status).toBe("running");
     expect(result.thread.latestRunId).toBe(cancelledRunId);
     expect(result.thread.activeRunId).toBe(activeRunId);
+    expect(result.nativeAttemptReceipts).toBeUndefined();
+    const active = yield* service.readThread(makeScope(), { threadId: parentThreadId, attemptRunId: activeRunId });
+    expect(active.nativeAttemptReceipts).toMatchObject({
+      runId: activeRunId, requestMessageId: "message:active-request", total: 1,
+      items: [{ itemId: "item:attempt", outcome: "failed", tool: "Read" }],
+    });
+    const foreign = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId, attemptRunId: RunId.make("run:foreign"),
+    }).pipe(Effect.flip);
+    expect(foreign.code).toBe("invalid_request");
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

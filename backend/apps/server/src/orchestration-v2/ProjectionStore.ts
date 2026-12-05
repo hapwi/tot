@@ -1,4 +1,4 @@
-import { projectNativeFailureEvidence } from "./nativeFailureEvidence.ts";
+import { nativeAttemptObservation, projectNativeFailureEvidence } from "./nativeFailureEvidence.ts";
 import { isWorkerProgressItem } from "./workerProgress.ts";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { applyThreadPullRequestLinkUpdate } from "@t3tools/shared/threadPullRequests";
@@ -19,6 +19,7 @@ import {
 import { threadPullRequestsOf } from "@t3tools/shared/threadPullRequests";
 import type {
   NativeFailureEvidence,
+  NativeAttemptReceipts,
   OrchestrationV2AppThread,
   OrchestrationV2CheckpointScope,
   OrchestrationV2ExecutionNode,
@@ -403,6 +404,10 @@ export interface ProjectionStoreV2Shape {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  readonly getNativeAttemptObservations: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<Pick<NativeAttemptReceipts, "total" | "items">, ProjectionStoreV2Error>;
   readonly getNativeFailureEvidence: (
     threadId: ThreadId,
     runId: RunId,
@@ -2565,6 +2570,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json
             `;
+            const item = event.payload;
+            const observation = item.attemptFailureSource && nativeAttemptObservation(item, DateTime.formatIso(event.occurredAt));
+            if (item.runId !== null && observation) {
+              yield* sql`
+                INSERT INTO orchestration_v2_native_attempt_receipts
+                  (thread_id, run_id, item_id, ordinal, source, action, tool, observed_at, exit_code)
+                VALUES (${item.threadId}, ${item.runId}, ${item.id}, ${item.ordinal}, ${observation.source},
+                  ${observation.action}, ${observation.tool ?? null}, ${observation.observedAt},
+                  ${observation.exitCode ?? null})
+                ON CONFLICT(thread_id, run_id, item_id) DO NOTHING
+              `;
+            }
             break;
           }
           case "checkpoint-scope.created": {
@@ -5142,6 +5159,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError(controlReadError(threadId)),
       );
 
+    // One row per confirmed native attempt, never overwritten by later item updates.
+    const getNativeAttemptObservations: ProjectionStoreV2Shape["getNativeAttemptObservations"] = (threadId, runId) =>
+      sql<{
+        item_id: string;
+        source: NativeAttemptReceipts["items"][number]["source"];
+        action: NativeAttemptReceipts["items"][number]["action"];
+        tool: typeof nativeFailureToolNames[number] | null;
+        observed_at: string;
+        exit_code: number | null;
+        total: number;
+      }>`
+        SELECT item_id, source, action, tool, observed_at, exit_code, COUNT(*) OVER () AS total
+        FROM orchestration_v2_native_attempt_receipts
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+        ORDER BY observed_at DESC, ordinal DESC, item_id DESC LIMIT ${NATIVE_FAILURE_EVIDENCE_LIMIT}
+      `.pipe(
+        Effect.map((rows) => ({
+          total: rows[0]?.total ?? 0,
+          items: rows.toReversed().map((row) => ({
+            itemId: TurnItemId.make(row.item_id),
+            source: row.source,
+            outcome: "failed" as const,
+            action: row.action,
+            ...(row.tool ? { tool: row.tool } : {}),
+            observedAt: row.observed_at,
+            ...(row.exit_code === null ? {} : { exitCode: row.exit_code }),
+          })),
+        })),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getNativeFailureEvidence: ProjectionStoreV2Shape["getNativeFailureEvidence"] = (threadId, runId) =>
       sql<{
         item_id: string;
@@ -5152,7 +5200,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         tool: typeof nativeFailureToolNames[number] | null;
         total: number;
       }>`
-        WITH observations AS (
+        WITH current_items AS (
           SELECT item.turn_item_id AS item_id, item.ordinal, item.status,
             json_extract(item.payload_json, '$.exitCode') AS exit_code, request.runtime_request_id AS request_id,
             CASE WHEN item.type = 'dynamic_tool'
@@ -5174,9 +5222,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             AND request.runtime_request_id = json_extract(item.payload_json, '$.requestId')
           WHERE item.thread_id = ${threadId} AND item.run_id = ${runId}
             AND item.type IN ('command_execution', 'dynamic_tool', 'approval_request', 'error')
+        ), observations AS (
+          SELECT item_id, ordinal, status, exit_code, request_id, tool, kind
+          FROM current_items WHERE kind IS NOT NULL
+          UNION ALL
+          SELECT receipt.item_id, receipt.ordinal, 'failed', receipt.exit_code, NULL, receipt.tool, receipt.action
+          FROM orchestration_v2_native_attempt_receipts receipt
+          WHERE receipt.thread_id = ${threadId} AND receipt.run_id = ${runId}
+            AND NOT EXISTS (SELECT 1 FROM current_items item WHERE item.item_id = receipt.item_id AND item.kind IS NOT NULL)
         )
         SELECT item_id, kind, exit_code, request_id, status, tool, COUNT(*) OVER () AS total
-        FROM observations WHERE kind IS NOT NULL
+        FROM observations
         ORDER BY ordinal DESC, item_id DESC LIMIT ${NATIVE_FAILURE_EVIDENCE_LIMIT}
       `.pipe(
         Effect.map((rows): NativeFailureEvidence | undefined => {
@@ -6629,6 +6685,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getNextTurnItemOrdinal,
       getTurnItem,
       getNativeFailureEvidence,
+      getNativeAttemptObservations,
       getThreadRecords,
       getRuntimeRequest,
       getPlan,
@@ -6651,6 +6708,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
     const replayState = yield* Ref.make(makeProjectionReplayState());
+    const nativeAttempts = new Map<ThreadId, Map<RunId, Map<TurnItemId, { observation: NativeAttemptReceipts["items"][number]; ordinal: number }>>>();
     const sequence = yield* Ref.make(0);
 
     const service: ProjectionStoreV2Shape = {
@@ -6673,6 +6731,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
 
           if (result) {
             return yield* result;
+          }
+          if (event.type === "turn-item.updated" && event.payload.attemptFailureSource) {
+            const item = event.payload;
+            const observation = nativeAttemptObservation(item, DateTime.formatIso(event.occurredAt));
+            if (item.runId !== null && observation) {
+              const runs = nativeAttempts.get(item.threadId) ?? new Map();
+              const attempts = runs.get(item.runId) ?? new Map();
+              if (!attempts.has(item.id)) attempts.set(item.id, { observation, ordinal: item.ordinal });
+              runs.set(item.runId, attempts);
+              nativeAttempts.set(item.threadId, runs);
+            }
           }
           yield* Ref.update(sequence, (current) => current + 1);
         }),
@@ -6931,10 +7000,20 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               state.projections.get(threadId)?.turnItems.find((item) => item.id === itemId) ?? null,
           ),
         ),
+      getNativeAttemptObservations: (threadId, runId) => Effect.sync(() => {
+        const attempts = nativeAttempts.get(threadId)?.get(runId);
+        return {
+          total: attempts?.size ?? 0,
+          items: [...(attempts?.values() ?? [])].slice(-NATIVE_FAILURE_EVIDENCE_LIMIT).map((row) => row.observation),
+        };
+      }),
       getNativeFailureEvidence: (threadId, runId) =>
         Ref.get(replayState).pipe(Effect.map((state) => {
           const projection = state.projections.get(threadId);
-          return projection && projectNativeFailureEvidence(runId, projection.turnItems, projection.runtimeRequests);
+          return projection && projectNativeFailureEvidence(
+            runId, projection.turnItems, projection.runtimeRequests,
+            [...(nativeAttempts.get(threadId)?.get(runId)?.values() ?? [])],
+          );
         })),
       getThreadAttachmentIds: (threadId) =>
         service.getThreadProjection(threadId).pipe(

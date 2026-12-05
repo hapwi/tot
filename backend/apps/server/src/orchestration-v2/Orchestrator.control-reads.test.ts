@@ -34,6 +34,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -1010,6 +1012,71 @@ it.effect.each(["tot-chat:diagnostic-fixture", "tot-project-bot:diagnostic-fixtu
     assert.include(wakes[0]?.text, "does not mean the request is blocked");
     assert.notInclude(JSON.stringify([persisted, wakes]), "fixture-secret");
     assert.lengthOf(final.contextTransfers.filter((transfer) => transfer.type === "subagent_result"), 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("retains exact native attempt receipts mid-turn through duplicate, rewrite and rebuild", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:attempt-evidence");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("attempt-create"), threadId,
+      projectId: ProjectId.make("project:attempt-evidence"), modelSelection, title: "Diagnostic worker",
+      runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+      createdBy: "user", creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch", commandId: CommandId.make("attempt-request"), threadId,
+      messageId: MessageId.make("message:attempt-request"), text: "Run the checked action.",
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    const [run] = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs;
+    const attempt = (id: string, ordinal: number) => ({
+      id: TurnItemId.make(id), threadId, runId: run!.id, ordinal, nodeId: run!.rootNodeId,
+      providerThreadId: run!.providerThreadId, providerTurnId: null,
+      nativeItemRef: { driver: ProviderDriverKind.make("codex"), nativeId: "private-native-reference", strength: "strong" },
+      parentItemId: null, title: "secret input", startedAt: now, completedAt: now, updatedAt: now,
+    } as const);
+    const toolFailure = {
+      ...attempt("one", 10), type: "dynamic_tool", status: "failed", toolName: "secret-input-tool",
+      attemptFailureSource: "codex-completion", input: { token: "secret input" }, output: "secret output",
+    } as const;
+    const rows = [
+      toolFailure,
+      { ...toolFailure, toolName: "Read" }, // duplicate cannot replace the first receipt
+      { ...toolFailure, status: "completed", attemptFailureSource: undefined },
+      { ...attempt("two", 11), type: "command_execution", status: "completed", exitCode: 2,
+        attemptFailureSource: "codex-completion", input: "secret command", output: "secret output" },
+      { ...attempt("unobserved", 12), type: "dynamic_tool", status: "failed", toolName: "Read",
+        input: {}, output: "timeout-shaped text" },
+      { ...toolFailure, ...attempt("weak-ref", 13),
+        nativeItemRef: { ...toolFailure.nativeItemRef, strength: "weak" } },
+    ] as const;
+    yield* sink.write({ events: rows.map((payload, index) => ({
+      id: EventId.make(`attempt-evidence:${index}`), type: "turn-item.updated" as const,
+      threadId, runId: run!.id, occurredAt: now, payload,
+    })) });
+    const read = orchestrator.getNativeAttemptObservations(threadId, run!.id);
+    const result = yield* read;
+    assert.deepEqual(result, { total: 2, items: [
+      { itemId: "one", action: "tool", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now) },
+      { itemId: "two", action: "command", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now), exitCode: 2 },
+    ] });
+    assert.notInclude(JSON.stringify(result), "secret");
+    assert.notInclude(JSON.stringify(result), "private-native-reference");
+    assert.deepEqual(yield* orchestrator.getNativeAttemptObservations(threadId, RunId.make("other-run")), { total: 0, items: [] });
+    assert.includeDeepMembers(
+      [...((yield* projection.getNativeFailureEvidence(threadId, run!.id))?.items ?? [])],
+      [{ itemId: "one", kind: "tool" }, { itemId: "two", kind: "command", exitCode: 2 }],
+    );
+
+    assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, 1);
+    const rebuild = Effect.flatMap(ProjectionMaintenance.ProjectionMaintenanceV2, (service) => service.rebuild);
+    yield* rebuild.pipe(Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provide(EventStore.layer))));
+    assert.deepEqual(yield* read, result);
   }).pipe(Effect.provide(layerTest)),
 );
 

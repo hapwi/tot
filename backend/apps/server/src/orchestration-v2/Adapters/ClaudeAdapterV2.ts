@@ -4201,6 +4201,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly updatedAt: DateTime.Utc;
           readonly presentation: ClaudeToolPresentation | undefined;
           readonly toolNonExecutionKind?: string;
+          readonly providerReportedFailure?: boolean;
         }) => {
           const completedAt = input.status === "running" ? null : input.updatedAt;
           const nodeId = idAllocator.derive.nodeFromProviderItem({
@@ -4248,6 +4249,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               })
             : undefined;
           const itemBase = {
+            ...(input.providerReportedFailure ? { attemptFailureSource: "claude-result" as const } : {}),
             ...(input.toolNonExecutionKind === undefined
               ? {}
               : { toolNonExecutionKind: input.toolNonExecutionKind }),
@@ -7364,6 +7366,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ? "failed"
                     : "completed",
               ...(toolNonExecutionKind === undefined ? {} : { toolNonExecutionKind }),
+              providerReportedFailure: toolNonExecutionKind === undefined && isClaudeToolResultError(toolResult),
               startedAt: toolCall.startedAt,
               updatedAt: completedAt,
               presentation: toolCall.presentation,

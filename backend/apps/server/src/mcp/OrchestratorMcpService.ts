@@ -2656,6 +2656,16 @@ const make = Effect.gen(function* () {
     readThread: (scope, input) =>
       Effect.gen(function* () {
         const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId);
+        const attemptRun = input.attemptRunId === undefined ? undefined :
+          target.runs.find((candidate) => candidate.id === input.attemptRunId);
+        if (input.attemptRunId !== undefined && attemptRun === undefined)
+          return yield* failure("invalid_request", "Choose an exact run in this thread.");
+        const nativeAttemptReceipts = attemptRun === undefined ? undefined : {
+          runId: attemptRun.id,
+          requestMessageId: attemptRun.userMessageId,
+          ...(yield* threadManagement.getNativeAttemptObservations(input.threadId, attemptRun.id)
+            .pipe(Effect.mapError(threadManagementFailure))),
+        };
         const view = input.view ?? "messages";
         if (view === "project-conversation" &&
             (!input.threadId.startsWith("tot-project-bot:") || target.thread.forkedFrom !== null))
@@ -2771,6 +2781,7 @@ const make = Effect.gen(function* () {
           parent !== undefined &&
           scope.thread !== undefined &&
           tasks.length > 0 &&
+          input.attemptRunId === undefined &&
           (input.textOffset ?? 0) === 0
         ) {
           for (const task of tasks) {
@@ -2805,6 +2816,7 @@ const make = Effect.gen(function* () {
           }
         }
         return {
+          ...(nativeAttemptReceipts ? { nativeAttemptReceipts } : {}),
           thread: threadDetail(target, timeline.totalItems, shell, yield* Clock.currentTimeMillis),
           recentRuns: target.runs
             .toSorted((left, right) => right.ordinal - left.ordinal)

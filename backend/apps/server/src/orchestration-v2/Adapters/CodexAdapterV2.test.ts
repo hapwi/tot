@@ -4226,7 +4226,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   status: phase === "started" ? "inProgress" : "completed",
                   commandActions: [{ type: "unknown", command: "pwd" }],
                   aggregatedOutput: phase === "started" ? null : "/workspace\n",
-                  exitCode: phase === "started" ? null : 0,
+                  exitCode: phase === "started" ? null : id === "second-command" ? 2 : 0,
                   durationMs: phase === "started" ? null : 10,
                 },
               },
@@ -4277,6 +4277,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         yield* awaitUntil(() => harness.terminalEvents().length === 1, "Codex item start times");
+        const confirmedAttempts = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.attemptFailureSource
+            ? [event.turnItem.nativeItemRef?.nativeId] : [],
+        );
+        assert.deepEqual(confirmedAttempts, ["second-command"]);
+
 
         const startedAtByItem = harness.events.flatMap((event) =>
           event.type === "turn_item.updated" &&

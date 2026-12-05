@@ -33,6 +33,7 @@ import {
   OrchestrationV2TurnItemStatus,
   ProjectWorkerUpdate,
   NativeFailureEvidence,
+  NativeAttemptReceipts,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionDescriptor,
@@ -370,6 +371,9 @@ export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListRe
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   threadId: ThreadId,
+  attemptRunId: Schema.optional(RunId).annotate({
+    description: "Include sanitized provider-confirmed failed attempts for this exact run, including while active. Does not acknowledge a task result.",
+  }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
   view: Schema.optional(Schema.Literals(["messages", "activity", "project-conversation", "worker-progress"])),
@@ -462,6 +466,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  nativeAttemptReceipts: Schema.optional(NativeAttemptReceipts),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
