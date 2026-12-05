@@ -1986,6 +1986,25 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                         s.reconcile();
                     });
                     settle(&mut rt);
+                } else if has_workers {
+                    press(&mut rt, "composer-activity");
+                    assert!(rt.state.in_flight);
+                    rt.update(|s, _| {
+                        let mut refreshed = catalog();
+                        refreshed.activity_workers = serde_json::from_value(json!([{
+                            "threadId":"background-worker", "rootThreadId":"other-thread"
+                        }])).unwrap();
+                        refreshed.unfinished_work = serde_json::from_value(json!([{
+                            "id":"held", "title":"Install Tot on iPhone", "status":"On hold",
+                            "reason":"Waiting for you to resume it."
+                        }])).unwrap();
+                        assert!(s.refreshed(Ok(refreshed)));
+                    });
+                    settle(&mut rt);
+                    press(&mut rt, "unfinished/held");
+                    assert!(rt.state.in_flight && rt.state.page == Page::Main);
+                    rt.update(|s, _| assert!(s.back()));
+                    settle(&mut rt);
                 }
                 assert_main_prompt_pending(&rt);
                 assert_eq!(find(&rt, "composer").unwrap(), composer);
