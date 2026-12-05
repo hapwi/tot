@@ -1472,6 +1472,103 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
 }
 
 #[test]
+fn routine_settings_actions_fit_and_keep_local_flows() {
+    let output = std::env::var_os("TOT_ROUTINE_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    let click = |rt: &mut Runtime<HarnessState>, key| {
+        click_key(rt, key);
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+    };
+    let mut small_targets = Vec::new();
+    for (width, height, dark, read_only) in [
+        (1302, 890, true, false),
+        (720, 760, false, false),
+        (360, 700, true, false),
+        (320, 700, false, true),
+    ] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Routines;
+        if !read_only {
+            surfaces.client = DesktopClient::new(
+                "https://127.0.0.1:1", "inst-1", "fixture-token", None,
+                Some(&scopes_vec(FULL_CONTROL_SCOPES)),
+            ).unwrap();
+        }
+        surfaces.routines_data = Some(serde_json::from_value(serde_json::json!({
+            "owner": "tot",
+            "routines": [
+                { "id": "r1", "title": "Daily project brief", "status": "active", "actAs": "brief",
+                  "prompt": "Review this week's project activity and summarize decisions, open questions, and the next steps for each project." },
+                { "id": "r2", "title": "Weekly planning with a longer title", "status": "paused", "enabled": false,
+                  "prompt": "Draft a short plan for the coming week." }
+            ]
+        })).unwrap());
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 680., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        rt.frame(1. / 60.);
+        if let (Some(output), Some(gpu)) = (&output, &gpu) {
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, width, height);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            rune::render::write_png(
+                &output.join(format!("{width}-routines.png")), width, height, &target.read(&gpu.device),
+            ).unwrap();
+        }
+        let elements = rt.elements();
+        let find = |key: &str| elements.iter().position(|el| el.key.as_deref() == Some(key)).unwrap();
+        for (id, toggle, status) in [("r1", "Pause", "Active"), ("r2", "Resume", "Paused")] {
+            let [left, top, card_width, card_height] = elements[find(&format!("routine-row-{id}"))].rect;
+            let badge = elements.iter().find(|el| el.text.as_deref() == Some(status)).unwrap();
+            assert!(!badge.text_cut, "{width}px {status} badge is truncated");
+            let mut previous_right = left;
+            for (action, label) in [("toggle", toggle), ("edit", "Edit"), ("delete", "Delete")] {
+                let index = find(&format!("routine-{action}-{id}"));
+                let button = &elements[index];
+                assert_eq!(button.label.as_deref(), Some(label));
+                assert_eq!(button.focusable, !read_only);
+                let [x, y, w, h] = button.rect;
+                assert!(x >= previous_right && x + w <= left + card_width - 12.);
+                assert!(y >= top + 12. && y + h <= top + card_height - 12.);
+                if width <= 720 {
+                    assert!(y >= badge.rect[1] + badge.rect[3] + 8., "{width}px {label} did not move below the details");
+                }
+                assert_eq!(button.visible, button.rect, "{width}px {label} is clipped");
+                assert!(elements.iter().any(|el| el.parent == Some(index)
+                    && el.text.as_deref() == Some(label) && !el.text_cut));
+                if w < 44. || h < 40. {
+                    small_targets.push(format!("{width}px {label} is {w}×{h}"));
+                }
+                previous_right = x + w;
+            }
+        }
+        click(&mut rt, "routine-edit-r1");
+        if !read_only {
+            assert_eq!(rt.state.surfaces.routine_edit_title.text, "Daily project brief");
+            click(&mut rt, "routine-edit-cancel-r1");
+        }
+        assert!(rt.state.surfaces.routine_editing_id.is_none(), "{width}px could not exit Edit");
+        click(&mut rt, "routine-delete-r1");
+        if !read_only {
+            assert_eq!(rt.state.surfaces.routine_confirm_delete_id.as_deref(), Some("r1"));
+            click(&mut rt, "routine-delete-confirm-r1-cancel");
+        }
+        assert!(rt.state.surfaces.routine_confirm_delete_id.is_none(), "{width}px could not exit Delete confirmation");
+        assert!(!rt.state.surfaces.mutation.is_pending());
+    }
+    assert!(small_targets.is_empty(), "Routine hit targets are too small: {small_targets:?}");
+}
+
+#[test]
 fn settings_visual_fixture() {
     use self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage, ErrorContext, StagedUpdate};
 
