@@ -100,17 +100,16 @@ pub fn settings_providers_body<S: 'static>(
     }
 
     let toolbar = |title: &str, count: Option<usize>, updates: usize| {
-        let mut header = row()
-            .w_full()
+        let mut heading = row()
             .flex_wrap()
             .gap(8.)
             .items_center()
-            .child(txt(title, SECTION_TITLE, c.muted));
+            .child(txt(title, SECTION_TITLE, c.text));
         if let Some(n) = count {
-            header = header.child(txt(&n.to_string(), META, c.muted));
+            heading = heading.child(txt(&n.to_string(), META, c.muted));
         }
         if updates > 0 {
-            header = header.child(txt(
+            heading = heading.child(txt(
                 &format!(
                     "· {updates} {} available",
                     if updates == 1 { "update" } else { "updates" }
@@ -119,8 +118,7 @@ pub fn settings_providers_body<S: 'static>(
                 c.secondary,
             ));
         }
-        header
-            .child(el().grow(1.))
+        let controls = row().gap(8.).items_center()
             .child(
                 secondary_button(
                     "providers-check".into(),
@@ -146,11 +144,13 @@ pub fn settings_providers_body<S: 'static>(
                     },
                 )
                 .min_w(72.),
-            )
+            );
+        row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+            .child(heading).child(controls)
     };
 
     let Some(snapshot) = &s.providers_data else {
-        body = body.child(toolbar("PROVIDERS", None, 0));
+        body = body.child(toolbar("Provider instances", None, 0));
         if loading || mutating {
             body = body.child(txt("Loading providers…", BODY, c.secondary));
         }
@@ -158,7 +158,7 @@ pub fn settings_providers_body<S: 'static>(
     };
     if !snapshot.available {
         return body
-            .child(toolbar("PROVIDERS", None, 0))
+            .child(toolbar("Provider instances", None, 0))
             .child(banner(
                 snapshot
                     .reason
@@ -184,7 +184,7 @@ pub fn settings_providers_body<S: 'static>(
         .key("providers-enabled-section")
         .w_full()
         .gap(8.)
-        .child(toolbar("ENABLED", Some(enabled_providers.len()), updates));
+        .child(toolbar("Enabled providers", Some(enabled_providers.len()), updates));
 
     if enabled_providers.is_empty() {
         enabled_section = enabled_section.child(well_box(
@@ -237,7 +237,7 @@ pub fn settings_providers_body<S: 'static>(
                         .w_full()
                         .gap(6.)
                         .items_center()
-                        .child(txt("DISABLED", SECTION_TITLE, c.muted))
+                        .child(txt("Disabled providers", SECTION_TITLE, c.text))
                         .child(txt(&disabled_providers.len().to_string(), META, c.muted)),
                 )
                 .child(well_box(disabled_list, c, 10.)),
@@ -345,7 +345,7 @@ fn voice_key_section<S: 'static>(
         .key("voice-key-section")
         .w_full()
         .gap(8.)
-        .child(txt("LIVE VOICE", SECTION_TITLE, c.muted))
+        .child(txt("LIVE VOICE", SECTION_TITLE, c.text))
         .child(card_box(card, c, 10.))
 }
 
@@ -489,14 +489,18 @@ fn enabled_provider_row<S: 'static>(
     };
     let driver_label = provider_driver_label(&provider.driver);
     let role = provider_role_badge(s, provider);
-    let (dot, readiness_label, readiness_color) = enabled_provider_readiness(provider, c);
+    let (tone, readiness_label, _) = enabled_provider_readiness(provider, c);
+    let readiness_bg = if tone == c.working { c.working_bg }
+        else if tone == c.paused { c.paused_bg }
+        else if tone == c.error { c.waiting_bg }
+        else { c.pill };
 
     // Line 1: name, distinct driver (if renamed), version, and role badge (only when relevant).
     let mut title = row()
         .flex_wrap()
         .gap(6.)
         .items_center()
-        .child(txt(display_name, LABEL, c.text));
+        .child(txt(display_name, LABEL, c.text).shrink().min_w(0.).truncate().help(display_name));
     if !driver_label.is_empty()
         && !display_name.eq_ignore_ascii_case(&driver_label)
         && !display_name.eq_ignore_ascii_case(&provider.driver)
@@ -515,13 +519,12 @@ fn enabled_provider_row<S: 'static>(
         .flex_wrap()
         .gap(6.)
         .items_center()
-        .child(el().size(6., 6.).radius(3.).fill(dot))
-        .child(txt(readiness_label, META, readiness_color));
+        .child(badge_pill(readiness_label, readiness_bg, tone));
     if provider.installed
         && provider.auth != "unauthenticated"
         && let Some(auth_label) = provider.auth_label.as_deref().filter(|a| !a.is_empty())
     {
-        status_line = status_line.child(txt(&format!("· {auth_label}"), META, c.muted));
+        status_line = status_line.child(txt(auth_label, META, c.secondary).shrink().min_w(0.).truncate().help(auth_label));
     }
 
     let mut controls = row().gap(6.).items_center().justify_end();
@@ -1160,7 +1163,7 @@ fn lead_model_section<S: 'static>(
     let mut section = col()
         .w_full()
         .gap(8.)
-        .child(txt("LEAD MODEL", SECTION_TITLE, c.muted));
+        .child(txt("Lead model", SECTION_TITLE, c.text));
 
     let Some(lm) = &s.lead_model_data else {
         return section.child(card_box(
@@ -1223,7 +1226,7 @@ fn lead_model_section<S: 'static>(
     let model_button = super::ui::inset_control(
         row()
             .key("lead-model-picker-toggle")
-            .h(30.)
+            .min_h(36.)
             .pl(10.)
             .pr(9.)
             .gap(7.)
@@ -1235,6 +1238,7 @@ fn lead_model_section<S: 'static>(
         c,
     )
     .role("button")
+    .expanded(open)
     .label(format!("Lead model: {current_label}"))
     .help(if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
     .focusable(true)
@@ -1251,7 +1255,13 @@ fn lead_model_section<S: 'static>(
         rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
             .color(c.muted),
     )
-    .on_press(move |root: &mut S| write(root).toggle_lead_model_picker())
+    .on_press_tx(move |root: &mut S, tx| {
+        let state = write(root);
+        state.toggle_lead_model_picker();
+        if state.lead_model_picker_open {
+            tx.focus("lead-model-search", true);
+        }
+    })
     .max_w(300.)
     .shrink()
     .min_w(0.);
@@ -1293,8 +1303,8 @@ fn lead_model_section<S: 'static>(
         card = card.child(lead_model_list(s, write, c, busy, &ready));
     }
 
-    if let Some((_, model)) = lm.current_model().filter(|_| s.pending_model.is_none()) {
-        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some(), model));
+    if let Some((_, model)) = lm.current_model() {
+        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), model));
     }
 
     section = section.child(card_box(card, c, 10.));
@@ -1369,8 +1379,7 @@ fn lead_model_list<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(rune::icon(&crate::icons::SEARCH, 13.).color(c.muted))
         .child(
-            text_input(&s.lead_model_search, BODY)
-                .single_line()
+            super::ui::neutral_focus(text_input(&s.lead_model_search, BODY).single_line(), c)
                 .key("lead-model-search")
                 .grow(1.)
                 .shrink()
@@ -1386,11 +1395,20 @@ fn lead_model_list<S: 'static>(
         col()
             .key("lead-model-picker-list")
             .w_full()
+            .on_key_preview(move |root: &mut S, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+                if event.key != rune::Key::Escape {
+                    return false;
+                }
+                write(root).toggle_lead_model_picker();
+                tx.focus("lead-model-picker-toggle", true);
+                true
+            })
             .child(search)
             .child(
                 col()
+                    .key("lead-model-scroll")
                     .w_full()
-                    .max_h(320.)
+                    .max_h(270.)
                     .min_h(0.)
                     .scroll(rune::ScrollSpec { stick_bottom: false })
                     .child(list),
@@ -1473,11 +1491,8 @@ pub fn settings_apps_body<S: 'static>(
     let loading = s.apps_load.is_pending() || s.plugins_load.is_pending();
     let busy = s.mutation.is_pending();
 
-    let subtab_row = row()
-        .w_full()
-        .gap(8.)
-        .items_center()
-        .child(secondary_button(
+    let tabs = segment_track("apps-subtabs", c).flex_wrap()
+        .child(segment(
             "apps-subtab-provider".into(),
             "Provider apps",
             s.apps_subtab == AppsSubTab::ProviderApps,
@@ -1485,23 +1500,24 @@ pub fn settings_apps_body<S: 'static>(
             c,
             move |root: &mut S| write(root).set_apps_subtab(AppsSubTab::ProviderApps),
         ))
-        .child(secondary_button(
+        .child(segment(
             "apps-subtab-direct".into(),
             "Direct connections",
             s.apps_subtab == AppsSubTab::DirectConnections,
             false,
             c,
             move |root: &mut S| write(root).set_apps_subtab(AppsSubTab::DirectConnections),
-        ))
-        .child(el().grow(1.))
+        ));
+    let subtab_row = row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+        .child(tabs)
         .child(secondary_button(
             "apps-refresh".into(),
-            if loading { "Loading…" } else { "Refresh" },
+            if loading { "Refreshing…" } else { "Refresh" },
             false,
             loading || busy,
             c,
             move |root: &mut S| write(root).request_apps_load(),
-        ).min_w(78.));
+        ).min_w(96.));
 
     body = body.child(subtab_row);
 
@@ -1510,7 +1526,7 @@ pub fn settings_apps_body<S: 'static>(
             if let Some(providers) = &s.providers_data
                 && !providers.providers.is_empty()
             {
-                let mut picker = row().w_full().gap(6.).items_center();
+                let mut picker = row().w_full().flex_wrap().gap(6.).items_center();
                 for p in &providers.providers {
                     let id = p.instance_id.clone();
                     let selected = s.apps_provider_id.as_deref() == Some(p.instance_id.as_str());
@@ -1523,7 +1539,9 @@ pub fn settings_apps_body<S: 'static>(
                         move |root: &mut S| write(root).select_apps_provider(id.clone()),
                     ));
                 }
-                body = body.child(picker);
+                body = body.child(col().w_full().gap(6.)
+                    .child(txt("Provider", SECTION_TITLE, c.text).role("heading").level(2))
+                    .child(picker));
             }
 
             if let Some(view) = &s.plugins_data {
@@ -1616,7 +1634,7 @@ pub fn settings_apps_body<S: 'static>(
                             "Select a provider above to inspect its apps and plugins.",
                             META,
                             c.secondary,
-                        )),
+                        ).w_full().wrap()),
                     c,
                     10.,
                 ));
@@ -1636,7 +1654,7 @@ pub fn settings_apps_body<S: 'static>(
                     .w_full()
                     .padding(12.)
                     .gap(8.)
-                    .child(txt("CONNECT A CUSTOM SERVICE", SECTION_TITLE, c.muted))
+                    .child(txt("CONNECT A CUSTOM SERVICE", SECTION_TITLE, c.text))
                     .child(
                         row()
                             .w_full()
@@ -1862,7 +1880,7 @@ pub fn settings_browser_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("BROWSER SESSIONS", SECTION_TITLE, c.muted))
+            .child(txt("Browser access", SECTION_TITLE, c.text))
             .child(card_box(
                 col()
                     .w_full()

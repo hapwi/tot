@@ -94,6 +94,8 @@
 ### Desktop
 
 - In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
+- Settings groups related controls more clearly, with stronger keyboard focus and status labels that stay readable in light and dark themes.
+- Updates keeps the page steady as Tot checks, downloads, verifies, and prepares to reopen. It shows what is happening and what to do if an update fails.
 - Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
 - The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
 - The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.

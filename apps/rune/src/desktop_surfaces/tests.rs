@@ -457,18 +457,24 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
     assert_eq!(redeem_hits.load(Ordering::SeqCst), 1);
 }
 
-#[test]
-fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
+fn populated_settings() -> DesktopSurfacesState {
     let client = DesktopClient::new(
-        "https://tot.example",
-        "inst-1",
-        "tok-1",
-        None,
-        Some(&scopes_vec(&["read"])),
-    )
-    .unwrap();
-    let mut surfaces =
-        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+        "https://127.0.0.1:1", "inst-1", "fixture-token", None, Some(&scopes_vec(&["read"])),
+    ).unwrap();
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        client,
+        AppearanceStore::new(None),
+        self_update::ClientUpdateEnvironment {
+            app_version: "1.11.0".into(),
+            platform: self_update::TargetPlatform::LinuxX64,
+            target: self_update::InstallTarget::ManualOnly,
+            work_dir: std::env::temp_dir().join(format!("tot-settings-{}", uuid::Uuid::new_v4())),
+            manual_reason: None,
+            verification_summary: String::new(),
+            test_cdn_origin: None,
+            test_relaunch_cmd: None,
+        },
+    );
     surfaces.active = Some(DesktopSurface::Settings);
 
     // Pre-populate disposable fixtures so every page renders its data-backed body cleanly.
@@ -579,6 +585,12 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
         }),
     });
 
+    surfaces
+}
+
+#[test]
+fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
+    let surfaces = populated_settings();
     let mut rt = Runtime::new(
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
@@ -1439,4 +1451,245 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
     rt.frame(2. / 60.);
     assert!(has(&rt, "voice-key-clear"));
     assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice key saved on this Tot host."));
+}
+
+#[test]
+fn settings_visual_fixture() {
+    use self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage, ErrorContext, StagedUpdate};
+
+    let output = std::env::var_os("TOT_SETTINGS_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    for (width, height, dark) in [(1100, 900, true), (480, 800, false), (360, 700, true)] {
+        let mut settings = populated_settings();
+        if width != 480 {
+            settings.client = DesktopClient::new(
+                "https://127.0.0.1:1", "inst-1", "fixture-token", None,
+                Some(&scopes_vec(FULL_CONTROL_SCOPES)),
+            ).unwrap();
+            settings.owner_name_edit = rune::TextEdit::new("Alex");
+        }
+        settings.lead_model_data = Some(LeadModelSnapshot {
+            coordinator_backend: Some("tot-t3".into()),
+            selection: Some(LeadModelSelection {
+                provider_id: "codex-main".into(), provider_title: "Codex".into(),
+                model_id: "default".into(), model_title: "Default model".into(),
+                ..LeadModelSelection::default()
+            }),
+            providers: vec![LeadModelProvider {
+                provider_instance_id: "codex-main".into(), driver_kind: "codex".into(),
+                display_name: Some("Codex".into()), can_run_child_task: true,
+                models: vec![LeadModelOption {
+                    id: "default".into(), label: Some("Default model".into()), options: vec![],
+                }, LeadModelOption {
+                    id: "extended".into(), label: Some("Extended reasoning model".into()), options: vec![],
+                }],
+                ..LeadModelProvider::default()
+            }],
+            ..LeadModelSnapshot::default()
+        });
+        let mut rt = Runtime::new(
+            HarnessState { surfaces: settings },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 700., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        let mut capture = gpu.as_ref().map(|gpu| (
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT),
+            rune::render::Offscreen::new(&gpu.device, width, height),
+        ));
+        let mut inspect = |rt: &mut Runtime<HarnessState>, label: &str| {
+            rt.frame(1. / 60.);
+            assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("settings-scroll")));
+            if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
+                for _ in 0..20 { rt.frame(1. / 60.); }
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+                rune::render::write_png(
+                    &output.join(format!("{width}-{label}.png")),
+                    width, height, &target.read(&gpu.device),
+                ).unwrap();
+            }
+        };
+        for tab in SettingsTab::ALL {
+            rt.update(|s, tx| {
+                tx.instant();
+                tx.scroll_to_y("settings-scroll", 0.);
+                s.surfaces.settings_tab = *tab;
+            });
+            inspect(&mut rt, tab.key());
+            let overflow: Vec<_> = rt.elements().into_iter()
+                .filter(|el| !el.exiting && matches!(el.role, "button" | "switch" | "radio" | "textbox" | "link"))
+                .filter(|el| el.rect[0] < 0. || el.rect[0] + el.rect[2] > width as f32 + 1.)
+                .map(|el| (el.key, el.rect))
+                .collect();
+            assert!(overflow.is_empty(), "{width} {:?} controls overflow: {overflow:?}", tab);
+        }
+        rt.update(|s, tx| {
+            tx.instant();
+            s.surfaces.settings_tab = SettingsTab::Apps;
+            s.surfaces.apps_subtab = AppsSubTab::DirectConnections;
+            tx.scroll_to_y("settings-scroll", 0.);
+        });
+        inspect(&mut rt, "direct-connections");
+        rt.update(|s, tx| {
+            tx.instant();
+            s.surfaces.settings_tab = SettingsTab::Providers;
+            s.surfaces.lead_model_picker_open = true;
+        });
+        inspect(&mut rt, "model-picker");
+        let model_search = rt.elements().into_iter().any(|el| el.key.as_deref() == Some("lead-model-search"));
+        assert_eq!(model_search, width != 480, "the picker remains locked on read-only connections");
+        rt.update(|s, tx| {
+            tx.instant();
+            s.surfaces.settings_tab = SettingsTab::Personas;
+            s.surfaces.persona_form_open = true;
+            s.surfaces.settings_error = Some("Couldn’t save the persona. Edit the details and try again.".into());
+        });
+        inspect(&mut rt, "persona-form-error");
+        rt.update(|s, tx| {
+            tx.instant();
+            s.surfaces.settings_error = None;
+            s.surfaces.settings_tab = SettingsTab::Updates;
+        });
+
+        let offer = ClientUpdateOffer {
+            version: "1.12.0".into(),
+            snapshot: None,
+            release_url: "https://example.test/release".into(),
+            notes: Some(self_update::SanitizedNotes {
+                items: vec!["Settings keep their place during desktop updates.".into()],
+                more: 0,
+            }),
+        };
+        let staged = StagedUpdate {
+            snapshot_commit: None,
+            version: offer.version.clone(),
+            stage_dir: "/fixture/stage".into(),
+            staged_payload: "/fixture/stage/Tot.AppImage".into(),
+            payload_is_dir: false,
+            verified_summary: "Fixture verified".into(),
+        };
+        let mut host_top = None;
+        for (label, phase) in [
+            ("idle", ClientUpdatePhase::Idle),
+            ("checking", ClientUpdatePhase::Checking),
+            ("available", ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 }),
+            ("download-start", ClientUpdatePhase::Downloading {
+                offer: offer.clone(), progress: 0, stage: DownloadStage::Authorizing,
+            }),
+            ("download", ClientUpdatePhase::Downloading {
+                offer: offer.clone(), progress: 51, stage: DownloadStage::Downloading,
+            }),
+            ("verify", ClientUpdatePhase::Downloading {
+                offer: offer.clone(), progress: 85, stage: DownloadStage::Verifying,
+            }),
+            ("unpack", ClientUpdatePhase::Downloading {
+                offer: offer.clone(), progress: 94, stage: DownloadStage::Unpacking,
+            }),
+            ("prepare", ClientUpdatePhase::Downloading {
+                offer: offer.clone(), progress: 99, stage: DownloadStage::Preparing,
+            }),
+            ("ready", ClientUpdatePhase::Ready { offer: offer.clone(), staged: staged.clone() }),
+            ("confirm", ClientUpdatePhase::Ready { offer: offer.clone(), staged: staged.clone() }),
+            ("installing", ClientUpdatePhase::Installing { version: offer.version.clone() }),
+            ("error", ClientUpdatePhase::Error {
+                context: ErrorContext::Install,
+                message: "Tot could not reopen the new app. Your previous version is still installed.".into(),
+                retained_offer: Some(offer.clone()),
+                retained_staged: Some(staged),
+            }),
+            ("current", ClientUpdatePhase::Current { checked_at_ms: 0 }),
+        ] {
+            let progress = match &phase {
+                ClientUpdatePhase::Downloading { progress, .. } => Some(*progress),
+                _ => None,
+            };
+            rt.update(|s, tx| {
+                if label == "installing" { tx.instant(); }
+                s.surfaces.client_update_phase = phase;
+                s.surfaces.fleet.checking_desktop = label == "checking";
+                s.surfaces.client_update_confirm_install = label == "confirm";
+            });
+            inspect(&mut rt, label);
+            let elements = rt.elements();
+            let find = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key));
+            let current_top = find("updates-host-card").expect("host card").rect[1];
+            if label != "confirm" {
+                assert_eq!(current_top, *host_top.get_or_insert(current_top),
+                    "the host card must not shift for {label} at {width}");
+            }
+            assert_eq!(find("client-updates-install-confirm-box").is_some(), label == "confirm");
+            if let Some(progress) = progress {
+                let track = find("client-updates-progress-track").expect("download has a track");
+                let fill = find("update-progress-fill").expect("download has a fill");
+                assert_eq!(track.role, "progressbar");
+                if output.is_some() {
+                    assert!((fill.rect[2] - track.rect[2] * f32::from(progress) / 100.).abs() <= 1.,
+                        "visible fill must reach the reported {progress}% at {width}");
+                }
+            } else {
+                assert!(find("client-updates-progress-track").is_none(), "{label} must not expose stale progress");
+            }
+        }
+        if width == 360 {
+            rt.update(|s, tx| {
+                tx.instant();
+                s.surfaces.client_update_last_notice = Some("Updated to Tot desktop v1.12.0.".into());
+                s.surfaces.client_update_phase = ClientUpdatePhase::Idle;
+                s.surfaces.request_client_update_check();
+                assert_eq!(s.surfaces.client_update_last_notice.as_deref(), Some("Updated to Tot desktop v1.12.0."));
+                s.surfaces.fleet.checking_desktop = false;
+                s.surfaces.client_update_phase = ClientUpdatePhase::Current { checked_at_ms: 0 };
+            });
+            inspect(&mut rt, "reopened");
+            assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Desktop update complete")));
+
+            let mut latest = offer;
+            latest.version = "1.11.0".into();
+            let asset = serde_json::json!({"name": "fixture", "size": 1, "sha256": "a".repeat(64)});
+            latest.snapshot = Some(serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1, "channel": "latest", "sourceRepository": "hapwi/tot",
+                "sourceBranch": "main", "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+                "version": latest.version, "sequence": 1, "target": "linux-x64",
+                "issuedAt": 1, "expiresAt": 2,
+                "assets": { "manifest": asset, "archive": asset }
+            })).unwrap());
+            rt.update(|s, tx| {
+                tx.instant();
+                s.surfaces.desktop_update_channel = super::snapshot_updates::UpdateChannel::Latest;
+                s.surfaces.client_update_phase = ClientUpdatePhase::Available {
+                    offer: latest.clone(), checked_at_ms: 0,
+                };
+                s.surfaces.updates_data = None;
+            });
+            inspect(&mut rt, "latest-available");
+            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0 · Latest 0123456789ab"))));
+
+            let mut sidebar = Runtime::new(
+                rt.state,
+                |s: &HarnessState, cx| {
+                    let c = s.surfaces.colors(cx.system_dark());
+                    fleet::sidebar_update_card(&s.surfaces, |st: &mut HarnessState| &mut st.surfaces, |_| {}, &c, cx.window_size())
+                },
+                (360., 700.),
+                Env::new(true, 1.),
+            );
+            sidebar.frame(0.);
+            assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
+            assert!(!sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
+                "same-version Latest offers must not enter a versioned fleet action");
+            sidebar.update(|s, tx| {
+                tx.instant();
+                s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {
+                    offer: latest, progress: 35, stage: DownloadStage::Downloading,
+                };
+            });
+            sidebar.frame(1. / 60.);
+            assert!(sidebar.elements().iter().any(|el| el.role == "progressbar"));
+            assert!(!sidebar.elements().iter().any(|el| el.text.as_deref() == Some("No updates available")));
+        }
+    }
 }
