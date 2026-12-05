@@ -20,20 +20,95 @@ update requests until its controlling desktop switches back.
 
 Switching channels clears any prepared update from the old channel. Installing a
 snapshot with the same package version is allowed when its verified source commit
-is newer. Returning to Stable does not downgrade the application or its state.
-Tot waits until a published Stable version is newer than the installed base
-version. If you need to return sooner, retain the working installation and use a
-separately authorized recovery with a compatible pre-update backup. Do not point
-an older host at a database after a newer binary has migrated it.
+is newer. If the installed build is Latest, choosing **Stable** checks the current
+published Stable release even when its version number is the same or lower.
+Choose **Download Stable**, then confirm **Install & relaunch**. Tot displays the
+installed build separately. Selecting Stable does not mean the switch succeeded.
 
-The desktop uses the existing same-filesystem swap and launch-health check.
-A failed launch restores the previous desktop artifact when the helper can do
-so. The host installer independently restores its previous service when its
-activation checks fail. If the new host succeeds but the new desktop fails to
-reopen, the desktop rollback does not roll back the host or its database.
-The coordinated request completes only when the running host and reopened
-desktop both report the selected snapshot commit. A cross-process,
-post-migration rollback is not part of the updater.
+On a paired desktop this replaces only the app on that computer. The connected
+host keeps its version, update channel, and databases. The desktop switch is not
+part of **Update all**. On the computer that hosts Tot, use the desktop that owns
+the host updater. It continues to report its installed Latest identity until a
+Stable app reopens. Remote controllers cannot use this path to downgrade a host.
+
+A hosting desktop can return to a verified Stable build of the same source
+commit and version. A newer Stable version is eligible when its verified manifest
+and payload place it later on main than the installed snapshot. Missing
+provenance, an older source, and a same-version release from another commit do not
+establish compatibility. Tot also requires the local app, host and native
+engine to agree on their source. It reads the native database's actual migration
+IDs **and names** and checks them again against the target build using the
+installer's private database snapshot. A missing or divergent history blocks
+the change. The Tot app's own `tot.sqlite` uses inline schema and JSON-setting
+migrations without a comparable revision ledger. An equal Tot Chat migration
+number cannot prove that an older Tot host can read both stores.
+
+Both desktop channels keep the existing same-filesystem swap and launch check.
+A failed launch restores the previous desktop artifact where the helper can do
+so. The host installer checks the same instance and conversation, honors active
+work and decisions, and restores the previous service and database snapshots if
+host activation fails. A successful host activation followed by failed desktop
+launch is different. The old app may come back while the compatible newer host
+remains active. Tot does not point an older host at a migrated database or
+restore a stale database over a successful host. Completion requires the host
+and reopened desktop to report the exact target source, version and Stable app
+identity.
+
+### Recover a host that cannot switch
+
+Keep using Latest if you need your current conversations, work, and settings.
+Choose **Latest** again in Updates, or wait for a published Stable release that
+includes the required changes. Tot neither deletes data nor installs a different
+build when a preflight check refuses the switch.
+
+If you must return sooner, arrange an offline backup and test the restore before
+changing your live host:
+
+1. On the hosting computer, locate `installation.json` under
+   `${XDG_DATA_HOME:-$HOME/.local/share}/tot-host` on Linux or
+   `~/Library/Application Support/tot-host` on Mac. Use its `dataDir` and
+   installed `root` rather than assuming a default profile. Keep this file
+   private. It may contain environment settings.
+2. Finish active work. Shut down the desktop and both host services
+   (`tot-local.service` and `tot-chat.service`) before copying. Verify that no
+   process still writes either store. Take a private, complete copy of the state
+   directory, the host installation directory, and any separately configured
+   engine data directory. For a normal installation the engine is under
+   `dataDir/chat/backend-data`. Preserve `tot.sqlite`,
+   `userdata/statev2.sqlite` inside the engine data directory, and their SQLite
+   sidecars if present. Keep the matching signed Latest desktop artifact and
+   device connection profile for recovery.
+3. Only restore a **separate backup taken before the incompatible change** into
+   an isolated host profile with its matching verified Stable build. Do not
+   reuse the live host's service or listener, pair existing devices to the test,
+   or let the isolated copy run scheduled work or send queued messages. Verify
+   both histories and the expected instance without overwriting the Latest
+   copy. Recent work after that backup will remain only in Latest. If no
+   compatible backup exists, do not open the current data with an older host.
+   The supported path is to stay on Latest until a compatible Stable release.
+
+The installer's temporary rollback copies are not a retained user backup.
+A successful host activation removes them. The update screen never restores a
+backup automatically to get around a compatibility refusal.
+
+### Comparison with T3 Code
+
+| Step | T3 Code (read-only reference, `/home/hapwi/github/t3-tot-checker`) | Tot Rune |
+| --- | --- | --- |
+| Choose and review | About → Update track opens a Stable or Nightly review with this app, hosted environments and connected machines. It marks unsupported targets and supports retrying a partial switch. | Updates keeps one installed app, shows what is actually installed, and separates downloading from install confirmation. It never switches paired hosts or fleet targets. |
+| Resolve the target | T3 selects the release feed for the requested track and pins a version floor from the compatibility check. Electron's downgrade flag is temporary for the guarded check. A same-target track change can save its preference without restarting. | Tot treats a verified snapshot and a published app as different builds even at the same version. Only an installed snapshot returning to Stable can bypass the desktop version filter. There is no global downgrade flag. |
+| Verify the package | Electron checks the chosen feed and downloaded update through its normal updater. The application pins the checked track and version before using the prepared update. T3's service launcher pins and preflights a staged server runtime separately. | Stable uses GitHub's published release asset tickets, manifest and SHA-256 checks. Latest also binds exact assets to an Ed25519 catalog. Rune checks the embedded source, safe layout and executable. Mac requires the official `com.hapwi.tot` identity, the installed Developer ID team, a valid signature and notarization/Gatekeeper. Linux keeps its AppImage or bundle checks. |
+| Protect live state | T3 checks the target's migration head when planning, repeats the check on the server and runs staged service preflight against the real migration records. It rejects unknown or conflicting migrations and handles its known preview-history reconciliation. | Tot checks the actual native ledger and the candidate's migration list, and requires same-source or verified forward host code. Equal native schemas do not prove that an older build can read Tot's separate state. |
+| Install and recover | The desktop prepares and commits through Electron. The managed service launcher backs up the database, starts a trial, and restores the backup and prior runtime on trial failure. Successful commitment retires the trial backup. | The hosting installer retains its own update boundary, private SQLite copies, identity checks and automatic restoration on activation failure. Rune replaces the desktop separately. A failure after host activation does not roll back live data. |
+
+The references are `SettingsPanels.tsx`, `UpdateTrackSwitchDialog.tsx`,
+`DesktopUpdates.ts`, `DesktopRemoteUpdates.ts`, `cloud/selfUpdate.ts`,
+`cloud/servicePreflight.ts`, and `serviceLauncher.ts` in the corresponding T3
+web, desktop and server sources. Tot borrows the explicit review and repeated
+preflight, not Electron feed state or remote track changes. A future true
+in-place host downgrade to an older commit needs a versioned contract for both
+stores and a way to trial the target and recover both services with their data
+before committing either. A migration counter alone cannot provide it.
 
 ## Snapshot trust and distribution
 

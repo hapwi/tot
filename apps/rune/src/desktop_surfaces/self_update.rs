@@ -25,7 +25,7 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const BUNDLE_ID: &str = "com.hapwi.tot.rune";
+pub const BUNDLE_ID: &str = "com.hapwi.tot";
 pub const SOURCE_REPOSITORY: &str = "hapwi/tot";
 pub const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 pub const MAX_METADATA_BYTES: u64 = 64 * 1024; // 64 KiB
@@ -586,7 +586,11 @@ fn mac_signing_identity(app_path: &Path) -> Option<MacSigningIdentity> {
         .stdin(Stdio::null())
         .output()
         .ok()?;
-    parse_mac_signing_identity(&String::from_utf8_lossy(&out.stderr))
+    let details = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || !details.lines().any(|line| line.strip_prefix("Identifier=") == Some(BUNDLE_ID)) {
+        return None;
+    }
+    parse_mac_signing_identity(&details)
 }
 
 fn check_mac_developer_id_signed(app_path: &Path) -> bool {
@@ -959,24 +963,60 @@ fn detect_linux_environment(app_version: String, work_dir: PathBuf) -> ClientUpd
 // State machine models
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StableSwitchScope {
+    PairedDesktop,
+    HostingDesktop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StableReturn {
+    pub scope: StableSwitchScope,
+    pub source_commit: String,
+}
+
+pub(super) const STABLE_RECOVERY: &str =
+    "Keep using Latest, or back up this host and recover a compatible pre-Latest copy separately. Tot has not changed your installation or data.";
+
+pub(super) fn check_stable_host_source(
+    build: &snapshot_updates::InstalledBuild,
+    installed_version: &str,
+    manifest: &ReleaseManifest,
+) -> Result<(), String> {
+    let same_source = manifest.source_commit.as_deref() == Some(build.source_commit.as_str())
+        && manifest.version == installed_version;
+    let forward = manifest.source_commit.as_deref() != Some(build.source_commit.as_str())
+        && is_newer_version(&manifest.version, installed_version)
+        && matches!((build.sequence, manifest.sequence), (Some(current), Some(target)) if target > current);
+    if build.channel == "snapshot" && !build.source_dirty
+        && snapshot_updates::is_commit(&build.source_commit) && (same_source || forward)
+    {
+        return Ok(());
+    }
+    Err(format!("Stable v{} is not verified to support this host’s saved data. {STABLE_RECOVERY}", manifest.version))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientUpdateOffer {
     pub version: String,
     pub release_url: String,
     pub notes: Option<SanitizedNotes>,
     pub(super) snapshot: Option<Snapshot>,
+    pub(super) returning_to_stable: bool,
 }
 
 impl ClientUpdateOffer {
     pub fn display_version(&self) -> String {
         match &self.snapshot {
             Some(snapshot) => format!("{} · Latest {}", self.version, &snapshot.source_commit[..12]),
+            None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }
     }
 
     pub(super) fn same_target(&self, other: &Self) -> bool {
-        self.version == other.version && self.snapshot.as_ref().map(|s| (&s.source_commit, s.sequence, &s.assets))
+        self.version == other.version && self.returning_to_stable == other.returning_to_stable
+            && self.snapshot.as_ref().map(|s| (&s.source_commit, s.sequence, &s.assets))
             == other.snapshot.as_ref().map(|s| (&s.source_commit, s.sequence, &s.assets))
     }
 }
@@ -1043,6 +1083,7 @@ impl ErrorContext {
 pub struct StagedUpdate {
     pub version: String,
     pub snapshot_commit: Option<String>,
+    pub(super) stable_return: Option<StableReturn>,
     /// Temporary staging directory beside the installed target.
     pub stage_dir: PathBuf,
     /// The staged `.app` bundle, bundle directory, or executable file to swap into place.
@@ -1464,7 +1505,7 @@ pub fn verify_manifest(
     verify_package_manifest(manifest, expected_version, platform, names, expected_archive_sha256, require_developer_id, None)
 }
 
-fn verify_package_manifest(
+pub(super) fn verify_package_manifest(
     manifest: &ReleaseManifest,
     expected_version: &str,
     platform: TargetPlatform,
@@ -1733,6 +1774,23 @@ fn verify_release_metadata_if_present(
     Ok(())
 }
 
+pub(super) fn verify_stable_return_payload(
+    resources: &Path,
+    manifest: &ReleaseManifest,
+    target: &StableReturn,
+) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(
+        &fs::read(resources.join("tot-release.json")).map_err(|_| "The Stable package has no build identity.")?,
+    ).map_err(|_| "The Stable package has an invalid build identity.")?;
+    if value["version"] != manifest.version || value["channel"] != "release"
+        || value["sourceCommit"] != target.source_commit || value["sourceTag"] != format!("v{}", manifest.version)
+        || value["sequence"].as_u64() != manifest.sequence
+    {
+        return Err("The Stable package does not match its verified release manifest.".into());
+    }
+    Ok(())
+}
+
 fn verify_snapshot_payload(
     resources: &Path,
     host: &Path,
@@ -1928,13 +1986,23 @@ pub fn check_client_update(
     current_version: &str,
     refresh: bool,
 ) -> Result<Option<ClientUpdateOffer>, String> {
-    let check: DesktopReleaseCheck = client.fetch_desktop_update_check(current_version, refresh)?;
-    if !check.available {
+    select_stable_offer(client.fetch_desktop_update_check(current_version, refresh)?, current_version, false)
+}
+
+pub(super) fn select_stable_offer(
+    check: DesktopReleaseCheck,
+    current_version: &str,
+    returning_to_stable: bool,
+) -> Result<Option<ClientUpdateOffer>, String> {
+    if !returning_to_stable && !check.available {
         return Ok(None);
+    }
+    if returning_to_stable && !check.version.as_deref().is_some_and(|v| parse_stable_version(v).is_some()) {
+        return Err("No published Stable release is available. This desktop is still running Latest.".into());
     }
     let version = check
         .version
-        .filter(|v| is_release_version(v) && is_newer_version(v, current_version))
+        .filter(|v| is_release_version(v) && (returning_to_stable || is_newer_version(v, current_version)))
         .ok_or_else(|| "The Tot host returned an invalid release identity.".to_owned())?;
     let expected_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
     if check.release_url.as_deref() != Some(expected_url.as_str()) {
@@ -1946,6 +2014,7 @@ pub fn check_client_update(
         release_url: expected_url,
         notes,
         snapshot: None,
+        returning_to_stable,
     }))
 }
 
@@ -1956,7 +2025,15 @@ pub(super) fn check_desktop_channel(
     refresh: bool,
 ) -> Result<Option<ClientUpdateOffer>, String> {
     if channel == UpdateChannel::Stable {
-        return check_client_update(client, &env.app_version, refresh);
+        let returning = snapshot_updates::running_snapshot();
+        if returning && let Some(reason) = &env.manual_reason {
+            return Err(format!("Tot is still running Latest. {reason}"));
+        }
+        return select_stable_offer(
+            client.fetch_desktop_update_check(&env.app_version, refresh)?,
+            &env.app_version,
+            returning,
+        );
     }
     if let Some(reason) = &env.manual_reason {
         return Err(reason.clone());
@@ -1973,6 +2050,7 @@ pub(super) fn check_desktop_channel(
         release_url: String::new(),
         notes: None,
         snapshot: Some(snapshot),
+        returning_to_stable: false,
     }))
 }
 
@@ -2004,7 +2082,7 @@ pub fn stage_client_update(
     version: &str,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
-    stage_desktop_update(client, env, version, None, progress)
+    stage_desktop_update(client, env, version, None, None, progress)
 }
 
 pub(super) fn stage_desktop_update(
@@ -2012,10 +2090,17 @@ pub(super) fn stage_desktop_update(
     env: &ClientUpdateEnvironment,
     version: &str,
     snapshot: Option<&Snapshot>,
+    stable_scope: Option<StableSwitchScope>,
     progress: &DownloadProgressTracker,
 ) -> Result<StagedUpdate, String> {
     if let Some(reason) = &env.manual_reason {
         return Err(reason.clone());
+    }
+    if stable_scope.is_some() && (snapshot.is_some() || !snapshot_updates::running_snapshot()
+        || UpdateChannel::load(&env.channel_state_dir()) != UpdateChannel::Stable
+        || parse_stable_version(version).is_none())
+    {
+        return Err("Choose Stable and check for updates again.".into());
     }
     if let Some(snapshot) = snapshot {
         if snapshot.version != version || snapshot.expires_at <= snapshot_updates::now_seconds()
@@ -2024,7 +2109,7 @@ pub(super) fn stage_desktop_update(
             return Err("The verified Latest offer changed or expired. Check again.".into());
         }
         snapshot_updates::record_snapshot(&env.channel_state_dir(), snapshot)?;
-    } else if !is_release_version(version) || !is_newer_version(version, &env.app_version) {
+    } else if stable_scope.is_none() && (!is_release_version(version) || !is_newer_version(version, &env.app_version)) {
         return Err("The selected release is not newer than this Tot version.".into());
     }
     let snapshot_commit = snapshot.map(|s| s.source_commit.clone());
@@ -2085,10 +2170,10 @@ pub(super) fn stage_desktop_update(
             })?),
             _ => None,
         };
-        if snapshot.is_some() && env.platform == TargetPlatform::DarwinArm64
+        if (snapshot.is_some() || stable_scope.is_some()) && env.platform == TargetPlatform::DarwinArm64
             && installed_mac_identity.is_none()
         {
-            return Err("Latest requires a Developer ID-signed installation of Tot.".into());
+            return Err("Switching builds requires a Developer ID-signed installation of Tot.".into());
         }
         verify_package_manifest(
             &manifest,
@@ -2103,8 +2188,17 @@ pub(super) fn stage_desktop_update(
             verify_mac_release_provenance(&manifest, installed)?;
         }
 
+        let stable_return = stable_scope.map(|scope| {
+            if scope == StableSwitchScope::HostingDesktop {
+                check_stable_host_source(&snapshot_updates::installed_build(), &env.app_version, &manifest)?;
+            }
+            Ok::<_, String>(StableReturn {
+                scope,
+                source_commit: manifest.source_commit.clone().ok_or("Missing verified release source.")?,
+            })
+        }).transpose()?;
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, snapshot, &manifest, &work, &parent_dir, &stage_dir, progress);
+            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &parent_dir, &stage_dir, progress);
         }
 
         progress.set(0, DownloadStage::Downloading);
@@ -2190,9 +2284,13 @@ pub(super) fn stage_desktop_update(
                     let resources = staged_app.join("Contents/Resources");
                     verify_snapshot_payload(&resources, &resources.join("app/host"), snapshot)?;
                 }
+                if let Some(target) = &stable_return {
+                    verify_stable_return_payload(&staged_app.join("Contents/Resources"), &manifest, target)?;
+                }
                 Ok(StagedUpdate {
                     version: version.to_owned(),
                     snapshot_commit: snapshot_commit.clone(),
+                    stable_return: stable_return.clone(),
                     stage_dir: stage_dir.clone(),
                     staged_payload: staged_app,
                     payload_is_dir: true,
@@ -2219,8 +2317,12 @@ pub(super) fn stage_desktop_update(
                     let root = stage_dir.join("Tot-linux-x64");
                     verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
                 }
+                if let Some(target) = &stable_return {
+                    verify_stable_return_payload(&stage_dir.join("Tot-linux-x64"), &manifest, target)?;
+                }
                 verify_linux_executable_version(&staged_exe, version)?;
                 Ok(StagedUpdate {
+                    stable_return: stable_return.clone(),
                     version: version.to_owned(),
                     snapshot_commit: snapshot_commit.clone(),
                     stage_dir: stage_dir.clone(),
@@ -2252,6 +2354,7 @@ fn stage_appimage(
     env: &ClientUpdateEnvironment,
     version: &str,
     snapshot: Option<&Snapshot>,
+    stable_return: Option<StableReturn>,
     manifest: &ReleaseManifest,
     work: &Path,
     parent_dir: &Path,
@@ -2333,12 +2436,16 @@ fn stage_appimage(
     if let Some(snapshot) = snapshot {
         verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
     }
+    if let Some(target) = &stable_return {
+        verify_stable_return_payload(&root, manifest, target)?;
+    }
     verify_linux_executable_version(&exe, version)?;
     let _ = fs::remove_dir_all(&unpack);
 
     Ok(StagedUpdate {
         version: version.to_owned(),
         snapshot_commit: snapshot.map(|s| s.source_commit.clone()),
+        stable_return,
         stage_dir: stage_dir.to_path_buf(),
         staged_payload: staged,
         payload_is_dir: false,

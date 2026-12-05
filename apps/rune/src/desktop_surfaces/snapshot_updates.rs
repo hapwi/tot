@@ -82,6 +82,11 @@ pub fn installed_build() -> InstalledBuild {
         .unwrap_or_default()
 }
 
+pub(super) fn running_snapshot() -> bool {
+    let build = installed_build();
+    build.channel == "snapshot" && !build.source_dirty && is_commit(&build.source_commit)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Snapshot {

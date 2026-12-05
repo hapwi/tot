@@ -7,6 +7,7 @@
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
 
 - Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
+- Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
 - Linux docks recognize a running Tot window and show its app icon.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.

@@ -150,6 +150,13 @@ impl DesktopClient {
         self.origin.origin().ascii_serialization()
     }
 
+    pub(super) fn is_loopback(&self) -> bool {
+        self.origin.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        })
+    }
+
     pub(super) fn instance_id(&self) -> &str {
         &self.instance
     }

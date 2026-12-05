@@ -1,5 +1,5 @@
 //! The selected local host's desktop executes version-specific update requests from its devices.
-use super::{DesktopClient, models::HostUpdateView, self_update::*};
+use super::{DesktopClient, models::HostUpdateView, self_update::*, snapshot_updates::UpdateChannel};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -70,11 +70,15 @@ impl Controller {
             return Err("The local Tot host changed.".into());
         }
         let mut body = json!({"action":"controller","instanceId":self.instance,"id":self.id,"version":self.env.app_version});
-        use super::snapshot_updates::UpdateChannel;
-        if UpdateChannel::load(&self.env.channel_state_dir()) == UpdateChannel::Latest {
+        let build = super::snapshot_updates::installed_build();
+        match build.channel.as_str() {
+            "snapshot" => body["installedChannel"] = json!("latest"),
+            "release" => body["installedChannel"] = json!("stable"),
+            _ => {}
+        }
+        if build.channel == "snapshot" || UpdateChannel::load(&self.env.channel_state_dir()) == UpdateChannel::Latest {
             body["channel"] = json!("latest");
         }
-        let build = super::snapshot_updates::installed_build();
         if !build.source_dirty && super::snapshot_updates::is_commit(&build.source_commit) {
             body["sourceCommit"] = json!(build.source_commit);
         }
@@ -109,12 +113,12 @@ impl Controller {
         version: &str,
         bundle: &Path,
         progress: &DownloadProgressTracker,
-        install: &impl Fn(&Path, &str) -> Result<(), String>,
+        install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         self.phase(id, version, "downloading")?;
         if self.env.app_version == version {
             self.phase(id, version, "installing")?;
-            return install(bundle, version);
+            return install(bundle, version, false);
         }
         let offer = check_client_update(&self.client, &self.env.app_version, true)?;
         if !offer.is_some_and(|offer| offer.version == version) {
@@ -131,7 +135,7 @@ impl Controller {
         &self,
         id: &str,
         staged: &StagedUpdate,
-        install: &impl Fn(&Path, &str) -> Result<(), String>,
+        install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         let version = &staged.version;
         let new_bundle = match &self.env.target {
@@ -160,8 +164,16 @@ impl Controller {
             }
             _ => return Err("This desktop installation cannot update its bundled host.".into()),
         };
+        if let Some(target) = &staged.stable_return {
+            let metadata: Value = serde_json::from_slice(&std::fs::read(new_bundle.join("tot-host-release.json"))
+                .map_err(|_| "The Stable package has no host identity.")?)
+                .map_err(|_| "The Stable package has an invalid host identity.")?;
+            if metadata["version"] != *version || metadata["sourceCommit"] != target.source_commit {
+                return Err("The bundled Stable host does not match the verified desktop release.".into());
+            }
+        }
         self.phase(id, version, "installing")?;
-        install(&new_bundle, version)?;
+        install(&new_bundle, version, staged.stable_return.is_some())?;
         start_update_helper(&self.env, staged, std::process::id())?;
         RELAUNCH.store(true, Ordering::Release);
         if let Some(quit) = ON_RELAUNCH.get() {
@@ -175,7 +187,7 @@ pub fn start_host_update_controller(
     endpoint: String,
     instance: String,
     bundle: PathBuf,
-    install: impl Fn(&Path, &str) -> Result<(), String> + Send + Sync + 'static,
+    install: impl Fn(&Path, &str, bool) -> Result<(), String> + Send + Sync + 'static,
 ) {
     let env = ClientUpdateEnvironment::detect();
     if env.manual_reason.is_some()
@@ -255,7 +267,7 @@ pub fn start_host_update_controller(
                                 // A verified desktop reopened before its matching backend finished.
                                 owner
                                     .phase(&request.id, &request.version, "installing")
-                                    .and_then(|()| install(&bundle, &request.version))
+                                    .and_then(|()| install(&bundle, &request.version, false))
                             } else {
                                 owner.apply(
                                     &request.id,
@@ -284,15 +296,24 @@ pub fn start_host_update_controller(
                 }
                 let version = &local.staged.version;
                 let mut target = json!({"localTarget":version});
-                if let Some(commit) = &local.staged.snapshot_commit {
+                let stable = local.staged.stable_return.as_ref();
+                if let Some(commit) = local.staged.snapshot_commit.as_ref().or_else(|| stable.map(|target| &target.source_commit)) {
                     target["localTargetCommit"] = json!(commit);
+                }
+                if stable.is_some() {
+                    if UpdateChannel::load(&controller.env.channel_state_dir()) != UpdateChannel::Stable {
+                        let _ = local.reply.send(Err("Choose Stable and check for updates again.".into()));
+                        continue;
+                    }
+                    target["localReturnToStable"] = json!(true);
                 }
                 let claimed = controller
                     .report(target)
                     .and_then(|view| {
                         view.request
                             .filter(|r| r.version == *version && r.phase == "installing"
-                                && r.source_commit == local.staged.snapshot_commit)
+                                && r.source_commit.as_ref() == local.staged.snapshot_commit.as_ref().or_else(|| stable.map(|target| &target.source_commit))
+                                && r.return_to_stable == stable.is_some())
                             .ok_or_else(|| {
                                 "The host did not accept this desktop update.".to_owned()
                             })
@@ -362,7 +383,8 @@ mod tests {
                 "0.81.0",
                 bundle,
                 &Default::default(),
-                &|path, version| {
+                &|path, version, stable_return| {
+                    assert!(!stable_return);
                     assert_eq!(path, bundle);
                     assert_eq!(version, "0.81.0");
                     operations.lock().unwrap().push("install host".into());
@@ -378,7 +400,7 @@ mod tests {
                     "0.81.0",
                     bundle,
                     &Default::default(),
-                    &|_, _| panic!()
+                    &|_, _, _| panic!()
                 )
                 .is_err()
         );

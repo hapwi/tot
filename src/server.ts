@@ -62,6 +62,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
 import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
@@ -657,6 +658,11 @@ const hostAppUpdates = new HostAppUpdates(
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
   () => serviceIdentity.sourceCommit,
+  () => stableHostMigrationBlocker(
+    new URL("./tot-chat-migrations.json", import.meta.url),
+    serviceIdentity.sourceDirty === false ? serviceIdentity.sourceCommit : null,
+    store.get("chat-t3-runtime"),
+  ),
 );
 const hostUpdateFrame = (view: ReturnType<HostAppUpdates["view"]>) =>
   `event: host-update\ndata: ${JSON.stringify(hostUpdateNotice(view))}\n\n`;

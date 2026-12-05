@@ -11,12 +11,14 @@ export type HostAppUpdateState = {
     version: string;
     seenAt: number;
     channel?: "latest";
+    installedChannel?: "latest" | "stable";
     sourceCommit?: string;
   };
   request?: {
     id: string;
     version: string;
     sourceCommit?: string;
+    returnToStable?: true;
     phase: "queued" | "downloading" | "installing" | "completed" | "error";
     error?: string;
     detail?: string;
@@ -38,6 +40,7 @@ export class HostAppUpdates {
   private now: () => number;
   private completionReady: () => boolean;
   private sourceCommit: () => string | null;
+  private stablePreflight: () => string | null;
   // The desktop pings every few seconds. Its liveness stays in memory; the store changes only when
   // the owner or the request does, so a ping never counts as new data.
   private seen: { id: string; at: number } | null = null;
@@ -48,6 +51,7 @@ export class HostAppUpdates {
     now = Date.now,
     completionReady = () => true,
     sourceCommit: () => string | null = () => null,
+    stablePreflight: () => string | null = () => "This host cannot verify its database for Stable. Keep using Latest.",
   ) {
     this.store = store;
     this.version = version;
@@ -55,6 +59,7 @@ export class HostAppUpdates {
     this.now = now;
     this.completionReady = completionReady;
     this.sourceCommit = sourceCommit;
+    this.stablePreflight = stablePreflight;
   }
   state(): HostAppUpdateState {
     const state: HostAppUpdateState = this.store.get("host-app-update") ?? {};
@@ -79,6 +84,7 @@ export class HostAppUpdates {
       (!state.request.sourceCommit ||
         (state.request.sourceCommit === state.controller.sourceCommit &&
           state.request.sourceCommit === this.sourceCommit())) &&
+      (!state.request.returnToStable || state.controller.installedChannel === "stable") &&
       this.completionReady();
     return {
       instanceId: this.store.get("pairing:instanceId") ?? "",
@@ -139,7 +145,9 @@ export class HostAppUpdates {
       !releaseVersion(input.version)
     )
       reject(400, "Invalid host desktop identity.");
-    const channel = input.channel === "latest" ? "latest" : undefined;
+    const installedChannel = input.installedChannel === "latest" || input.installedChannel === "stable"
+      ? input.installedChannel : undefined;
+    const channel = input.channel === "latest" || installedChannel === "latest" ? "latest" : undefined;
     const appCommit = typeof input.sourceCommit === "string" &&
       /^[a-f0-9]{40}$/.test(input.sourceCommit) ? input.sourceCommit : null;
     if (input.instanceId !== undefined && input.instanceId !== this.store.get("pairing:instanceId"))
@@ -150,7 +158,8 @@ export class HostAppUpdates {
       state.controller.id !== input.id &&
       this.now() - state.controller.seenAt < 45000 &&
       !(state.request?.phase === "installing" && state.request.version === input.version &&
-        (!state.request.sourceCommit || state.request.sourceCommit === appCommit))
+        (!state.request.sourceCommit || state.request.sourceCommit === appCommit) &&
+        (!state.request.returnToStable || installedChannel === "stable"))
     )
       reject(409, "Another hosting desktop owns the updater.");
     let request = state.request ? { ...state.request } : undefined;
@@ -162,20 +171,32 @@ export class HostAppUpdates {
     ) {
       if (request.phase === "downloading") request.phase = "queued";
       else if (request.phase === "installing" && (request.version !== input.version ||
-        (request.sourceCommit && request.sourceCommit !== appCommit))) {
+        (request.sourceCommit && request.sourceCommit !== appCommit) ||
+        (request.returnToStable && installedChannel !== "stable"))) {
         request.phase = "error";
         request.error =
           "The hosting app did not reopen at the requested version. Its saved update can be retried.";
       }
     }
+    const checkStableReturn = () => {
+      if (installedChannel !== "latest" || !appCommit || appCommit !== this.sourceCommit()
+        || input.version !== this.version)
+        reject(409, "The running desktop and local host do not match. Keep using Latest and check the host before switching.");
+      const reason = this.stablePreflight();
+      if (reason) reject(409, reason);
+    };
     if (input.localTarget !== undefined) {
+      const returning = input.localReturnToStable === true;
       const commit = input.localTargetCommit;
       const snapshot = typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit);
       if (
         typeof input.localTarget !== "string" ||
         !releaseVersion(input.localTarget) ||
         (commit !== undefined && !snapshot) ||
-        (snapshot
+        (returning
+          ? !snapshot || !(commit === appCommit && input.localTarget === input.version) &&
+            !newerVersion(input.localTarget, input.version)
+          : snapshot
           ? channel !== "latest" || !appCommit || commit === appCommit || newerVersion(input.version, input.localTarget)
           : !newerVersion(input.localTarget, input.version)) ||
         newerVersion(this.version, input.localTarget)
@@ -183,12 +204,15 @@ export class HostAppUpdates {
         reject(400, snapshot
           ? "A local update must identify a newer exact Tot build."
           : "A local update must identify a newer exact release.");
+      if (returning) checkStableReturn();
       if (!request || request.phase === "completed" || request.phase === "error")
         request = {
           id: randomUUID(), version: input.localTarget, phase: "installing",
           ...(snapshot ? { sourceCommit: commit } : {}),
+          ...(returning ? { returnToStable: true as const } : {}),
         };
-      else if (request.version !== input.localTarget || request.sourceCommit !== commit)
+      else if (request.version !== input.localTarget || request.sourceCommit !== commit ||
+        Boolean(request.returnToStable) !== returning)
         reject(409, "Another Tot update is already in progress.");
       else if (request.phase !== "installing")
         request = { id: request.id, version: request.version, phase: "installing" };
@@ -198,6 +222,7 @@ export class HostAppUpdates {
       input.requestId === request.id &&
       !["completed", "error"].includes(request.phase)
     ) {
+      if (request.returnToStable && input.phase === "installing") checkStableReturn();
       if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
       if (typeof input.progress === "number" && Number.isFinite(input.progress))
         request.progress = Math.round(Math.max(0, Math.min(100, input.progress)));
@@ -220,6 +245,7 @@ export class HostAppUpdates {
       this.completionReady() &&
       request.version === this.version &&
       request.version === input.version &&
+      (!request.returnToStable || installedChannel === "stable") &&
       (!request.sourceCommit ||
         (request.sourceCommit === appCommit && request.sourceCommit === this.sourceCommit()))
     ) {
@@ -234,6 +260,7 @@ export class HostAppUpdates {
       saved.controller?.id !== input.id ||
       saved.controller.version !== input.version ||
       saved.controller.channel !== channel ||
+      saved.controller.installedChannel !== installedChannel ||
       saved.controller.sourceCommit !== (appCommit ?? undefined) ||
       JSON.stringify(saved.request) !== JSON.stringify(request)
     )
@@ -243,6 +270,7 @@ export class HostAppUpdates {
           version: input.version,
           seenAt: this.now(),
           ...(channel ? { channel } : {}),
+          ...(installedChannel ? { installedChannel } : {}),
           ...(appCommit ? { sourceCommit: appCommit } : {}),
         },
         ...(request ? { request } : {}),
