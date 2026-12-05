@@ -421,25 +421,20 @@ impl ClientUpdateEnvironment {
     }
 
     pub fn installed_build_label(&self) -> String {
-        let build = snapshot_updates::installed_build();
+        self.installed_build_label_for(&snapshot_updates::installed_build())
+    }
+
+    pub(super) fn installed_build_label_for(&self, build: &snapshot_updates::InstalledBuild) -> String {
         let label = format!("v{}", self.app_version);
-        if snapshot_updates::is_commit(&build.source_commit) {
-            let kind = match (build.channel.as_str(), build.source_dirty) {
-                ("release", _) => "Stable",
-                ("snapshot", _) => "Latest",
-                (_, true) => "Local changes",
-                _ => "Build",
-            };
-            let source = &build.source_commit[..12];
-            if kind == "Latest"
-                && let Some(label) = snapshot_updates::load_label(&self.channel_state_dir(), &build.source_commit)
-            {
-                format!("{label} · {source}")
-            } else {
-                format!("{label} · {kind} {source}")
-            }
-        } else {
-            label
+        if !snapshot_updates::is_commit(&build.source_commit) {
+            return label;
+        }
+        match build.channel.as_str() {
+            "release" => format!("{label} · Stable"),
+            "snapshot" => snapshot_updates::load_label(&self.channel_state_dir(), &build.source_commit)
+                .unwrap_or_else(|| format!("{label} · Latest")),
+            _ if build.source_dirty => format!("{label} · Local changes"),
+            _ => format!("{label} · Build"),
         }
     }
 

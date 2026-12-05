@@ -274,11 +274,7 @@ fn history_sections(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.sections.push(NoteSection {
-                title: format!(
-                    "{} · {}",
-                    latest_label(None, entry.issued_at),
-                    &entry.source_commit[..12]
-                ),
+                title: latest_label(None, entry.issued_at),
                 notes: sanitize_release_notes(Some(&raw), None),
                 shortened: entry.shortened,
                 full_notes_url: None,
@@ -483,6 +479,7 @@ mod tests {
             ["Current snapshot", "Previous snapshot"]
         );
         assert_eq!(correct.notice, None);
+        assert_eq!(correct.sections[0].title, latest_label(None, DATE));
         let damaged = history_sections(
             &snapshot,
             &installed,
