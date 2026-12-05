@@ -20,6 +20,7 @@ describe("queued run delivery order", () => {
       runs: [
         {
           id: "run:visible-first",
+          threadId: "thread:queue",
           ordinal: 2,
           queuePosition: 1,
           status: "queued",
@@ -27,6 +28,7 @@ describe("queued run delivery order", () => {
         },
         {
           id: "run:automatic",
+          threadId: "thread:queue",
           ordinal: 4,
           queuePosition: 3,
           status: "queued",
@@ -34,6 +36,7 @@ describe("queued run delivery order", () => {
         },
         {
           id: "run:visible-second",
+          threadId: "thread:queue",
           ordinal: 3,
           queuePosition: 2,
           status: "queued",

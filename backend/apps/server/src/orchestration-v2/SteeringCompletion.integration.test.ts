@@ -9,6 +9,8 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
+  RuntimeRequestId,
   ThreadId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -213,6 +215,48 @@ it.effect.each(
         yield* worker.drain();
         yield* Fiber.join(running);
         const first = started[0]!;
+        if (projectHandoff && timing === "after delivery") {
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          const active = current.runs.find((run) => run.id === first.runId)!;
+          const root = current.nodes.find((node) => node.id === first.rootNodeId)!;
+          const previousRun = RunId.make("run:old-project-question");
+          const previousNode = NodeId.make("node:old-project-question");
+          const past = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+          const now = yield* DateTime.now;
+          const sink = yield* EventSink.EventSinkV2;
+          yield* sink.write({
+            events: [
+              ...[previousRun, RunId.make("run:old-project-reply"), RunId.make("run:other-project-reply")].map((id, ordinal) => ({
+                id: EventId.make(`history:${id}`), type: "run.updated" as const, threadId, runId: id,
+                occurredAt: past,
+                payload: { ...active, id, ordinal: ordinal + 2, status: "completed" as const,
+                  requestedAt: past, completedAt: past, rootNodeId: null, activeAttemptId: null },
+              })),
+              {
+                id: EventId.make("history:question-node"), type: "node.updated", threadId,
+                runId: previousRun, occurredAt: past,
+                payload: { ...root, id: previousNode, runId: previousRun, rootNodeId: previousNode,
+                  kind: "tool_call", status: "completed", providerTurnId: null, startedAt: past, completedAt: past },
+              },
+              {
+                id: EventId.make("history:pending-question"), type: "runtime-request.updated",
+                threadId, runId: previousRun, occurredAt: past,
+                payload: { id: RuntimeRequestId.make("request:prior-question"), nodeId: previousNode,
+                  providerTurnId: null, nativeRequestRef: null, kind: "user_input",
+                  status: "pending", responseCapability: { type: "message" },
+                  createdAt: past, resolvedAt: null },
+              },
+              {
+                id: EventId.make("live:pending-tool"), type: "runtime-request.updated",
+                threadId, runId: first.runId, occurredAt: now,
+                payload: { id: RuntimeRequestId.make("request:active-tool"), nodeId: first.rootNodeId,
+                  providerTurnId: current.providerTurns.find((turn) => turn.nodeId === first.rootNodeId)!.id,
+                  nativeRequestRef: null, kind: "dynamic_tool_call", status: "pending",
+                  responseCapability: { type: "message" }, createdAt: now, resolvedAt: null },
+              },
+            ],
+          });
+        }
         const messageId = MessageId.make("message:steering");
         const taskId = NodeId.make("task:mailbox");
         if (mailbox) {
@@ -305,6 +349,7 @@ it.effect.each(
             : {}),
         });
         if (timing !== "before dispatch") yield* dispatchSteer;
+        let promotedUser: Effect.Success<ReturnType<typeof watch>> | undefined;
         if (timing === "after delivery") {
           if (projectHandoff) {
             yield* orchestrator.dispatch({
@@ -322,6 +367,57 @@ it.effect.each(
             });
           }
           yield* worker.drain();
+          if (projectHandoff) {
+            assert.equal(steerCalls, 2);
+            const current = yield* orchestrator.getThreadProjection(threadId);
+            for (const id of [messageId, MessageId.make("message:rapid-follow-up")]) {
+              assert.deepEqual(current.messages.filter((message) => message.id === id)
+                .map((message) => message.runId), [first.runId]);
+            }
+            const turn = current.providerTurns.find((candidate) => candidate.nodeId === first.rootNodeId)!;
+            const sink = yield* EventSink.EventSinkV2;
+            const now = yield* DateTime.now;
+            const decision = {
+              id: RuntimeRequestId.make("request:active-decision"), nodeId: first.rootNodeId,
+              providerTurnId: turn.id, nativeRequestRef: null, kind: "user_input",
+              status: "pending", responseCapability: { type: "message" },
+              createdAt: now, resolvedAt: null,
+            } as const;
+            const requestEvent = (resolve: boolean) => ({
+              id: EventId.make(resolve ? "live:decision-answered" : "live:decision"),
+              type: "runtime-request.updated" as const, threadId, runId: first.runId, occurredAt: now,
+              payload: resolve ? { ...decision, status: "resolved" as const, resolvedAt: now } : decision,
+            });
+            yield* sink.write({ events: [requestEvent(false)] });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch", commandId: CommandId.make("worker-report"), threadId,
+              messageId: MessageId.make("message:worker-report"), text: "Background progress",
+              attachments: [], dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent", creationSource: "server",
+              notification: {
+                source: { kind: "delegated_task", taskIds: [NodeId.make("task:reporting-worker")] },
+                outcome: "updated", summary: "Worker message", projectUpdate: "report",
+              },
+            });
+            const send = (key: string) => orchestrator.dispatch({
+              type: "message.dispatch", commandId: CommandId.make(key), threadId,
+              messageId: MessageId.make(`message:${key}`), text: key,
+              attachments: [], dispatchMode: { type: "start_immediately" },
+              deliveryIntent: "auto", preserveActiveModel: true,
+              createdBy: "user", creationSource: "server",
+            });
+            yield* send("behind-decision");
+            yield* sink.write({ events: [requestEvent(true)] });
+            yield* send("after-decision");
+            const pending = yield* orchestrator.getThreadProjection(threadId);
+            const earlier = pending.runs.find((run) => run.userMessageId === "message:behind-decision")!;
+            assert.equal(earlier.status, "queued", "a live decision still blocks steering");
+            assert.equal(pending.runs.find((run) => run.userMessageId === "message:after-decision")?.status,
+              "queued", "a later send cannot steer ahead of the older queued input");
+            promotedUser = yield* watch((event) =>
+              event.type === "run.updated" && event.payload.id === earlier.id &&
+              event.payload.status === "starting");
+          }
         }
         const delivery =
           timing === "during delivery" ? yield* worker.runOnce.pipe(Effect.forkScoped) : null;
@@ -350,6 +446,19 @@ it.effect.each(
           threadDisposition: "reusable",
         });
         yield* Fiber.join(completed);
+        if (promotedUser !== undefined) {
+          yield* worker.drain();
+          yield* Fiber.join(promotedUser);
+          yield* worker.drain();
+          assert.deepEqual(started.map((turn) => turn.message.messageId), [
+            "message:first", "message:behind-decision",
+          ]);
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(current.runs.filter((run) => run.status === "queued").map((run) =>
+            run.userMessageId), ["message:worker-report", "message:after-decision"]);
+          assert.equal(steerCalls, 2);
+          return;
+        }
         if (delivery !== null) {
           yield* Deferred.succeed(rejectSteer, undefined);
           yield* Fiber.join(delivery);
@@ -359,15 +468,8 @@ it.effect.each(
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
         if (timing === "after delivery") {
-          assert.equal(steerCalls, projectHandoff ? 2 : 1);
+          assert.equal(steerCalls, 1);
           assert.equal(started.length, 1);
-          if (projectHandoff) {
-            const projection = yield* orchestrator.getThreadProjection(threadId);
-            for (const id of [messageId, MessageId.make("message:rapid-follow-up")]) {
-              assert.deepEqual(projection.messages.filter((message) => message.id === id)
-                .map((message) => message.runId), [first.runId]);
-            }
-          }
           if (mailbox) {
             const delivered = yield* orchestrator.getThreadProjection(threadId);
             assert.equal(delivered.subagents[0]?.completionDelivery?.state, "delivered");

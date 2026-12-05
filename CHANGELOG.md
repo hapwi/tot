@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Project chat
+
+- Project messages show when they are sending or received. Queued and Held still reflect the host's run state.
+- Old questions from finished turns no longer block steering a live reply. Waiting messages keep their order and run before routine worker updates.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

@@ -2427,13 +2427,19 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             let key = format!("entry/{id}");
             let snapshot = |rt: &Runtime<State>| {
                 let elements = rt.elements();
-                assert!(elements.iter().all(|e| e.exiting || !matches!(
-                    e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
-                )), "routine delivery label in {page:?} at {width}");
+                if !matches!(page, Page::Project(_)) {
+                    assert!(elements.iter().all(|e| e.exiting || !matches!(
+                        e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+                    )), "routine delivery label in {page:?} at {width}");
+                }
                 assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));
                 let [x, y, w, h] = find(rt, &key).expect("stable message key");
+                let h = if matches!(page, Page::Project(_)) {
+                    let attachment = elements.iter().find(|e| e.label.as_deref() == Some("Save plan.txt")).unwrap();
+                    attachment.rect[1] + attachment.rect[3] - y
+                } else { h };
                 let [_, prev_y, _, prev_h] = find(rt, "entry/previous").unwrap();
                 [x, y - prev_y - prev_h, w, h]
             };
@@ -2611,6 +2617,7 @@ struct AttachmentHost {
     interrupted_history: usize,
     stall_history: Option<std::sync::mpsc::Receiver<()>>,
     hold_project_send: Option<std::sync::mpsc::Receiver<()>>,
+    reply_after_project_send_hold: bool,
     project_tracked_send: Option<Value>,
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
@@ -2696,6 +2703,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 }
                 let hold = (path == "/api/project-chat/message")
                     .then(|| h.hold_project_send.take()).flatten();
+                let reply_after_hold = h.reply_after_project_send_hold;
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
                         let id = format!("photo-{}", h.uploads.len() + 1);
@@ -2771,7 +2779,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 drop(h);
                 if let Some(wait) = hold {
                     let _ = wait.recv_timeout(Duration::from_secs(5));
-                    return;
+                    if !reply_after_hold { return; }
                 }
                 let reply = reply.to_string();
                 let _ = write!(
@@ -4540,6 +4548,7 @@ fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
         }
 
         fixture.lock().unwrap().project_tracked_send = Some(json!({"id":id,"working":false}));
+        pump(&mut rt, "initial history read", |s| !s.history_pending());
         rt.state.load();
         pump(&mut rt, "recovered project receipt", |s| s.history_loaded && !s.history_pending());
         assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
@@ -4564,6 +4573,7 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
     let (release, hold) = mpsc::channel();
     let fixture = Arc::new(Mutex::new(AttachmentHost {
         hold_project_send: Some(hold),
+        reply_after_project_send_hold: true,
         ..Default::default()
     }));
     let endpoint = serve_attachment_host(fixture.clone());
@@ -4590,13 +4600,18 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
     assert_eq!(status(&rt, "Queued"), 0);
 
     for (queue_status, label) in [(Some("queued"), "Queued"), (Some("held"), "Held"), (None, "")] {
-        let message = serde_json::from_value::<transcript::ThreadItem>(json!({
+        let message = json!({
             "type": "user_message", "itemId": "host-item", "messageId": "host-message",
             "clientRequestId": id, "text": "Check the project.", "queueStatus": queue_status,
-        })).unwrap().present(true).unwrap();
-        rt.update(|s, _| {
-            s.recent_loaded(HistoryPage { messages: vec![message], tracked_send: None, older: None });
-            s.reconcile();
+        });
+        pump(&mut rt, "previous history read", |s| !s.history_pending());
+        fixture.lock().unwrap().worker_history = vec![message];
+        rt.state.load();
+        pump(&mut rt, "exact project echo", |s| {
+            !s.history_pending() && s.messages.iter().any(|message| {
+                message.delivery_id.as_deref() == Some(&id) &&
+                    message.queue_status.map(|status| status.label()) == queue_status.map(|_| label)
+            })
         });
         settle(&mut rt);
         assert_eq!(status(&rt, "Check the project."), 1);
