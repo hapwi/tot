@@ -8,6 +8,10 @@
 
 ### Host
 
+- Tot now recognizes delivered worker reports saved through another database connection without needing to reopen the database.
+
+- Tot and project bots can recover earlier findings after the conversation is shortened. Status replies distinguish a merged fix from a published release and the version you’re actually running.
+
 - When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
 - You can send chat messages while your desktop browser reconnects. Tot keeps browsing on the original computer when it returns.
 - Project bots and personas can continue an exact tab they own. Routines keep the browser of the request that created them unless you explicitly choose the host browser.
@@ -16,6 +20,12 @@
 - Project bots can recover the original request behind older worker updates. They still cannot continue a stopped worker or bypass a pending approval.
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
+
+### Main chat on desktop and iPhone
+
+- Your message appears immediately without a delivery label. Main Tot shows when it is queued or starting, separately from workers already in progress.
+- Late replies stay in chronological order and are marked when they belong to an earlier request.
+- Answer controls keep their labels while the host records a response.
 
 ### Live Voice
 
@@ -76,6 +86,9 @@
 ### Desktop
 
 - In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
+- Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
+- The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
+- The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
 - Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
 - In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.

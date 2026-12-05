@@ -1,9 +1,9 @@
 //! Native Rune Work area: unified tabs for Project tools (project & branch pickers, Files,
-//! Changes, Changelog), Agent tabs, Launcher, Simulator actions, and the embedded Browser.
+//! Changes, Changelog), Launcher, Simulator actions, and the embedded Browser.
 
 use crate::{
-    host::{Catalog, HistoryPage, Host, Worker},
-    transcript::Message,
+    host::{Catalog, Host},
+    work_area_record::RecordWorker,
     work_area_project::state::{ProjectExtra, ProjectJobs},
     work_area_client::{
         ChangeFile, ChangelogsResponse, ChangesResponse, FileEntry, FileResponse, FilesResponse,
@@ -67,13 +67,6 @@ pub const LAUNCHER_SEARCH_KEY: &str = "launcher-project-search";
 pub enum PickerKind {
     Project,
     Branch,
-    Agent,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenChatTarget {
-    pub project_id: String,
-    pub thread_id: String,
 }
 
 #[derive(Default)]
@@ -221,21 +214,6 @@ impl ProjectTab {
     }
 }
 
-pub struct AgentTab {
-    pub environment: Option<String>,
-    pub project_bot_id: String,
-    pub project_name: String,
-    pub thread_id: String,
-    pub title: String,
-    pub role: Option<String>,
-    pub status: String,
-    pub attention: Option<String>,
-    pub messages: Vec<Message>,
-    pub loading: bool,
-    pub error: Option<String>,
-    history_job: Latest<Result<HistoryPage, String>>,
-}
-
 pub struct SimulatorTab {
     pub source: SimulatorSource,
     pub devices: Vec<SimulatorDevice>,
@@ -305,7 +283,6 @@ pub enum WorkTabKind {
     Record(Box<crate::work_area_record::RecordTab>),
     Project(Box<ProjectTab>),
     File(Box<ProjectTab>),
-    Agent(Box<AgentTab>),
     Simulator(Box<SimulatorTab>),
 }
 
@@ -323,7 +300,6 @@ impl WorkTab {
             WorkTabKind::File(p) => p.selected_file.as_deref()
                 .and_then(|path| path.rsplit('/').next())
                 .unwrap_or("File").to_owned(),
-            WorkTabKind::Agent(a) => a.title.clone(),
             WorkTabKind::Simulator(_) => "Simulator".into(),
         }
     }
@@ -350,11 +326,8 @@ pub struct WorkAreaState {
     pub projects_error: Option<String>,
     pub catalog_projects: Vec<HostProject>,
     pub project_jobs: ProjectJobs,
-    pub catalog_agents: Vec<AgentCandidate>,
-    hidden_agents: std::collections::HashMap<String, u64>,
-    hidden_agent_storage: Option<crate::project_visits::ProjectVisits>,
     pub context_project_id: Option<String>,
-    pending_open_page: Option<OpenChatTarget>,
+    pending_worker: Option<RecordWorker>,
     pending_open_url: Option<String>,
     project_visits: Vec<String>,
     pending_simulator_capture: Option<Vec<u8>>,
@@ -371,17 +344,6 @@ pub struct WorkAreaState {
     sim_inventory_job: Latest<(u64, SimulatorInventory)>,
     sim_action_job: Latest<(u64, Result<String, String>)>,
     sim_screenshot_job: Latest<(u64, Result<Vec<u8>, String>)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentCandidate {
-    pub project_bot_id: String,
-    pub project_name: String,
-    pub thread_id: String,
-    pub title: String,
-    pub role: Option<String>,
-    pub status: String,
-    pub attention: Option<String>,
 }
 
 /// The picture-in-picture chat over the Work area: the conversation the chat pane shows, with
@@ -698,11 +660,7 @@ impl WorkAreaState {
     }
 
     pub fn new(client: WorkAreaClient, host: Host) -> Self {
-        let hidden_agent_storage = crate::project_visits::ProjectVisits::for_host(&format!("hidden-agent-tabs:{}", host.project_visit_identity()));
-        let hidden_agents = hidden_agent_storage.as_ref().map(|store| store.read()).unwrap_or_default();
         Self {
-            hidden_agents,
-            hidden_agent_storage,
             client,
             host,
             wake: None,
@@ -719,11 +677,10 @@ impl WorkAreaState {
             projects_error: None,
             catalog_projects: vec![],
             project_jobs: ProjectJobs::default(),
-            catalog_agents: vec![],
             can_stop_work: false,
             can_reconcile_work: false,
             context_project_id: None,
-            pending_open_page: None,
+            pending_worker: None,
             pending_open_url: None,
             project_visits: Vec::new(),
             pending_simulator_capture: None,
@@ -762,8 +719,6 @@ impl WorkAreaState {
             if let WorkTabKind::Project(p) | WorkTabKind::File(p) = &tab.kind {
                 p.extra.set_waker(&wake);
                 p.local.set_waker(&wake);
-            } else if let WorkTabKind::Agent(agent) = &tab.kind {
-                agent.history_job.set_waker(wake.clone());
             }
         }
         self.projects_job.set_waker(wake.clone());
@@ -774,7 +729,7 @@ impl WorkAreaState {
     }
 
     /// True ONLY when the native embedded WebKit browser should be visible inside the window.
-    /// Returns false when viewing Launcher, Project tools, Agent tabs, Simulator, or any picker.
+    /// Returns false when viewing Launcher, Project tools, Simulator, or any picker.
     pub fn is_browser_visible(&self) -> bool {
         self.picker.is_none()
             && matches!(self.active_tab().map(|t| &t.kind), Some(WorkTabKind::Browser))
@@ -794,19 +749,16 @@ impl WorkAreaState {
         self.active.and_then(|i| self.tabs.get_mut(i))
     }
 
-    pub fn take_open_page(&mut self) -> Option<OpenChatTarget> {
-        self.pending_open_page.take()
+    pub(crate) fn take_worker(&mut self) -> Option<RecordWorker> {
+        self.pending_worker.take()
     }
 
     pub fn take_open_url(&mut self) -> Option<String> {
         self.pending_open_url.take()
     }
 
-    pub fn request_open_in_chat(&mut self, project_id: String, thread_id: String) {
-        self.pending_open_page = Some(OpenChatTarget {
-            project_id,
-            thread_id,
-        });
+    pub(crate) fn record_worker(&mut self, worker: RecordWorker) {
+        self.pending_worker = Some(worker);
     }
 
     /// Opens `url` as a new browser page (dev-server links, popups routed through the app).
@@ -838,7 +790,6 @@ impl WorkAreaState {
 
     pub fn sync_catalog(&mut self, catalog: &Catalog) {
         let mut projects = Vec::new();
-        let mut agents = Vec::new();
         for bot in &catalog.project_bots {
             if let Some(pid) = &bot.project_id {
                 projects.push(HostProject {
@@ -847,47 +798,8 @@ impl WorkAreaState {
                     workspace_root: None,
                 });
             }
-            for worker in &bot.workers {
-                agents.push(AgentCandidate {
-                    project_bot_id: bot.id.clone(),
-                    project_name: bot.name.clone(),
-                    thread_id: worker.thread_id.clone(),
-                    title: worker.task_title(),
-                    role: worker.role(),
-                    status: worker.run.status.clone(),
-                    attention: worker.run.attention.clone(),
-                });
-            }
         }
         self.catalog_projects = projects;
-        let mut seen = std::collections::HashSet::new();
-        agents.retain(|agent| seen.insert(agent.thread_id.clone()));
-
-        // Update live status/attention on any open Agent tabs.
-        for tab in &mut self.tabs {
-            if let WorkTabKind::Agent(agent) = &mut tab.kind
-                && let Some(live) = agents
-                    .iter()
-                    .find(|a| a.thread_id == agent.thread_id)
-            {
-                agent.status = live.status.clone();
-                agent.attention = live.attention.clone();
-                agent.title = live.title.clone();
-                agent.role = live.role.clone();
-            }
-        }
-        agents.retain(|agent| !self.hidden_agents.contains_key(&agent.thread_id));
-        self.catalog_agents = agents;
-    }
-
-    pub fn hide_agent_from_picker(&mut self, thread_id: &str) {
-        self.hidden_agents.insert(thread_id.to_owned(), crate::work_area_project::models::now_secs() as u64);
-        if let Some(store) = &self.hidden_agent_storage {
-            if let Err(err) = store.save(&self.hidden_agents) {
-                self.projects_error = Some(format!("Could not save the hidden worker. {err}"));
-            }
-        }
-        self.catalog_agents.retain(|agent| agent.thread_id != thread_id);
     }
 
     /// Available projects combining `/api/projects` and `Catalog.project_bots`, preferring
@@ -1076,42 +988,6 @@ impl WorkAreaState {
         }
     }
 
-    pub fn open_agent(&mut self, candidate: &AgentCandidate) {
-        self.open_agent_in_environment(candidate, None);
-    }
-    pub(crate) fn open_agent_in_environment(&mut self, candidate: &AgentCandidate, environment: Option<String>) {
-        self.picker = None;
-        if let Some(i) = self.tabs.iter().position(|t| match &t.kind {
-            WorkTabKind::Agent(a) => a.thread_id == candidate.thread_id && a.environment == environment,
-            _ => false,
-        }) {
-            self.active = Some(i);
-            let tab_id = self.tabs[i].id;
-            self.load_agent_history(tab_id);
-            return;
-        }
-        let id = crate::browser_engine::next_tab_id();
-        self.tabs.push(WorkTab {
-            id,
-            kind: WorkTabKind::Agent(Box::new(AgentTab {
-                environment,
-                project_bot_id: candidate.project_bot_id.clone(),
-                project_name: candidate.project_name.clone(),
-                thread_id: candidate.thread_id.clone(),
-                title: candidate.title.clone(),
-                role: candidate.role.clone(),
-                status: candidate.status.clone(),
-                attention: candidate.attention.clone(),
-                messages: vec![],
-                loading: false,
-                error: None,
-                history_job: Latest::default(),
-            })),
-        });
-        self.active = Some(self.tabs.len() - 1);
-        self.load_agent_history(id);
-    }
-
     pub fn open_simulator(&mut self) {
         self.picker = None;
         if let Some(i) = self
@@ -1137,18 +1013,6 @@ impl WorkAreaState {
                 && let WorkTabKind::Project(p) | WorkTabKind::File(p) = &mut t.kind
             {
                 Some(p.as_mut())
-            } else {
-                None
-            }
-        })
-    }
-
-    fn find_agent_mut(&mut self, tab_id: u64) -> Option<&mut AgentTab> {
-        self.tabs.iter_mut().find_map(|t| {
-            if t.id == tab_id
-                && let WorkTabKind::Agent(a) = &mut t.kind
-            {
-                Some(a.as_mut())
             } else {
                 None
             }
@@ -1507,20 +1371,6 @@ impl WorkAreaState {
         }
     }
 
-    pub fn load_agent_history(&mut self, tab_id: u64) {
-        let host = self.host.clone();
-        let wake = self.wake.clone();
-        let Some(agent) = self.find_agent_mut(tab_id) else { return; };
-        if agent.loading { return; }
-        let environment = agent.environment.clone();
-        agent.loading = true;
-        agent.error = None;
-        if let Some(wake) = wake { agent.history_job.set_waker(wake); }
-        agent.history_job.request(agent.thread_id.clone(), move |thread| {
-            host.history_in_environment(Some(&thread), false, None, environment.as_deref())
-        });
-    }
-
     pub fn load_simulator_inventory(&mut self, tab_id: u64) {
         let Some(sim) = self.find_simulator_mut(tab_id) else {
             return;
@@ -1645,10 +1495,6 @@ impl WorkAreaState {
                     }
                     "s" => {
                         self.open_simulator();
-                        return true;
-                    }
-                    "a" => {
-                        self.open_picker(PickerKind::Agent);
                         return true;
                     }
                     _ => {}
@@ -1892,15 +1738,6 @@ impl WorkAreaState {
             }
         }
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            if let WorkTabKind::Agent(agent) = &mut tab.kind
-                && let Some(result) = agent.history_job.take() {
-                agent.loading = false;
-                match result {
-                    Ok(page) => agent.messages = page.messages,
-                    Err(error) => agent.error = Some(error),
-                }
-                changed |= open && active == Some(index);
-            }
             if let WorkTabKind::Simulator(sim) = &mut tab.kind {
                 let (inventory, error, repaint) = sim.remote.poll(&self.client, self.wake.clone(),
                     open && self.picker.is_none() && self.active == Some(index));
@@ -1956,22 +1793,5 @@ impl WorkAreaState {
             changed = true;
         }
         changed
-    }
-}
-
-/// Helper to build `AgentCandidate` from a `Worker` directly (used by tests and callers).
-pub fn candidate_from_worker(
-    project_bot_id: &str,
-    project_name: &str,
-    worker: &Worker,
-) -> AgentCandidate {
-    AgentCandidate {
-        project_bot_id: project_bot_id.to_owned(),
-        project_name: project_name.to_owned(),
-        thread_id: worker.thread_id.clone(),
-        title: worker.task_title(),
-        role: worker.role(),
-        status: worker.run.status.clone(),
-        attention: worker.run.attention.clone(),
     }
 }

@@ -1,11 +1,11 @@
-//! Rune UI rendering for the native Work area (Launcher, pickers, Project tools, Agent tabs,
+//! Rune UI rendering for the native Work area (Launcher, pickers, Project tools,
 //! Simulator actions, and embedded Browser tab) with desktop and narrow-layout support.
 
 use crate::{
     appearance::ThemeColors,
     browser, icons,
     work_area::{
-        AgentTab, ChangesScope, PickerKind, ProjectSubView, ProjectTab, SimulatorTab,
+        ChangesScope, PickerKind, ProjectSubView, ProjectTab, SimulatorTab,
         WorkAreaState, WorkTabKind,
     },
     work_area_client::{SimulatorAction, SimulatorSource},
@@ -211,7 +211,6 @@ pub fn view<S: 'static>(
                 }
                 WorkTabKind::Record(record) => record_view(tab.id, record, wa, c, get_mut),
                 WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
-                WorkTabKind::Agent(agent) => agent_view(tab.id, agent, c, narrow, get_mut),
                 WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
             },
         }
@@ -429,7 +428,6 @@ fn top_tab_bar<S: 'static>(
                 let glyph = match &tab.kind {
                     WorkTabKind::Project(_) => &ICON_FOLDER,
                     WorkTabKind::File(_) | WorkTabKind::Record(_) => &ICON_FILE,
-                    WorkTabKind::Agent(_) => &icons::IN_FLIGHT,
                     WorkTabKind::Simulator(_) => &ICON_PHONE,
                     WorkTabKind::Browser => continue,
                 };
@@ -491,7 +489,7 @@ fn top_tab_bar<S: 'static>(
         bar.min_h(44.).px(8.).py(7.).border_sides([0., 0., 1., 0.], c.edge_soft)
     };
     let mut actions = row().key("work-area-actions").gap(2.).items_center();
-    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project, Agent tabs, or Simulator".into(),
+    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project or Simulator".into(),
         &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S, _| get_mut(s).show_launcher()));
     // Shown while the Work area fills the panel, as the web header's message toggle.
     if !narrow && wa.bench.overlay() {
@@ -552,7 +550,6 @@ fn picker_view<S: 'static>(
     let title = match kind {
         PickerKind::Project => "Choose project",
         PickerKind::Branch => "Choose branch or workspace",
-        PickerKind::Agent => "Open agent tab",
     };
     let filter_text = wa.picker_filter.text.trim().to_lowercase();
 
@@ -749,103 +746,6 @@ fn picker_view<S: 'static>(
                         };
                         list = list.child(item);
                     }
-                }
-            }
-        }
-        PickerKind::Agent => {
-            let agents: Vec<_> = wa
-                .catalog_agents
-                .iter()
-                .filter(|a| {
-                    filter_text.is_empty()
-                        || a.title.to_lowercase().contains(&filter_text)
-                        || a.project_name.to_lowercase().contains(&filter_text)
-                        || a.status.to_lowercase().contains(&filter_text)
-                })
-                .collect();
-            if agents.is_empty() {
-                let headline = if wa.catalog_agents.is_empty() { "No project workers yet" } else { "No matching workers" };
-                list = list.child(
-                    col().key("pick-agent-empty").w_full().padding(16.)
-                        .child(txt(headline, LABEL, c.secondary).wrap().w_full()),
-                );
-            } else {
-                list = list.child(
-                    txt(
-                        format!("{} worker{}", agents.len(), if agents.len() == 1 { "" } else { "s" }),
-                        META,
-                        c.muted,
-                    )
-                    .key("pick-agent-count")
-                    .px(10.)
-                    .pb(2.),
-                );
-                for a in agents {
-                    let cand = a.clone();
-                    let hide_id = a.thread_id.clone();
-                    let detail = match &a.role {
-                        Some(role) => format!("{} · {}", a.project_name, role),
-                        None => a.project_name.clone(),
-                    };
-                    let status = a.attention.as_deref().unwrap_or(&a.status);
-                    let status_pill = el()
-                        .px(7.)
-                        .py(1.)
-                        .radius(6.)
-                        .fill(c.status_bg(status))
-                        .child(txt(status, BADGE, c.status(status)).single_line());
-                    let hide = el()
-                        .key(format!("pick-agent-hide-{}", a.thread_id))
-                        .size(26., 26.)
-                        .center()
-                        .radius(7.)
-                        .role("button")
-                        .label(format!("Hide {} from list", a.title))
-                        .help("Hide from list. The worker keeps running.")
-                        .cursor(Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(1., 0., c.secondary)
-                        .hover_fill(c.well_hover)
-                        .on_press(move |s: &mut S| get_mut(s).hide_agent_from_picker(&hide_id))
-                        .child(icon(&icons::CLEAR, 10.).color(c.muted));
-                    list = list.child(
-                        row()
-                            .key(&format!("pick-agent-{}", a.thread_id))
-                            .w_full()
-                            .min_h(44.)
-                            .pl(10.)
-                            .pr(6.)
-                            .py(6.)
-                            .gap(8.)
-                            .items_center()
-                            .radius(8.)
-                            .hover_fill(c.hover)
-                            .child(
-                                row()
-                                    .key(format!("pick-agent-open-{}", a.thread_id))
-                                    .grow(1.)
-                                    .min_w(0.)
-                                    .gap(8.)
-                                    .items_center()
-                                    .role("button")
-                                    .label(format!("Open {}, {}", a.title, status))
-                                    .cursor(Cursor::Pointer)
-                                    .focusable(true)
-                                    .focus_ring(1., 0., c.secondary)
-                                    .on_press(move |s: &mut S| get_mut(s).open_agent(&cand))
-                                    .child(icon(&icons::IN_FLIGHT, 14.).color(c.status(status)))
-                                    .child(
-                                        col()
-                                            .grow(1.)
-                                            .min_w(0.)
-                                            .gap(1.)
-                                            .child(txt(&a.title, LABEL, c.text).truncate().help(a.title.clone()))
-                                            .child(txt(&detail, META, c.muted).truncate()),
-                                    )
-                                    .child(status_pill),
-                            )
-                            .child(hide),
-                    );
                 }
             }
         }
@@ -1791,109 +1691,6 @@ fn record_view<S: 'static>(
         );
     }
     body
-}
-
-fn agent_view<S: 'static>(
-    tab_id: u64,
-    agent: &AgentTab,
-    c: &ThemeColors,
-    narrow: bool,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-) -> El {
-    let pid = agent.project_bot_id.clone();
-    let tid = agent.thread_id.clone();
-    let subtitle = match &agent.role {
-        Some(role) => format!("{} · {} · {}", agent.project_name, role, agent.status),
-        None => format!("{} · {}", agent.project_name, agent.status),
-    };
-
-    let header = row()
-        .key("agent-tab-header")
-        .w_full()
-        .px(12.)
-        .py(8.)
-        .gap(8.)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(2.)
-                .child(txt(&agent.title, LABEL, c.text).single_line())
-                .child(txt(&subtitle, META, c.muted).single_line()),
-        )
-        .child(action_button(
-            "agent-tab-refresh",
-            if agent.loading { "Refreshing…" } else { "Refresh" },
-            !agent.loading,
-            false,
-            c,
-            move |s: &mut S| get_mut(s).load_agent_history(tab_id),
-        ))
-        .children((!pid.is_empty() && agent.environment.is_none()).then(|| action_button(
-            "agent-tab-open-chat",
-            if narrow { "Chat" } else { "Open in chat" },
-            true,
-            true,
-            c,
-            move |s: &mut S| get_mut(s).request_open_in_chat(pid.clone(), tid.clone()),
-        )));
-
-    let mut body = col()
-        .key("agent-tab-transcript")
-        .w_full()
-        .grow(1.)
-        .min_w(0.)
-        .min_h(0.)
-        .padding(14.)
-        .gap(10.)
-        .scroll(ScrollSpec::default());
-
-    if let Some(err) = &agent.error {
-        body = body.child(txt(err, BODY, c.status("Failed")).wrap().role("alert"));
-    }
-    if agent.loading && agent.messages.is_empty() {
-        body = body.child(txt("Loading messages…", BODY, c.muted).role("status"));
-    } else if agent.messages.is_empty() && agent.error.is_none() {
-        body = body.child(txt("No messages yet", BODY, c.muted));
-    } else {
-        let prose = rune_kit::MarkdownStyle::neutral(c.dark);
-        for (idx, msg) in agent.messages.iter().enumerate() {
-            let speaker = if msg.role == "user" {
-                "Request"
-            } else {
-                "Agent"
-            };
-            let card = col()
-                .key(format!("agent-msg-{tab_id}/{}", crate::workspace_view::entry_key(msg, idx)))
-                .w_full()
-                .padding(10.)
-                .gap(4.)
-                .radius(8.)
-                .fill(if msg.role == "user" { c.search } else { c.panel })
-                .border(1., c.edge_soft)
-                .child(txt(speaker, SECTION, c.muted))
-                .child(
-                    rune_kit::Markdown::new(&msg.text)
-                        .wrap_anywhere(true).autolink(true)
-                        .selectable(true)
-                        .on_link(move |s: &mut S, href| get_mut(s).open_web_link(href))
-                        .render(&prose)
-                        .w_full(),
-                );
-            body = body.child(card);
-        }
-    }
-
-    col()
-        .key(&format!("agent-tab-{}", agent.thread_id))
-        .w_full()
-        .h_full()
-        .min_w(0.)
-        .min_h(0.)
-        .child(header)
-        .child(body)
 }
 
 fn simulator_view<S: 'static>(

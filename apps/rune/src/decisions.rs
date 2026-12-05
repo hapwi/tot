@@ -546,7 +546,7 @@ impl DecisionState {
             .as_deref()
             .and_then(|tid| find_thread_context(catalog, tid));
 
-        // Only locally initiated submissions show "Sending…" (`Responding`).
+        // Only locally initiated submissions show "Response pending" (`Responding`).
         // Host-reported `responding`, `rejected`, `unknown`, or historic zero-question
         // `uncertain` entries must never render as currently sending or inflate urgent counts.
         let availability = if self.submissions.contains_key(&id) {
@@ -1063,7 +1063,7 @@ impl DecisionState {
                 self.submit_errors.remove(&id);
                 self.drafts.remove(&id);
                 self.items.retain(|c| c.id != id);
-                self.push_notice(NoticeKind::Success, "Answer sent.");
+                self.push_notice(NoticeKind::Success, "Answer recorded.");
                 self.refresh();
             }
             SubmissionResult::Worker(Ok(PendingInputReceipt::Resolved)) => {
@@ -1115,9 +1115,9 @@ impl DecisionState {
                 self.push_notice(
                     NoticeKind::Success,
                     if is_approval {
-                        "Decision sent."
+                        "Decision recorded."
                     } else {
-                        "Answer sent."
+                        "Answer recorded."
                     },
                 );
                 self.refresh();
@@ -2187,7 +2187,7 @@ where
             card.badge_label(),
         ),
         DecisionAvailability::Responding => {
-            (c.pill, c.secondary, &icons::SENDING, "Sending…")
+            (c.pill, c.secondary, &icons::SENDING, "Response pending")
         }
         DecisionAvailability::Unverified(_) => {
             (c.pill, c.secondary, &icons::STATUS_QUEUED, "Checking status")
@@ -2486,9 +2486,7 @@ where
         let ready = state.can_submit_question(&card.id);
         let id = card.id.clone();
         let sending = matches!(card.availability, DecisionAvailability::Responding);
-        let button_text = if sending {
-            "Sending…"
-        } else if has_retryable_err {
+        let button_text = if has_retryable_err {
             "Retry answer"
         } else {
             "Send answer"
@@ -2518,7 +2516,7 @@ where
                 .child(lbl(button_text, LABEL, c.muted));
         }
         if sending {
-            submit = submit.role("status");
+            submit = submit.role("status").label("Answer pending");
         }
         actions = actions.child(submit);
     }

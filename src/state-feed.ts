@@ -286,6 +286,9 @@ export class StateProjector {
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore = this.store) {
     const source = store.get(`message-source:${row.id}`);
+    const request = row.role === "user" && row.work_id
+      ? store.get(`work-source:${row.work_id}`)
+      : null;
     const threadImages = row.role === "assistant"
       ? store.get(`message-thread-images:${row.id}`)?.images ?? []
       : [];
@@ -298,7 +301,7 @@ export class StateProjector {
       reply_to_message_id: store.get(`message-reply:${row.id}`),
       reply_to: store.get(`message-reply-target:${row.id}`),
       response_event_at: store.get(`message-final:${row.id}`)?.eventAt ?? null,
-      run_id: source?.runId ?? null,
+      run_id: source?.runId ?? (request?.messageId === row.id ? request.runId ?? null : null),
       streaming: source?.streaming ?? row.streaming ?? false,
       artifacts: messageArtifacts(store, row),
       photos: [
@@ -355,7 +358,10 @@ export class StateProjector {
       hasOlder && first
         ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString("base64url")
         : null;
-    const messages = page.map(({ position: _position, ...row }) => this.message(row, store));
+    const messages = page.map(({ position, ...row }) => ({
+      ...this.message(row, store),
+      position: position as number | null,
+    }));
     if (!before) {
       const answered = new Set(
         messages
@@ -371,8 +377,8 @@ export class StateProjector {
           preview?.text &&
           !messages.some((row: { id: string }) => row.id === `${work.id}:result`)
         )
-          messages.push(
-            this.message(
+          messages.push({
+            ...this.message(
               {
                 id: `${work.id}:result`,
                 project_id: work.project_id,
@@ -384,7 +390,8 @@ export class StateProjector {
               },
               store,
             ),
-          );
+            position: null,
+          });
       }
       messages.sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
     }

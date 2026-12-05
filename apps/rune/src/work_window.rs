@@ -1,9 +1,9 @@
 //! Receipts for agent-requested navigation belong to the window that sent the message.
 use crate::{
-    Page, State, browser,
+    HistoryNotice, Page, State, browser,
     host::work_window::WindowContext,
-    work_area::{AgentCandidate, ChangesScope, ProjectSubView, WorkTabKind},
-    work_area_record::WorkRecord,
+    work_area::{ChangesScope, ProjectSubView, WorkTabKind},
+    work_area_record::{RecordWorker, WorkRecord},
 };
 use rune::{Latest, Tx};
 use serde::Deserialize;
@@ -50,7 +50,7 @@ pub(crate) enum Target {
     },
     Worker {
         thread_id: String,
-        agent: Worker,
+        agent: RecordWorker,
     },
     Preview {
         url: String,
@@ -83,19 +83,9 @@ impl Workspace {
         }
     }
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Worker {
-    thread_id: String,
-    title: String,
-    status: String,
-    project_id: String,
-    project_title: Option<String>,
-    environment_id: Option<String>,
-}
-
 enum Surface {
     Conversation,
+    Worker(Page),
     ProjectRemoval(String),
     Tab(u64),
     Browser(u64, u64),
@@ -184,6 +174,12 @@ fn open(s: &mut State, a: &mut Action) -> Result<Surface, String> {
         s.surfaces.request_project_removal(project_id.clone());
         return Ok(Surface::ProjectRemoval(project_id.clone()));
     }
+    if let Target::Worker { thread_id, agent } = &a.target {
+        if agent.thread_id != *thread_id {
+            return Err("The requested worker identity changed.".into());
+        }
+        return Ok(Surface::Worker(s.open_worker_reference(agent.clone())));
+    }
     s.changes_menu.open = false;
     s.terminals_menu.open = false;
     if !s.work_area {
@@ -237,29 +233,6 @@ fn open(s: &mut State, a: &mut Action) -> Result<Surface, String> {
                 _ => return Err("This project view is unavailable.".into()),
             }
         }
-        Target::Worker { thread_id, agent } => {
-            if agent.thread_id != *thread_id {
-                return Err("The requested worker identity changed.".into());
-            }
-            let candidate = wa
-                .catalog_agents
-                .iter()
-                .find(|c| agent.environment_id.is_none() && &c.thread_id == thread_id)
-                .cloned()
-                .unwrap_or_else(|| AgentCandidate {
-                    project_bot_id: String::new(),
-                    project_name: agent
-                        .project_title
-                        .clone()
-                        .unwrap_or_else(|| agent.project_id.clone()),
-                    thread_id: thread_id.clone(),
-                    title: agent.title.clone(),
-                    role: None,
-                    status: agent.status.clone(),
-                    attention: None,
-                });
-            wa.open_agent_in_environment(&candidate, agent.environment_id.clone());
-        }
         Target::Preview { url } => {
             if let browser::Capability::Unsupported(reason) = browser::capability() {
                 return Err(reason);
@@ -306,6 +279,17 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
         return Ok(Some(
             json!({"status":"accepted","surfaceId":"conversation"}),
         ));
+    }
+    if let Surface::Worker(page) = surface {
+        if &s.page != page || !crate::workspace_view::conversation_shown(s)
+            || s.show_team || (s.narrow.get() && s.sidebar) {
+            return Err(moved());
+        }
+        if let Some(HistoryNotice::Failed(error)) = &s.history_error {
+            return Err(error.clone());
+        }
+        let ready = s.history_loaded && s.history_error.is_none() && !s.worker_history_cached;
+        return Ok(ready.then(|| json!({"status":"accepted","surfaceId":"worker"})));
     }
     if !s.work_area
         || s.work_area_state.picker.is_some()
@@ -363,7 +347,6 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
         ) if p.target == workspace.id() && p.selected_file.as_ref() == Some(path) => {
             (p.file_loading, &p.file_error)
         }
-        (WorkTabKind::Agent(a), Target::Worker { .. }) => (a.loading, &a.error),
         (WorkTabKind::Record(r), _) => (false, &r.error),
         (WorkTabKind::Browser, Target::Preview { .. }) => {
             let Surface::Browser(_, page) = surface else {
@@ -610,6 +593,103 @@ mod tests {
             matches!(rt.state.work_area_state.active_tab().map(|t|&t.kind),Some(WorkTabKind::File(f))
             if f.selected_file.as_deref()==Some("src/lib.rs") && f.target=="thread:feature/one" && f.file_content.is_some())
         );
+    }
+
+    #[test]
+    fn worker_reference_opens_the_conversation_and_reads_the_exact_environment() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            for body in [
+                r#"{"items":[{"id":"m2","type":"assistant_message","text":"Remote worker result"}],"historyBefore":42}"#,
+                r#"{"items":[{"id":"m1","type":"user_message","text":"Original request"}]}"#,
+            ] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                requests.send(line).unwrap();
+                loop {
+                    line = String::new();
+                    if input.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut s = crate::tests::state(&endpoint, false);
+        let mut a: Action = serde_json::from_value(json!({
+            "requestId":"remote-worker", "expiresAt":millis()+30000,
+            "target":{"kind":"worker","threadId":"child",
+                "agent":{"threadId":"child","title":"Remote worker","status":"finished","environmentId":"remote"}}
+        })).unwrap();
+        let surface = open(&mut s, &mut a);
+        assert_eq!(s.page, Page::WorkerReference { thread: "child".into(), environment: Some("remote".into()) });
+        assert_eq!(s.worker_title, "Remote worker");
+        assert!(!s.deliver("do not send".into()));
+        assert!(s.work_area_state.tabs.is_empty());
+        let o = Observing { token: "window".into(), action: a, frame: 0, surface, deadline: millis()+15000 };
+        s.window_actions.frame.set(1);
+        assert_eq!(observed(&s, &o).unwrap(), None);
+
+        let line = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(line.contains("threadId=child&environmentId=remote"));
+        assert!(line.contains("window=recent"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(result) = s.worker_history.take() {
+                s.recent_loaded(result.unwrap());
+                break;
+            }
+            assert!(Instant::now() < deadline, "Worker history did not load");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.messages[0].text, "Remote worker result");
+        assert_eq!(observed(&s, &o).unwrap().unwrap()["surfaceId"], "worker");
+
+        s.load_earlier();
+        let line = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(line.contains("threadId=child&environmentId=remote"));
+        assert!(line.contains("beforePosition=42"));
+        server.join().unwrap();
+        assert!(s.back());
+        assert_eq!(s.page, Page::Main);
+        assert!(observed(&s, &o).is_err());
+    }
+
+    #[test]
+    fn worker_reference_from_work_record_keeps_the_browser_and_opens_the_team_conversation() {
+        let mut s = crate::tests::state("http://127.0.0.1:1", false);
+        s.work_area = true;
+        s.work_area_state.show_browser();
+        s.work_area_state.show_record(WorkRecord {
+            key: "assignment:one".into(),
+            title: "Assignment".into(),
+            workers: vec![RecordWorker {
+                title: "Worker result".into(), thread_id: "child".into(), status: "finished".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let record_tab = s.work_area_state.active_tab().unwrap().id;
+        let mut rt = Runtime::new(s, crate::workspace_view::view, (550., 740.), Env::new(true, 1.));
+        rt.frame(0.);
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("record-worker-0")).unwrap();
+        let [x, y, w, h] = button.rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1. / 60.);
+        let worker = rt.state.work_area_state.take_worker().unwrap();
+        rt.state.open_worker_reference(worker);
+        rt.invalidate();
+        rt.frame(0.);
+        assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
+        assert!(!rt.state.work_area);
+        assert_eq!(rt.state.work_area_state.active_tab().unwrap().id, record_tab);
+        assert!(rt.state.work_area_state.browser_slot().is_some());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("transcript")));
     }
 
     #[test]

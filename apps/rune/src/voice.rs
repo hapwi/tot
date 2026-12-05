@@ -400,11 +400,11 @@ struct Audio {
 
 #[cfg(target_os = "macos")]
 const MAC_MIC_ACCESS: &str =
-    "Allow microphone access for Tot in System Settings › Privacy & Security › Microphone, then start voice again.";
+    "Allow microphone access for Tot in System Settings › Privacy & Security › Microphone, then try again.";
 
 /// Core Audio can play a stream of silence when macOS has not granted recording access.
 #[cfg(target_os = "macos")]
-fn authorize_microphone(state: &Mutex<Snapshot>) -> Result<bool, String> {
+pub(crate) fn authorize_microphone(cancelled: impl Fn() -> bool) -> Result<bool, String> {
     use objc2::{class, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
     use objc2_foundation::NSString;
 
@@ -438,7 +438,7 @@ fn authorize_microphone(state: &Mutex<Snapshot>) -> Result<bool, String> {
             msg_send![class!(AVCaptureDevice), requestAccessForMediaType: audio, completionHandler: &*completion]
         };
         loop {
-            if state.lock().is_ok_and(|snapshot| snapshot.phase == Phase::Closing) {
+            if cancelled() {
                 return Ok(false);
             }
             match reply.recv_timeout(Duration::from_millis(100)) {
@@ -450,15 +450,15 @@ fn authorize_microphone(state: &Mutex<Snapshot>) -> Result<bool, String> {
     })
 }
 
-fn microphone_error(error: cpal::Error) -> String {
+pub(crate) fn microphone_error(error: cpal::Error) -> String {
     match error.kind() {
         #[cfg(target_os = "macos")]
         cpal::ErrorKind::PermissionDenied => MAC_MIC_ACCESS.into(),
         #[cfg(not(target_os = "macos"))]
         cpal::ErrorKind::PermissionDenied =>
-            "Tot isn’t allowed to use the microphone. Check your system’s audio permissions, then start voice again.".into(),
-        cpal::ErrorKind::DeviceBusy => "Another app is using the microphone. Close it, then start voice again.".into(),
-        _ => "Tot couldn’t open the microphone. Check your audio input, then start voice again.".into(),
+            "Tot isn’t allowed to use the microphone. Check your system’s audio permissions, then try again.".into(),
+        cpal::ErrorKind::DeviceBusy => "Another app is using the microphone. Close it, then try again.".into(),
+        _ => "Tot couldn’t open the microphone. Check your audio input, then try again.".into(),
     }
 }
 
@@ -475,13 +475,6 @@ fn call_stream_config(device: &cpal::SupportedStreamConfig, host: cpal::HostId) 
 impl Audio {
     fn open() -> Result<Self, String> {
         let system = cpal::default_host();
-        let input = system.default_input_device().ok_or("No microphone is available.")?;
-        let output = system.default_output_device().ok_or("No speaker or headphones are available.")?;
-        let input_config = input.default_input_config().map_err(microphone_error)?;
-        let output_config = output.default_output_config()
-            .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
-        let input_stream_config = call_stream_config(&input_config, system.id());
-        let output_stream_config = call_stream_config(&output_config, system.id());
 
         let muted = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(Mutex::new(None));
@@ -492,28 +485,33 @@ impl Audio {
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let (frames_tx, frames) = channel();
 
-        let capture = Capture {
-            channels: input_config.channels().max(1) as usize,
-            resampler: Resampler::new(input_config.sample_rate(), RATE),
-            pending: Vec::with_capacity(FRAME * 2),
-            frames: frames_tx,
-            muted: muted.clone(),
-            levels: levels.clone(),
-            last_played: last_played.clone(),
-            clock,
-            barge: barge.clone(),
-            detector: BargeIn::new(),
-            preroll: VecDeque::with_capacity(PREROLL),
-        };
-        let input_stream = match input_config.sample_format() {
-            SampleFormat::F32 => build_input::<f32>(&input, input_stream_config, capture, failed.clone()),
-            SampleFormat::U8 => build_input::<u8>(&input, input_stream_config, capture, failed.clone()),
-            SampleFormat::I16 => build_input::<i16>(&input, input_stream_config, capture, failed.clone()),
-            SampleFormat::I24 => build_input::<cpal::I24>(&input, input_stream_config, capture, failed.clone()),
-            SampleFormat::U16 => build_input::<u16>(&input, input_stream_config, capture, failed.clone()),
-            SampleFormat::I32 => build_input::<i32>(&input, input_stream_config, capture, failed.clone()),
-            _ => return Err("This microphone’s audio format isn’t supported.".into()),
-        }?;
+        let input_stream = open_microphone(&system, |rate| {
+            let mut capture = Capture {
+                resampler: Resampler::new(rate, RATE),
+                pending: Vec::with_capacity(FRAME * 2),
+                frames: frames_tx,
+                muted: muted.clone(),
+                levels: levels.clone(),
+                last_played: last_played.clone(),
+                clock,
+                barge: barge.clone(),
+                detector: BargeIn::new(),
+                preroll: VecDeque::with_capacity(PREROLL),
+            };
+            move |mono: &mut [f32]| capture.push(mono)
+        }, {
+            let failed = failed.clone();
+            move |error: cpal::Error| {
+                if !matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+                    && let Ok(mut slot) = failed.lock() {
+                    slot.get_or_insert_with(|| "The microphone stopped working. Start voice again.".into());
+                }
+            }
+        })?;
+        let output = system.default_output_device().ok_or("No speaker or headphones are available.")?;
+        let output_config = output.default_output_config()
+            .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
+        let output_stream_config = call_stream_config(&output_config, system.id());
         let play = Playback {
             channels: output_config.channels().max(1) as usize,
             queue: playback.clone(),
@@ -589,7 +587,6 @@ impl Audio {
 }
 
 struct Capture {
-    channels: usize,
     resampler: Resampler,
     pending: Vec<i16>,
     frames: Sender<Vec<i16>>,
@@ -656,21 +653,40 @@ struct Playback {
     clock: Instant,
 }
 
-fn build_input<T>(device: &cpal::Device, config: cpal::StreamConfig, mut capture: Capture,
-    failed: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
+pub(crate) fn open_microphone<F>(
+    system: &cpal::Host, capture: impl FnOnce(u32) -> F,
+    failed: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, String>
+where F: FnMut(&mut [f32]) + Send + 'static {
+    let device = system.default_input_device().ok_or("No microphone is available.")?;
+    let supported = device.default_input_config().map_err(microphone_error)?;
+    let config = call_stream_config(&supported, system.id());
+    let channels = supported.channels().max(1) as usize;
+    let capture = capture(supported.sample_rate());
+    match supported.sample_format() {
+        SampleFormat::F32 => build_input::<f32>(&device, config, channels, capture, failed),
+        SampleFormat::U8 => build_input::<u8>(&device, config, channels, capture, failed),
+        SampleFormat::I16 => build_input::<i16>(&device, config, channels, capture, failed),
+        SampleFormat::I24 => build_input::<cpal::I24>(&device, config, channels, capture, failed),
+        SampleFormat::U16 => build_input::<u16>(&device, config, channels, capture, failed),
+        SampleFormat::I32 => build_input::<i32>(&device, config, channels, capture, failed),
+        _ => Err("This microphone’s audio format isn’t supported.".into()),
+    }
+}
+
+fn build_input<T>(
+    device: &cpal::Device, config: cpal::StreamConfig, channels: usize,
+    mut capture: impl FnMut(&mut [f32]) + Send + 'static,
+    failed: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, String>
 where T: SizedSample + Send + 'static, f32: FromSample<T> {
     let mut mono = Vec::new();
     device.build_input_stream::<T, _, _>(config, move |data: &[T], _| {
         mono.clear();
-        mono.extend(data.chunks(capture.channels)
+        mono.extend(data.chunks(channels)
             .map(|frame| frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() / frame.len() as f32));
-        capture.push(&mut mono);
-    }, move |error| {
-        if !matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
-            && let Ok(mut slot) = failed.lock() {
-            slot.get_or_insert_with(|| "The microphone stopped working. Start voice again.".into());
-        }
-    }, None).map_err(microphone_error)
+        capture(&mut mono);
+    }, failed, None).map_err(microphone_error)
 }
 
 fn build_output<T>(device: &cpal::Device, config: cpal::StreamConfig, play: Playback,
@@ -707,18 +723,18 @@ where T: SizedSample + FromSample<f32> + Send + 'static {
 }
 
 /// Streaming linear-interpolation resampler for mono audio.
-struct Resampler {
+pub(crate) struct Resampler {
     step: f64,
     pos: f64,
     last: f32,
 }
 
 impl Resampler {
-    fn new(from: u32, to: u32) -> Self {
+    pub(crate) fn new(from: u32, to: u32) -> Self {
         Self { step: from.max(1) as f64 / to.max(1) as f64, pos: 0.0, last: 0.0 }
     }
 
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    pub(crate) fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         let n = input.len();
         if n == 0 {
             return;
@@ -805,7 +821,7 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
 fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notify: &dyn Fn())
     -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if !authorize_microphone(state)? { return Ok(()); }
+    if !authorize_microphone(|| state.lock().is_ok_and(|s| s.phase == Phase::Closing))? { return Ok(()); }
     if state.lock().is_ok_and(|snapshot| snapshot.phase == Phase::Closing) { return Ok(()); }
     let mut audio = Audio::open()?;
     let (url, ticket) = host.voice_ticket()?;
@@ -1045,7 +1061,6 @@ mod tests {
         let levels = Arc::new(AudioLevels::default());
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let mut capture = Capture {
-            channels: 1,
             resampler: Resampler::new(RATE, RATE),
             pending: Vec::new(),
             frames: frames_tx,
@@ -1101,7 +1116,6 @@ mod tests {
         let last_played = Arc::new(AtomicU64::new(1));
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let mut capture = Capture {
-            channels: 1,
             resampler: Resampler::new(RATE, RATE),
             pending: vec![4000; FRAME / 2],
             frames: frames_tx,

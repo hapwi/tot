@@ -2,7 +2,7 @@ mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
-pub use history::{HistoryCursor, HistoryPage};
+pub use history::{HistoryCursor, HistoryPage, SendPhase};
 pub(crate) use history::HistoryError;
 use crate::transcript::{Attachment, Message, ThreadItem};
 use reqwest::{
@@ -858,6 +858,40 @@ impl Host {
             .map_err(|_| "Invalid voice address.")?;
         Ok((url, reply.ticket))
     }
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn check_dictation(&self) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct Reply { available: bool }
+
+        let request = self.client.get(self.origin.join("/api/voice/dictation").unwrap())
+            .timeout(Duration::from_secs(5));
+        let response = self.send_request(request)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err("This Tot host does not support desktop dictation yet.".into());
+        }
+        let reply: Reply = self.validate_response(response)?.json()
+            .map_err(|_| "This Tot host did not confirm dictation is available.")?;
+        if !reply.available {
+            return Err("Dictation is unavailable on this Tot host.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn transcribe_dictation(&self, pcm: Vec<u8>) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Reply { text: String }
+
+        let reply: Reply = self.execute(
+            self.client.post(self.origin.join("/api/voice/dictation").unwrap())
+                .header("x-tot-request", "1")
+                .header("content-type", "application/octet-stream")
+                .timeout(Duration::from_secs(70))
+                .body(pcm),
+        )?;
+        Ok(reply.text)
+    }
+
     pub fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<bool, String> {
         if id.trim().is_empty() {
             return Err("Choose a project channel to pin.".into());

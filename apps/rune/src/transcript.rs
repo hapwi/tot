@@ -18,6 +18,11 @@ pub struct Message {
     /// Delivery identity of a threaded message, separate from its transcript item key.
     #[serde(default)]
     pub delivery_id: Option<String>,
+    #[serde(alias = "run_id")]
+    pub run_id: Option<String>,
+    #[serde(alias = "created_at")]
+    created_at: Option<String>,
+    position: Option<u64>,
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
@@ -151,6 +156,9 @@ impl ThreadItem {
             sender_label,
             photos: self.photos,
             delivery_id: self.client_request_id.or(self.message_id),
+            run_id: None,
+            created_at: None,
+            position: None,
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
             id: [&self.item_id, &self.id]
                 .into_iter()
@@ -236,6 +244,10 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
 }
 
 impl Message {
+    pub fn chronology(&self) -> Option<(&str, u64)> {
+        Some((self.created_at.as_deref()?, self.position.unwrap_or(u64::MAX)))
+    }
+
     pub(crate) fn matches_reply(&self, id: &str) -> bool {
         self.role == "assistant" && !self.streaming
             && (self.id.as_deref() == Some(id) || self.delivery_id.as_deref() == Some(id))

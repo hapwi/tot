@@ -1,5 +1,5 @@
-//! Live Voice for the main Tot chat: a microphone in the empty composer starts a call, and an
-//! inset call panel stays docked in the sidebar (or floats as a movable overlay when hidden).
+//! Live Voice for the main Tot chat starts from the sidebar phone. The call panel stays docked
+//! in the sidebar or floats as a movable overlay when the sidebar is hidden.
 use super::{Colors, LABEL, META, glyph, label};
 use crate::{Page, State, icons, voice::{METER_BARS, Phase, Snapshot, VoiceCall}};
 use rune::{Color, Cursor, Drag, El, Icon, Key, LoopSpec, Shadow, TextStyle, col, el, row};
@@ -131,11 +131,10 @@ fn orb(level: Option<u8>, state: &str) -> El {
         .child(gloss)
 }
 
-/// Voice talks to the main Tot chat, so it starts from there when the draft is empty.
+/// The conversation-specific retry is available in the main Tot chat.
 pub(super) fn can_start(s: &State) -> bool {
     s.page == Page::Main
-        && s.can_chat
-        && s.voice.is_none()
+        && can_call_main(s)
         && super::composer_commands::recipient(s).is_none()
 }
 
@@ -147,7 +146,7 @@ pub(super) fn start(s: &mut State) {
 
 /// The sidebar's Tot chat row calls the main chat from any page, without opening it.
 pub(super) fn can_call_main(s: &State) -> bool {
-    s.can_chat && s.voice.is_none()
+    s.can_chat && s.voice.is_none() && s.dictation.phase().is_none()
 }
 
 fn call_main(s: &mut State) {
@@ -164,7 +163,7 @@ fn call_main(s: &mut State) {
     s.voice = Some((call, snapshot));
 }
 
-/// A phone in the Tot chat row, shown while the row is hovered or focused.
+/// A phone in the Tot chat row.
 pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
     can_call_main(s).then(|| {
         el().key("main-call")
@@ -172,13 +171,11 @@ pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
             .center()
             .radius(6.)
             .role("button")
-            .label("Start voice call with Tot")
-            .help("Start voice call")
+            .label("Start Live Voice with Tot")
+            .help("Start Live Voice")
             .focusable(true)
             .cursor(Cursor::Pointer)
             .hover_fill(c.well_hover)
-            // Keep Tot chat's hover group lit when the pointer reaches the phone.
-            .group_opacity(0., 1.)
             .child(glyph(&icons::PHONE, 13., c.secondary))
             .on_press(call_main)
     })
@@ -198,19 +195,6 @@ pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     }
     *shown = now;
     true
-}
-
-pub(super) fn start_button(c: &Colors) -> El {
-    el().size(44., 44.)
-        .key("send-button")
-        .center()
-        .role("button")
-        .label("Start voice")
-        .help("Start voice")
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .child(el().size(30., 30.).center().radius(15.).fill(c.pill).child(glyph(&icons::MIC, 15., c.text)))
-        .on_press(start)
 }
 
 /// A recessed surface: one hairline rim and a soft inner shade, no gradient or bevel.

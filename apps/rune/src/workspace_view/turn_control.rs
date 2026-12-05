@@ -134,7 +134,7 @@ impl Target {
                     run: run.active_run_id.as_ref().or(run.run_id.as_ref())?.clone(),
                 })
             }
-            Page::Persona { .. } => None,
+            Page::Persona { .. } | Page::WorkerReference { .. } => None,
             Page::Project(id) => {
                 let channel = s.catalog.project_bots.iter().find(|c| &c.id == id)?;
                 Some(Self::Project { bot: id.clone(), thread: channel.thread_id.clone()?, run: channel.active_run_id.clone()? })
@@ -218,7 +218,7 @@ impl Target {
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
-            Page::Persona { .. } | Page::Project(_) => false,
+            Page::Persona { .. } | Page::Project(_) | Page::WorkerReference { .. } => false,
         }
     }
 }
@@ -616,7 +616,7 @@ mod tests {
         let channel = &mut s.catalog.project_bots[0];
         channel.active_run_id = Some("successor".into());
         s.send_started.insert(s.page.clone(), crate::RecentSend {
-            id: "old".into(), at: std::time::Instant::now(), run_seen: false, last_receipt: None,
+            id: "old".into(), at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
         });
         let current = Target::composer(&s).unwrap();
         assert_eq!(current.request().1, json!({"projectBotId":"project","threadId":"bot-thread","runId":"successor"}));

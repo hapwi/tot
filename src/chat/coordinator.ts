@@ -3872,16 +3872,23 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const work = this.work(id);
     if (work?.message_id !== id) return;
     const input = this.store.get(`provider-input:${id}`);
-    const runId = input?.runId ?? input?.targetRunId;
-    const run = runId && this.store.get(`chat-run:${session.id}:${runId}`);
+    const runId = input?.runId;
+    const run = runId ? this.store.get(`chat-run:${session.id}:${runId}`) : null;
     const intake = this.store.get(`chat-intake:${id}`);
+    const stopTarget = runId ?? input?.targetRunId;
     const held = this.store.get(`stop:${id}`) ||
       (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
-      (runId && this.store.get(`stopped-run:${runId}`));
+      (stopTarget && this.store.get(`stopped-run:${stopTarget}`));
     const working = ["sending", "running"].includes(work.status) && !held &&
       !["terminal", "rejected"].includes(input?.phase ?? "") &&
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
-    return { id, working };
+    if (!working) return { id, working };
+    // A proposed steer target is not this message's run until native intake binds it.
+    const phase = run?.status === "running" ? "working"
+      : run?.status === "starting" || run?.status === "preparing" ? "starting"
+      : run?.status === "queued" || (!input && intake?.delivery === "pending") ? "queued"
+      : "received";
+    return { id, working, phase };
   }
 
   async interruptMessage(messageId: string) {
@@ -4537,7 +4544,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         if (child && !consultation && childProjection && params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(childProjection, claims.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            childProjection,
+            claims.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (isShadcnTool(params.name) && !consultation) {
@@ -4792,7 +4805,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         assertInvocation = this.nativeMcp.invocationGuard(claims);
         if (params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(projection, session.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            projection,
+            session.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);

@@ -12,6 +12,8 @@ use crate::{
 };
 use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, icon, row, text, text_input};
 
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod composer_dictation;
 mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
@@ -32,8 +34,6 @@ pub(crate) mod voice_strip {
     pub(crate) type Call = std::convert::Infallible;
     #[derive(Default)]
     pub(crate) struct OverlayPosition;
-    pub(super) fn can_start(_: &State) -> bool { false }
-    pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
@@ -456,7 +456,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
         Page::Persona { id, .. } => format!("persona/{id}"),
-        Page::Worker { thread, .. } => format!("worker/{thread}"),
+        Page::Worker { thread, .. } | Page::WorkerReference { thread, .. } => format!("worker/{thread}"),
     };
     let selected = conversation_shown(s) && page == s.page;
     let button = row()
@@ -720,9 +720,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
 
-/// The phone sits before the unread dot, so the dot keeps the row's trailing edge like other
-/// rows' and stays put while the phone fades in beside it. The cluster stays when empty, so a
-/// call's start removes the phone at once rather than fading its whole cluster out.
+/// The phone sits before the unread dot so the dot keeps the row's trailing edge.
 fn home_trailing(s: &State, c: &Colors) -> El {
     row().items_center().gap(4.)
         .children(voice_strip::sidebar_call_button(s, c))
@@ -2198,7 +2196,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         (s.persona(id), thread.as_deref())
     } else { (None, None) };
     let project = match &s.page {
-        Page::Main | Page::Persona { .. } => None,
+        Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
@@ -2225,14 +2223,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(slot(project_team(s, p, &c, team_width, false, docked)));
         }
     }
-    let in_worker = matches!(s.page, Page::Worker { .. });
+    let in_worker = s.page.is_worker();
     let worker = match &s.page {
         Page::Worker { thread, .. } => {
             project.and_then(|p| p.workers.iter().find(|w| &w.thread_id == thread))
         }
         _ => None,
     };
-    let worker_status = || in_worker.then(|| {
+    let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
         let status = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., 24., &c)
@@ -2243,7 +2241,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Main => "Tot",
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
-        Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
+        Page::Worker { .. } | Page::WorkerReference { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
 
     let pip = mini.then(|| s.work_area_state.mini_chat.frame(work_area_size));
@@ -2317,11 +2315,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
-    if !split
-        && in_worker
-        && let Some(p) = project
-    {
-        let target = Page::Project(p.id.clone());
+    if !split && in_worker {
+        let (target, name) = project.map_or((Page::Main, "Tot"), |p| (Page::Project(p.id.clone()), p.name.as_str()));
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
@@ -2329,13 +2324,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .min_w(0.)
                 .role("button")
-                .label(format!("Open project {}", p.name))
+                .label(project.map_or_else(|| "Back to Tot".into(), |p| format!("Open project {}", p.name)))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.open(target.clone()))
                 .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15))
                 .child(mark(s, project, 16., &c))
                 .child(
-                    label(&p.name, META, c.secondary)
+                    label(name, META, c.secondary)
                         .shrink()
                         .min_w(0.)
                         .max_lines(1),
@@ -2595,6 +2590,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .paragraph_margin(0., 10.);
 
     let mut previous_speaker = None;
+    let mut latest_user_run = None;
+    let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
@@ -2650,7 +2647,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
-        let speaker_group = (sender_id, speaker);
+        let main = s.page == Page::Main;
+        let main_assistant = main && message.role == "assistant";
+        if main && mine {
+            latest_user_run = message.run_id.as_deref();
+            user_runs.extend(latest_user_run);
+        }
+        let reply_run = if main_assistant { message.run_id.as_deref() } else { None };
+        let speaker_group = (sender_id, speaker, reply_run);
+        let same_speaker_group = previous_speaker == Some(speaker_group);
+        let earlier_request = sender_id.is_none() && !same_speaker_group
+            && reply_run.is_some_and(|run| {
+                latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
+            });
         let entry = entry_key(message, index);
         let handoff = (in_worker || project.is_some()) && message.is_handoff();
         let build_entry = || {
@@ -2687,7 +2696,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
-                if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+                if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -2701,8 +2710,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
                     }
+                    if earlier_request {
+                        heading = heading.child(label("Earlier request", META, c.secondary)
+                            .key(format!("{entry}/earlier-request")).max_lines(1));
+                    }
                     item = item.child(heading);
-                } else if speaker != assistant && previous_speaker != Some(speaker_group) {
+                } else if speaker != assistant && !same_speaker_group {
                     item = item.child(role_pill(speaker, &c));
                 }
                 if !body.is_empty() {
@@ -2725,7 +2738,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
+                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
                     (expanded, menu, s.can_chat, message.queue_status),
                 ),
@@ -2865,6 +2878,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
         Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
+        Page::WorkerReference { .. } => None,
         Page::Persona { .. } => persona_thread.map(str::to_owned)
             .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
         Page::Project(_) => project.and_then(|p| p.project_id.clone()).map(|project_id| DrawerScope::Project {
@@ -2959,6 +2973,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             #[cfg(target_os = "macos")]
                             if automatic_period(s, ev) { return true; }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            #[cfg(not(target_os = "ios"))]
+                            if ev.key == Key::Escape && s.dictation.phase().is_some() {
+                                s.dictation.cancel();
+                                return true;
+                            }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -2982,15 +3001,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
-                    Some(stop) => stop,
-                    None if !ready && !sending && voice_strip::can_start(s) => voice_strip::start_button(&c),
-                    None => el().size(44., 44.)
+                .children({
+                    #[cfg(not(target_os = "ios"))]
+                    { [composer_dictation::cancel_button(s, &c), composer_dictation::button(s, &c)].into_iter().flatten() }
+                    #[cfg(target_os = "ios")]
+                    { std::iter::empty::<El>() }
+                })
+                .children(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
+                    Some(stop) => Some(stop),
+                    None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
                         .key("send-button")
                         .center()
                         .role("button")
-                        .label(if sending {
-                            "Sending message"
+                        .label(if !ready && sending {
+                            "Message pending"
                         } else {
                             "Send message"
                         })
@@ -3002,8 +3026,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
-                        }),
-                }.self_end());
+                        })),
+                    None => None,
+                }.map(El::self_end));
+            #[cfg(not(target_os = "ios"))]
+            if let Some(status) = composer_dictation::status(s, &c, column) {
+                body = body.child(status);
+            }
             body = body.child(
                 col()
                     .w_full()
@@ -3135,8 +3164,9 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     let activity = activity::composer_activity(s);
     let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
     let worker_label = activity.worker_label();
-    let reply = activity.working.then_some("Working");
-    let status = match (&worker_label, reply) {
+    let reply = activity.reply_label();
+    let prompt_status = reply.or(activity.prompt_pending().then_some("Message pending"));
+    let status = match (&worker_label, prompt_status) {
         (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
         (Some(workers), None) => workers.clone(),
         (None, Some(reply)) => reply.into(),
@@ -3165,7 +3195,12 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
         if worker_label.is_some() {
             card = card.child(label("·", META, c.muted).a11y_hidden());
         }
-        card = card.child(label(reply, META, c.text).key("working-indicator").max_lines(1).a11y_hidden());
+        let key = if activity.reply == Some(crate::host::SendPhase::Working) {
+            "working-indicator"
+        } else {
+            "composer-send-status"
+        };
+        card = card.child(label(reply, META, c.text).key(key).max_lines(1).a11y_hidden());
     }
 
     match (activity.has_workers(), &s.page) {
