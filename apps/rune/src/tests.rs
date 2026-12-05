@@ -2841,6 +2841,33 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
 }
 
 #[test]
+fn cold_project_history_retries_before_the_periodic_read() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        interrupted_history: 1,
+        worker_history: vec![json!({
+            "type":"assistant_message","itemId":"cold","messageId":"cold","text":"First project reply"
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture);
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.load();
+    pump(&mut rt, "initial conversation backend 503", |s| {
+        matches!(s.history_error, Some(HistoryNotice::Reconnecting))
+    });
+    assert!(rt.state.messages.is_empty());
+    pump(&mut rt, "first project reply without a host event or the periodic read", |s| {
+        s.messages.iter().any(|m| m.text == "First project reply")
+    });
+    assert!(rt.state.history_error.is_none());
+}
+
+#[test]
 fn project_history_recovers_without_claiming_the_workers_disconnected() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
