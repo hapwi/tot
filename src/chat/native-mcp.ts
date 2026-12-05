@@ -46,11 +46,9 @@ import {
   requestWorkflow,
   workerHapmodeGuidance,
   workerWorkflowVersion,
-  workerUiGuidance,
 } from "../hapstack-context.ts";
 import { savedProjectModel } from "./requested-provider.ts";
-import { workerMemoryBrief } from "../personal-memory.ts";
-import { projectDelegateDescription, projectOrchestrationTool, projectOrchestrationTools } from "./project-orchestration-tools.ts";
+import { projectDelegateDescription, projectOrchestrationTool, projectOrchestrationTools, projectWorkerBrief } from "./project-orchestration-tools.ts";
 import {
   projectActivity,
   projectBotBinding,
@@ -130,7 +128,7 @@ const worktreeCleanupTool = {
 } satisfies McpTool;
 const projectApplyWorkerTool = {
   name: "tot_project_apply_worker",
-  description: "Fast-forward the registered local project checkout to a completed worker's verified commit, after reviewing its checks. This never merges divergent work, overwrites local edits, switches branches, or pushes. Pass the exact worker thread, full checked-out refs/heads/ branch, expected main checkout HEAD, and verified worker commit.",
+  description: "For authorized local integration, fast-forward the registered checkout to the existing worker's verified commit. No separate worker is needed. This does not merge a PR, merge divergent work, overwrite edits, switch branches, or push. Pass the exact worker thread, full checked-out refs/heads/ branch, expected main checkout HEAD, and verified worker commit.",
   inputSchema: {
     type: "object",
     properties: {
@@ -143,6 +141,11 @@ const projectApplyWorkerTool = {
     additionalProperties: false,
   },
 } satisfies McpTool;
+
+function workerRunTaskId({ thread }: ChatProjection, run: ChatProjection["runs"][number]) {
+  return run.delegatedTaskId ??
+    (run.ordinal === 1 && thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
+}
 export class NativeMcp {
   chat: T3ChatCoordinator;
   readonly worktreeCleanup: ProjectWorktreeCleanup;
@@ -261,15 +264,15 @@ export class NativeMcp {
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
           const schema = send.inputSchema;
-          const { resumeRunId: _resume, ...properties } = isRecord(schema?.properties)
+          const { resumeRunId: _resume, projectUpdate: _projectUpdate, projectDiagnostic: _projectDiagnostic, ...properties } = isRecord(schema?.properties)
             ? schema.properties : {};
           return {
             ...send,
             ...(schema ? { inputSchema: { ...schema, properties: {
               ...properties,
-              afterCurrent: { type: "boolean", description: "Run this step after the existing worker finishes its current turn." },
+              afterCurrent: { type: "boolean", description: "Queue an authorized next step, such as verification or a PR merge, on this owner's thread after its current turn." },
             } } } : {}),
-            description: "Send only the changed instruction to the exact existing worker. Steer now when supported, otherwise queue on that worker. Set afterCurrent for an ordered next step. Report the delivery from the receipt. Never resume a stopped worker.",
+            description: "Send a related instruction to its existing worker, including any newly authorized source integration. An idle but unsettled owner can start the next turn in the same checkout. Set afterCurrent for ordered work while it is active. Report the exact receipt. Never resume stopped, held, dismissed or settled work.",
           };
         }),
       projectApplyWorkerTool,
@@ -279,7 +282,7 @@ export class NativeMcp {
             {
               name: "t3_thread_organize",
               description:
-                "Settle an idle worker after its assignment and integration are done, or pin it at the user's request. Use its exact child threadId.",
+                "Settle an idle worker only after its full assignment is done, including any requested integration. Keep it open if a merge, approval or other step is pending. Pin an open worker only at the user's request. Use its exact child threadId.",
               inputSchema: {
                 type: "object",
                 properties: { action: { enum: ["settle", "pin"] }, threadId: { type: "string" } },
@@ -978,15 +981,17 @@ export class NativeMcp {
       };
       check();
       const family = new Set(origin && projectBotRuns(projection, origin.id).map((run) => run.id));
-      const task = projection.subagents.find((child) => child.childThreadId === threadId &&
-        child.origin === "app_owned" && child.status === "completed" && child.runId && family.has(child.runId));
-      if (!task) throw new Error("Choose a completed worker from this project request.");
+      const candidates = projection.subagents.filter((child) => child.childThreadId === threadId &&
+        child.origin === "app_owned" && child.status === "completed" &&
+        child.completionDelivery?.state !== "disposed" && child.runId && family.has(child.runId));
+      if (!candidates.length) throw new Error("Choose a completed worker from this project request.");
       const [shell, worker] = await Promise.all([
         this.chat.rpc.shellSnapshot(),
         this.chat.rpc.request("orchestration.getThreadProjection", { threadId }),
       ]);
       const project = shell.projects.find((p) => p.id === projection.thread.projectId);
       const run = worker.runs.at(-1);
+      const taskId = run && workerRunTaskId(worker, run);
       const root = project?.workspaceRoot;
       const path = worker.thread.worktreePath;
       if (!project || !root || !path || bot?.projectId !== project.id ||
@@ -994,8 +999,8 @@ export class NativeMcp {
           worker.thread.lineage.parentThreadId !== projection.thread.id ||
           worker.thread.lineage.relationshipToParent !== "subagent" ||
           worker.thread.archivedAt || worker.thread.deletedAt || run?.status !== "completed" ||
-          (run.delegatedTaskId !== task.id && !(run.ordinal === 1 && worker.thread.forkedFrom?.type === "node" &&
-            worker.thread.forkedFrom.nodeId === task.id)))
+          this.chat.store.get(`closed-worker:${env}:${threadId}`) ||
+          !candidates.some((task) => task.id === taskId))
         throw new Error("The worker checkout or its completed run has changed.");
       if (shell.threads.some((thread) => thread.id !== projection.thread.id &&
           thread.projectId === project.id && thread.activeRunId &&
@@ -1044,37 +1049,44 @@ export class NativeMcp {
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     }
     if (settle) {
-      const child = projection.subagents.find(
+      const children = projection.subagents.filter(
         (item) =>
           item.childThreadId === args.threadId &&
           item.origin === "app_owned" &&
+          item.completionDelivery?.state !== "disposed" &&
           terminalRunStatuses.has(item.status),
       );
-      if (!["settle", "pin"].includes(String(args.action)) || !child)
+      const threadId = children[0]?.childThreadId;
+      if (!["settle", "pin"].includes(String(args.action)) || !threadId)
         throw new Error("Choose a finished worker thread delegated by this project bot.");
+      const current = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
+      const { thread } = current;
+      const { environmentId } = this.chat.requireSession();
+      if (
+        thread.id !== threadId ||
+        thread.projectId !== projection.thread.projectId ||
+        thread.lineage.parentThreadId !== projection.thread.id ||
+        thread.lineage.relationshipToParent !== "subagent" ||
+        thread.deletedAt || thread.archivedAt ||
+        this.chat.store.get(`closed-worker:${environmentId}:${threadId}`)
+      )
+        throw new Error("The live thread is outside this project assignment or was dismissed.");
       if (args.action === "settle") {
         const bot = this.chat.personaCollaboration.owner(
           claims as Record<string, unknown>,
           projection,
         );
         const origin = projectBotOriginRun(projection, bot.run.id);
+        const latest = current.runs.at(-1);
+        const taskId = latest && workerRunTaskId(current, latest);
+        const family = new Set(origin && projectBotRuns(projection, origin.id).map((run) => run.id));
         if (
           !origin ||
           !bot.sourceWorkId ||
           continuationGate(this.chat.store, bot.sourceWorkId) ||
-          !projectBotRuns(projection, origin.id).some((run) => run.id === child.runId)
+          !children.some((child) => (taskId === undefined || child.id === taskId) && child.runId && family.has(child.runId))
         )
           throw new Error("Settle only a worker from the active, unstopped project assignment.");
-        const threadId = child.childThreadId!;
-        const current = await this.chat.rpc.request("orchestration.getThreadProjection", {
-          threadId,
-        });
-        if (
-          current.thread.id !== threadId ||
-          current.thread.projectId !== projection.thread.projectId ||
-          current.thread.lineage.parentThreadId !== projection.thread.id
-        )
-          throw new Error("The live thread is outside this project assignment.");
         const state = nativeSettlementState(current);
         if (state === "deferred")
           throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
@@ -1094,12 +1106,14 @@ export class NativeMcp {
           content: [{ type: "text", text: "Worker thread settled." }],
         };
       }
+      if (nativeSettlementState(current) === "settled")
+        throw new Error("A settled worker is read-only history.");
       if (!(await this.tools(claims)).some((tool) => tool.name === name))
         throw new Error("This provider session does not advertise thread settlement.");
       assertCurrent();
       return this.client(claims).rpc("tools/call", {
         name,
-        arguments: { action: args.action, threadId: child.childThreadId },
+        arguments: { action: args.action, threadId },
       });
     }
     let workerReport: { clientRequestId: string; assertCurrent: () => void } | undefined;
@@ -1131,7 +1145,7 @@ export class NativeMcp {
       if (typeof args.message === "string" && activeRun)
         workerReport = {
           clientRequestId: createHash("sha256")
-            .update(JSON.stringify([environmentId, projection.thread.id, activeRun.id, parentId, args.message]))
+            .update(JSON.stringify([environmentId, projection.thread.id, activeRun.id, parentId, args.message, ...(args.projectUpdate || args.projectDiagnostic ? [args.projectUpdate ?? null, args.projectDiagnostic ?? null] : [])]))
             .digest("hex").slice(0, 40),
           assertCurrent: assertReport,
         };
@@ -1183,7 +1197,7 @@ export class NativeMcp {
         });
         const { thread, runs } = worker;
         if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
-          throw new Error("This target is a project bot. t3_thread_send steers your own workers. Handle requests about your project here. An example from another project does not change the assignment.");
+          throw new Error("t3_thread_send steers your own workers. Use tot_project_assignment only if the user explicitly assigned work to that registered project bot.");
         if (
           thread.id !== args.threadId ||
           thread.projectId !== projection.thread.projectId ||
@@ -1246,9 +1260,10 @@ export class NativeMcp {
       const writing = delegate && !["research", "review"].includes(String(args.role));
       let workspace: string | undefined;
       let projectRoot: string | undefined;
-      if (delegate && args.predecessorTaskId !== undefined && (isolation === undefined || isolation === "shared"))
-        isolation = "worktree";
-      if (writing && (isolation === undefined || isolation === "shared")) {
+      // Let V2 resolve exact committed inputs and its Git/non-Git default for implementation.
+      const nativeIsolation = args.role === "implementation" || args.worktreeBase !== undefined ||
+        args.predecessorTaskId !== undefined || args.integrationTaskIds !== undefined;
+      if (writing && (isolation === "shared" || (isolation === undefined && !nativeIsolation))) {
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
         );
@@ -1278,8 +1293,6 @@ export class NativeMcp {
       }
       const workflow = pin && pinVersion !== previousPin ? workerHapmodeGuidance(pin) : null;
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
-      const memory = delegate && typeof args.task === "string"
-        ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)
         : null;
@@ -1290,7 +1303,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\nWork directly in the assigned local project folder with your inherited tools. Read the repository instructions and perform the assigned work within its scope. You may use delegate_task in your own thread for independent subtasks when useful. For a requested specialist, select the named model from orchestrator_capabilities, retain its task receipt, and integrate the result into this assignment. Coordinate overlapping edits with peers. Follow the repository and user’s instructions for local commits and remote delivery. ${projection.thread.projectId?.startsWith("tot-group:") ? "Each member is a separate repository under your assigned folder. Check its instructions, changes, branch and commit individually. " : ""}If the checkout or source differs from the brief, tell the project bot before writing. Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: projectWorkerBrief(args.task, projection.thread, workflow),
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1349,8 +1362,10 @@ export class NativeMcp {
                 environmentId, threadId, version: pin.bundle.version, suppliedAt: new Date().toISOString(),
               });
           }
+          const originRunId = projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.originRunId;
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,
+            ...(originRunId ? { originRunId } : {}),
             route: "child",
             environmentId,
             threadId,

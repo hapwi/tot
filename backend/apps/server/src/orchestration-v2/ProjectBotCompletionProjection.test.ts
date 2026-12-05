@@ -172,3 +172,38 @@ it("restores exact ancestor inputs when a live report follows an older report ou
   expect(recovered.messages.map(row => row.id)).toEqual(messages.map(row => row.id));
   expect(recovered.subagents.map(row => row.id).sort()).toEqual(["first-task", "second-task"]);
 });
+
+it("recovers a steer on an exact cross-project assignment when the bounded history omits it", async () => {
+  const threadId = "tot-project-bot:pete";
+  const createdAt = DateTime.makeUnsafe("2026-12-04T20:00:00Z");
+  const input = {
+    id: "assignment", runId: "pete-run", role: "user", createdAt,
+    createdBy: "agent", creationSource: "server", senderThreadId: "tot-project-bot:tot",
+  };
+  const wake = {
+    id: "wake", runId: "result-run", role: "user", createdAt,
+    delegatedCompletion: { parentRunId: input.runId, generation: 1, taskIds: ["worker-task"] },
+  };
+  const steer = { id: "subsequent-user-input", runId: wake.runId, role: "user", createdBy: "user", createdAt };
+  const bounded = {
+    thread: { id: threadId }, messages: [], runs: [], subagents: [], contextTransfers: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const read: ThreadManagementServiceShape["getThreadRecords"] = (id, fields, filter) => {
+    expect(id).toBe(threadId);
+    const messages = filter?.messageIds ? [input] : filter?.delegatedCompletionParentRunIds ? [wake] :
+      filter?.messageRoles?.includes("user")
+        ? [input, wake, steer].filter(message => filter.messageRunIds?.some(run => run === message.runId))
+        : [];
+    if (filter?.messageRunIds && filter.messageRoles?.includes("user"))
+      expect(filter.messageLimit).toBe(2);
+    const runs = fields.includes("runs") ? [
+      { id: input.runId, ordinal: 1, userMessageId: input.id },
+      { id: wake.runId, ordinal: 2, userMessageId: wake.id },
+    ] : [];
+    return Effect.succeed({ ...bounded, messages, runs } as unknown as OrchestrationV2ThreadProjection);
+  };
+  const recovered = await Effect.runPromise(includeProjectBotCompletions(
+    bounded, bounded, read, [input.id] as unknown as OrchestrationV2ThreadProjection["messages"][number]["id"][],
+  ));
+  expect(recovered.messages).toContainEqual(steer);
+});

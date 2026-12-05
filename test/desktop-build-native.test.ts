@@ -6,7 +6,6 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  MAC_BUNDLE_ID,
   MAC_MINIMUM,
   SHELL,
   collectNestedMachOFiles,
@@ -181,7 +180,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   const manifest = JSON.parse(await readFile(metadata.manifestPath, "utf8"));
   assert.equal(manifest.shell, SHELL);
   assert.equal("electron" in manifest, false);
-  assert.equal(manifest.bundleId, MAC_BUNDLE_ID);
+  assert.equal(manifest.bundleId, "com.hapwi.tot");
   assert.equal(manifest.minimumMacOS, MAC_MINIMUM);
   assert.equal(manifest.executable, "tot");
   assert.equal(manifest.executableSha256, sha256(await readFile(fakeBinary)));
@@ -207,6 +206,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
 
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
+  assert.match(plist, /<key>CFBundleIdentifier<\/key>\s*<string>com\.hapwi\.tot<\/string>/);
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
   assert.match(
     plist,
@@ -339,7 +339,10 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
   assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
   assert.equal(APP_RUN_SCRIPT.includes("ELECTRON_RUN_AS_NODE"), false);
   assert.ok(APP_RUN_SCRIPT.includes('exec "$APPDIR/tot" "$@"'));
-  assert.ok(linuxDesktopEntry(VERSION).includes(`X-AppImage-Version=${VERSION}`));
+  const desktopEntry = linuxDesktopEntry(VERSION);
+  assert.ok(desktopEntry.includes(`X-AppImage-Version=${VERSION}\n`));
+  assert.match(desktopEntry, /^StartupWMClass=tot-desktop$/m);
+  assert.match(desktopEntry, /^Icon=tot-desktop$/m);
 
   // Use a local stub mksquashfs + runtime to keep the unit test completely offline and fast.
   const toolsDir = await mkdtemp(join(tmpdir(), "tot-appimage-tools-"));
@@ -357,6 +360,11 @@ out=$2
 test -x "$src/AppRun"
 test -x "$src/tot"
 test -f "$src/resources/app/host/tot-host-release.json"
+test -f "$src/tot-desktop.desktop"
+test ! -e "$src/browser-media"
+test ! -e "$src/tot.desktop"
+cmp "$src/tot-desktop.png" "$src/resources/app/icon.png"
+cmp "$src/.DirIcon" "$src/tot-desktop.png"
 head -c 4096 /dev/zero > "$out"
 `,
     { mode: 0o755 },

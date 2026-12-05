@@ -10,10 +10,11 @@ import {
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
+import type { ProjectBotAssignment } from "./chat/project-bot-assignments.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
-import { CHAT_PRESENTATION_GUIDE } from "../backend/packages/shared/src/totProjectGuidance.ts";
+import { CHAT_PRESENTATION_GUIDE, matchesUserLines } from "../backend/packages/shared/src/totProjectGuidance.ts";
 import {
   appControlTools,
   projectHandoffConflict,
@@ -117,7 +118,7 @@ export const actAsTools = [
         evidence: {
           type: "string",
           description:
-            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. An instructions-only save on an existing persona can still cite the original pending request if a follow-up arrives in the same live turn. Honor any later correction or cancellation. Keep evidence separate from the message to the persona. If rejected, correct evidence and retry the same action before reporting a blocker.",
+            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. An instructions-only save on an existing persona can still cite the original pending request if a follow-up arrives in the same live turn. Honor any later correction or cancellation. Keep evidence separate from the message to the persona. For a project handoff with an approval or hold, quote complete user lines with the approved target, audience and limits. If rejected, correct evidence and retry the same action before reporting a blocker.",
         },
         name: string,
         description: string,
@@ -210,6 +211,7 @@ export interface PersonaDelivery {
       newThread?: boolean;
       continuation?: boolean;
       fromTot?: boolean;
+      assignment?: ProjectBotAssignment;
       mayDispatch?: () => boolean;
     },
   ): Promise<unknown>;
@@ -570,12 +572,16 @@ export class ActAs {
       }
       const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
       const sourceInput = sourceWorkId ? this.store.get(`provider-input:${sourceWorkId}`) : undefined;
-      const workerControlEvidence =
+      const originalRequest =
         persona.projectBot && !continuationId && sourceWorkId && evidence &&
-        sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId &&
-        this.store.all("work", "id=?", sourceWorkId)[0]?.request.includes(evidence)
-          ? evidence
+        sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId
+          ? this.store.all("work", "id=?", sourceWorkId)[0]?.request
           : undefined;
+      const workerControlEvidence = originalRequest?.includes(evidence) ? evidence : undefined;
+      const workerBriefEvidence = workerControlEvidence && originalRequest &&
+        evidence.length <= 4_000 && matchesUserLines(originalRequest, evidence)
+        ? evidence
+        : undefined;
       const delivery = this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
@@ -592,6 +598,7 @@ export class ActAs {
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
+          ...(workerBriefEvidence ? { workerBriefEvidence } : {}),
         },
       );
       if (

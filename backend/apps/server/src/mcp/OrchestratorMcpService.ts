@@ -1,4 +1,8 @@
+import { workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
+import { projectWorkerMessage } from "./projectWorkerMessage.ts";
+import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
+import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import {
@@ -101,7 +105,9 @@ import {
   type McpThreadInvocationScope,
   requireThreadScope,
 } from "./McpInvocationContext.ts";
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import * as Metrics from "../observability/Metrics.ts";
+import { isMergeNotice, mergedPullRequests } from "./threadMergeEvents.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -867,9 +873,12 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
 }
 
 function timelineItem(input: {
+  readonly workerProgress?: boolean;
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
+  readonly projectCoordination?: { readonly firstUserAt: number };
+  readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
   const offset = input.textOffset ?? 0;
@@ -884,10 +893,21 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const raw = turnItemText(input.row.item);
-  const text = raw !== null && input.row.item.type === "user_message" &&
+  const item = input.row.item;
+  const progress = input.workerProgress && workerProgressDescription(item);
+  const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(item);
+  const explicitProjectReply = item.type === "assistant_message" && input.projectCoordination &&
+    raw?.startsWith(PROJECT_UPDATE_PREFIX);
+  const projectActivityOnly =
+    (item.type === "notification" && item.projectUpdate === "coordination") ||
+    (item.type === "user_message" && projectWorkerUpdateKind(message) === "note") ||
+    (item.type === "assistant_message" && input.projectCoordination && !explicitProjectReply &&
+      !(message && DateTime.toEpochMillis(message.createdAt) >= input.projectCoordination.firstUserAt) &&
+      !message?.attachments.length);
+  const visibleText = explicitProjectReply && raw !== null ? raw.slice(PROJECT_UPDATE_PREFIX.length) : raw;
+  const text = visibleText !== null && !projectActivityOnly && input.row.item.type === "user_message" &&
     input.row.sourceThreadId.startsWith("tot-project-bot:") && input.row.item.creationSource === "server" &&
-    input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(raw) : raw;
+    input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(visibleText) : visibleText;
   const textTruncated = text !== null && text.length > end;
   return {
     position: input.row.position,
@@ -897,12 +917,15 @@ function timelineItem(input: {
     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
     runId: input.row.item.runId,
     messageId,
+    ...input.merge,
+    ...(projectActivityOnly ? { projectActivityOnly: true } : {}),
     ...(message?.attachments.length ? { attachments: message.attachments } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     type: input.row.item.type,
     status: input.row.item.status,
-    title: input.row.item.title,
+    title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
+    ...(progress ? { workerProgress: true as const } : {}),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
@@ -1067,6 +1090,27 @@ const make = Effect.gen(function* () {
       const parent = yield* loadCallerRecords(threadScope.thread.threadId);
       return { scope: threadScope, parent } as const;
     });
+
+  const projectWorkerEvidence = (
+    threadId: ThreadId,
+    runId: RunId,
+    excerpts: readonly string[],
+  ) =>
+    threadManagement.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [runId],
+      messageRoles: ["user"],
+    }).pipe(
+      Effect.mapError(threadManagementFailure),
+      Effect.flatMap(({ messages }) => Effect.try({
+        try: () => workerUserEvidence(excerpts, messages
+          .filter((message) => message.createdBy === "user" && !message.notification &&
+            !message.delegatedCompletion && !message.scheduledTaskId)
+          .map((message) => message.context?.totProjectHandoff
+            ? message.context.totProjectHandoff.userEvidence ?? ""
+            : legacyProjectBotMessageText(message.text))),
+        catch: (error) => failure("invalid_request", errorMessage(error)),
+      })),
+    );
 
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
@@ -1488,6 +1532,9 @@ const make = Effect.gen(function* () {
         providerInstanceId: task.providerInstanceId,
         model: task.model,
         summary: derivedResult,
+        ...(workState === "result_available" && task.nativeFailureEvidence &&
+            canExposeTaskRunResult(taskResultRun) && task.nativeFailureEvidence.runId === taskResultRun.id
+          ? { nativeFailureEvidence: task.nativeFailureEvidence } : {}),
         ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
         resultContextTransferId: resultTransfer?.id ?? null,
         latestTerminalRunId: terminalRun?.id ?? null,
@@ -2013,6 +2060,12 @@ const make = Effect.gen(function* () {
           operation: "delegate-task",
         });
         const projectBot = scope.thread.threadId.startsWith("tot-project-bot:");
+        const worktreeBase = input.worktreeBase;
+        if (worktreeBase && (!projectBot || input.isolation === "shared" ||
+            input.predecessorTaskId || input.integrationTaskIds))
+          return yield* failure("invalid_request", "Only a project bot can select a worktree base, without shared isolation, a predecessor or integration inputs.");
+        if (input.userEvidence && !projectBot)
+          return yield* failure("invalid_request", "Only a project bot can attach user evidence to a worker brief.");
         if (input.predecessorTaskId !== undefined && (!projectBot || input.isolation === "shared"))
           return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
         const integration = input.integrationTaskIds;
@@ -2081,10 +2134,13 @@ const make = Effect.gen(function* () {
           parent.thread.interactionMode,
           input.interactionMode,
         );
+        const evidence = input.userEvidence && !isRetryOfAcceptedDelegation
+          ? yield* projectWorkerEvidence(parent.thread.id, parentRun.id, input.userEvidence)
+          : "";
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
         let checkoutBrief = "";
         const defaultSnapshot = projectBot && input.role === "implementation" && input.isolation === undefined;
-        if ((defaultSnapshot || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
+        if ((defaultSnapshot || worktreeBase || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
             !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
           const root = project.workspaceRoot;
@@ -2093,6 +2149,22 @@ const make = Effect.gen(function* () {
             const base = yield* completedWorkerHead(parent.thread, root, input.predecessorTaskId);
             workspaceStrategy = { type: "worktree", baseRef: base.sha, startFromOrigin: false };
             checkoutBrief = `This checkout starts from task ${input.predecessorTaskId}'s committed result at ${base.sha}.`;
+          } else if (worktreeBase) {
+            if (isGroupProjectPath(root))
+              return yield* failure("invalid_request", "Select a worktree base within one member repository, not the repository group.");
+            const fromOrigin = worktreeBase.type === "origin";
+            const ref = worktreeBase.ref;
+            const revision = fromOrigin ? `refs/remotes/origin/${ref}` : ref;
+            const invalidBase = () => failure("invalid_request",
+              fromOrigin
+                ? `Could not resolve branch "${ref}" from origin. No worktree was started.`
+                : `Could not resolve local base "${ref}". No worktree was started.`);
+            if (fromOrigin)
+              yield* gitDriver.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: ref })
+                .pipe(Effect.mapError(invalidBase));
+            const base = yield* gitDriver.resolveCommit({ cwd, revision }).pipe(Effect.mapError(invalidBase));
+            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+            checkoutBrief = `Worktree base: ${fromOrigin ? `origin/${ref}` : ref} at ${base.commitSha}.`;
           } else if (cwd === root && isGroupProjectPath(root)) {
             if (integration)
               return yield* failure("invalid_request", "Integrate repository group changes in each member repository separately.");
@@ -2112,7 +2184,7 @@ const make = Effect.gen(function* () {
                 failure("invalid_request", "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work."),
               ));
               workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-              checkoutBrief = `This worktree starts at exact local commit ${base.commitSha}. Uncommitted main-checkout edits are not copied. Keep your changes on your assigned branch. Hand off your exact commit and focused checks, and do not edit or switch the main checkout yourself.`;
+              checkoutBrief = `Worktree base: local HEAD at ${base.commitSha}. Uncommitted edits are not included.`;
             }
           }
           if (integration) {
@@ -2135,8 +2207,11 @@ const make = Effect.gen(function* () {
             parentRunId: parentRun.id,
             parentNodeId: parentRun.rootNodeId,
             ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
-            task: (projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input))
-              + (checkoutBrief ? `\n\n${checkoutBrief}` : ""),
+            task: [
+              projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input),
+              evidence,
+              checkoutBrief,
+            ].filter(Boolean).join("\n\n"),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
@@ -2581,6 +2656,16 @@ const make = Effect.gen(function* () {
     readThread: (scope, input) =>
       Effect.gen(function* () {
         const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId);
+        const attemptRun = input.attemptRunId === undefined ? undefined :
+          target.runs.find((candidate) => candidate.id === input.attemptRunId);
+        if (input.attemptRunId !== undefined && attemptRun === undefined)
+          return yield* failure("invalid_request", "Choose an exact run in this thread.");
+        const nativeAttemptReceipts = attemptRun === undefined ? undefined : {
+          runId: attemptRun.id,
+          requestMessageId: attemptRun.userMessageId,
+          ...(yield* threadManagement.getNativeAttemptObservations(input.threadId, attemptRun.id)
+            .pipe(Effect.mapError(threadManagementFailure))),
+        };
         const view = input.view ?? "messages";
         if (view === "project-conversation" &&
             (!input.threadId.startsWith("tot-project-bot:") || target.thread.forkedFrom !== null))
@@ -2599,6 +2684,33 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(threadManagementFailure));
         const page = timeline.items;
+        const mergeNotices = view === "project-conversation"
+          ? page.flatMap(({ item }) => isMergeNotice(item) ? [item] : [])
+          : [];
+        const mergeTaskIds = [...new Set(mergeNotices.flatMap(({ source }) =>
+          source.kind === "delegated_task" ? source.taskIds : []))];
+        const mergeTasks = mergeTaskIds.length === 0 ? [] : yield* loadTasks(input.threadId, mergeTaskIds).pipe(
+          Effect.map((records) => records.subagents),
+          Effect.orElseSucceed(() => []),
+        );
+        const mergeWorkers = new Map(yield* Effect.forEach(
+          [...new Set(mergeTasks.flatMap((task) => task.childThreadId === null ? [] : [task.childThreadId]))],
+          (id) => threadManagement.getThreadRecords(id, []).pipe(
+            Effect.map(({ thread }) => [[id, thread] as const]),
+            Effect.orElseSucceed(() => []),
+          ),
+          { concurrency: 4 },
+        ).pipe(Effect.map((rows) => rows.flat())));
+        const runsById = new Map(mergeNotices.length ? target.runs.map((run) => [run.id, run]) : []);
+        const mergesByItem = new Map(mergeNotices.flatMap((notice) => {
+          const pulls = mergedPullRequests(notice, shell, mergeTasks, mergeWorkers);
+          if (!pulls.length) return [];
+          const run = notice.runId === null ? undefined : runsById.get(notice.runId);
+          return [[notice.id, {
+            mergedPullRequests: pulls,
+            mergeStartsRun: run !== undefined && deriveId.userTurnItem({ messageId: run.userMessageId }) === notice.id,
+          }] as const];
+        }));
         const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
         for (const row of page) {
           if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
@@ -2621,6 +2733,30 @@ const make = Effect.gen(function* () {
             .filter((row) => row.sourceThreadId === target.thread.id)
             .map((row) => row.item.runId),
         );
+        const projectInputs = new Map<RunId, {
+          firstUserAt: number;
+        }>();
+        if (view !== "project-conversation" && input.threadId.startsWith("tot-project-bot:") &&
+            target.thread.forkedFrom === null) {
+          const replyRuns = [...new Set(page.flatMap(({ sourceThreadId, item }) =>
+            sourceThreadId === target.thread.id && item.type === "assistant_message" && item.runId !== null
+              ? [item.runId] : []))];
+          if (replyRuns.length) {
+            const { messages } = yield* threadManagement.getThreadRecords(target.thread.id, ["messages"], {
+              messageRunIds: replyRuns, messageRoles: ["user"],
+            }).pipe(Effect.mapError(threadManagementFailure));
+            const origins = new Map(target.runs.map((run) => [run.id, run.userMessageId]));
+            for (const message of messages)
+              if (message.runId !== null && message.id === origins.get(message.runId) &&
+                  projectWorkerUpdateKind(message) === "coordination")
+                projectInputs.set(message.runId, { firstUserAt: Infinity });
+            for (const message of messages) {
+              const route = message.runId === null ? undefined : projectInputs.get(message.runId);
+              if (route && message.createdBy === "user")
+                route.firstUserAt = Math.min(route.firstUserAt, DateTime.toEpochMillis(message.createdAt));
+            }
+          }
+        }
         const taskIds = new Set<NodeId>();
         if (
           parent !== undefined &&
@@ -2645,6 +2781,7 @@ const make = Effect.gen(function* () {
           parent !== undefined &&
           scope.thread !== undefined &&
           tasks.length > 0 &&
+          input.attemptRunId === undefined &&
           (input.textOffset ?? 0) === 0
         ) {
           for (const task of tasks) {
@@ -2679,19 +2816,25 @@ const make = Effect.gen(function* () {
           }
         }
         return {
+          ...(nativeAttemptReceipts ? { nativeAttemptReceipts } : {}),
           thread: threadDetail(target, timeline.totalItems, shell, yield* Clock.currentTimeMillis),
           recentRuns: target.runs
             .toSorted((left, right) => right.ordinal - left.ordinal)
             .slice(0, input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT)
             .map(threadRun),
-          items: page.map((row) =>
-            timelineItem({
+          items: page.map((row) => {
+            const route = row.sourceThreadId === target.thread.id && row.item.runId !== null
+              ? projectInputs.get(row.item.runId) : undefined;
+            return timelineItem({
               row,
+              workerProgress: view === "worker-progress",
+              ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,
+              merge: mergesByItem.get(row.item.id),
               ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
-            }),
-          ),
+            });
+          }),
           nextPosition: page.at(-1)?.position ?? null,
           hasMore: timeline.hasMore,
         } satisfies OrchestratorMcpThreadReadResult;
@@ -2714,6 +2857,8 @@ const make = Effect.gen(function* () {
           target.thread.id.startsWith("tot-project-bot:") &&
           parent?.thread.lineage.parentThreadId === target.thread.id &&
           parent.thread.lineage.relationshipToParent === "subagent";
+        if ((input.projectUpdate !== undefined || input.projectDiagnostic !== undefined) && !workerReport)
+          return yield* failure("invalid_request", "Only a project worker can classify a message to its owning project bot.");
         let workerTaskId: NodeId | undefined;
         if (workerReport) {
           let sourceRun = ThreadManagementService.latestActiveRun(parent);
@@ -2747,24 +2892,47 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "thread-send",
         });
+        const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+        let evidence = "";
+        if (input.userEvidence) {
+          const run = parent && ThreadManagementService.latestActiveRun(parent);
+          if (!parent?.thread.id.startsWith("tot-project-bot:") || !run ||
+              target.thread.lineage.parentThreadId !== parent.thread.id ||
+              target.thread.lineage.relationshipToParent !== "subagent" ||
+              target.thread.projectId !== parent.thread.projectId)
+            return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
+          if (!(yield* threadManagement.hasReceipt(commandId)))
+            evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence);
+        }
+        const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
+        if (report?.update === "note" && workerTaskId !== undefined && parent) {
+          yield* threadManagement.dispatch({
+            type: "project.worker-note.record",
+            commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            threadId: input.threadId, senderThreadId: parent.thread.id, taskId: workerTaskId,
+            messageId, text: report.text,
+          }).pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
+          return {
+            threadId: input.threadId, messageId, runId: null, taskId: workerTaskId,
+            status: "recorded", delivery: "recorded",
+          } satisfies OrchestratorMcpThreadSendResult;
+        }
         const result = yield* threadManagement
           .sendToThread({
             projectId: target.thread.projectId,
-            commandId: stableCommandId({
-              scope,
-              requestKey: key,
-              operation: "thread-send",
-            }),
+            commandId,
             threadId: input.threadId,
             ...(workerReport || input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             ...(workerTaskId === undefined ? {} : { notification: {
-              source: { kind: "delegated_task" as const, taskIds: [workerTaskId] },
+              source: { kind: "delegated_task" as const, taskIds: [workerTaskId], ...(parent ? { childThreadId: parent.thread.id } : {}) },
               outcome: "updated" as const,
-              summary: "Worker message",
+              summary: report?.update === "coordination" ? "Worker coordination" : "Worker message",
+              detail: report?.text ?? input.message,
+              projectUpdate: report?.update ?? "report",
             } }),
             messageId,
-            text: input.message,
+            text: report?.text ?? [input.message, evidence].filter(Boolean).join("\n\n"),
             attachments: [],
             mode,
             createdBy: "agent",

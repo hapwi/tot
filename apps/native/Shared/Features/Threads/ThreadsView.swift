@@ -40,8 +40,12 @@ struct ThreadsView: View {
         .overlay {
             if !unavailable && (inFlightOnly ? store.phoneFlightIsEmpty : workers.isEmpty) &&
                 flightReadError == nil && store.localWorkerError == nil {
-                ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers",
-                                       systemImage: inFlightOnly ? "circle.dotted" : "person.2")
+                if inFlightOnly && store.phoneUnfinishedWork == nil {
+                    ProgressView("Checking activity…")
+                } else {
+                    ContentUnavailableView(inFlightOnly ? "No work in flight" : "No active workers",
+                                           systemImage: inFlightOnly ? "circle.dotted" : "person.2")
+                }
             }
         }
         .preference(key: FullHeightDetail.self, value: !inFlightOnly)
@@ -86,6 +90,11 @@ struct ThreadsView: View {
             child.childThreadId.map { !listed.contains("\(environment ?? ""):\($0)") && !grouped.contains($0) } ?? true
         }
         return ActivityDrawerContent {
+            if let unfinished = store.phoneUnfinishedWork, !unfinished.isEmpty {
+                ActivityDrawerCard {
+                    ForEach(unfinished) { work in unfinishedRow(work, environment: environment) }
+                }
+            }
             if let error = store.localWorkerError {
                 Text(error).foregroundStyle(theme.destructive)
             }
@@ -131,6 +140,45 @@ struct ThreadsView: View {
         }
     }
 
+    @ViewBuilder private func unfinishedRow(_ work: TotStore.FlightWork, environment: String?) -> some View {
+        if work.target?.kind == "pull-request", let url = work.target?.url, url.scheme == "https" {
+            Link(destination: url) {
+                ActivityDrawerRow { unfinishedLabel(work) }
+            }.buttonStyle(.plain)
+                .accessibilityHint("Opens the pull request")
+        } else if work.target?.kind == "worker", let threadId = work.target?.threadId, let environment {
+            workerLink(WorkerReference(threadId: threadId, environmentId: environment,
+                                       title: work.title, status: work.status)) {
+                unfinishedLabel(work)
+            }.accessibilityHint("Opens the worker thread")
+        } else {
+            unfinishedLabel(work)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 10)
+        }
+    }
+
+    private func unfinishedLabel(_ work: TotStore.FlightWork) -> some View {
+        let projectAndStatus = store.flightProjectName(work.projectId).map { "\($0) · \(work.status)" } ?? work.status
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(work.title).font(.tot(.body, weight: .medium)).lineLimit(2)
+            Text(projectAndStatus).font(.tot(.footnote))
+                .foregroundStyle(work.status == "In review" ? theme.mutedForeground : theme.waiting)
+            Text(work.reason).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func pausedWorker<Content: View>(_ paused: Bool, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            content()
+            if paused {
+                Text("Waiting to resume.").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            }
+        }
+    }
+
     private func isActive(_ thread: PersonaActivity.Thread) -> Bool {
         thread.isWorking || thread.needsInput || thread.waitingForWorkers == true
     }
@@ -169,7 +217,7 @@ struct ThreadsView: View {
                                                     driverKind: worker.driverKind, model: worker.model,
                                                     reasoningLabel: worker.reasoningLabel, projectTitle: project.name,
                                                     expectsQuestion: worker.attention == "question")
-                    workerLink(reference) { ProjectWorkerRow(worker) }
+                    workerLink(reference) { pausedWorker(worker.statusLabel == "Paused") { ProjectWorkerRow(worker) } }
                 }
             }
         }
@@ -178,7 +226,7 @@ struct ThreadsView: View {
     private func agentRow(_ agent: Agent) -> some View {
         var reference = agent.reference
         reference.expectsQuestion = agent.attention == "question"
-        return workerLink(reference) { ProjectWorkerRow(agent) }
+        return workerLink(reference) { pausedWorker(agent.activityStatusLabel == "Paused") { ProjectWorkerRow(agent) } }
             .contextMenu {
                 if store.canControl(agent) {
                     Button(agent.resumable == true ? "Resume work" : "Pause work",
@@ -202,7 +250,7 @@ struct ThreadsView: View {
 
     private func readFlight() async {
         guard inFlightOnly, let api = store.api else { return }
-        let refreshed = await store.refreshPhoneActivity()
+        let refreshed = await store.refreshPhoneActivity(includeUnfinished: true)
         guard store.api === api, !Task.isCancelled else { return }
         flightReadError = refreshed ? nil : "Couldn’t refresh project activity. Pull down to retry."
     }

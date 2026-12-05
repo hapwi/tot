@@ -25,9 +25,8 @@ pub fn settings_projects_body<S: 'static>(
     let busy = s.projects_load.is_pending() || s.mutation.is_pending();
 
     if !can_manage {
-        body = body.child(banner(
-            "Adding, importing, cleaning, or deleting projects requires full control access on this Tot host.",
-            false,
+        body = body.child(super::ui::permission_note(
+            "Adding, importing, cleaning, or deleting projects requires full control on this host.",
             c,
         ));
     }
@@ -121,7 +120,7 @@ pub fn settings_projects_body<S: 'static>(
                 let id = project.id.clone();
                 let open = s.project_detail.as_ref() == Some(&id);
                 let mut item = col().w_full().min_w(0.)
-                    .child(row().key(format!("project-row-{id}")).role("button").label(&project.title).expanded(open)
+                    .child(super::ui::neutral_focus(row(), c).key(format!("project-row-{id}")).role("button").label(&project.title).expanded(open)
                         .focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover).focus_fill(c.hover)
                         .radius(8.).continuous_corners()
                         .w_full().min_h(48.).px(10.).py(6.).gap(10.).items_center()
@@ -190,6 +189,10 @@ pub fn settings_projects_body<S: 'static>(
             list = card_box(list.gap(2.).padding(4.), c, 12.);
         }
 
+        body = body.child(col().w_full().gap(8.)
+            .child(txt("Registered projects", SECTION_TITLE, c.text).role("heading").level(2))
+            .child(list));
+
         // T3 Code import source section
         let import_state = snapshot
             .import_source
@@ -203,6 +206,13 @@ pub fn settings_projects_body<S: 'static>(
         let can_import = import_state == "connected";
         let can_disconnect = matches!(import_state, "connected" | "expired" | "pending");
 
+        let (import_label, bg, fg) = match import_state {
+            "never" => ("Not connected", c.pill, c.text),
+            "connected" => ("Connected", c.working_bg, c.working),
+            "pending" => ("Approval pending", c.paused_bg, c.paused),
+            "expired" => ("Connection expired", c.waiting_bg, c.waiting),
+            other => (other, c.pill, c.text),
+        };
         let mut import_card = col()
             .w_full()
             .padding(12.)
@@ -212,13 +222,13 @@ pub fn settings_projects_body<S: 'static>(
                     .w_full()
                     .gap(8.)
                     .items_center()
-                    .child(txt("Project folders from T3 Code", LABEL, c.text).grow(1.))
-                    .child(badge_pill(import_state, c.pill, c.secondary)),
+                    .child(txt("Repository source", LABEL, c.text).grow(1.).min_w(0.).wrap())
+                    .child(badge_pill(import_label, bg, fg)),
             )
-            .child(txt("Import repositories from T3 Code.", META, c.secondary).wrap())
             .child(
                 row()
                     .w_full()
+                    .flex_wrap()
                     .gap(8.)
                     .items_center()
                     .child(input_field(
@@ -228,7 +238,8 @@ pub fn settings_projects_body<S: 'static>(
                         "http://127.0.0.1:3773/mcp",
                         c,
                         move |root: &mut S| &mut write(root).project_import_endpoint,
-                    ))
+                    ).min_w(170.))
+                    .child(row().gap(8.).items_center()
                     .child(secondary_button(
                         "projects-import-connect".into(),
                         if can_import { "Reconnect" } else { "Connect" },
@@ -236,14 +247,14 @@ pub fn settings_projects_body<S: 'static>(
                         !can_manage || busy,
                         c,
                         move |root: &mut S| write(root).connect_project_import(),
-                    ))
+                    ).min_w(94.))
                     .child(primary_button(
                         "projects-import-run",
                         "Import folders",
                         !can_manage || busy || !can_import,
                         c,
                         move |root: &mut S| write(root).run_project_import(),
-                    )),
+                    ))),
             );
 
         if can_disconnect {
@@ -280,11 +291,9 @@ pub fn settings_projects_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("IMPORT FROM T3 CODE", SECTION_TITLE, c.muted))
+                .child(txt("Import from T3 Code", SECTION_TITLE, c.text))
                 .child(card_box(import_card, c, 10.)),
         );
-        body = body.child(col().w_full().gap(8.)
-            .child(txt("PROJECTS", SECTION_TITLE, c.muted)).child(list));
     } else if busy {
         body = body.child(txt("Loading projects…", BODY, c.secondary));
     }
@@ -381,9 +390,8 @@ pub fn settings_personas_body<S: 'static>(
     let busy = s.personas_load.is_pending() || s.mutation.is_pending();
 
     if !can_write {
-        body = body.child(banner(
-            "Creating, editing, or deleting personas requires settings:write access.",
-            false,
+        body = body.child(super::ui::permission_note(
+            "This connection can view personas. To create, edit, or delete them, use a connection with settings access.",
             c,
         ));
     }
@@ -398,28 +406,25 @@ pub fn settings_personas_body<S: 'static>(
     // The form shows on request, while editing, or when there is nothing to list yet.
     let form_open = s.persona_form_open || editing.is_some() || custom.is_empty();
 
-    let mut header = row()
-        .w_full()
-        .gap(8.)
-        .items_center()
-        .child(txt("Saved personas", SECTION_TITLE, c.text).grow(1.))
-        .child(secondary_button(
+    let mut actions = row().gap(8.).items_center().child(secondary_button(
             "personas-refresh".into(),
-            if busy { "Loading…" } else { "Refresh" },
+            if busy { "Refreshing…" } else { "Refresh" },
             false,
             busy,
             c,
             move |root: &mut S| write(root).request_personas_load(),
-        ));
+        ).min_w(96.));
     if !form_open {
-        header = header.child(primary_button("persona-new", "New persona", !can_write || busy, c,
+        actions = actions.child(primary_button("persona-new", "New persona", !can_write || busy, c,
             move |root: &mut S| {
                 let state = write(root);
                 state.reset_persona_form();
                 state.persona_form_open = true;
             }));
     }
-    body = body.child(header);
+    body = body.child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+        .child(txt("Saved personas", SECTION_TITLE, c.text).role("heading").level(2))
+        .child(actions));
 
     let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
     if editing.is_none() && let Some(form) = form.clone() {
@@ -699,12 +704,12 @@ pub fn settings_routines_body<S: 'static>(
             .child(el().grow(1.))
             .child(secondary_button(
                 "routines-refresh".into(),
-                if busy { "Loading…" } else { "Refresh" },
+                if busy { "Refreshing…" } else { "Refresh" },
                 false,
                 busy,
                 c,
                 move |root: &mut S| write(root).request_routines_load(true),
-            )),
+            ).min_w(96.)),
     );
 
     let Some(snapshot) = &s.routines_data else {
@@ -749,10 +754,11 @@ pub fn settings_routines_body<S: 'static>(
         let rid_del = rid.clone();
         let r_edit = routine.clone();
 
-        let (dot, state) = if is_paused { (c.paused, "Paused") } else { (c.working, "Active") };
-        let status = row().gap(5.).items_center()
-            .child(el().size(6., 6.).radius(3.).fill(dot))
-            .child(txt(state, META, c.secondary));
+        let status = if is_paused {
+            badge_pill("Paused", c.paused_bg, c.paused)
+        } else {
+            badge_pill("Active", c.working_bg, c.working)
+        };
         let title = row().w_full().gap(10.).items_center()
             .child(txt(&routine.title, LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(status);
@@ -920,7 +926,7 @@ pub fn settings_hapstack_body<S: 'static>(
                         row()
                             .gap(6.)
                             .items_center()
-                            .child(txt("Hapstack", LABEL, c.text))
+                            .child(txt("Engineering workflow", LABEL, c.text))
                             .child(badge_pill(
                                 s.hapstack
                                     .as_ref()
@@ -967,7 +973,7 @@ pub fn settings_hapstack_body<S: 'static>(
                 .w_full()
                 .gap(8.)
                 .items_center()
-                .child(txt(status_text, META, c.secondary).grow(1.))
+                .child(txt(status_text, META, c.secondary).grow(1.).min_w(0.).wrap().role("status"))
                 .child(secondary_button(
                     "hapstack-check-now".into(),
                     if busy { "Checking…" } else { "Check now" },
@@ -975,7 +981,7 @@ pub fn settings_hapstack_body<S: 'static>(
                     !can_write || busy,
                     c,
                     move |root: &mut S| write(root).trigger_hapstack_check(),
-                )),
+                ).min_w(98.)),
         );
         if let Some(usage) = &info.usage {
             let line = if usage.worker_count > 0 {
@@ -1053,7 +1059,7 @@ pub fn settings_hapstack_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("IN THIS BUNDLE", SECTION_TITLE, c.muted))
+                .child(txt("Bundle contents", SECTION_TITLE, c.text))
                 .child(kind_row)
                 .child(input_field(
                     "hapstack-search",

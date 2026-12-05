@@ -2,7 +2,39 @@
 
 ## Unreleased
 
+Candidate: 1.12.0
+
+### Desktop
+
+- Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
+
+- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
+- Latest checks for new main commits every six hours and builds signed snapshots in GitHub Actions when configured. Builds do not publish updates.
+- Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
+- Desktop updates group What’s new by release, flag missing notes, and show a dated Latest build label alongside its exact source.
+- Linux docks recognize a running Tot window and show its app icon.
+- Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
+
+- When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
+
+### Maintenance
+
+- Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
+- Desktop downloads leave out build-only scripts, private-network helper build files, and source maps for dependency type declarations.
+- Removed unused sidebar, goal card, and worker panel code without changing the current interface.
+
 ### Host
+
+- Project bots can route explicitly assigned work to another registered project bot. Tot distinguishes a queued handoff from an accepted run and returns the result to the sending project conversation.
+
+- Tot retires verified worker checkouts and branches after merge. Deleting a worker keeps unmerged work and local files, including ignored files.
+
+- Codex diagnostic logs hide custom values passed as tool-server headers and environment variables.
+- Claude diagnostics distinguish reasoning that was interrupted from reasoning that finished.
+
+- Tot now recognizes delivered worker reports saved through another database connection without needing to reopen the database.
+
+- Tot and project bots can recover earlier findings after the conversation is shortened. Status replies distinguish a merged fix from a published release and the version you’re actually running.
 
 - When a worker’s missing worktree can’t be restored, its thread offers to use the project folder. Switching keeps the conversation and doesn’t replay the failed message.
 - You can send chat messages while your desktop browser reconnects. Tot keeps browsing on the original computer when it returns.
@@ -13,6 +45,28 @@
 - Project chats use your saved reply length and progress preferences. A different request for the current reply still takes precedence.
 - Old worker history no longer adds repeated lookups when a project chat prepares its current activity summary.
 
+### Project chat
+
+- Project worker briefs keep your exact approvals and limits. An approved rollout can record its version without asking again, and a new worker can start from the branch or commit you requested.
+
+- Rune opens a centered palette for finding and adding projects. Open it from the sidebar or with Command+K on Mac or Ctrl+K on other desktops. Project Team now lists settled worker threads so you can reopen their transcripts.
+
+- The worker implementing a change now keeps its checks and any explicitly authorized PR merge. It can continue in the same checkout after a turn ends. New briefs keep the current PR and its limits without replaying unrelated saved release notes.
+
+- Authorized thread reads can show confirmed provider tool failures while a worker is still running, without interrupting the lead or marking the result delivered.
+
+- Worker handoffs now carry recorded tool failures and approval denials to the lead without a second wake or any raw tool inputs. A recovered provider retry is labeled separately.
+
+- Project chat keeps routine worker coordination in activity and doesn’t interrupt the lead for notes that need no reply. Meaningful progress, unresolved failures, decisions, and results stay visible.
+
+- Confirmed GitHub merges now stand out in project chats. Each merge links to its pull request, with related replies grouped beneath it when they follow in order. Other messages stay in place.
+
+### Main chat on desktop and iPhone
+
+- Your message appears immediately without a delivery label. Main Tot shows when it is queued or starting, separately from workers already in progress.
+- Late replies stay in chronological order and are marked when they belong to an earlier request.
+- Answer controls keep their labels while the host records a response.
+
 ### Live Voice
 
 - Tot waits for the verified answer to a project lookup instead of filling the pause. If voice misses a reply, it stays in chat and can be read when you wake the call.
@@ -20,6 +74,7 @@
 
 ### iPhone development build
 
+- In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
 - Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
@@ -70,10 +125,19 @@
 
 ### Desktop
 
-- Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
+- In flight shows held and blocked tasks with their reasons. Open a linked pull request or worker when one is available.
+- Settings groups related controls more clearly, with stronger keyboard focus and status labels that stay readable in light and dark themes.
+- Updates keeps the page steady as Tot checks, downloads, verifies, and prepares to reopen. It shows what is happening and what to do if an update fails.
+- Project chat keeps its messages visible while a slow history read reconnects. If Tot already accepted a message, a late connection error no longer marks it as failed.
+- The composer microphone turns speech into editable draft text. Desktop dictation uses the Tot host’s OpenAI voice key. Use the phone beside Tot chat to start Live Voice.
+- The Work area no longer has a separate Agent tabs list. Open workers from In flight or the project’s Team to see their conversations.
+- The Team control shows how many project workers are running and expands into the roster, where running workers are easier to spot.
 - Open pull requests from the top right of a project bot chat and return to messages with the inset back button. Lists and opened pull requests update while you view them.
+- Use Sign in privately in the Work browser to enter credentials without giving Tot’s agent tools access to the tab. Your login stays in the local Work browser.
+- In an embedded Linux Work tab, you can save and fill a website password from your desktop keyring. Tot fills the form without submitting it.
 - Worker threads show Working in the header without a duplicate bar below the conversation.
 - Photo previews stay above the sidebar toggle and block navigation until you close them.
+- Photo previews keep their size while loading and wait for the original when a thumbnail would look blurry.
 - Generated images appear in desktop chat. Image tiles show when they are loading or unavailable without shifting the conversation.
 
 ### Host

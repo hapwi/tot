@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -9,6 +10,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -176,7 +178,7 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
       model: "gpt-5.4",
     }),
     runs: [
-      makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
+      { ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }), userMessageId: MessageId.make("message:active-request") },
       makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
     ],
     visibleTurnItems: [],
@@ -191,6 +193,14 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getNativeAttemptObservations: (threadId, runId) => {
+            expect(threadId).toBe(parentThreadId);
+            expect(runId).toBe(activeRunId);
+            return Effect.succeed({ total: 1, items: [{
+              itemId: TurnItemId.make("item:attempt"), source: "claude-result", action: "tool",
+              outcome: "failed", observedAt: DateTime.formatIso(now), tool: "Read",
+            }] });
+          },
           getTimelinePage: () => Effect.succeed({ items: [], totalItems: 0, hasMore: false }),
           getThreadRecords: (threadId) =>
             threadId === parentThreadId
@@ -230,6 +240,16 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
     expect(result.thread.status).toBe("running");
     expect(result.thread.latestRunId).toBe(cancelledRunId);
     expect(result.thread.activeRunId).toBe(activeRunId);
+    expect(result.nativeAttemptReceipts).toBeUndefined();
+    const active = yield* service.readThread(makeScope(), { threadId: parentThreadId, attemptRunId: activeRunId });
+    expect(active.nativeAttemptReceipts).toMatchObject({
+      runId: activeRunId, requestMessageId: "message:active-request", total: 1,
+      items: [{ itemId: "item:attempt", outcome: "failed", tool: "Read" }],
+    });
+    const foreign = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId, attemptRunId: RunId.make("run:foreign"),
+    }).pipe(Effect.flip);
+    expect(foreign.code).toBe("invalid_request");
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
@@ -493,9 +513,22 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                   ? parentShell
                   : null,
             ),
-          getTimelinePage: (threadId) =>
+          getTimelinePage: (threadId, options) =>
             Effect.succeed({
-              items: foreignProjection(threadId).visibleTurnItems,
+              items: options.view === "worker-progress" ? [
+                ...foreignProjection(threadId).visibleTurnItems,
+                {
+                  position: 1, visibility: "local" as const, sourceThreadId: threadId,
+                  sourceItemId: TurnItemId.make("command-1"),
+                  item: {
+                    type: "command_execution" as const, id: TurnItemId.make("command-1"), threadId,
+                    runId: null, ordinal: 1, status: "failed" as const, nodeId: null, nativeItemRef: null,
+                    providerThreadId: null, providerTurnId: null, parentItemId: null,
+                    title: "SECRET_TITLE", input: "SECRET_INPUT", output: "SECRET_OUTPUT", exitCode: 1,
+                    startedAt: now, completedAt: now, updatedAt: now,
+                  },
+                },
+              ] : foreignProjection(threadId).visibleTurnItems,
               totalItems: 1,
               hasMore: false,
             }),
@@ -547,6 +580,11 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     expect(foreign.thread.threadId).toBe(foreignThreadId);
     expect(foreign.thread.projectId).toBe(foreignProjectId);
     expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
+    const progress = yield* service.readThread(makeScope(), { threadId: foreignThreadId, view: "worker-progress" });
+    expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1"]);
+    expect(progress.items[1]).toMatchObject({ title: "Command", workerProgress: true, status: "failed" });
+    expect(JSON.stringify(progress)).not.toContain("SECRET_");
+
 
     const sent = yield* service.sendToThread(makeScope(), {
       threadId: foreignThreadId,

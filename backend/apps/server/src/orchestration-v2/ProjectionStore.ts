@@ -1,3 +1,5 @@
+import { nativeAttemptObservation, projectNativeFailureEvidence } from "./nativeFailureEvidence.ts";
+import { isWorkerProgressItem } from "./workerProgress.ts";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { applyThreadPullRequestLinkUpdate } from "@t3tools/shared/threadPullRequests";
 import { projectTurnItemForWire } from "./WireProjection.ts";
@@ -16,6 +18,8 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadPullRequestsOf } from "@t3tools/shared/threadPullRequests";
 import type {
+  NativeFailureEvidence,
+  NativeAttemptReceipts,
   OrchestrationV2AppThread,
   OrchestrationV2CheckpointScope,
   OrchestrationV2ExecutionNode,
@@ -34,6 +38,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ProjectId,
+  ProviderDriverKind,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -57,6 +62,9 @@ import {
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
+  nativeFailureToolNames,
+  NATIVE_FAILURE_EVIDENCE_LIMIT,
+  PROJECT_UPDATE_PREFIX,
   RunId,
   MessageId,
   RuntimeRequestId,
@@ -374,7 +382,7 @@ export interface ProjectionTimelinePageOptions {
   readonly beforePosition?: number;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
-  readonly view?: "messages" | "activity" | "project-conversation";
+  readonly view?: "messages" | "activity" | "project-conversation" | "worker-progress";
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
@@ -396,6 +404,14 @@ export interface ProjectionStoreV2Shape {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  readonly getNativeAttemptObservations: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<Pick<NativeAttemptReceipts, "total" | "items">, ProjectionStoreV2Error>;
+  readonly getNativeFailureEvidence: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<NativeFailureEvidence | undefined, ProjectionStoreV2Error>;
   readonly getThreadAttachmentIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
@@ -457,7 +473,7 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
-  readonly getThreadWorktreePaths: () => Effect.Effect<
+  readonly getThreadWorktreePaths: (includeArchived?: boolean) => Effect.Effect<
     ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }>,
     ProjectionStoreV2Error
   >;
@@ -2554,6 +2570,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json
             `;
+            const item = event.payload;
+            const observation = item.attemptFailureSource && nativeAttemptObservation(item, DateTime.formatIso(event.occurredAt));
+            if (item.runId !== null && observation) {
+              yield* sql`
+                INSERT INTO orchestration_v2_native_attempt_receipts
+                  (thread_id, run_id, item_id, ordinal, source, action, tool, observed_at, exit_code)
+                VALUES (${item.threadId}, ${item.runId}, ${item.id}, ${item.ordinal}, ${observation.source},
+                  ${observation.action}, ${observation.tool ?? null}, ${observation.observedAt},
+                  ${observation.exitCode ?? null})
+                ON CONFLICT(thread_id, run_id, item_id) DO NOTHING
+              `;
+            }
             break;
           }
           case "checkpoint-scope.created": {
@@ -5131,6 +5159,101 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError(controlReadError(threadId)),
       );
 
+    // One row per confirmed native attempt, never overwritten by later item updates.
+    const getNativeAttemptObservations: ProjectionStoreV2Shape["getNativeAttemptObservations"] = (threadId, runId) =>
+      sql<{
+        item_id: string;
+        source: NativeAttemptReceipts["items"][number]["source"];
+        action: NativeAttemptReceipts["items"][number]["action"];
+        tool: typeof nativeFailureToolNames[number] | null;
+        observed_at: string;
+        exit_code: number | null;
+        total: number;
+      }>`
+        SELECT item_id, source, action, tool, observed_at, exit_code, COUNT(*) OVER () AS total
+        FROM orchestration_v2_native_attempt_receipts
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+        ORDER BY observed_at DESC, ordinal DESC, item_id DESC LIMIT ${NATIVE_FAILURE_EVIDENCE_LIMIT}
+      `.pipe(
+        Effect.map((rows) => ({
+          total: rows[0]?.total ?? 0,
+          items: rows.toReversed().map((row) => ({
+            itemId: TurnItemId.make(row.item_id),
+            source: row.source,
+            outcome: "failed" as const,
+            action: row.action,
+            ...(row.tool ? { tool: row.tool } : {}),
+            observedAt: row.observed_at,
+            ...(row.exit_code === null ? {} : { exitCode: row.exit_code }),
+          })),
+        })),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
+    const getNativeFailureEvidence: ProjectionStoreV2Shape["getNativeFailureEvidence"] = (threadId, runId) =>
+      sql<{
+        item_id: string;
+        kind: NativeFailureEvidence["items"][number]["kind"];
+        exit_code: number | null;
+        request_id: string | null;
+        status: string;
+        tool: typeof nativeFailureToolNames[number] | null;
+        total: number;
+      }>`
+        WITH current_items AS (
+          SELECT item.turn_item_id AS item_id, item.ordinal, item.status,
+            json_extract(item.payload_json, '$.exitCode') AS exit_code, request.runtime_request_id AS request_id,
+            CASE WHEN item.type = 'dynamic_tool'
+              AND json_extract(item.payload_json, '$.toolName') IN (SELECT value FROM json_each(${JSON.stringify(nativeFailureToolNames)}))
+              THEN json_extract(item.payload_json, '$.toolName') END AS tool,
+            CASE
+              WHEN item.type = 'command_execution' AND item.status IN ('failed', 'completed')
+                AND (item.status = 'failed' OR json_extract(item.payload_json, '$.exitCode') <> 0) THEN 'command'
+              WHEN item.type = 'dynamic_tool' AND item.status = 'failed' THEN 'tool'
+              WHEN item.type = 'approval_request' AND request.status = 'resolved'
+                AND json_extract(request.payload_json, '$.decision') = 'decline' THEN 'approval-declined'
+              WHEN item.type = 'error' AND (
+                item.status = 'failed' OR (item.status = 'completed' AND json_type(item.payload_json, '$.retry') = 'object')
+              ) THEN 'provider'
+            END AS kind
+          FROM orchestration_v2_projection_turn_items item
+          LEFT JOIN orchestration_v2_projection_runtime_requests request
+            ON item.type = 'approval_request' AND request.thread_id = item.thread_id
+            AND request.runtime_request_id = json_extract(item.payload_json, '$.requestId')
+          WHERE item.thread_id = ${threadId} AND item.run_id = ${runId}
+            AND item.type IN ('command_execution', 'dynamic_tool', 'approval_request', 'error')
+        ), observations AS (
+          SELECT item_id, ordinal, status, exit_code, request_id, tool, kind
+          FROM current_items WHERE kind IS NOT NULL
+          UNION ALL
+          SELECT receipt.item_id, receipt.ordinal, 'failed', receipt.exit_code, NULL, receipt.tool, receipt.action
+          FROM orchestration_v2_native_attempt_receipts receipt
+          WHERE receipt.thread_id = ${threadId} AND receipt.run_id = ${runId}
+            AND NOT EXISTS (SELECT 1 FROM current_items item WHERE item.item_id = receipt.item_id AND item.kind IS NOT NULL)
+        )
+        SELECT item_id, kind, exit_code, request_id, status, tool, COUNT(*) OVER () AS total
+        FROM observations
+        ORDER BY ordinal DESC, item_id DESC LIMIT ${NATIVE_FAILURE_EVIDENCE_LIMIT}
+      `.pipe(
+        Effect.map((rows): NativeFailureEvidence | undefined => {
+          if (!rows.length) return undefined;
+          return {
+            runId,
+            total: rows[0]!.total,
+            items: rows.toReversed().map((row) => {
+              const itemId = TurnItemId.make(row.item_id);
+              switch (row.kind) {
+                case "command": return { itemId, kind: row.kind, exitCode: row.exit_code };
+                case "tool": return { itemId, kind: row.kind, ...(row.tool ? { tool: row.tool } : {}) };
+                case "approval-declined": return { itemId, kind: row.kind, requestId: RuntimeRequestId.make(row.request_id!) };
+                case "provider": return { itemId, kind: row.kind, status: row.status === "completed" ? "retry-recovered" : "failed" };
+              }
+            }),
+          };
+        }),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getThreadAttachmentIds: ProjectionStoreV2Shape["getThreadAttachmentIds"] = (threadId) =>
       Effect.all([
         sql<{ id: string }>`
@@ -5218,6 +5341,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       >["inputIntent"];
       readonly createdBy?: "user" | "agent" | "system";
       readonly messageId?: MessageId;
+      readonly toolName?: string;
+      readonly nativeItemRef?: Pick<NonNullable<OrchestrationV2TurnItem["nativeItemRef"]>, "driver" | "nativeId">;
     };
     type TimelineIndexRow = {
       readonly sourceThreadId: ThreadId;
@@ -5229,6 +5354,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const readTimelineIndex = (
       threadId: ThreadId,
       seen: ReadonlySet<ThreadId>,
+      workerProgress = false,
     ): Effect.Effect<
       {
         readonly records: ProjectionRecords<"runs" | "attempts">;
@@ -5247,10 +5373,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
           created_by: "user" | "agent" | "system" | null;
           message_id: string | null;
+          tool_name: string | null;
+          native_driver: ProviderDriverKind | null;
+          native_id: string | null;
         }>`SELECT turn_item_id, run_id, node_id, type,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
-          CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id
+          CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'dynamic_tool'
+            THEN json_extract(payload_json, '$.toolName') END AS tool_name,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
+            THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
+            THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id
         FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}
         ORDER BY ordinal ASC, turn_item_id ASC`;
         const items: Array<TimelineIndexItem> = rows.map((row) => ({
@@ -5262,6 +5397,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
           ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
+          ...(row.tool_name === null ? {} : { toolName: row.tool_name }),
+          ...(row.native_driver === null || row.native_id === null ? {} : {
+            nativeItemRef: { driver: row.native_driver, nativeId: row.native_id },
+          }),
         }));
         const local: Array<TimelineIndexRow> = items.map((item) => ({
           sourceThreadId: threadId,
@@ -5277,7 +5416,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const visible = local.filter((row) => isVisible(row.item));
         const fork = records.thread.forkedFrom;
         if (fork?.type !== "run" || seen.has(fork.threadId)) return { records, local, visible };
-        const source = yield* readTimelineIndex(fork.threadId, new Set([...seen, threadId]));
+        const source = yield* readTimelineIndex(fork.threadId, new Set([...seen, threadId]), workerProgress);
         const sourceRun = source.records.runs.find((run) => run.id === fork.runId);
         let inherited: Array<TimelineIndexRow> = [];
         if (sourceRun !== undefined) {
@@ -5447,32 +5586,88 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     ) =>
       Effect.gen(function* () {
         const [messages, turnItems] = yield* Effect.all([
-          sql<{ message_id: string; run_status: OrchestrationV2Run["status"] | null; queued_input: number }>`
-            SELECT m.message_id, r.status AS run_status,
-              CASE WHEN r.status = 'queued' AND m.role = 'user'
-                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input
-            FROM orchestration_v2_projection_messages m
-            LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-            WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+          sql<{
+            message_id: string;
+            run_id: string | null;
+            run_status: OrchestrationV2Run["status"] | null;
+            queued_input: number;
+            project_update: string | null;
+            reply_text: string | null;
+            has_attachments: number | null;
+            streaming: number | null;
+          }>`
+            WITH project_messages AS (
+              SELECT m.message_id, m.run_id, m.role, m.created_at, m.payload_json, r.status AS run_status,
+                CASE WHEN m.role = 'assistant'
+                  AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
+                  AND json_extract(origin.payload_json, '$.creationSource') = 'server'
+                  AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
+                  AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
+                  THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
+              FROM orchestration_v2_projection_messages m
+              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+              LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = m.thread_id
+                AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
+                AND m.role = 'assistant'
+              WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+                AND NOT (m.run_id IS NULL AND m.role = 'user'
+                  AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
+                  AND json_extract(m.payload_json, '$.creationSource') IS 'server'
+                  AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
+            )
+            SELECT m.message_id, m.run_id, m.run_status, m.project_update,
+              CASE WHEN m.run_status = 'queued' AND m.role = 'user'
+                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
+              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
+              CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
+              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
+            FROM project_messages m
+            WHERE m.project_update IS NOT 'coordination'
+              OR json_array_length(m.payload_json, '$.attachments') > 0
+              OR substr(json_extract(m.payload_json, '$.text'), 1, ${PROJECT_UPDATE_PREFIX.length}) = ${PROJECT_UPDATE_PREFIX}
+              OR EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_messages steer
+                WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
+                  AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+              )
             ORDER BY m.created_at, m.message_id`,
-          sql<{ message_id: string; turn_item_id: string; input_intent: string | null }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id,
+          sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type,
               CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId}
-              AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
+              AND type IN ('user_message', 'assistant_message', 'notification')
+              AND json_valid(payload_json)
+              AND (type <> 'notification' OR (
+                json_extract(payload_json, '$.outcome') = 'completed'
+                AND json_extract(payload_json, '$.source.kind') IN ('delegated_task', 'monitor')
+              ))
             ORDER BY ordinal, turn_item_id`,
         ]);
-        const itemsByMessage = new Map(turnItems.map((item) => [item.message_id, item]));
-        const index = messages.flatMap((message) => {
+        const itemsByMessage = new Map(turnItems.filter((item) => item.type !== "notification")
+          .map((item) => [item.message_id, item]));
+        const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
+          .map((item) => item.turn_item_id));
+        const index: { message_id: string; id: TurnItemId; stripPrefix?: true }[] = [];
+        let previous: { runId: string | null; text: string } | undefined;
+        for (const message of messages) {
           const item = itemsByMessage.get(message.message_id);
-          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn"))
-            return [{ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) }];
-          return message.queued_input === 1 ? [{
-            message_id: message.message_id,
-            id: deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) }),
-          }] : [];
-        });
+          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
+            const replyText = message.reply_text ?? "";
+            const stripPrefix = message.project_update === "coordination" && replyText.startsWith(PROJECT_UPDATE_PREFIX);
+            const text = (stripPrefix ? replyText.slice(PROJECT_UPDATE_PREFIX.length) : replyText).trim();
+            if (text && !message.has_attachments && previous && previous.runId === message.run_id &&
+                (previous.text === text || (message.streaming && previous.text.startsWith(text)))) continue;
+            previous = text && !message.has_attachments && !message.streaming ? { runId: message.run_id, text } : undefined;
+            index.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id), ...(stripPrefix ? { stripPrefix: true } : {}) });
+            continue;
+          }
+          if (message.queued_input !== 1 && notificationIds.size === 0) continue;
+          const id = deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) });
+          if (message.queued_input !== 1 && !notificationIds.has(id)) continue;
+          previous = undefined;
+          index.push({ message_id: message.message_id, id });
+        }
         const matching = index.map((row, position) => ({ ...row, position }))
           .filter((row) => options.itemId !== undefined
             ? row.id === options.itemId
@@ -5492,7 +5687,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? yield* queuedProjectConversationItem(threadId, row)
               : yield* decodeTurnItemPayload(payload);
             return { position: row.position, sourceItemId: row.id, sourceThreadId: threadId,
-              visibility: payload === undefined ? "synthetic" as const : "local" as const, item };
+              visibility: payload === undefined ? "synthetic" as const : "local" as const,
+              item: row.stripPrefix && item.type === "assistant_message"
+                ? { ...item, text: item.text.slice(PROJECT_UPDATE_PREFIX.length) }
+                : item };
           }),
         );
         return { items, totalItems: index.length, hasMore: matching.length > page.length };
@@ -5525,18 +5723,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           Effect.gen(function* () {
             if (options.view === "project-conversation")
               return yield* readProjectConversation(threadId, options);
-            const index = yield* readTimelineIndex(threadId, new Set());
+            const index = yield* readTimelineIndex(threadId, new Set(), options.view === "worker-progress");
             const matching = index.visible
               .map((row, position) => ({ ...row, position }))
               .filter((row) =>
                 options.itemId === undefined
                   ? row.position > (options.afterPosition ?? -1) &&
                     (options.beforePosition === undefined || row.position < options.beforePosition) &&
-                    (options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(
-                        row.item.type,
-                      ))
-                  : row.sourceItemId === options.itemId,
+                    (options.view === "worker-progress"
+                      ? isWorkerProgressItem(row)
+                      : options.view === "activity" ||
+                        ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
+                  : row.sourceItemId === options.itemId &&
+                    (options.view !== "worker-progress" || isWorkerProgressItem(row)),
               );
             const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
             const items = yield* Effect.forEach(page, (row) =>
@@ -6116,12 +6315,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         );
       }).pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
-    const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = () =>
+    const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (includeArchived = false) =>
       sql<{ readonly thread_id: string; readonly worktree_path: string }>`
         SELECT thread_id, json_extract(payload_json, '$.worktreePath') AS worktree_path
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
-          AND json_extract(payload_json, '$.archivedAt') IS NULL
+          AND (${includeArchived ? 1 : 0} = 1 OR json_extract(payload_json, '$.archivedAt') IS NULL)
           AND json_extract(payload_json, '$.worktreePath') IS NOT NULL
       `.pipe(
         Effect.map((rows) =>
@@ -6485,6 +6684,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getMessageCount,
       getNextTurnItemOrdinal,
       getTurnItem,
+      getNativeFailureEvidence,
+      getNativeAttemptObservations,
       getThreadRecords,
       getRuntimeRequest,
       getPlan,
@@ -6507,6 +6708,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
     const replayState = yield* Ref.make(makeProjectionReplayState());
+    const nativeAttempts = new Map<ThreadId, Map<RunId, Map<TurnItemId, { observation: NativeAttemptReceipts["items"][number]; ordinal: number }>>>();
     const sequence = yield* Ref.make(0);
 
     const service: ProjectionStoreV2Shape = {
@@ -6529,6 +6731,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
 
           if (result) {
             return yield* result;
+          }
+          if (event.type === "turn-item.updated" && event.payload.attemptFailureSource) {
+            const item = event.payload;
+            const observation = nativeAttemptObservation(item, DateTime.formatIso(event.occurredAt));
+            if (item.runId !== null && observation) {
+              const runs = nativeAttempts.get(item.threadId) ?? new Map();
+              const attempts = runs.get(item.runId) ?? new Map();
+              if (!attempts.has(item.id)) attempts.set(item.id, { observation, ordinal: item.ordinal });
+              runs.set(item.runId, attempts);
+              nativeAttempts.set(item.threadId, runs);
+            }
           }
           yield* Ref.update(sequence, (current) => current + 1);
         }),
@@ -6618,12 +6831,12 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 left.id.localeCompare(right.id),
             );
         }),
-      getThreadWorktreePaths: () =>
+      getThreadWorktreePaths: (includeArchived) =>
         Ref.get(replayState).pipe(
           Effect.map((state) =>
             [...state.projections.values()].flatMap(({ thread }) =>
               thread.deletedAt === null &&
-              thread.archivedAt === null &&
+              (includeArchived || thread.archivedAt === null) &&
               thread.worktreePath !== null
                 ? [{ threadId: thread.id, worktreePath: thread.worktreePath }]
                 : [],
@@ -6787,6 +7000,21 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               state.projections.get(threadId)?.turnItems.find((item) => item.id === itemId) ?? null,
           ),
         ),
+      getNativeAttemptObservations: (threadId, runId) => Effect.sync(() => {
+        const attempts = nativeAttempts.get(threadId)?.get(runId);
+        return {
+          total: attempts?.size ?? 0,
+          items: [...(attempts?.values() ?? [])].slice(-NATIVE_FAILURE_EVIDENCE_LIMIT).map((row) => row.observation),
+        };
+      }),
+      getNativeFailureEvidence: (threadId, runId) =>
+        Ref.get(replayState).pipe(Effect.map((state) => {
+          const projection = state.projections.get(threadId);
+          return projection && projectNativeFailureEvidence(
+            runId, projection.turnItems, projection.runtimeRequests,
+            [...(nativeAttempts.get(threadId)?.get(runId)?.values() ?? [])],
+          );
+        })),
       getThreadAttachmentIds: (threadId) =>
         service.getThreadProjection(threadId).pipe(
           Effect.map((projection) => [
@@ -7194,9 +7422,12 @@ return (service
               options.itemId === undefined
                 ? row.position > (options.afterPosition ?? -1) &&
                     (options.beforePosition === undefined || row.position < options.beforePosition) &&
-                  (options.view === "activity" ||
-                    ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
-                : row.sourceItemId === options.itemId,
+                  (options.view === "worker-progress"
+                    ? isWorkerProgressItem(row)
+                    : options.view === "activity" ||
+                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
+                : row.sourceItemId === options.itemId &&
+                  (options.view !== "worker-progress" || isWorkerProgressItem(row)),
             );
             return {
               items: options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit),

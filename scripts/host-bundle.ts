@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { join, dirname, relative } from "node:path";
 import { existsSync } from "node:fs";
+import { migrationManifestFromSource } from "../src/host-update-compatibility.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
@@ -22,6 +23,7 @@ export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGui
 
 export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
+  "backend/packages/contracts/src/projectWorkerUpdate.ts",
   "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
   "backend/packages/shared/src/totProjectMessage.ts",
@@ -38,7 +40,13 @@ export function hostBundleFiles(root: string) {
       "ls-files",
       "-z",
       "src",
-      "scripts",
+      "scripts/chat.ts",
+      "scripts/desktop-host-session.ts",
+      "scripts/desktop-service.ts",
+      "scripts/host-install.ts",
+      "scripts/pair-machine.ts",
+      "scripts/routine-webhook-relay.ts",
+      "scripts/runtime.ts",
       ...bundledWorkspaceContracts,
       "desktop/guards.ts",
       "desktop/pairing-link.ts",
@@ -49,7 +57,6 @@ export function hostBundleFiles(root: string) {
       "desktop/download-security.ts",
       "vendor/hapstack",
       "vendor/shadcn",
-      "network/tailnet",
       "LICENSE",
       "package.json",
       "package-lock.json",
@@ -141,6 +148,10 @@ export async function stageHostBundle(root: string, output: string) {
       2,
     ) + "\n",
   );
+  const migrations = migrationManifestFromSource(await readFile(
+    join(root, "backend/apps/server/src/persistence/Migrations.ts"), "utf8",
+  ));
+  await writeFile(join(output, "src/tot-chat-migrations.json"), JSON.stringify(migrations) + "\n");
   const { version } = JSON.parse(await readFile(join(output, "package.json"), "utf8"));
   await writeFile(
     join(output, "tot-host-release.json"),

@@ -10,6 +10,8 @@ import {
   cleanupManagedRemoteBranch,
   recordedCleanupWorkers,
   projectBotCleanupOwners,
+  workerDeleteCleanupKey,
+  type WorkerDeleteCleanup,
 } from "./managed-worktree-cleanup.ts";
 import { errorMessage, isRecord } from "./shared/json.ts";
 
@@ -21,6 +23,7 @@ type Receipt = {
   checkedAt: number;
   localRemoved?: boolean;
   localReason?: string;
+  ownedRemoteRepository?: string;
   /** Consecutive checks that kept the checkout for the same reason. */
   repeats?: number;
 };
@@ -33,14 +36,6 @@ const awaitingDelivery = (reason: string | undefined) =>
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
-const inactive = new Set([
-  "idle",
-  "completed",
-  "failed",
-  "interrupted",
-  "cancelled",
-  "rolled_back",
-]);
 const gitRead = async (cwd: string, args: string[]) =>
   (
     await execute("git", ["--no-optional-locks", "-C", cwd, ...args], {
@@ -53,15 +48,10 @@ export const defaultBranchTip = async (root: string) => {
   const remotes = (await gitRead(root, ["remote"])).split("\n");
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) throw new Error("The checkout has no delivery remote.");
-  const defaultRef = await gitRead(root, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]).catch(
-    async () => {
-      const advertised = await gitRead(root, ["ls-remote", "--symref", remote, "HEAD"]);
-      const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
-      if (!branch) throw new Error("The delivery remote does not advertise its default branch.");
-      return `refs/remotes/${remote}/${branch}`;
-    },
-  );
-  const branch = defaultRef.slice(`refs/remotes/${remote}/`.length);
+  const advertised = await gitRead(root, ["ls-remote", "--symref", remote, "HEAD"]);
+  const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
+  if (!branch) throw new Error("The delivery remote does not advertise its default branch.");
+  const defaultRef = `refs/remotes/${remote}/${branch}`;
   await gitRead(root, ["fetch", "--no-tags", remote, `refs/heads/${branch}:${defaultRef}`]);
   return gitRead(root, ["rev-parse", "--verify", defaultRef]);
 };
@@ -85,7 +75,7 @@ export class MergedWorktreeCleanup {
   private rpc: Pick<T3ChatClient, "shellSnapshot">;
   private notify: () => void;
   private inspect: typeof inspectCheckout;
-  private removeRemote: (target: Target) => Promise<unknown>;
+  private removeRemote: (target: Target, ownedRemoteRepository: string) => Promise<unknown>;
   private tip: typeof defaultBranchTip;
 
   constructor(
@@ -93,8 +83,10 @@ export class MergedWorktreeCleanup {
     rpc: Pick<T3ChatClient, "shellSnapshot">,
     notify: () => void = () => {},
     inspect = inspectCheckout,
-    removeRemote: (target: Target) => Promise<unknown> = (target) =>
-      cleanupManagedRemoteBranch(store, rpc, target),
+    removeRemote: (target: Target, ownedRemoteRepository: string) => Promise<unknown> = (
+      target,
+      repository,
+    ) => cleanupManagedRemoteBranch(store, rpc, target, undefined, undefined, repository),
     tip = defaultBranchTip,
   ) {
     this.store = store;
@@ -138,7 +130,11 @@ export class MergedWorktreeCleanup {
     const pending = store
       .get<Pending[]>("managed-closeout-pending", [])
       .filter((item) => item.environmentId === environmentId);
-    if (!candidates.length && !pending.length) return;
+    const deletions = store.db
+      .prepare("SELECT value FROM settings WHERE key GLOB ?")
+      .all(workerDeleteCleanupKey(environmentId, "*"))
+      .map((row) => JSON.parse(String(row.value)) as WorkerDeleteCleanup);
+    if (!candidates.length && !pending.length && !deletions.length) return;
     const snapshot = await this.rpc.shellSnapshot();
     const threads = [...snapshot.threads, ...snapshot.archivedThreads];
     const threadById = new Map(threads.map((thread) => [thread.id, thread]));
@@ -178,6 +174,7 @@ export class MergedWorktreeCleanup {
         .find(
           (item) =>
             item.environmentId === environmentId &&
+            Boolean(item.target.deletedOwner) === Boolean(requested.deletedOwner) &&
             item.target.path === requested.path &&
             item.target.branch === requested.branch &&
             item.target.expectedHead === requested.expectedHead &&
@@ -199,7 +196,7 @@ export class MergedWorktreeCleanup {
           JSON.stringify([
             environmentId,
             { ...target, deliveredCommit: undefined },
-            "commit-delivery-v4",
+            "owned-commit-delivery-v1",
           ]),
         )
         .digest("hex")}`;
@@ -235,6 +232,7 @@ export class MergedWorktreeCleanup {
           ? {
               outcome: "removed" as const,
               reason: previous.localReason ?? "Delivered checkout closed out.",
+              ownedRemoteRepository: previous.ownedRemoteRepository,
             }
           : (await cleanupManagedWorktree(store, target)).entries.find(
               (entry) => entry.path === target.path,
@@ -244,9 +242,13 @@ export class MergedWorktreeCleanup {
           reason: entry?.reason ?? "No exact cleanup result was returned.",
           checkedAt: Date.now(),
           localRemoved: entry?.outcome === "removed",
+          ownedRemoteRepository: entry?.ownedRemoteRepository,
         };
-        if (receipt.localRemoved) {
-          receipt.localReason = receipt.reason;
+        if (receipt.localRemoved) receipt.localReason = receipt.reason;
+        if (receipt.localRemoved && !receipt.ownedRemoteRepository) {
+          receipt.reason += " Remote refs left untouched because their ownership was not verified.";
+        }
+        if (receipt.localRemoved && receipt.ownedRemoteRepository) {
           // Persist native success before the network call so a remote retry never repeats removal.
           store.set(key, {
             ...receipt,
@@ -255,7 +257,7 @@ export class MergedWorktreeCleanup {
             target,
           });
           try {
-            const remote = await this.removeRemote(target);
+            const remote = await this.removeRemote(target, receipt.ownedRemoteRepository);
             receipt.reason = `${receipt.localReason} ${
               isRecord(remote) && remote.status === "absent"
                 ? "No remote branch exists."
@@ -292,6 +294,8 @@ export class MergedWorktreeCleanup {
         (receipt.reason === "No exact managed checkout binding matches this closeout." &&
           !existsSync(target.path));
       if (settled) {
+        if (target.deletedOwner && target.threadIds.length === 1)
+          store.delete(workerDeleteCleanupKey(environmentId, target.threadIds[0]!));
         store.set(
           "managed-closeout-pending",
           store
@@ -316,6 +320,31 @@ export class MergedWorktreeCleanup {
     const projectsById = new Map(
       [...snapshot.projects].reverse().map((project) => [project.id, project]),
     );
+    for (const deletion of deletions) {
+      if (this.closed) return;
+      if (threadById.has(deletion.threadId) || byCheckout.has(deletion.path)) continue;
+      const project = projectsById.get(deletion.projectId);
+      if (!project?.workspaceRoot || !existsSync(deletion.path)) continue;
+      const status = store.get<Receipt>(
+        `managed-closeout-status:${environmentId}:${deletion.path}`,
+      );
+      if (status && Date.now() - status.checkedAt < recheckAfterMs(status)) continue;
+      const commits = await this.inspect(project.workspaceRoot, deletion.path, () =>
+        deliveryTip(project.workspaceRoot),
+      ).catch(() => null);
+      if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) continue;
+      await attempt(
+        {
+          projectId: deletion.projectId,
+          path: deletion.path,
+          branch: deletion.branch,
+          threadIds: [deletion.threadId],
+          deletedOwner: true,
+          ...commits,
+        },
+        true,
+      );
+    }
     for (const worker of candidates) {
       if (this.closed) break;
       const thread = threadById.get(worker.threadId);
@@ -341,7 +370,8 @@ export class MergedWorktreeCleanup {
       if (
         owners.some(
           (thread) =>
-            !inactive.has(thread.status) ||
+            thread.status !== "completed" ||
+            thread.settledOverride === "active" ||
             thread.pinnedAt ||
             thread.activeRunId ||
             thread.pendingRuntimeRequest ||

@@ -143,6 +143,7 @@ pub(crate) struct Tab {
     zoom: usize,
     viewport: Viewport,
     artifact: Option<(String, String)>,
+    private_sign_in: bool,
     local_id: uuid::Uuid,
     binding: Option<device::Binding>,
     human_at: Option<std::time::Instant>,
@@ -156,6 +157,7 @@ impl Tab {
     pub(crate) fn blank(&self) -> bool {
         self.artifact.is_none() && (self.url == HOME || self.url.is_empty())
     }
+    fn shareable(&self) -> bool { self.artifact.is_none() && !self.private_sign_in }
     pub(crate) fn bot_controlled(&self) -> bool { crate::browser_engine::bot_input(self.id) }
     /// The strip label: the page's own title, else its host, else "New tab".
     pub(crate) fn label(&self) -> String {
@@ -388,7 +390,7 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
-            artifact: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
+            artifact: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
@@ -728,7 +730,7 @@ impl Browser {
             Event::Title { id, title } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     if t.artifact.is_some() || !update(&mut t.title, title) { return false; }
-                    if !t.title.trim().is_empty()
+                    if !t.private_sign_in && !t.title.trim().is_empty()
                         && let Some(page) = Page::new(&t.url, &t.title)
                         && self.library.update_recent_title(page)
                     {
@@ -748,7 +750,7 @@ impl Browser {
                 changed
             }
             Event::Visited { id } => {
-                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.artifact.is_none())
+                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.shareable())
                     && let Some(page) = Page::new(&tab.url, &tab.title)
                     && self.library.remember(page)
                 {
@@ -764,9 +766,12 @@ impl Browser {
                     changed && active == Some(id)
                 })
             }
-            Event::OpenTab { id, url } => {
+            Event::OpenTab { id, opener, url } => {
+                let private = self.tabs.iter().find(|tab| tab.id == opener)
+                    .is_none_or(|tab| tab.private_sign_in);
                 self.opened.push(id);
                 self.insert_tab(id, url);
+                self.tabs[self.active].private_sign_in = private;
                 true
             }
             Event::AddressSubmitted { id, input } => {
@@ -866,7 +871,7 @@ impl Browser {
     /// Applies a shortcut; `tx` focuses the address field.
     pub(crate) fn shortcut(&mut self, s: Shortcut, tx: &mut Tx) {
         if self.tab().is_some_and(|t| t.artifact.is_some())
-            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
+            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
             return;
         }
         match s {
@@ -896,12 +901,16 @@ impl Browser {
                     self.attach_annotation();
                 }
             }
-            Shortcut::MiniChat | Shortcut::ExpandWorkArea => {
+            Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea => {
                 self.send(Cmd::FocusParent);
-                let expand = s == Shortcut::ExpandWorkArea;
+                let (key, shift) = match s {
+                    Shortcut::ProjectPalette => ('k', false),
+                    Shortcut::ExpandWorkArea => ('b', true),
+                    _ => ('m', false),
+                };
                 self.pending_workspace_shortcut = Some(KeyEvent {
-                    key: Key::Command(if expand { 'b' } else { 'm' }),
-                    mods: rune::Mods { cmd: true, ctrl: true, shift: expand, ..Default::default() },
+                    key: Key::Command(key),
+                    mods: rune::Mods { cmd: true, ctrl: true, shift, ..Default::default() },
                 });
             }
             Shortcut::Back => self.back(),
@@ -1236,6 +1245,9 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport | Panel::Annotate)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }
+    if active.is_some_and(|tab| tab.private_sign_in) {
+        shell = shell.child(controls::private_sign_in_status(c));
+    }
     if b.notice.is_some() {
         shell = shell.child(controls::notice(b, get, c));
     }
@@ -1497,6 +1509,39 @@ mod tests {
             Event::Title { id, title: "New page title".into() },
             Event::Loading { id, loading: false },
         ]));
+    }
+
+    #[test]
+    fn private_sign_in_menu_keeps_the_page_and_disables_screenshot_sharing() {
+        use super::{Browser, Event, Shortcut, ThemeColors, view};
+        use rune::{Cx, El, Env, Runtime, Tx};
+
+        fn surface(browser: &Browser, _: &mut Cx<Browser>) -> El {
+            view(browser, |b| b, &[], &ThemeColors::new(true))
+        }
+        for width in [430., 820.] {
+            let mut browser = Browser::new();
+            browser.new_tab("https://sign-in.example/verify");
+            let id = browser.tab().unwrap().id;
+            browser.apply(Event::Committed { id });
+            browser.apply(Event::Loading { id, loading: false });
+            browser.set_annotation_target(Some(crate::Page::Main));
+            let mut rt = Runtime::new(browser, surface, (width, 600.), Env::new(true, 1.));
+            rt.frame(0.);
+            for key in ["browser-more", "browser-private-sign-in"] {
+                let [x, y, w, h] = rt.elements().iter()
+                    .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(rt.state.tab().unwrap().id, id);
+            assert!(rt.state.tab().unwrap().private_sign_in);
+            assert!(rt.elements().iter().any(|el| el.text.as_deref()
+                == Some("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")));
+            rt.state.shortcut(Shortcut::AttachScreenshot(Some(id)), &mut Tx::default());
+            assert!(rt.state.annotation_pending.is_none());
+        }
     }
 
     #[test]

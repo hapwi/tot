@@ -134,7 +134,7 @@ export function infoPlist(version: string, displayName = "Tot") {
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
     ["NSPrincipalClass", "NSApplication"],
-    ["NSMicrophoneUsageDescription", "Talk with Tot in Live Voice."],
+    ["NSMicrophoneUsageDescription", "Dictate a message or talk with Tot in Live Voice."],
   ];
   const body = entries
     .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${plistValue(value)}</string>`)
@@ -950,7 +950,7 @@ export async function installRune({
   const stagedEntry = `${entry}.next-${suffix}`;
   await writeFile(
     stagedEntry,
-    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your persistent head developer\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "share/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nX-Tot-Managed=true\n`,
+    `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your persistent head developer\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, "share/icon.png")}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-rune\nX-Tot-Managed=true\n`,
     { mode: 0o644 },
   );
   await rename(stagedEntry, entry);
@@ -965,22 +965,25 @@ export async function installRune({
   };
 }
 
-export function runRune(
+function runRuneDevelopment(
+  action: "run" | "test",
   args: string[],
   { root = resolve(import.meta.dirname, ".."), environment = process.env } = {},
 ) {
   const child = spawn(
     "cargo",
     [
-      "run",
+      action,
       "--locked",
       "--manifest-path",
       join(root, "apps/rune/Cargo.toml"),
       "--target-dir",
-      resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune")),
-      "--bin",
-      "tot-rune",
-      "--",
+      resolve(
+        environment.TOT_RUNE_TARGET_DIR ??
+          environment.CARGO_TARGET_DIR ??
+          join(root, "apps/rune/target"),
+      ),
+      ...(action === "run" ? ["--bin", "tot-rune", "--"] : []),
       ...args,
     ],
     { cwd: root, env: environment, stdio: "inherit" },
@@ -1001,9 +1004,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   else if (command === "verify")
     console.log(JSON.stringify(await verifyRune({ target: rest[0] }), null, 2));
   else if (command === "install") console.log(JSON.stringify(await installRune(), null, 2));
-  else if (command === "run") runRune(rest);
+  else if (command === "run" || command === "test")
+    runRuneDevelopment(command, rest[0] === "--" ? rest.slice(1) : rest);
   else
-    console.log(`Usage: node scripts/desktop-rune.ts <build [linux-x64|darwin-arm64] | verify [linux-x64|darwin-arm64] | install | run [-- tot-rune options]>
+    console.log(`Usage: node scripts/desktop-rune.ts <build [linux-x64|darwin-arm64] | verify [linux-x64|darwin-arm64] | install | run [-- tot-rune options] | test [-- cargo test options]>
 
 npm run desktop            Run the standalone Tot window from source (cargo run).
 npm run desktop:build      Build a standalone window artifact for this computer (linux-x64 or darwin-arm64).

@@ -406,10 +406,17 @@ export function acknowledgeSupersededResult(store: Store, key: `worker-report:${
   return false;
 }
 
-const reconciled = new WeakMap<Store, number>();
+const reconciled = new WeakMap<Store, { taskRevision: number; externalVersion: number }>();
 
 export function reconcileTaskReports(store: Store) {
-  if (store.taskReadRevision !== undefined && reconciled.get(store) === store.taskReadRevision)
+  // Keep the version from before the scan so a commit during it still triggers the next pass.
+  const externalVersion = store.statement("PRAGMA main.data_version").get()?.data_version;
+  const previous = reconciled.get(store);
+  if (
+    previous &&
+    previous.externalVersion === externalVersion &&
+    previous.taskRevision === store.taskReadRevision
+  )
     return;
   for (const row of store.db
     .prepare(
@@ -422,22 +429,21 @@ export function reconcileTaskReports(store: Store) {
       "SELECT DISTINCT json_extract(value,'$.source.runId') AS runId, json_extract(value,'$.source.sessionId') AS sessionId FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='prepared' AND json_extract(value,'$.source.runId') IS NOT NULL AND json_extract(value,'$.source.sessionId') IS NOT NULL",
     )
     .all();
-  if (!prepared.length) {
-    if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
-    return;
+  if (prepared.length) {
+    // Reconcile only runs that actually owe a report, in one pass over the message sources: a join
+    // per prepared run rescanned every message for each of them on every poll.
+    const owed = new Set(prepared.map((source) => `${source.runId}\u0000${source.sessionId}`));
+    const finished = store.db
+      .prepare(
+        "SELECT messages.id AS id, json_extract(settings.value,'$.runId') AS runId, json_extract(settings.value,'$.sessionId') AS sessionId FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0",
+      )
+      .all();
+    for (const row of finished)
+      if (typeof row.id === "string" && owed.has(`${row.runId}\u0000${row.sessionId}`))
+        acknowledgeTaskReports(store, row.id);
   }
-  // Reconcile only runs that actually owe a report, in one pass over the message sources: a join
-  // per prepared run rescanned every message for each of them on every poll.
-  const owed = new Set(prepared.map((source) => `${source.runId}\u0000${source.sessionId}`));
-  const finished = store.db
-    .prepare(
-      "SELECT messages.id AS id, json_extract(settings.value,'$.runId') AS runId, json_extract(settings.value,'$.sessionId') AS sessionId FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0",
-    )
-    .all();
-  for (const row of finished)
-    if (typeof row.id === "string" && owed.has(`${row.runId}\u0000${row.sessionId}`))
-      acknowledgeTaskReports(store, row.id);
-  if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
+  if (typeof externalVersion === "number")
+    reconciled.set(store, { taskRevision: store.taskReadRevision, externalVersion });
 }
 
 export function acknowledgeTaskReports(store: Store, messageId: string) {

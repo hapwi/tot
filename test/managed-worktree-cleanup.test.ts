@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { CoordinatorBase } from "../src/provider/coordinator-base.ts";
+import { dismissProjectWorker } from "../src/chat/project-worker-control.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
   cleanupManagedWorktree,
   cleanupManagedRemoteBranch,
+  workerDeleteCleanupKey,
 } from "../src/managed-worktree-cleanup.ts";
 import {
   MergedWorktreeCleanup,
@@ -55,18 +57,26 @@ function fixture(t: test.TestContext) {
     threadIds: ["thread"],
   };
   const result = {
-    entries: [{ path: target.path, outcome: "removed", reason: "Delivered checkout closed out" }],
+    entries: [
+      {
+        path: target.path,
+        outcome: "removed",
+        reason: "Delivered checkout closed out",
+        ownedRemoteRepository: "fixture/repo",
+      },
+    ],
   };
   const calls: unknown[] = [];
   let supported = true;
   t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
-    capabilities: { totManagedWorktreeCleanup: supported, totManagedWorktreeDiscard: supported },
+    capabilities: { totManagedWorktreeProvenance: supported, totManagedWorktreeDiscard: supported },
   }));
   t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => {
     calls.push(args);
     return result;
   });
   return {
+    dir,
     store,
     target,
     result,
@@ -377,18 +387,9 @@ for (const scenario of [
       async () => {},
     );
     await Promise.all([service.reconcile(), service.reconcile()]);
-    const shouldCall = [
-      "merged",
-      "no-own-pr",
-      "idle",
-      "failed",
-      "interrupted",
-      "cancelled",
-      "rolled_back",
-      "open",
-      "changed-head",
-      "private-files",
-    ].includes(scenario);
+    const shouldCall = ["merged", "no-own-pr", "open", "changed-head", "private-files"].includes(
+      scenario,
+    );
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
     const restarted = new MergedWorktreeCleanup(
       f.store,
@@ -682,7 +683,7 @@ test("user-directed discard bypasses legacy review and delivery receipts but pre
 test("explicit discard refuses a backend that only supports conservative cleanup", async (t) => {
   const f = fixture(t);
   t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
-    capabilities: { totManagedWorktreeCleanup: true },
+    capabilities: { totManagedWorktreeProvenance: true },
   }));
   await assert.rejects(
     cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }),
@@ -902,4 +903,91 @@ test("a pending closeout with no checkout and no binding left is dropped, not re
   ).reconcile();
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+});
+
+test("Delete journals a native worker without deleting its ignored files or branch directly", async (t) => {
+  const f = fixture(t);
+  const path = join(f.dir, "worker");
+  mkdirSync(path);
+  writeFileSync(join(path, ".env"), "local-only");
+  const thread = {
+    id: f.target.threadIds[0],
+    projectId: f.target.projectId,
+    title: "Worker",
+    worktreePath: path,
+    branch: f.target.branch,
+    lineage: { parentThreadId: "parent" },
+  };
+  const actions: unknown[] = [];
+  const chat = {
+    store: f.store,
+    requireSession: () => ({ threadId: "parent", environmentId: "owned" }),
+    rpc: {
+      request: async (name: string, input: unknown) => {
+        if (name === "orchestration.getThreadProjection") return { thread, runs: [] };
+        actions.push(input);
+      },
+    },
+    notify: () => {},
+  };
+  await dismissProjectWorker(chat as never, { threadId: thread.id });
+  assert.deepEqual(actions, [
+    {
+      type: "thread.delete",
+      commandId: `tot-worker-dismiss-delete:${thread.id}`,
+      threadId: thread.id,
+      expectedIdleRunIds: [],
+    },
+  ]);
+  assert.equal(readFileSync(join(path, ".env"), "utf8"), "local-only");
+  assert.deepEqual(f.store.get(workerDeleteCleanupKey("owned", thread.id!)), {
+    path,
+    branch: thread.branch,
+    projectId: thread.projectId,
+    threadId: thread.id,
+  });
+});
+
+test("a deleted checkout is retried without treating missing remote ownership as deletion authority", async (t) => {
+  const f = fixture(t);
+  const path = join(f.dir, "worker");
+  mkdirSync(path);
+  const threadId = f.target.threadIds[0]!;
+  const target = { ...f.target, path, deletedOwner: true };
+  f.store.set(workerDeleteCleanupKey("owned", threadId), {
+    threadId,
+    path,
+    branch: target.branch,
+    projectId: target.projectId,
+  });
+  f.result.entries[0] = {
+    path,
+    outcome: "removed",
+    reason: "Delivered checkout closed out",
+  } as never;
+  const rpc = {
+    shellSnapshot: async () => ({
+      threads: [],
+      archivedThreads: [],
+      projects: [{ id: target.projectId, workspaceRoot: "/repo" }],
+    }),
+  };
+  let remoteAttempts = 0;
+  const reconciler = new MergedWorktreeCleanup(
+    f.store,
+    rpc as never,
+    () => {},
+    async () => target,
+    async () => {
+      remoteAttempts++;
+    },
+  );
+  await reconciler.reconcile();
+  assert.equal(f.calls.length, 1);
+  assert.equal(remoteAttempts, 0);
+  assert.equal(f.store.get(workerDeleteCleanupKey("owned", threadId)), null);
+  assert.match(
+    f.store.get<{ reason: string }>(`managed-closeout-worker-status:owned:${threadId}`)!.reason,
+    /Remote refs left untouched/,
+  );
 });

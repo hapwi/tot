@@ -10,6 +10,8 @@ pub(crate) mod hosting;
 mod models;
 mod qr;
 pub mod self_update;
+mod snapshot_updates;
+mod update_notes;
 #[cfg(test)]
 mod self_update_tests;
 mod settings_integrations;
@@ -222,6 +224,7 @@ pub struct DesktopSurfacesState {
     fleet: fleet::Fleet,
     pub(crate) updates_data: Option<UpdatesSnapshot>,
     pub(crate) updates_confirm_install: bool,
+    pub(super) desktop_update_channel: snapshot_updates::UpdateChannel,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
     pub(crate) client_update_phase: self_update::ClientUpdatePhase,
     client_update_install: Latest<Result<(), self_update::ClientUpdatePhase>>,
@@ -258,6 +261,11 @@ pub struct DesktopSurfacesState {
     pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
     pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
     pub(crate) client_update_check: Latest<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    host_notes_load: Latest<(String, update_notes::UpdateHistory)>,
+    host_notes: Option<(String, update_notes::UpdateHistory)>,
+    latest_notes_load: Latest<(snapshot_updates::Snapshot, update_notes::UpdateHistory)>,
+    latest_notes: Option<(snapshot_updates::Snapshot, update_notes::UpdateHistory)>,
+    installing_offer: Option<self_update::ClientUpdateOffer>,
     client_download_after_check: Option<(self_update::ClientUpdateOffer, bool)>,
     pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
@@ -432,6 +440,7 @@ impl DesktopSurfacesState {
             fleet,
             updates_data: None,
             updates_confirm_install: false,
+            desktop_update_channel: snapshot_updates::UpdateChannel::load(&client_update_env.channel_state_dir()),
             client_update_env,
             client_update_phase,
             client_update_confirm_install: false,
@@ -463,6 +472,11 @@ impl DesktopSurfacesState {
             host_devices_load: Latest::default(),
             updates_load: Latest::default(),
             client_update_check: Latest::default(),
+            host_notes_load: Latest::default(),
+            host_notes: None,
+            latest_notes_load: Latest::default(),
+            latest_notes: None,
+            installing_offer: None,
             client_download_after_check: None,
             client_update_download: Latest::default(),
             client_update_install: Latest::default(),
@@ -492,6 +506,8 @@ impl DesktopSurfacesState {
         self.pairing_watch.set_waker(waker.clone());
         self.updates_load.set_waker(waker.clone());
         self.client_update_check.set_waker(waker.clone());
+        self.host_notes_load.set_waker(waker.clone());
+        self.latest_notes_load.set_waker(waker.clone());
         self.client_update_download.set_waker(waker.clone());
         self.client_update_install.set_waker(waker.clone());
         self.mutation.set_waker(waker);
@@ -930,6 +946,18 @@ impl DesktopSurfacesState {
             }
         }
 
+        if let Some(result) = self.host_notes_load.take() {
+            self.host_notes = Some(result);
+            changed = true;
+        }
+        if let Some(result) = self.latest_notes_load.take() {
+            self.latest_notes = Some(result);
+            if self.fleet.notes_open || self.fleet.sidebar_notes_open {
+                self.open_latest_notes();
+            }
+            changed = true;
+        }
+
         if let Some(result) = self.client_update_check.take() {
             self.fleet.checking_desktop = false;
             if result.is_ok() {
@@ -939,12 +967,12 @@ impl DesktopSurfacesState {
             match result {
                 Ok(Some(offer)) if download.is_some() => {
                     let (previous, exact) = download.unwrap();
-                    if exact && offer.version != previous.version {
+                    if (exact || previous.snapshot.is_some() || previous.returning_to_stable) && !offer.same_target(&previous) {
                         self.client_update_phase = self_update::ClientUpdatePhase::Error {
                             context: self_update::ErrorContext::Download,
                             message: format!(
-                                "Tot v{} is now available. Review the new update plan to continue.",
-                                offer.version,
+                                "Tot {} is now available. Review the new update before downloading.",
+                                offer.display_version(),
                             ),
                             retained_offer: Some(offer),
                             retained_staged: None,
@@ -971,8 +999,8 @@ impl DesktopSurfacesState {
                 }
                 Ok(Some(offer)) => {
                     let already_ready = match &self.client_update_phase {
-                        self_update::ClientUpdatePhase::Ready { staged, .. }
-                            if staged.version == offer.version =>
+                        self_update::ClientUpdatePhase::Ready { offer: staged, .. }
+                            if staged.same_target(&offer) =>
                         {
                             true
                         }
@@ -992,6 +1020,14 @@ impl DesktopSurfacesState {
                         checked_at_ms: self_update::now_ms(),
                     };
                 }
+                Err(message) if self.desktop_update_channel == snapshot_updates::UpdateChannel::Latest => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Check,
+                        message,
+                        retained_offer: None,
+                        retained_staged: None,
+                    };
+                }
                 Err(message) if self.client_update_has_result() => {
                     // Keep the last confirmed answer rather than dropping its offer and notes.
                     if !fleet::disconnected(&message) {
@@ -1006,6 +1042,9 @@ impl DesktopSurfacesState {
                         retained_staged: None,
                     };
                 }
+            }
+            if self.fleet.notes_open || self.fleet.sidebar_notes_open {
+                self.open_latest_notes();
             }
             changed = true;
         }
@@ -2950,6 +2989,35 @@ impl DesktopSurfacesState {
     // Local desktop client self-update actions (explicit user control)
     // -----------------------------------------------------------------------
 
+    pub(super) fn change_desktop_update_channel(&mut self, channel: snapshot_updates::UpdateChannel) {
+        if self.desktop_update_channel == channel || self.update_check_pending() || self.fleet_busy()
+            || self.fleet.confirm.is_some() || self.client_update_confirm_install
+            || matches!(self.client_update_phase, self_update::ClientUpdatePhase::Downloading { .. }
+                | self_update::ClientUpdatePhase::Installing { .. })
+        {
+            return;
+        }
+        if let Err(error) = channel.save(&self.client_update_env.channel_state_dir()) {
+            self.fleet.feedback = Some(error);
+            return;
+        }
+        self.cancel_background_update_discovery();
+        if let self_update::ClientUpdatePhase::Ready { staged, .. }
+            | self_update::ClientUpdatePhase::Error { retained_staged: Some(staged), .. } =
+            &self.client_update_phase
+        {
+            let _ = std::fs::remove_dir_all(&staged.stage_dir);
+        }
+        self.desktop_update_channel = channel;
+        self.fleet.notes_open = false;
+        self.fleet.sidebar_notes_open = false;
+        self.latest_notes_load.cancel();
+        self.latest_notes = None;
+        self.client_update_phase = self_update::ClientUpdatePhase::Idle;
+        self.client_update_last_notice = None;
+        self.request_client_update_check();
+    }
+
     pub(crate) fn request_client_update_check(&mut self) {
         if matches!(
             self.client_update_phase,
@@ -2969,14 +3037,14 @@ impl DesktopSurfacesState {
             self_update::ClientUpdatePhase::Idle
                 | self_update::ClientUpdatePhase::Error { context: self_update::ErrorContext::Check, .. }
         ) {
-            self.client_update_last_notice = None;
             self.client_update_phase = self_update::ClientUpdatePhase::Checking;
         }
         let client = self.client.clone();
-        let current_version = self.client_update_env.app_version.clone();
+        let env = self.client_update_env.clone();
+        let channel = self.desktop_update_channel;
         self.fleet.checking_desktop = true;
         self.client_update_check.request((), move |_| {
-            self_update::check_client_update(&client, &current_version, true)
+            self_update::check_desktop_channel(&client, &env, channel, true)
         });
     }
 
@@ -3003,7 +3071,106 @@ impl DesktopSurfacesState {
         self.request_client_update_check();
     }
 
+    pub(super) fn desktop_offer_for_notes(&self) -> Option<&self_update::ClientUpdateOffer> {
+        match &self.client_update_phase {
+            self_update::ClientUpdatePhase::Available { offer, .. }
+            | self_update::ClientUpdatePhase::Downloading { offer, .. }
+            | self_update::ClientUpdatePhase::Ready { offer, .. }
+            | self_update::ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => Some(offer),
+            self_update::ClientUpdatePhase::Installing { .. } => self.installing_offer.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_latest_notes(&mut self) {
+        let Some(snapshot) = self.desktop_offer_for_notes().and_then(|offer| offer.snapshot.clone()) else {
+            return;
+        };
+        if self.latest_notes_load.is_pending() || self.latest_notes.as_ref().is_some_and(|(saved, _)| *saved == snapshot) {
+            return;
+        }
+        let platform = self.client_update_env.platform;
+        self.latest_notes_load.request((), move |_| {
+            let history = update_notes::fetch_latest_history(&snapshot, platform, None);
+            (snapshot, history)
+        });
+    }
+
+    pub(super) fn load_earlier_latest_notes(&mut self) {
+        let Some((snapshot, mut existing)) = self.latest_notes.clone() else { return };
+        if self.latest_notes_load.is_pending()
+            || self.desktop_offer_for_notes().and_then(|offer| offer.snapshot.as_ref()) != Some(&snapshot)
+        {
+            return;
+        }
+        let Some(cursor) = existing.continuation.take() else { return };
+        let platform = self.client_update_env.platform;
+        self.latest_notes_load.request((), move |_| {
+            let earlier = update_notes::fetch_latest_history(&snapshot, platform, Some(cursor));
+            existing.sections.extend(earlier.sections);
+            existing.notice = earlier.notice;
+            existing.continuation = earlier.continuation;
+            (snapshot, existing)
+        });
+    }
+
+    pub(super) fn toggle_host_update_notes(&mut self, key: String, installed: String, target: String) {
+        if self.fleet.host_notes_open.as_deref() == Some(key.as_str()) {
+            self.fleet.host_notes_open = None;
+            return;
+        }
+        self.fleet.host_notes_open = Some(key.clone());
+        let client = self.client.clone();
+        self.host_notes = None;
+        self.host_notes_load.request((), move |_| {
+            let history = match client.fetch_desktop_update_check(&installed, false) {
+                Ok(check) if check.version.as_deref() == Some(target.as_str()) =>
+                    update_notes::stable_history(&check, &installed, false),
+                _ => update_notes::UpdateHistory {
+                    notice: Some(format!("Could not read published notes for v{target}.")),
+                    ..Default::default()
+                },
+            };
+            (key, history)
+        });
+    }
+
+    pub(super) fn offer_history<'a>(&'a self, offer: &'a self_update::ClientUpdateOffer) -> Option<&'a update_notes::UpdateHistory> {
+        if let Some(snapshot) = &offer.snapshot {
+            self.latest_notes.as_ref().filter(|(saved, _)| saved == snapshot).map(|(_, history)| history)
+        } else {
+            Some(&offer.history)
+        }
+    }
+
+    fn stable_switch_scope(&self) -> Result<self_update::StableSwitchScope, String> {
+        use self_update::StableSwitchScope;
+        if self.coordinates_local_host() {
+            return Ok(StableSwitchScope::HostingDesktop);
+        }
+        if self.shares_local_host() || self.client.is_loopback() {
+            return Err("Open Tot as the host on this computer to switch it to Stable.".into());
+        }
+        Ok(StableSwitchScope::PairedDesktop)
+    }
+
     fn begin_client_update_download(&mut self, offer: self_update::ClientUpdateOffer) {
+        let stable_scope = if offer.returning_to_stable {
+            match self.stable_switch_scope() {
+                Ok(scope) => Some(scope),
+                Err(message) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message,
+                        retained_offer: Some(offer),
+                        retained_staged: None,
+                    };
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         self.client_update_confirm_install = false;
         self.client_update_last_notice = None;
         self.client_update_progress
@@ -3016,9 +3183,8 @@ impl DesktopSurfacesState {
         let client = self.client.clone();
         let env = self.client_update_env.clone();
         let progress = self.client_update_progress.clone();
-        let version = offer.version;
         self.client_update_download.request((), move |_| {
-            self_update::stage_client_update(&client, &env, &version, &progress)
+            self_update::stage_desktop_update(&client, &env, &offer.version, offer.snapshot.as_ref(), stable_scope, &progress)
         });
     }
 
@@ -3038,11 +3204,90 @@ impl DesktopSurfacesState {
             } => (offer.clone(), staged.clone()),
             _ => return,
         };
+        if offer.returning_to_stable && !self.client_update_confirm_install {
+            return;
+        }
         self.client_update_confirm_install = false;
-        let version = staged.version.clone();
+        self.installing_offer = Some(offer.clone());
+        if offer.returning_to_stable {
+            let scope = self.stable_switch_scope();
+            let channel = self.desktop_update_channel;
+            let client = self.client.clone();
+            let env = self.client_update_env.clone();
+            self.client_update_phase = self_update::ClientUpdatePhase::Installing {
+                version: offer.display_version(),
+            };
+            self.client_update_install.request((), move |_| {
+                use self_update::{ClientUpdatePhase, ErrorContext, StableSwitchScope};
+                let fail = |message| ClientUpdatePhase::Error {
+                    context: ErrorContext::Install,
+                    message,
+                    retained_offer: Some(offer.clone()),
+                    retained_staged: Some(staged.clone()),
+                };
+                let scope = scope.map_err(fail)?;
+                if channel != snapshot_updates::UpdateChannel::Stable
+                    || !staged.stable_return.as_ref().is_some_and(|target| target.scope == scope)
+                {
+                    return Err(fail("The host or channel changed. Check for updates and download Stable again.".into()));
+                }
+                let current = self_update::check_desktop_channel(&client, &env, channel, true).map_err(fail)?;
+                if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
+                    let _ = std::fs::remove_dir_all(&staged.stage_dir);
+                    return Err(ClientUpdatePhase::Error {
+                        context: ErrorContext::Check,
+                        message: "The published Stable offer changed. Check for updates again.".into(),
+                        retained_offer: None,
+                        retained_staged: None,
+                    });
+                }
+                (match scope {
+                    StableSwitchScope::HostingDesktop => hosting::install_local(staged.clone()),
+                    StableSwitchScope::PairedDesktop => self_update::start_update_helper(&env, &staged, std::process::id()),
+                }).map_err(fail)
+            });
+            return;
+        }
+        if offer.snapshot.is_some() && self.delegated_to_local_host() {
+            self.fleet.feedback = Some("Open the desktop that runs this host to update it.".into());
+            return;
+        }
         self.client_update_phase = self_update::ClientUpdatePhase::Installing {
-            version: version.clone(),
+            version: offer.display_version(),
         };
+        if offer.snapshot.is_some() {
+            let client = self.client.clone();
+            let env = self.client_update_env.clone();
+            let local = self.coordinates_local_host();
+            self.client_update_install.request((), move |_| {
+                use self_update::{ClientUpdatePhase, ErrorContext};
+                let result = self_update::check_desktop_channel(
+                    &client, &env, snapshot_updates::UpdateChannel::Latest, true,
+                );
+                let fail = |message| ClientUpdatePhase::Error {
+                    context: ErrorContext::Install,
+                    message,
+                    retained_offer: Some(offer.clone()),
+                    retained_staged: Some(staged.clone()),
+                };
+                let current = result.map_err(fail)?;
+                if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
+                    let _ = std::fs::remove_dir_all(&staged.stage_dir);
+                    return Err(ClientUpdatePhase::Error {
+                        context: ErrorContext::Check,
+                        message: "The verified Latest offer changed. Check for updates again.".into(),
+                        retained_offer: None,
+                        retained_staged: None,
+                    });
+                }
+                (if local {
+                    hosting::install_local(staged.clone())
+                } else {
+                    self_update::start_update_helper(&env, &staged, std::process::id())
+                }).map_err(fail)
+            });
+            return;
+        }
         if self.coordinates_local_host() {
             #[cfg(test)]
             if let Some(hook) = self.fleet.local_install_override.clone() {

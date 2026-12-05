@@ -262,6 +262,9 @@ const COMPOSER_CONTEXT_MAX_SERIALIZED_CHARS = 16_000_000;
 export const OrchestrationMessageContextInput = Schema.Struct({
   // Tot host dispatch metadata. The transcript stores the original message text separately.
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
+  totProjectHandoff: Schema.optionalKey(Schema.Struct({
+    userEvidence: Schema.optionalKey(BoundedString(4_000)),
+  })),
   totVoice: Schema.optionalKey(Schema.Literal(true)),
   // The short reply Live Voice already spoke for a bare greeting, audio check or thanks.
   totVoiceCue: Schema.optionalKey(BoundedString(80)),

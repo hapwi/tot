@@ -179,17 +179,17 @@ fn narrow_panes_fill_the_width_without_extra_copy_or_shortcuts() {
 fn actions_and_projects_share_glyph_and_trailing_columns() {
     let rt = runtime(27, true, (960., 900.));
     let els = rt.elements();
-    assert!(!els.iter().any(|e| e.key.as_deref() == Some("launcher-project")));
+    assert!(!els.iter().any(|e| matches!(e.key.as_deref(), Some("launcher-project" | "launcher-agent" | "launcher-keycap-A"))));
     let rows: Vec<_> = els
         .iter()
         .filter(|e| {
             e.key.as_deref().is_some_and(|k| {
-                ["launcher-browser", "launcher-agent", "launcher-simulator"].contains(&k)
+                ["launcher-browser", "launcher-simulator"].contains(&k)
                     || is_project_row(k)
             })
         })
         .collect();
-    assert_eq!(rows.len(), 3 + 27, "three tools and every project listed in place");
+    assert_eq!(rows.len(), 2 + 27, "two tools and every project listed in place");
     let x0 = rows[0].rect[0];
     let w0 = rows[0].rect[2];
     for r in &rows {

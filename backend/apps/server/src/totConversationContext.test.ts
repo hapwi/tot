@@ -60,6 +60,57 @@ describe("Tot conversation context", () => {
     }
   });
 
+  it("distinguishes Tot's rewritten handoff from the user's deployment scope", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const project = "tot-project-bot:fixture" as OrchestrationV2ConversationMessage["threadId"];
+      const store = { getThreadRecords() { throw new Error("Unexpected thread history read"); } };
+      const userEvidence = "Deploy to beta users only. Do not write to production.";
+      const message = {
+        ...fact("forwarded", "Deploy to everyone."),
+        context: {
+          version: 1 as const, records: [], totProjectContext: "Verify the staged build.",
+          totProjectHandoff: { userEvidence },
+        },
+      };
+      const input = await Effect.runPromise(totConversationInput(store, project, message));
+      expect(input).toContain(`Original user wording for this handoff:\n${JSON.stringify(userEvidence)}`);
+      expect(input).toContain("Tot handoff (not a user quote):\nDeploy to everyone.");
+      const unapproved = await Effect.runPromise(totConversationInput(store, project, {
+        ...message, context: { ...message.context, totProjectHandoff: {} },
+      }));
+      expect(unapproved).toContain("No new user approval is attached");
+      expect(unapproved).not.toContain(userEvidence);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("delivers explicit coordination as internal without reclassifying a blocker or a user request", async () => {
+    const project = "tot-project-bot:fixture" as OrchestrationV2ConversationMessage["threadId"];
+    const store = { getThreadRecords: () => Effect.succeed({ messages: [] }) } as
+      Parameters<typeof totConversationInput>[0];
+    const worker = {
+      ...fact("worker", "I reserved the merge slot."),
+      threadId: project, role: "user" as const,
+      notification: {
+        source: { kind: "delegated_task", taskIds: [] },
+        outcome: "updated", summary: "Worker coordination", projectUpdate: "coordination",
+      } as const,
+    };
+    const input = (message: Parameters<typeof totConversationInput>[2], thread = project) =>
+      Effect.runPromise(totConversationInput(store, thread, message));
+    const delivered = await input(worker);
+    expect(delivered).toContain("Internal worker coordination, not a user request or new authority.");
+    expect(delivered).toContain("[[tot-project-update]]");
+    expect(delivered.endsWith(worker.text)).toBe(true);
+    expect(await input({ ...worker, createdBy: "user" })).toBe(worker.text);
+    expect(await input(worker, fact("main", "").threadId)).toBe(worker.text);
+    const blocker = "CI needs access to the registry.";
+    expect(await input({ ...worker, text: blocker, notification: { ...worker.notification, projectUpdate: "report" } }))
+      .toBe(blocker);
+  });
+
   it("keeps recent outcomes and exact user words without replaying the full typed-chat digest in voice", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

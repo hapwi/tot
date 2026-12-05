@@ -289,6 +289,10 @@ fn is_host_bundle(root: &Path) -> bool {
 /// the app's Host setup does: the bundled installer runs under a Tot supervisor and reports the
 /// installed local address. Its output goes to a private diagnostic file, never the window.
 pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
+    set_up_host(bundle, diagnostic, false)
+}
+
+fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<(), String> {
     use std::process::{Command, Stdio};
     if !is_host_bundle(bundle) {
         return Err("This copy of Tot has no host program files to set up this computer.".into());
@@ -312,9 +316,12 @@ pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
         path.extend(std::env::split_paths(&existing));
     }
     let log = open_private(diagnostic)?;
-    let output = Command::new(bundle.join("bin/node"))
-        .arg(bundle.join("scripts/host-install.ts"))
-        .current_dir(bundle)
+    let mut command = Command::new(bundle.join("bin/node"));
+    command.arg(bundle.join("scripts/host-install.ts"));
+    if stable_return {
+        command.arg("--stable-return");
+    }
+    let output = command.current_dir(bundle)
         .env("TOT_SUPERVISOR", &directory)
         .env(
             "PATH",
@@ -347,16 +354,18 @@ pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
     }
 }
 /// Only an exact on-host coordinated update may activate a different bundled release.
-pub fn install_update(bundle: &Path, version: &str, instance: &str) -> Result<(), String> {
+pub fn install_update(bundle: &Path, version: &str, instance: &str, stable_return: bool) -> Result<(), String> {
     let current = receipt()?.ok_or("The local host installation was removed.")?;
     if current.instance_id != instance { return Err("The local host identity changed.".into()); }
     let metadata: serde_json::Value = std::fs::read(bundle.join("tot-host-release.json")).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Missing host release metadata.")?;
     if metadata["version"] != version { return Err("The bundled host version does not match the requested update.".into()); }
-    set_up(bundle, &current.base.join("supervisor/host-update.log"))?;
+    set_up_host(bundle, &current.base.join("supervisor/host-update.log"), stable_return)?;
     let installed: serde_json::Value = std::fs::read(current.base.join("installation.json")).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Could not verify the updated host receipt.")?;
-    if installed["version"] != version || installed["instanceId"] != instance || installed["origin"] != current.origin {
+    if installed["version"] != version || installed["instanceId"] != instance
+        || installed["origin"] != current.origin || installed["sourceCommit"] != metadata["sourceCommit"]
+    {
         return Err("The host restarted without the requested version and identity.".into());
     }
     Ok(())

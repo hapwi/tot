@@ -80,7 +80,7 @@ test("infoPlist writes expected Mac app metadata and escapes XML", () => {
   assert.equal(readPlistString(xml, "CFBundleDisplayName"), "Tot Development 0123456789ab & <test>");
   assert.equal(readPlistString(xml, "LSMinimumSystemVersion"), MAC_MINIMUM);
   assert.equal(readPlistString(xml, "NSPrincipalClass"), "NSApplication");
-  assert.equal(readPlistString(xml, "NSMicrophoneUsageDescription"), "Talk with Tot in Live Voice.");
+  assert.equal(readPlistString(xml, "NSMicrophoneUsageDescription"), "Dictate a message or talk with Tot in Live Voice.");
   assert.match(xml, /<key>NSHighResolutionCapable<\/key>\s*<true\/>/);
   assert.match(xml, /<key>NSSupportsAutomaticGraphicsSwitching<\/key>\s*<true\/>/);
 });

@@ -65,6 +65,20 @@ export function recentProjectRuns(
     }));
 }
 
+export function settledWorkerShell(thread: ShellThread) {
+  if (thread.archivedAt || thread.deletedAt || thread.settledOverride === "active" ||
+      (!thread.settledAt && thread.settledOverride !== "settled") ||
+      thread.lineage.relationshipToParent !== "subagent" || !thread.lineage.parentThreadId)
+    return null;
+  return {
+    threadId: thread.id,
+    projectId: thread.projectId,
+    parentThreadId: thread.lineage.parentThreadId,
+    title: thread.title || "Worker thread",
+    settledAt: thread.settledAt ?? thread.updatedAt,
+  };
+}
+
 export function projectWorkerThreads(
   projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
   threads: readonly ShellThread[],
@@ -290,12 +304,14 @@ export function projectWorkerReport(projection: ChatProjection, taskId: unknown)
     item.threadId === projection.thread.id && item.childThreadId,
   );
   if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
+  const hasResult = terminalRunStatuses.has(task.status);
   return {
     taskId: task.id,
     childThreadId: task.childThreadId,
     status: task.status,
-    workState: terminalRunStatuses.has(task.status) ? "result_available" : "working",
+    workState: hasResult ? "result_available" : "working",
     summary: task.result,
+    ...(hasResult && task.nativeFailureEvidence ? { nativeFailureEvidence: task.nativeFailureEvidence } : {}),
     readOnly: true,
   };
 }

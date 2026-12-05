@@ -1,4 +1,6 @@
 pub(crate) mod add_project;
+pub(crate) mod project_palette;
+mod settled_workers;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
 use super::{Page, State};
@@ -6,12 +8,14 @@ use crate::{
     activity,
     decisions::{self, DecisionTarget, DrawerScope},
     desktop_surfaces::{self, DesktopSurface},
-    host::{Channel, Persona, PersonaThread, Worker},
+    host::{Channel, Persona, PersonaThread, UnfinishedTarget, UnfinishedWork, Worker},
     icons, outbox, project_pin, provider_icons,
     work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
 use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, icon, row, text, text_input};
 
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod composer_dictation;
 mod composer_files;
 pub(crate) mod composer_commands;
 pub(crate) mod chat_media;
@@ -19,6 +23,9 @@ mod chat_media_cache;
 mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
+mod merge_events;
+mod worker_activity;
+mod worker_header;
 mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
@@ -32,8 +39,6 @@ pub(crate) mod voice_strip {
     pub(crate) type Call = std::convert::Infallible;
     #[derive(Default)]
     pub(crate) struct OverlayPosition;
-    pub(super) fn can_start(_: &State) -> bool { false }
-    pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
@@ -374,21 +379,6 @@ fn selected_fill(node: El, c: &Colors) -> El {
     }
 }
 
-/// A compact lit capsule. The capsule is the hit target, so hover, focus and the pointer
-/// all follow what the user sees.
-fn capsule(target: El, c: &Colors) -> El {
-    target
-        .px(9.)
-        .gap(6.)
-        .items_center()
-        .radius(8.)
-        .continuous_corners()
-        .fill(c.card)
-        .hover_fill(c.hover)
-        .border_gradient(1., c.edge_top, c.edge)
-        .cursor(Cursor::Pointer)
-}
-
 /// A compact return control sunk into its panel: a dark inner well with a deeper top and side
 /// edge and a faint lit lower rim. The well is the hit target.
 fn recessed(target: El, c: &Colors) -> El {
@@ -456,7 +446,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
         Page::Persona { id, .. } => format!("persona/{id}"),
-        Page::Worker { thread, .. } => format!("worker/{thread}"),
+        Page::Worker { thread, .. } | Page::WorkerReference { thread, .. } => format!("worker/{thread}"),
     };
     let selected = conversation_shown(s) && page == s.page;
     let button = row()
@@ -542,6 +532,7 @@ fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
 
 /// How long the worker has run (frozen once it stopped), by the host's clock.
 fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
+    if worker.run.paused || worker.run.status == "paused" { return Some("Paused".into()); }
     match worker.run.status.as_str() {
         "stopped" | "cancelled" | "canceled" | "interrupted" => return Some("Stopped".into()),
         "completed" | "finished" | "done" => return Some("Finished".into()),
@@ -577,15 +568,35 @@ fn subagent_indicator(text_value: &str, thread_id: &str, c: &Colors) -> El {
 
 /// The footer keeps the title clear of the model and clock, even on a narrow card.
 fn worker_footer(s: &State, worker: &Worker, status: &str, role: Option<&str>, c: &Colors) -> El {
+    worker_footer_with_status(
+        s, worker, role, activity::status_slot(&s.activity, status, 13., 14., c), elapsed_text(s, worker), c,
+    )
+}
+
+fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c: &Colors) -> El {
+    if !active {
+        return worker_footer(s, worker, status, None, c);
+    }
+    let color = if status == "Working" { c.working } else { c.secondary };
+    let lead = row().gap(5.).items_center().shrink().min_w(0.)
+        .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
+        .child(label(status, BADGE, color).shrink().min_w(0.).max_lines(1));
+    let elapsed = elapsed_text(s, worker).filter(|text| text != status);
+    worker_footer_with_status(s, worker, None, lead, elapsed, c)
+}
+
+fn worker_footer_with_status(
+    s: &State, worker: &Worker, role: Option<&str>, status: El, elapsed: Option<String>, c: &Colors,
+) -> El {
     let mut footer = row().w_full().items_center().gap(6.)
-        .child(activity::status_slot(&s.activity, status, 13., 14., c))
+        .child(status)
         .child(agent_line(s, worker, c));
     if let Some(role) = role { footer = footer.child(role_pill(role, c)); }
     if let Some(subagents) = subagent_text(worker) {
         footer = footer.child(subagent_indicator(&subagents, &worker.thread_id, c));
     }
     footer = footer.child(el().grow(1.));
-    if let Some(time) = elapsed_text(s, worker) {
+    if let Some(time) = elapsed {
         footer = footer.child(label(&time, CODE_META, c.muted)
             .key(format!("elapsed/{}", worker.thread_id)));
     }
@@ -719,9 +730,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
 
-/// The phone sits before the unread dot, so the dot keeps the row's trailing edge like other
-/// rows' and stays put while the phone fades in beside it. The cluster stays when empty, so a
-/// call's start removes the phone at once rather than fading its whole cluster out.
+/// The phone sits before the unread dot so the dot keeps the row's trailing edge.
 fn home_trailing(s: &State, c: &Colors) -> El {
     row().items_center().gap(4.)
         .children(voice_strip::sidebar_call_button(s, c))
@@ -820,6 +829,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             s.surfaces.close();
             s.leave_for_surface();
             s.in_flight = true;
+            if !s.refresh.is_pending() { s.refresh_catalog(); }
         })
         .child(
             rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
@@ -900,71 +910,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     projects_header = projects_header.child(add_project::button(s, c));
     nav = nav.child(projects_header);
 
-    let mut search_bar = row()
-        .w_full()
-        .h(if narrow { 42. } else { 30. })
-        .pl(RAIL_ROW_PAD)
-        .pr(if s.project_filter.text.is_empty() {
-            9.
-        } else {
-            3.
-        })
-        .gap(10.)
-        .items_center()
-        .fill(c.search)
-        .radius(8.)
-        .continuous_corners()
-        .border_gradient(1., c.edge, c.edge_soft)
-        .child(rail_mark(glyph(&icons::SEARCH, 13., c.muted)))
-        .child(
-            text_input(&s.project_filter, NAV_ITEM)
-                .on_input_key(|s: &mut State, ev, tx| {
-                    // Escape clears the filter first, then leaves the field.
-                    if ev.key == Key::Escape && !s.project_filter.text.is_empty() {
-                        s.project_filter = rune::TextEdit::new("");
-                        return true;
-                    }
-                    if ev.key == Key::Escape {
-                        tx.blur();
-                        return true;
-                    }
-                    false
-                })
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .h(28.)
-                .py(5.)
-                .key("project-search")
-                .color(c.text)
-                .label("Find a project")
-                .placeholder(
-                    "Find a project…",
-                    c.muted,
-                )
-                .on_edit(|s: &mut State| &mut s.project_filter),
-        );
-    if !s.project_filter.text.is_empty() {
-        search_bar = search_bar.child(
-            el().size(24., 24.)
-                .center()
-                .radius(6.)
-                .hover_fill(c.hover)
-                .role("button")
-                .label("Clear project filter")
-                .focusable(true)
-                .child(glyph(&icons::CLEAR, 11., c.muted))
-                .on_press(|s: &mut State| {
-                    s.project_filter = rune::TextEdit::new("");
-                }),
-        );
-    }
-    if !narrow && s.project_filter.text.is_empty() {
-        search_bar = search_bar.child(el().px(5.).py(1.).radius(4.).fill(c.well)
-            .border_gradient(1., c.edge, c.edge_soft)
-            .child(label(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }, META, c.muted)));
-    }
-    nav = nav.child(search_bar);
+    nav = nav.child(project_palette::trigger(c, narrow, s.palette.open));
 
     // The list scrolls inside a recessed well that shrinks before the footer does, so Usage
     // and Settings stay put however many projects there are. Rows fade out before they reach
@@ -984,12 +930,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    let filter = s.project_filter.text.trim().to_lowercase();
     let mut visible = 0;
     for p in &s.catalog.project_bots {
-        if !p.name.to_lowercase().contains(&filter) {
-            continue;
-        }
         let selected = conversation_shown(s)
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
@@ -1046,9 +988,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if let Some(err) = &s.catalog_error {
         projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
     } else if visible == 0 {
-        let msg = if !filter.is_empty() {
-            "No matching projects"
-        } else if s.refresh.is_pending() {
+        let msg = if s.refresh.is_pending() {
             "Loading…"
         } else {
             "No projects"
@@ -1361,7 +1301,38 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .child(body)), c)
 }
 
+fn unfinished_row(s: &State, work: &UnfinishedWork, c: &Colors) -> El {
+    let project = work.project_id.as_ref().and_then(|id|
+        s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)));
+    let status = project.map_or_else(|| work.status.clone(), |p| format!("{} · {}", p.name, work.status));
+    let description = format!("{}. {}. {}", work.title, status, work.reason);
+    let status_color = if work.status == "In review" { c.secondary } else { c.paused };
+    let content = col().grow(1.).min_w(0.).gap(3.)
+        .child(label(&work.title, LABEL, c.text).w_full().max_lines(2))
+        .child(label(&status, META, status_color).w_full().max_lines(2))
+        .child(label(&work.reason, META, c.secondary).w_full().wrap());
+    let item = row().key(format!("unfinished/{}", work.id)).w_full()
+        .items_center().gap(8.).px(8.).py(7.).radius(8.).child(content);
+    let item = match &work.target {
+        Some(UnfinishedTarget::PullRequest { url })
+            if reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https") => {
+            let url = url.clone();
+            item.help("Open pull request")
+                .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| { let _ = tx.open_url(&url); })
+        }
+        Some(UnfinishedTarget::Worker { thread_id }) if let Some(project) = project => {
+            let page = Page::Worker { project: project.id.clone(), thread: thread_id.clone() };
+            item.help("Open worker thread").on_press(move |s: &mut State| s.open(page.clone()))
+        }
+        _ => return item,
+    };
+    item.role("button").label(description).focusable(true).cursor(Cursor::Pointer)
+        .hover_fill(c.well_hover).child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted).a11y_hidden())
+}
+
 fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+    let unfinished = s.catalog.unfinished_work.as_deref()
+        .filter(|items| s.catalog_error.is_none() && !items.is_empty());
     let mut needs_you = 0usize;
     let mut paused = 0usize;
     let mut queued = 0usize;
@@ -1409,7 +1380,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     // Header text lines up with the project rows: the list's side padding, the group's
     // 4pt inset and the rows' 8pt padding, inside the same 720pt column.
     let side = if narrow { 6. } else { 24. };
-    let heading = row()
+    let mut heading = row()
         .key("flight-heading")
         .w_full()
         .max_w(720.)
@@ -1417,8 +1388,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .px(12.)
         .pl(if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. })
         .gap(8.)
-        .items_center()
-        .child(summary);
+        .items_center();
+    if unfinished.is_some() {
+        heading = heading.child(label("In flight", TITLE, c.text)).child(el().grow(1.));
+    }
 
     let mut top = col()
         .w_full()
@@ -1430,7 +1403,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
-    let header = if has_summary { Some(top.child(heading)) } else if s.embedded || docked { Some(top) } else { None };
+    let header = if unfinished.is_some() || has_summary { Some(top.child(heading.child(summary))) }
+        else if s.embedded || docked { Some(top) } else { None };
 
     let mut list = col()
         .grow(1.)
@@ -1460,6 +1434,11 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         list = list.child(section);
     }
     let mut groups = 0;
+    if let Some(work) = unfinished {
+        list = list.child(well(col().key("unfinished-work"), c, 12.).w_full().max_w(720.)
+            .padding(4.).gap(2.).children(work.iter().map(|item| unfinished_row(s, item, c))));
+        groups += 1;
+    }
     for p in s.catalog.personas.iter().filter(|p| p.status().is_some()) {
         let mut rows = p.threads.iter().filter(|t| t.status().is_some()).peekable();
         let targets = if rows.peek().is_none() { Vec::from([None]) } else { rows.map(Some).collect() };
@@ -1522,7 +1501,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .padding(4.)
             .child(selected_fill(lead, c));
         for (worker, status) in active {
-            group = group.child(worker_button(s, p, worker, status, c, narrow));
+            let item = worker_button(s, p, worker, status, c, narrow);
+            group = group.child(if status == "Paused" {
+                item.child(label("Waiting to resume.", META, c.secondary))
+            } else { item });
         }
         list = list.child(group);
         groups += 1;
@@ -1595,32 +1577,109 @@ fn open_channels(c: &Colors) -> El {
 #[path = "workspace_view/team_tests.rs"]
 mod team_tests;
 
-/// The project roster. `dismiss` adds a Close control for the roster shown in place of the
-/// conversation (narrow windows, beside the Work area); the wide split keeps it permanently.
-fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, docked: bool) -> El {
+struct TeamRoster<'a> {
+    workers: Vec<(&'a Worker, Option<&'static str>)>,
+    running: usize,
+    current: bool,
+}
+
+impl<'a> TeamRoster<'a> {
+    fn new(s: &State, project: &'a Channel) -> Self {
+        let current = s.catalog_error.is_none() && s.catalog.activity_workers_current != Some(false);
+        let workers: Vec<_> = project.workers.iter().map(|worker| {
+            let mut state = s.decisions.reconcile_run_activity(&worker.thread_id, &worker.run);
+            if state == Some("Working") && (!current || s.catalog.activity_workers.as_ref()
+                .is_some_and(|active| !active.iter().any(|w| w.thread_id == worker.thread_id)))
+            {
+                state = Some("Status unavailable");
+            }
+            (worker, state)
+        }).collect();
+        let running = workers.iter().filter(|(_, state)| *state == Some("Working")).count();
+        Self { workers, running, current }
+    }
+
+    fn running_label(&self) -> String {
+        format!("{} running", self.running)
+    }
+}
+
+fn team_morph(face: El, project: &Channel, motion: bool) -> El {
+    if motion {
+        face.matched(format!("team-inset/{}", project.id))
+            .matched_in_place()
+            .matched_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT))
+    } else {
+        face
+    }
+}
+
+fn team_live_count(roster: &TeamRoster<'_>, compact: bool, c: &Colors) -> El {
+    let text = if compact { roster.running.to_string() } else { roster.running_label() };
+    row().h(19.).px(6.).gap(4.).items_center()
+        .radius(5.).continuous_corners().fill(c.working_bg)
+        .child(el().size(5., 5.).radius(3.).fill(c.working))
+        .child(label(&text, BADGE, c.working))
+}
+
+fn open_team_button(s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, motion: bool) -> El {
+    let accessible = if roster.running > 0 {
+        format!("Show project team, {}", roster.running_label())
+    } else {
+        "Show project team".to_owned()
+    };
+    let face = team_morph(
+        well(el().key("team-inset-button").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c, 9.)
+            .hover_fill(c.well_hover),
+        p,
+        motion,
+    );
+    let mut contents = row().h(28.).px(8.).gap(6.).items_center()
+        .child(face.a11y_hidden())
+        .child(glyph(&icons::IN_FLIGHT, 14., c.secondary).a11y_hidden())
+        .child(label("Team", NAV, c.text).a11y_hidden());
+    if roster.running > 0 {
+        contents = contents.child(team_live_count(roster, true, c).key("team-trigger-count").a11y_hidden());
+    }
+    row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
+        .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").label(accessible).focusable(true).press_on_return()
+        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+            s.show_team = true;
+            tx.focus_when_shown("close-team", tx.by_keys());
+        })
+        .child(contents.transition(rune::Transition::none()))
+}
+
+fn close_team(s: &mut State, tx: &mut rune::Tx) {
+    s.show_team = false;
+    tx.focus_when_shown("open-team", tx.by_keys());
+}
+
+/// The split roster is permanent. Only the dismissible inset takes over the conversation.
+fn project_team(
+    s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
+    dismiss: bool, docked: bool, motion: bool,
+) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
-        pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
+        pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             if ev.key != Key::Escape || ev.mods.cmd || ev.mods.shift || ev.mods.alt || ev.mods.ctrl {
                 return false;
             }
-            s.show_team = false;
+            close_team(s, tx);
             true
         });
     }
+    let mut body = col().key("team-body").w_full().h_full().clip_rounded(PANEL_RADIUS);
     if s.embedded {
-        pane = pane.child(row().w_full().px(4.).child(open_channels(c)));
+        body = body.child(row().w_full().px(4.).child(open_channels(c)));
     }
-    let active_count = p
-        .workers
-        .iter()
-        .filter(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run).is_some())
-        .count();
     let mut header = panel_header(c)
         .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
-        .child(label("Project team", TITLE, c.text));
-    if active_count > 0 {
-        header = header.child(label(&active_count.to_string(), META, c.muted));
+        .child(label("Project team", TITLE, c.text).min_w(0.).shrink().max_lines(1));
+    if roster.running > 0 {
+        header = header.child(team_live_count(roster, false, c).key("team-running-count"));
     }
     if dismiss {
         let size = if s.embedded { 44. } else { 28. };
@@ -1632,11 +1691,12 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, d
                 .label("Close project team")
                 .help("Close · Esc")
                 .focusable(true)
-                .on_press(|s: &mut State| s.show_team = false)
+                .press_on_return()
+                .on_press_tx(close_team)
                 .child(glyph(&icons::CLEAR, 12., c.secondary)),
         );
     }
-    pane = pane.child(header);
+    body = body.child(header);
     let row_h = if s.embedded { 52. } else { 44. };
     let project = Page::Project(p.id.clone());
     let mut bot = row()
@@ -1679,17 +1739,13 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, d
         .clip_fade_linear(0., 6., 0., 12.)
         .scroll(ScrollSpec::default())
         .child(bot);
-    let section = |name: &str, count: usize| {
-        row()
-            .w_full()
-            .px(8.)
-            .pt(16.)
-            .pb(5.)
-            .gap(6.)
-            .items_center()
-            .child(label(name, SECTION, c.muted))
-            .child(label(&count.to_string(), META, c.muted.alpha(0.7)))
+    let section = |name: &str| {
+        row().w_full().px(8.).pt(14.).pb(5.)
+            .child(label(name, SECTION, c.secondary))
     };
+    if !roster.current {
+        list = list.child(section("Worker status unavailable"));
+    }
     if let Some(err) = &s.worker_action_error {
         list = list.child(
             row()
@@ -1704,27 +1760,27 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, d
         );
     }
     let worker_busy = s.worker_action.is_pending();
-    for active in [true, false] {
-        let workers: Vec<_> = p
-            .workers
-            .iter()
-            .filter(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run).is_some() == active)
-            .collect();
-        if workers.is_empty() {
+    let groups = [
+        (Some(true), None),
+        (Some(false), Some("Pending work")),
+        (None, Some("Recent work")),
+    ];
+    for (working, title) in groups {
+        let workers = roster.workers.iter().copied()
+            .filter(|(_, state)| state.map(|state| state == "Working") == working);
+        let mut workers = workers.peekable();
+        if workers.peek().is_none() {
             continue;
         }
-        list = list.child(section(
-            if active { "In progress" } else { "Recent work" },
-            workers.len(),
-        ));
-        let mut group = well(col(), c, 11.).w_full().gap(2.).padding(3.);
-        for worker in workers {
+        list = list.child(if let Some(title) = title { section(title) } else { el().h(8.) });
+        let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
+        for (worker, active_state) in workers {
             let page = Page::Worker {
                 project: p.id.clone(),
                 thread: worker.thread_id.clone(),
             };
-            let state = s.decisions.reconcile_run_activity(&worker.thread_id, &worker.run)
-                .unwrap_or_else(|| worker.run.status_label());
+            let active = active_state.is_some();
+            let state = active_state.unwrap_or_else(|| worker.run.status_label());
             let title = worker.task_title();
             let model = worker_model_label(worker);
             let provider = worker.run.driver_kind.as_deref().map_or("Unknown provider", driver_label);
@@ -1831,17 +1887,19 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, d
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else { c.well_hover })
+                .hover_fill(if selected { c.active } else if working == Some(true) { c.working_bg.mix(c.hover, 0.25) } else { c.well_hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
-                .focusable(true).cursor(Cursor::Pointer)
+                .focusable(true).press_on_return().cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| {
                     s.confirm_delete_worker = None;
                     s.open(page.clone());
                 })
-                .child(heading).child(worker_footer(s, worker, state, None, c));
+                .child(heading).child(team_worker_footer(s, worker, state, active, c));
             if selected {
                 item = selected_fill(item, c);
+            } else if working == Some(true) {
+                item = item.fill(c.working_bg.mix(c.well, 0.45)).border(1., c.working.alpha(0.2));
             } else {
                 item = item.border(1., rune::Color { r: 0., g: 0., b: 0., a: 0. });
             }
@@ -1849,14 +1907,32 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool, d
         }
         list = list.child(group);
     }
-    if p.workers.is_empty() {
+    list = list.children(settled_workers::section(s, p, c));
+    if p.workers.is_empty() && p.settled_workers.is_empty() {
         list = list.child(el().key("team-empty").pt(12.).child(empty_state(
             c,
             &icons::IN_FLIGHT,
             "No workers yet",
         )));
     }
-    panel_frame(pane.child(list), c)
+    let face = panel_frame(
+        el().key("team-inset-pane").pin(Some(0.), Some(0.), Some(0.), Some(0.)),
+        c,
+    );
+    let body = body.child(list);
+    let body = if dismiss && motion {
+        body.transition(rune::Transition::opacity())
+            .enter_delay(0.08)
+            .transition_motion(
+                rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
+                rune::Curve::tween(0.08, rune::Easing::EASE_IN),
+            )
+    } else {
+        body.transition(rune::Transition::none())
+    };
+    pane.transition(rune::Transition::none())
+        .child(team_morph(face, p, dismiss && motion).a11y_hidden())
+        .child(body)
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1949,9 +2025,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.browser.voice_overlay(None);
         }
         window = window.children(voice_overlay);
-        if s.add_project.open {
-            window = window.child(add_project::overlay(s, &c, narrow));
-        }
         if s.surfaces.sidebar_update_open() {
             window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
@@ -2018,10 +2091,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             ));
         }
-        window.children(composer_files::viewer(s, &c, window_size))
+        if s.palette.open || s.add_project.open {
+            window = window.child(project_palette::overlay(
+                s, &c, window_size, [top, right, bottom.max(keyboard), left], narrow,
+            ));
+        }
+        window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
-    // Panels beside the rail move and resize on the rail's spring, whichever input (the
-    // toggle, ⌘B, ⌘K) showed or hid it.
+    // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
     let slot = |pane: El| pane.frame_motion(rail_motion);
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
@@ -2154,7 +2231,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         (s.persona(id), thread.as_deref())
     } else { (None, None) };
     let project = match &s.page {
-        Page::Main | Page::Persona { .. } => None,
+        Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
@@ -2165,31 +2242,35 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.
     };
-    if let Some(p) = project {
+    let roster = project.map(|p| TeamRoster::new(s, p));
+    let team_motion = !reduced_motion && s.surfaces.motion_enabled();
+    if let Some((p, roster)) = project.zip(roster.as_ref()) {
         // Team takes the conversation's place, beside the Work area when it's split there, so
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, &c, bench_row - bench_width, true, docked);
+                let team = project_team(s, p, roster, &c, bench_row - bench_width, true, docked, team_motion);
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()) } else { root };
                 return finish(root, None, dock);
             }
-            return finish(root.child(slot(project_team(s, p, &c, content_width, true, docked))), None, dock);
+            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, true, docked, team_motion))), None, dock);
         }
         if split {
-            root = root.child(slot(project_team(s, p, &c, team_width, false, docked)));
+            root = root.child(slot(project_team(s, p, roster, &c, team_width, false, docked, team_motion)));
         }
     }
-    let in_worker = matches!(s.page, Page::Worker { .. });
+    let in_worker = s.page.is_worker();
     let worker = match &s.page {
         Page::Worker { thread, .. } => {
             project.and_then(|p| p.workers.iter().find(|w| &w.thread_id == thread))
         }
         _ => None,
     };
-    let worker_status = || in_worker.then(|| {
-        let status = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+    let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
+        let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
+            project.is_some_and(|p| p.settled_workers.iter().any(|w| &w.thread_id == thread)));
+        let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., 24., &c)
             .key("worker-header-status").role("status").label(status)
@@ -2199,7 +2280,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Main => "Tot",
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
-        Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
+        Page::Worker { .. } | Page::WorkerReference { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
 
     let pip = mini.then(|| s.work_area_state.mini_chat.frame(work_area_size));
@@ -2273,11 +2354,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
-    if !split
-        && in_worker
-        && let Some(p) = project
-    {
-        let target = Page::Project(p.id.clone());
+    if !split && in_worker {
+        let (target, name) = project.map_or((Page::Main, "Tot"), |p| (Page::Project(p.id.clone()), p.name.as_str()));
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
@@ -2285,13 +2363,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .min_w(0.)
                 .role("button")
-                .label(format!("Open project {}", p.name))
+                .label(project.map_or_else(|| "Back to Tot".into(), |p| format!("Open project {}", p.name)))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.open(target.clone()))
                 .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15))
                 .child(mark(s, project, 16., &c))
                 .child(
-                    label(&p.name, META, c.secondary)
+                    label(name, META, c.secondary)
                         .shrink()
                         .min_w(0.)
                         .max_lines(1),
@@ -2403,84 +2481,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         heading = heading.child(el().grow(1.));
     }
-    if in_worker {
-        heading = heading.children(turn_control::button(s, &c));
+    let compact_actions = header_width < 425.;
+    let mut worker_actions = in_worker.then(|| worker_header::actions(s, project, worker, compact_actions, &c)).flatten();
+    if !compact_actions {
+        heading = heading.children(worker_actions.take());
     }
-    if in_worker
-        && s.can_operate
-        && let (Some(proj), Some(w)) = (project, worker)
-    {
-        let confirming = s.confirm_delete_worker.as_deref() == Some(w.thread_id.as_str());
-        let busy = s.worker_action.is_pending();
-        if confirming {
-            let pid = proj.id.clone();
-            let tid = w.thread_id.clone();
-            heading = heading
-                .child(
-                    row()
-                        .key("worker-header-delete-confirm")
-                        .h(28.)
-                        .px(10.)
-                        .items_center()
-                        .justify_center()
-                        .radius(7.)
-                        .continuous_corners()
-                        .fill(c.error)
-                        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
-                        .role("button")
-                        .label("Confirm delete worker")
-                        .focusable(true)
-                        .disabled(busy)
-                        .on_press(move |s: &mut State| {
-                            s.dismiss_worker_thread(pid.clone(), tid.clone());
-                        })
-                        .child(label("Delete worker", META, c.on_action)),
-                )
-                .child(capsule(
-                    row()
-                        .key("worker-header-delete-cancel")
-                        .h(28.)
-                        .role("button")
-                        .label("Cancel")
-                        .focusable(true)
-                        .on_press(|s: &mut State| s.confirm_delete_worker = None)
-                        .child(label("Cancel", META, c.secondary)),
-                    &c,
-                ));
-        } else {
-            let tid = w.thread_id.clone();
-            heading = heading.child(capsule(
-                row()
-                    .key("worker-header-delete")
-                    .h(28.)
-                    .role("button")
-                    .label("Delete worker")
-                    .help("Delete this worker, clean up leftovers, and tell the project bot to forget it")
-                    .focusable(true)
-                    .disabled(busy)
-                    .on_press(move |s: &mut State| s.confirm_delete_worker = Some(tid.clone()))
-                    .child(glyph(&icons::CLEAR, 12., c.secondary))
-                    .child(label("Delete", META, c.secondary)),
-                &c,
-            ));
-        }
-    }
-    if !split && project.is_some() {
-        let team_face = capsule(
-            row().h(28.)
-                .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
-                .child(label("Team", if s.embedded { META } else { NAV }, c.text)),
-            &c,
-        );
-        heading = heading.child(row().key("open-team")
-            .h(if s.embedded { 44. } else { 28. }).items_center()
-            .role("button").label("Show project team").focusable(true)
-            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-                s.show_team = true;
-                tx.focus_when_shown("close-team", false);
-            })
-            .child(team_face));
-
+    if !split && let Some((p, roster)) = project.zip(roster.as_ref()) {
+        heading = heading.child(open_team_button(s, p, roster, &c, team_motion));
     }
     if matches!(s.page, Page::Project(_))
         && let Some((project, project_id)) = project.and_then(|p| p.project_id.as_ref().map(|id| (p, id)))
@@ -2505,7 +2512,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([0., 0., 1., 0.], c.edge_soft);
     let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
         else { header.items_center() };
-    let header = header.child(header_col.child(heading));
+    let header_col = header_col.child(heading).children(
+        worker_actions.map(|actions| row().w_full().justify_end().child(actions)),
+    );
+    let header = header.child(header_col);
 
     // A scroll view's extent ends at its last child, not its padding, so a real trailing
     // spacer (below) gives the last message its room above the composer. The bottom fade only
@@ -2524,7 +2534,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset(move |pos| transcript_scroll.set([pos.offset[1], pos.max[1]]))
+        .on_scroll_offset(move |pos| {
+            let end = pos.max[1];
+            let offset = pos.offset[1];
+            let reached_end_by_hand = offset + 1. >= end
+                && (matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum)
+                    || transcript_scroll.get().is_some_and(|previous|
+                        previous.reached_end_by_hand && (previous.end - end).abs() < 1.));
+            transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, reached_end_by_hand }));
+        })
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
             let changed = s.away_from_latest == at;
@@ -2551,12 +2569,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .paragraph_margin(0., 10.);
 
     let mut previous_speaker = None;
+    let mut previous_project_reply = None;
+    let mut merge_run = None;
+    let mut latest_user_run = None;
+    let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
+    let opening = s.transcript_opening.is_some();
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,
     };
-    if s.older.is_some() {
+    if !opening && s.older.is_some() {
         let loading = s.earlier.is_pending();
         transcript = transcript.child(
             row()
@@ -2579,12 +2602,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label(if loading { "Loading…" } else { "Load earlier" }, LABEL, c.secondary)),
         );
     }
-    if in_worker && s.history_error.is_none() {
-        let notice = if s.worker_history_cached {
-            Some(("worker-history-cached", "Refreshing worker history…"))
-        } else if !s.history_loaded && s.history_pending() {
-            Some(("worker-history-loading", "Loading worker history…"))
-        } else if s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
+    if s.history_error.is_none() {
+        let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
+            Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
+        } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
             Some(("worker-history-empty", "No visible messages yet."))
         } else { None };
         if let Some((key, text)) = notice {
@@ -2592,7 +2613,34 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .role("status").w(column).py(6.));
         }
     }
-    for (index, message) in s.older_messages.iter().chain(&s.messages).enumerate() {
+    let project_chat = matches!(s.page, Page::Project(_));
+    let mut entries = s.older_messages.iter().chain(&s.messages)
+        .take(if opening { 0 } else { usize::MAX }).enumerate().peekable();
+    let mut latest_has_live_work = false;
+    while let Some((index, message)) = entries.next() {
+        let entry = entry_key(message, index);
+        if in_worker && let Some(first) = &message.worker_activity {
+            let run = message.thread_run();
+            let mut activity = vec![first];
+            while run.is_some() && entries.peek().is_some_and(|(_, next)| {
+                next.thread_run() == run && next.worker_activity.is_some()
+            }) {
+                activity.push(entries.next().unwrap().1.worker_activity.as_ref().unwrap());
+            }
+            latest_has_live_work = activity.iter().any(|step| step.active);
+            transcript = transcript.child(worker_activity::group(s, &entry, &activity, column, &c));
+            previous_speaker = None;
+            rendered_entries += 1;
+            continue;
+        }
+        if !message.merged_pull_requests.is_empty() {
+            transcript = transcript.child(merge_events::row(message, &entry, column, &c));
+            merge_run = message.thread_run().filter(|_| message.merge_starts_run);
+            previous_speaker = None;
+            previous_project_reply = None;
+            rendered_entries += 1;
+            continue;
+        }
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
             continue;
         };
@@ -2600,14 +2648,36 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
             transcript = transcript.child(row().key("unread-divider").w(column).min_h(18.)
                 .items_center().gap(10.).role("separator").label("New messages")
-                .child(line()).child(label("New messages", META, c.accent)).child(line()));
+                .child(line()).child(label("New messages", META, c.prose)).child(line()));
             unread_before = None;
             previous_speaker = None;
+            previous_project_reply = None;
+            merge_run = None;
         }
+        latest_has_live_work = message.streaming;
         let mine = speaker == "You" && message.role == "user";
         let sender_id = message.assistant_sender();
-        let speaker_group = (sender_id, speaker);
-        let entry = entry_key(message, index);
+        let main = s.page == Page::Main;
+        let main_assistant = main && message.role == "assistant";
+        if main && mine {
+            latest_user_run = message.run_id.as_deref();
+            user_runs.extend(latest_user_run);
+        }
+        let reply_run = if main_assistant { message.run_id.as_deref() } else { None };
+        let speaker_group = (sender_id, speaker, reply_run);
+        let same_speaker_group = previous_speaker == Some(speaker_group);
+        let earlier_request = sender_id.is_none() && !same_speaker_group
+            && reply_run.is_some_and(|run| {
+                latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
+            });
+        let project_reply = if project_chat && message.role == "assistant" {
+            message.thread_run().map(|run| (run, sender_id))
+        } else {
+            None
+        };
+        let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
+        let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
+        if !follows_merge { merge_run = None; }
         let handoff = (in_worker || project.is_some()) && message.is_handoff();
         let build_entry = || {
             let mut item = col()
@@ -2615,6 +2685,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(column)
                 .gap(6.)
                 .items_start();
+            if follows_merge {
+                item = item.mt(-9.).pl(11.).border_sides([0., 0., 0., 1.], c.edge_top);
+            } else if continues_project_reply {
+                item = item.mt(-8.);
+            }
             if mine || handoff {
                 item = item.items_end();
                 if handoff {
@@ -2643,7 +2718,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
-                if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+                if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -2657,8 +2732,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
                     }
+                    if earlier_request {
+                        heading = heading.child(label("Earlier request", META, c.secondary)
+                            .key(format!("{entry}/earlier-request")).max_lines(1));
+                    }
                     item = item.child(heading);
-                } else if speaker != assistant && previous_speaker != Some(speaker_group) {
+                } else if speaker != assistant && !same_speaker_group {
                     item = item.child(role_pill(speaker, &c));
                 }
                 if !body.is_empty() {
@@ -2681,9 +2760,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, previous_speaker == Some(speaker_group)),
+                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
-                    (expanded, menu, s.can_chat, message.queue_status),
+                    (expanded, menu, s.can_chat, message.queue_status, follows_merge, continues_project_reply),
                 ),
                 build_entry,
             )
@@ -2691,7 +2770,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             build_entry()
         };
         previous_speaker = Some(speaker_group);
+        previous_project_reply = project_reply;
         transcript = transcript.child(item);
+        rendered_entries += 1;
+    }
+
+    if in_worker && !opening && !latest_has_live_work && s.history_error.is_none()
+        && let Some(status @ ("Starting" | "Working")) = s.worker_response_status()
+    {
+        transcript = transcript.child(worker_activity::receipt(s, status, column, &c));
         rendered_entries += 1;
     }
 
@@ -2708,7 +2795,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    if rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
+    if !opening && rendered_entries == 0 && s.history_error.is_none() && (s.history_loaded || !s.history_pending()) && !in_worker {
         transcript = transcript.child(
             col()
                 .w(column)
@@ -2731,7 +2818,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.)
         .child(transcript);
-    if s.away_from_latest && rendered_entries > 0 {
+    if !opening && s.away_from_latest && rendered_entries > 0 {
         stage = stage.child(
             row()
                 .pin(Some(0.), None, Some(0.), Some(10.))
@@ -2821,6 +2908,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
         Page::Worker { thread, .. } => Some(thread_scope(thread.clone())),
+        Page::WorkerReference { .. } => None,
         Page::Persona { .. } => persona_thread.map(str::to_owned)
             .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(thread_scope),
         Page::Project(_) => project.and_then(|p| p.project_id.clone()).map(|project_id| DrawerScope::Project {
@@ -2915,6 +3003,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             #[cfg(target_os = "macos")]
                             if automatic_period(s, ev) { return true; }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            #[cfg(not(target_os = "ios"))]
+                            if ev.key == Key::Escape && s.dictation.phase().is_some() {
+                                s.dictation.cancel();
+                                return true;
+                            }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -2938,15 +3031,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
-                    Some(stop) => stop,
-                    None if !ready && !sending && voice_strip::can_start(s) => voice_strip::start_button(&c),
-                    None => el().size(44., 44.)
+                .children({
+                    #[cfg(not(target_os = "ios"))]
+                    { [composer_dictation::cancel_button(s, &c), composer_dictation::button(s, &c)].into_iter().flatten() }
+                    #[cfg(target_os = "ios")]
+                    { std::iter::empty::<El>() }
+                })
+                .children(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
+                    Some(stop) => Some(stop),
+                    None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
                         .key("send-button")
                         .center()
                         .role("button")
-                        .label(if sending {
-                            "Sending message"
+                        .label(if !ready && sending {
+                            "Message pending"
                         } else {
                             "Send message"
                         })
@@ -2958,8 +3056,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
-                        }),
-                }.self_end());
+                        })),
+                    None => None,
+                }.map(El::self_end));
+            #[cfg(not(target_os = "ios"))]
+            if let Some(status) = composer_dictation::status(s, &c, column) {
+                body = body.child(status);
+            }
             body = body.child(
                 col()
                     .w_full()
@@ -3091,8 +3194,9 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
     let activity = activity::composer_activity(s);
     let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
     let worker_label = activity.worker_label();
-    let reply = activity.working.then_some("Working");
-    let status = match (&worker_label, reply) {
+    let reply = activity.reply_label();
+    let prompt_status = reply.or(activity.prompt_pending().then_some("Message pending"));
+    let status = match (&worker_label, prompt_status) {
         (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
         (Some(workers), None) => workers.clone(),
         (None, Some(reply)) => reply.into(),
@@ -3121,7 +3225,12 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
         if worker_label.is_some() {
             card = card.child(label("·", META, c.muted).a11y_hidden());
         }
-        card = card.child(label(reply, META, c.text).key("working-indicator").max_lines(1).a11y_hidden());
+        let key = if activity.reply == Some(crate::host::SendPhase::Working) {
+            "working-indicator"
+        } else {
+            "composer-send-status"
+        };
+        card = card.child(label(reply, META, c.text).key(key).max_lines(1).a11y_hidden());
     }
 
     match (activity.has_workers(), &s.page) {
@@ -3138,6 +3247,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
                         s.surfaces.close();
                         s.leave_for_surface();
                         s.in_flight = true;
+                        if !s.refresh.is_pending() { s.refresh_catalog(); }
                     }
                 })
                 .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary).a11y_hidden());

@@ -29,10 +29,23 @@ impl HistoryError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendPhase {
+    Sending,
+    Received,
+    Queued,
+    Starting,
+    Working,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Deserialize)]
 pub struct TrackedSend {
     pub id: String,
     pub working: bool,
+    pub phase: Option<SendPhase>,
 }
 
 pub struct HistoryPage {
@@ -60,6 +73,15 @@ struct ThreadWindow {
 }
 
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn set_history_fixture_timeout(&mut self, timeout: std::time::Duration) {
+        self.client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap();
+    }
+
     pub fn history_page(
         &self,
         thread: Option<&str>,
@@ -85,9 +107,7 @@ impl Host {
                 .get(self.origin.join("/api/agent").unwrap())
                 .query(&[("threadId", id)]);
             let request = if let Some(env) = environment { request.query(&[("environmentId", env)]) } else { request };
-            // Both Rune observers show messages only. Let Tot's bundled backend filter
-            // before paging so a tool-heavy turn cannot use up the opening window.
-            let request = request.query(&[("view", "messages")]);
+            let request = request.query(&[("view", if project { "messages" } else { "worker-progress" })]);
             let request = request.query(&[("trackMessageId", message_id)]);
             let response = self.send_request(match before {
                 None => request.query(&[("window", "recent")]),
@@ -95,7 +115,9 @@ impl Host {
                     request.query(&[("beforePosition", position)])
                 }
                 _ => return Err(HistoryError::Other("This history cursor belongs to Tot chat.".into())),
-            }.header("accept", "application/json"))?;
+            }.header("accept", "application/json")).map_err(|error| {
+                if project { HistoryError::BackendUnavailable } else { HistoryError::Other(error) }
+            })?;
             if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
                 || response.status().is_success() && !self.instance_matches(&response)) {
                 return Err(HistoryError::WorkerAccessLost);

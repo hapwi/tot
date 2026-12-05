@@ -1649,6 +1649,10 @@ pub struct HostUpdateRequestState {
     #[serde(default)]
     pub version: String,
     #[serde(default)]
+    pub source_commit: Option<String>,
+    #[serde(default)]
+    pub return_to_stable: bool,
+    #[serde(default)]
     pub phase: String,
     #[serde(default)]
     pub progress: Option<f64>,
@@ -1667,6 +1671,19 @@ pub struct DesktopReleaseCheck {
     pub release_url: Option<String>,
     #[serde(default)]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub notes_truncated: bool,
+    #[serde(default)]
+    pub releases: Option<Vec<DesktopReleaseNotes>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopReleaseNotes {
+    pub version: String,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub notes_truncated: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

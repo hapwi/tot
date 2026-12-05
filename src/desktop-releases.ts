@@ -61,8 +61,15 @@ export function interveningReleases(releases: DesktopRelease[], current: string,
     .sort((a, b) => (newerVersion(a.tag_name.slice(1), b.tag_name.slice(1)) ? -1 : 1))
     .map((release) => ({
       version: release.tag_name.slice(1),
-      notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,
+      ...releaseNotes(release),
     }));
+}
+function releaseNotes(release: DesktopRelease) {
+  const body = typeof release.body === "string" ? release.body : null;
+  return {
+    notes: body === null ? null : body.slice(0, 20000),
+    ...(body !== null && body.length > 20000 ? { notesTruncated: true } : {}),
+  };
 }
 export function releaseAsset(release: DesktopRelease, name: string) {
   const version = release.tag_name.slice(1);
@@ -206,7 +213,7 @@ export class DesktopReleases {
       releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
       releases: interveningReleases(this.releases, current, release.tag_name.slice(1)),
       // Retained for older desktop clients.
-      notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,
+      ...releaseNotes(release),
     };
   }
   async asset(tag: string, name: string) {

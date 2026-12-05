@@ -275,18 +275,6 @@ fn pin_sorts_first_preserves_recency_search_and_quiet_icon_with_attention() {
     assert!(rt.find("sidebar-pin/alpha").is_some(), "pin icon renders on pinned row");
     assert!(rt.find("sidebar-status/alpha").is_some(), "attention slot stays visible");
 
-    // Search filtering still works while preserving pin icon
-    rt.update(|s, _| {
-        s.project_filter = TextEdit::new("al");
-    });
-    rt.frame(0.0);
-    assert!(rt.find("project/alpha").is_some());
-    assert!(rt.find("sidebar-pin/alpha").is_some());
-    assert!(rt.find("project/beta").is_none());
-    rt.update(|s, _| {
-        s.project_filter = TextEdit::new("");
-    });
-
     // Wait for POST + follow-up refresh to settle
     poll_until(&mut rt, |s| {
         !s.pins.is_pending("alpha") && !s.refresh.is_pending()

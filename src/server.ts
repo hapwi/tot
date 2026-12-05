@@ -21,6 +21,7 @@ import { routineRelayWake } from "./routine-relay-wake.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
+import { unfinishedWork } from "./in-flight-work.ts";
 import { taskInList } from "./shared/task-presentation.ts";
 import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
@@ -37,6 +38,13 @@ import {
   VOICE_SOCKET_PATH,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
+import {
+  DICTATION_KEY_REQUIRED,
+  DICTATION_TYPE,
+  MAX_DICTATION_BYTES,
+  readDictationAudio,
+  transcribeDictation,
+} from "./voice/dictation.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
 import {
   gptLiveModel,
@@ -54,6 +62,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
 import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
@@ -637,6 +646,7 @@ const servicePackage = objectJson(
 if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
+const serviceIdentity = sourceIdentity();
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(
   store,
@@ -647,6 +657,12 @@ const hostAppUpdates = new HostAppUpdates(
     const runtime = store.get("chat-t3-runtime");
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
+  () => serviceIdentity.sourceCommit,
+  () => stableHostMigrationBlocker(
+    new URL("./tot-chat-migrations.json", import.meta.url),
+    serviceIdentity.sourceDirty === false ? serviceIdentity.sourceCommit : null,
+    store.get("chat-t3-runtime"),
+  ),
 );
 const hostUpdateFrame = (view: ReturnType<HostAppUpdates["view"]>) =>
   `event: host-update\ndata: ${JSON.stringify(hostUpdateNotice(view))}\n\n`;
@@ -659,7 +675,6 @@ function publishHostUpdate(view: ReturnType<HostAppUpdates["view"]>) {
   }
   return view;
 }
-const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
 const appleIconPaths = new Set([
@@ -1320,6 +1335,11 @@ const server = createServer(async (req, res) => {
         projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
         previousWorkerEnvironmentId: store.get("tot-project-import-source")?.environmentId ?? null,
       });
+    if (url.pathname === "/api/voice/dictation" && req.method === "GET") {
+      return voiceKey.read()
+        ? json(res, 200, { available: true })
+        : json(res, 503, { error: DICTATION_KEY_REQUIRED });
+    }
     if (req.method === "POST") {
       if (
         (!access.device && !allowedOrigins.has(req.headers.origin ?? "")) ||
@@ -1328,6 +1348,25 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
+      if (url.pathname === "/api/voice/dictation") {
+        if (req.headers["content-type"] !== DICTATION_TYPE)
+          return json(res, 415, { error: "Expected a Tot dictation recording." });
+        if (Number(req.headers["content-length"]) > MAX_DICTATION_BYTES)
+          return json(res, 413, { error: "Dictation can record up to five minutes." });
+        if (!voiceKey.read()) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        res.once("close", abort);
+        pairing.stream(access.device, { end: abort, once: (_event, callback) => res.once("close", callback) });
+        const audio = await readDictationAudio(req);
+        if (controller.signal.aborted)
+          return json(res, 403, { error: "This device no longer has access to dictation." });
+        const key = voiceKey.read()?.key;
+        if (!key) return json(res, 503, { error: DICTATION_KEY_REQUIRED });
+        const text = await transcribeDictation(audio, key, controller.signal);
+        if (!controller.signal.aborted) return json(res, 200, { text });
+        return json(res, 403, { error: "This device no longer has access to dictation." });
+      }
       if (url.pathname === "/api/voice/call") {
         res.setHeader("Cache-Control", "no-store");
         const key = voiceKey.read()?.key;
@@ -2832,6 +2871,7 @@ const server = createServer(async (req, res) => {
         agentsCache = null;
         personaThreads.removeDismissedWorker(result.threadId);
         engine.recover();
+        void mergedWorktreeCleanup.reconcile();
         notify();
         return json(res, 200, result);
       }
@@ -3282,6 +3322,8 @@ const server = createServer(async (req, res) => {
       const recent = environment ? savedProjectActivity(store, environment) : {};
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId);
+      const projectBots = actAs.projectBots();
+      const settledProject = url.searchParams.get("settledProject");
       return json(res, 200, {
         serverTimeMs: Date.now(),
         environmentId: environment ?? null,
@@ -3291,11 +3333,21 @@ const server = createServer(async (req, res) => {
         projectModelPicker: true,
         activityWorkers: activityWorkers ?? [],
         activityWorkersCurrent: activityWorkers !== null,
+        ...(url.searchParams.get("inFlight") === "1"
+          ? {
+              unfinishedWork: unfinishedWork(
+                store,
+                pendingInputs.view(),
+                environment,
+                new Set(projectBots.map((bot) => bot.projectId!)),
+              ),
+            }
+          : {}),
         generatingImage: chatProvider.active() && chatProvider.synchronized &&
           chatProvider.live.threadId === chatProvider.session()?.threadId &&
           [...chatProvider.live.activity.values()].some((item) => item.generatingImage === true),
         latestReplyId: projector.latestAssistantReplyId(),
-        projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
+        projectBots: sortProjectChannels(projectBots, recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
           return {
             ...bot,
@@ -3305,6 +3357,9 @@ const server = createServer(async (req, res) => {
             threadId,
             latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
             ...personaThreads.activity(bot.id),
+            ...(environment && settledProject === bot.id
+              ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }
+              : {}),
           };
         }),
         personas: actAs.list().map((persona) => ({
@@ -3384,9 +3439,12 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
-      const projectConversation = client.connection()?.owner === "tot" &&
-        actAs.threadOwner(threadId)?.projectBot === true &&
-        (url.searchParams.get("view") === "messages" || attachmentId !== null);
+      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
+      const workerProgressRequested = url.searchParams.get("view") === "worker-progress";
+      const projectConversation = nativeOwner?.projectBot === true &&
+        (url.searchParams.get("view") === "messages" || attachmentId !== null || workerProgressRequested);
+      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
+        attachmentId === null && itemId === null && !nativeOwner;
       const window = url.searchParams.has("itemId")
         ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
         : url.searchParams.get("window") === "recent"
@@ -3397,7 +3455,8 @@ const server = createServer(async (req, res) => {
               ? { afterPosition: nonnegative("afterPosition") }
               : {};
       const data = await readThreadWindow(client, threadId, {
-        ...window, projectConversation, messagesOnly: url.searchParams.get("view") === "messages",
+        ...window, projectConversation, workerProgress,
+        messagesOnly: url.searchParams.get("view") === "messages" || workerProgressRequested,
       }).catch((error: unknown) => {
         if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
         return null;
@@ -3461,11 +3520,13 @@ const server = createServer(async (req, res) => {
           };
         });
       }
+      if (workerProgressRequested && !workerProgress)
+        data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
       if (client === t3) {
         for (const item of data.items)
           if (item.type === "assistant_message")
             rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-        await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+        if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
         data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       } else data.artifacts = [];
       const id = url.searchParams.get("trackMessageId");

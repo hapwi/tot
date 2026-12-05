@@ -528,6 +528,8 @@ export const projectCodexDynamicToolItem = Effect.fn("CodexAdapterV2.projectDyna
       toolSurface === "computer" && presentation.toolSource?.kind !== "computer"
         ? COMPUTER_USE_TOOL_SOURCE
         : presentation.toolSource;
+    const itemStatus = codexItemStatus(item.status).turnItem;
+    const toolFailed = item.type === "mcpToolCall" ? item.error != null : item.success === false;
     const projection: CodexDynamicToolProjection = {
       ...presentation,
       ...(toolSurface ? { toolSurface } : {}),
@@ -535,11 +537,19 @@ export const projectCodexDynamicToolItem = Effect.fn("CodexAdapterV2.projectDyna
       toolName,
       ...(title ? { title } : {}),
       input: item.arguments,
-      status: codexItemStatus(item.status).turnItem,
+      status: itemStatus === "completed" && toolFailed ? "failed" : itemStatus,
     };
     return output === undefined ? projection : { ...projection, output };
   },
 );
+
+// Only the item/completed handler (or its MCP-app capture) calls this. An
+// interrupted turn can synthesize failed tool rows without an observed outcome.
+function withCodexAttemptFailure(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  const commandExit = item.type === "command_execution" && item.status === "completed" &&
+    item.exitCode !== undefined && item.exitCode !== 0;
+  return item.status === "failed" || commandExit ? { ...item, attemptFailureSource: "codex-completion" } : item;
+}
 
 function codexNativeItemRef(nativeItemId: string) {
   return {
@@ -1538,9 +1548,19 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      isSensitiveCodexProtocolKey(key)
+        ? "[REDACTED]"
+        : isCodexProtocolVariableMap(key, nested)
+          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+          : redactCodexProtocolValue(nested),
     ]),
   );
+}
+
+// MCP server environment and header values can be credentials under arbitrary names.
+function isCodexProtocolVariableMap(key: string, value: unknown): value is Record<string, unknown> {
+  return (key === "env" || key === "http_headers") &&
+    typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isSensitiveCodexProtocolKey(key: string): boolean {
@@ -4048,7 +4068,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem,
+                turnItem: withCodexAttemptFailure(turnItem),
               });
               if ((yield* Ref.get(settledTurns)).has(nativeTurnId)) {
                 yield* releaseSettledTurnIfIdle(nativeTurnId);
@@ -5035,7 +5055,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
+                turnItem: withCodexAttemptFailure(artifacts.turnItem),
               });
               if (settled) {
                 if (
@@ -5124,7 +5144,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem,
+                turnItem: withCodexAttemptFailure(turnItem),
               });
               if (settled) {
                 yield* releaseSettledTurnIfIdle(payload.turnId);

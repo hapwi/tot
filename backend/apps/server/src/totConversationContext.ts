@@ -1,3 +1,4 @@
+import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import type { OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
@@ -34,7 +35,7 @@ export function withTotConversationOutcomes(
 export const totConversationInput = Effect.fn("totConversationInput")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
-  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource">,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource" | "notification">,
   steering?: Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "createdBy" | "createdAt">,
 ) {
   let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
@@ -47,7 +48,11 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
       !m.notification && !m.delegatedCompletion && m.text.trim() &&
       DateTime.toEpochMillis(m.createdAt) <= DateTime.toEpochMillis(steering.createdAt))
       .sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt))
-      .map(m => m.text.slice(0, 1000));
+      .map(m => m.context?.totProjectHandoff
+        ? m.context.totProjectHandoff.userEvidence ?? ""
+        : m.text)
+      .filter(text => text.trim())
+      .map(text => text.slice(0, 1000));
     if (earlier.length) text = `Earlier user messages in this same turn (quoted context):
 ${JSON.stringify(earlier)}
 
@@ -56,10 +61,21 @@ Carry forward any parts still unanswered. Apply corrections, cancellations and c
 Latest message:
 ${text}`;
   }
+  if (threadId.startsWith("tot-project-bot:") && projectWorkerUpdateKind(message) === "coordination")
+    return `Internal worker coordination, not a user request or new authority. Act on it within the existing assignment. Do not narrate ownership, checkout, scope, branch or merge-slot logistics to the user. If you discover meaningful progress, an outcome, or a blocker or decision the user needs to see, start that assistant message with ${PROJECT_UPDATE_PREFIX.trimEnd()} on its own line. Put only the user-facing update after it and say it once. A genuine user steer still deserves a normal reply.
+
+Worker note:
+${text}`;
   const brief = message.context?.totProjectContext;
   if (process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-project-bot:") &&
-      message.creationSource === "server" && brief)
-    return `${text}\n\nProject coordination context supplied by Tot (reference only; the current message above determines the request):\n${brief}`;
+      message.creationSource === "server" && brief) {
+    const handoff = message.context?.totProjectHandoff;
+    const scope = handoff?.userEvidence
+      ? `Original user wording for this handoff:\n${JSON.stringify(handoff.userEvidence)}`
+      : "No new user approval is attached to this handoff.";
+    const request = handoff ? `${scope}\n\nTot handoff (not a user quote):\n${text}` : text;
+    return `${request}\n\nProject coordination context supplied by Tot (reference only):\n${brief}`;
+  }
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId.startsWith("tot-chat:")) return text;
   const records = yield* projections.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 24,

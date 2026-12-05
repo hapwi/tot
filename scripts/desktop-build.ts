@@ -1,6 +1,7 @@
 import { withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
+import { assertSnapshotConfig, mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
 import { stageHostBundle } from "./host-bundle.ts";
 import {
   chmod,
@@ -279,12 +280,13 @@ export async function packageDesktop({
   const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const development = environment.TOT_BUILD_CHANNEL === "development";
   const release = environment.TOT_BUILD_CHANNEL === "release";
+  const snapshot = environment.TOT_BUILD_CHANNEL === "snapshot";
   const validation = environment.TOT_BUILD_CHANNEL === "validation";
   const sourceCommit = git("rev-parse", "HEAD");
   const sourceBranch = git("branch", "--show-current") || environment.GITHUB_REF_NAME || "";
   const sourceDirty = Boolean(git("status", "--porcelain", "--untracked-files=normal"));
 
-  let buildIdentity: Record<string, string | undefined> | undefined;
+  let buildIdentity: Record<string, string | number | undefined> | undefined;
   if (development) {
     const identity: Record<string, string | undefined> = {
       channel: "development",
@@ -320,8 +322,10 @@ export async function packageDesktop({
       sourceRepository: "hapwi/tot",
       sourceTag: `v${version}`,
       sourceCommit,
+      sequence: mainSequence(sourceCommit, git),
     };
   }
+  if (snapshot) buildIdentity = snapshotIdentity(root, sourceCommit, environment, git);
   if (validation) {
     if (
       environment.GITHUB_REPOSITORY !== "hapwi/tot" ||
@@ -364,13 +368,15 @@ export async function packageDesktop({
             appleApiIssuer: environment.TOT_NOTARY_ISSUER!,
           }
         : undefined;
-    if (platform === "darwin" && release && !(macIdentity && notary))
+    if (platform === "darwin" && (release || snapshot) && !(macIdentity && notary))
       throw new Error(
-        "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
+        "Mac releases and Latest snapshots need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
       );
     if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
       throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
 
+    const sequence = buildIdentity?.sequence;
+    if (snapshot) assertSnapshotConfig(environment);
     const runeBinary = buildRuneBinary
       ? await buildRuneBinary({ root, target, rustTarget: rust })
       : (() => {
@@ -381,6 +387,7 @@ export async function packageDesktop({
               "build",
               "--locked",
               "--release",
+              ...(platform === "linux" ? ["--features", "bundled-desktop"] : []),
               "--target",
               rust,
               "--manifest-path",
@@ -390,7 +397,18 @@ export async function packageDesktop({
               "--bin",
               "tot-rune",
             ],
-            { stdio: "inherit" },
+            {
+              stdio: "inherit",
+              env: {
+                ...environment,
+                TOT_DESKTOP_BUILD_IDENTITY: JSON.stringify({
+                  channel: buildIdentity?.channel ?? "local",
+                  sourceCommit,
+                  sourceDirty,
+                  sequence,
+                }),
+              },
+            },
           );
           return join(runeBuild, rust, "release/tot-rune");
         })();
@@ -436,7 +454,7 @@ export async function packageDesktop({
           2,
         ) + "\n",
       );
-    if (release || validation)
+    if (release || validation || snapshot)
       await writeFile(
         join(resources, "tot-release.json"),
         JSON.stringify(

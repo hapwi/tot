@@ -137,7 +137,11 @@ test("existing persona projection checks expose image activity then clear it on 
     requireSession: () => ({ projectId: "scratch", selection: {} }),
     modelSelection: () => ({}),
     nativeMcp: { bindPersonaBrowser() {} },
-    rpc: { request: async () => projection },
+    rpc: {
+      request: async (_tag: string, { threadId }: { threadId: string }) => ({
+        ...projection, thread: { id: threadId },
+      }),
+    },
     command: async () => {},
     recordFact: async () => ({}),
   };
@@ -194,7 +198,11 @@ test("personas relay owned public image refs even without text and never duplica
     requireSession: () => ({ projectId: "scratch", selection: {} }),
     modelSelection: () => ({}),
     nativeMcp: { bindPersonaBrowser() {} },
-    rpc: { request: async () => projection },
+    rpc: {
+      request: async (_tag: string, { threadId }: { threadId: string }) => ({
+        ...projection, thread: { id: threadId },
+      }),
+    },
     command: async () => {},
     recordFact: async (fact: (typeof facts)[number]) => {
       facts.push(fact);

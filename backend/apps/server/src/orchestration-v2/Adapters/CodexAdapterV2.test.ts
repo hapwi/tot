@@ -912,6 +912,24 @@ describe("CodexAdapterV2 process spawning", () => {
 });
 
 describe("CodexAdapterV2 dynamic tool projection", () => {
+  it.effect("retains the explicit tool failure when Codex completes the item envelope", () =>
+    Effect.gen(function* () {
+      const dynamic = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "dynamicToolCall", id: "completed-envelope", status: "completed",
+        tool: "read", arguments: {}, contentItems: [], success: false,
+      });
+      const mcp = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "mcpToolCall", id: "completed-mcp-envelope", status: "completed",
+        server: "fixture", tool: "read", arguments: {}, error: { message: "Access denied" },
+      });
+      const completed = yield* CodexAdapterV2.projectCodexDynamicToolItem({
+        type: "dynamicToolCall", id: "completed-success", status: "completed",
+        tool: "read", arguments: {}, contentItems: [], success: true,
+      });
+      assert.deepEqual([dynamic.status, mcp.status, completed.status], ["failed", "failed", "completed"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps a failed Sky MCP call in Computer Use when its error has no metadata", () =>
     Effect.gen(function* () {
       const projection = yield* CodexAdapterV2.projectCodexDynamicToolItem({
@@ -1184,7 +1202,8 @@ describe("CodexAdapterV2 native protocol logging", () => {
           method: "thread/event",
           params: {
             id: "evt-1",
-            http_headers: { Authorization: "Bearer secret-codex-token" },
+            http_headers: { Authorization: "Bearer secret-codex-token", "X-Workspace": "synthetic-header-value" },
+            env: { WORKSPACE: "synthetic-environment-value" },
             usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
           },
         },
@@ -1210,7 +1229,8 @@ describe("CodexAdapterV2 native protocol logging", () => {
             method: "thread/event",
             params: {
               id: "evt-1",
-              http_headers: { Authorization: "[REDACTED]" },
+              http_headers: { Authorization: "[REDACTED]", "X-Workspace": "[REDACTED]" },
+              env: { WORKSPACE: "[REDACTED]" },
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },
@@ -4206,7 +4226,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   status: phase === "started" ? "inProgress" : "completed",
                   commandActions: [{ type: "unknown", command: "pwd" }],
                   aggregatedOutput: phase === "started" ? null : "/workspace\n",
-                  exitCode: phase === "started" ? null : 0,
+                  exitCode: phase === "started" ? null : id === "second-command" ? 2 : 0,
                   durationMs: phase === "started" ? null : 10,
                 },
               },
@@ -4257,6 +4277,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         yield* awaitUntil(() => harness.terminalEvents().length === 1, "Codex item start times");
+        const confirmedAttempts = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.attemptFailureSource
+            ? [event.turnItem.nativeItemRef?.nativeId] : [],
+        );
+        assert.deepEqual(confirmedAttempts, ["second-command"]);
+
 
         const startedAtByItem = harness.events.flatMap((event) =>
           event.type === "turn_item.updated" &&

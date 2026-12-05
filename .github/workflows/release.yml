@@ -70,6 +70,8 @@ jobs:
     env:
       NODE_OPTIONS: --max-old-space-size=4096
       TOT_RELEASE_TAG: ${{ needs.prepare.result == 'success' && (inputs.releaseTag || github.ref_name) || '' }}
+      TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
+      TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
       TOT_BUILD_CHANNEL: ${{ needs.prepare.result == 'success' && 'release' || 'validation' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -116,7 +118,6 @@ jobs:
           npm run build
           npm run chat:build
       - name: Load the Developer ID signing identity and notarization key
-        # Mac releases are signed and notarized so installed apps update through Squirrel.Mac.
         if: matrix.target == 'darwin-arm64' && env.TOT_BUILD_CHANNEL == 'release'
         env:
           CERTIFICATE_P12: ${{ secrets.TOT_MAC_CERTIFICATE_P12 }}

@@ -31,6 +31,9 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  ProjectWorkerUpdate,
+  NativeFailureEvidence,
+  NativeAttemptReceipts,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionDescriptor,
@@ -155,6 +158,12 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const ProjectWorkerUserEvidence = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+).check(Schema.isMinLength(1), Schema.isMaxLength(4)).annotate({
+  description: "Tot project bots only. Quote complete user lines from the current request or its verified original wording for exact approval, target, audience or limits. Do not quote worker messages or rewrite the user's words.",
+});
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt.annotate({
     description: "Self-contained task for one delegated child agent/subagent.",
@@ -168,14 +177,21 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "Shared uses the parent's workspace. Worktree starts at an exact local commit and does not copy uncommitted edits. For a Tot project bot's implementation worker, worktree is the default in a Git project.",
     }),
   ),
+  worktreeBase: Schema.optional(Schema.Struct({
+    type: Schema.Literals(["origin", "local"]),
+    ref: TrimmedNonEmptyString,
+  }).annotate({
+    description: "Tot project bots only. Start a fresh worktree from this origin branch, local branch, or local commit. Omit for the default local HEAD. Incompatible with shared isolation, predecessorTaskId and integrationTaskIds.",
+  })),
+  userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   predecessorTaskId: Schema.optional(NodeId.annotate({
-    description: "Project bots only. Build on a completed child task in this project. Starts a fresh worktree from that task's verified committed HEAD. Omit isolation or use worktree.",
+    description: "Project bots only. Start distinct dependent work, or an authorized replacement for an unavailable owner, at a completed child task's verified committed HEAD. For related work with an available owner, use t3_thread_send instead. Omit isolation or use worktree.",
   })),
   integrationTaskIds: Schema.optional(Schema.Array(NodeId).check(
     Schema.isMinLength(2),
     Schema.isMaxLength(8),
   ).annotate({
-    description: "Tot project bots only. Start one integration worker from the local project checkout, with the exact committed heads of these finished, isolated workers. Cannot be combined with a predecessor or shared isolation.",
+    description: "Tot project bots only. Combine multiple independent results in one fresh worktree using the exact committed heads of finished, isolated workers. Do not use for a single owner's integration. Cannot be combined with a predecessor or shared isolation.",
   })),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
@@ -213,6 +229,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   summary: Schema.NullOr(Schema.String),
+  nativeFailureEvidence: Schema.optional(NativeFailureEvidence).annotate({
+    description: "Provider-observed attempts from the exact finished run. Their existence does not establish that the task is blocked or an individual attempt was recovered.",
+  }),
   usageLimitResetAt: Schema.optionalKey(IsoDateTime).annotate({
     description: "Provider-reported reset for this failed run. Use it to explain when work can resume.",
   }),
@@ -352,9 +371,12 @@ export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListRe
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   threadId: ThreadId,
+  attemptRunId: Schema.optional(RunId).annotate({
+    description: "Include sanitized provider-confirmed failed attempts for this exact run, including while active. Does not acknowledge a task result.",
+  }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
-  view: Schema.optional(Schema.Literals(["messages", "activity", "project-conversation"])),
+  view: Schema.optional(Schema.Literals(["messages", "activity", "project-conversation", "worker-progress"])),
   afterPosition: Schema.optional(NonNegativeInt),
   recent: Schema.optional(Schema.Boolean),
   beforePosition: Schema.optional(NonNegativeInt),
@@ -409,12 +431,22 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
 });
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
+export const OrchestratorMcpMergedPullRequest = Schema.Struct({
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  title: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+});
+export type OrchestratorMcpMergedPullRequest = typeof OrchestratorMcpMergedPullRequest.Type;
+
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
   itemId: TurnItemId,
   subagentId: Schema.optional(NodeId),
+  mergedPullRequests: Schema.optional(Schema.Array(OrchestratorMcpMergedPullRequest)),
+  mergeStartsRun: Schema.optional(Schema.Boolean),
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
@@ -423,15 +455,18 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   type: Schema.String,
   status: OrchestrationV2TurnItemStatus,
   title: Schema.NullOr(Schema.String),
+  workerProgress: Schema.optional(Schema.Literal(true)),
   text: Schema.NullOr(Schema.String),
   textTruncated: Schema.Boolean,
   streaming: Schema.optional(Schema.Boolean),
+  projectActivityOnly: Schema.optional(Schema.Literal(true)),
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  nativeAttemptReceipts: Schema.optional(NativeAttemptReceipts),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
@@ -440,9 +475,24 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+const ProjectWorkerEvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(2000));
+export const ProjectWorkerDiagnostic = Schema.Struct({
+  state: Schema.Literals(["failed", "unknown", "blocked", "recovered"]),
+  request: ProjectWorkerEvidenceText,
+  action: ProjectWorkerEvidenceText,
+  observation: ProjectWorkerEvidenceText,
+  evidence: ProjectWorkerEvidenceText,
+  recovery: ProjectWorkerEvidenceText,
+  nextStep: ProjectWorkerEvidenceText,
+});
+export type ProjectWorkerDiagnostic = typeof ProjectWorkerDiagnostic.Type;
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
+  userEvidence: Schema.optional(ProjectWorkerUserEvidence),
+  projectUpdate: Schema.optional(ProjectWorkerUpdate),
+  projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),
   resumeRunId: Schema.optional(RunId),
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"])),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -452,10 +502,10 @@ export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInp
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   messageId: MessageId,
-  runId: RunId,
+  runId: Schema.NullOr(RunId),
   taskId: Schema.optional(NodeId),
-  status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  status: Schema.Union([OrchestrationV2RunStatus, Schema.Literal("recorded")]),
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted", "recorded"]),
   queueHeld: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;

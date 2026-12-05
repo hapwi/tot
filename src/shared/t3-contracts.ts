@@ -654,7 +654,7 @@ export interface T3Tools {
       runLimit?: number | null;
       textOffset?: number | null;
       threadId: string;
-      view?: "messages" | "activity" | "project-conversation" | null;
+      view?: "messages" | "activity" | "project-conversation" | "worker-progress" | null;
     };
     output: {
       hasMore: boolean;
@@ -670,6 +670,9 @@ export interface T3Tools {
           sizeBytes: number;
           type: "image" | "file";
         }>;
+        mergeStartsRun?: boolean;
+        projectActivityOnly?: true;
+        mergedPullRequests?: Array<{ repository: string; number: number; title: string; url: string }>;
         nextTextOffset?: number | null | null;
         position: number;
         runId: string | null;

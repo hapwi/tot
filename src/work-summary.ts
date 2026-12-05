@@ -739,7 +739,7 @@ function buildWorkSummary(
                   (state === "failed"
                     ? "The run failed before reporting a reason."
                     : "No blocker details were recorded."))
-                : null);
+                : (blocker ? brief(humanText(blocker), 240) : null));
     const next = pausedChange
       ? "Apply this change only; broader task stays paused"
       : state === "budget-wait"

@@ -134,7 +134,7 @@ impl Target {
                     run: run.active_run_id.as_ref().or(run.run_id.as_ref())?.clone(),
                 })
             }
-            Page::Persona { .. } => None,
+            Page::Persona { .. } | Page::WorkerReference { .. } => None,
             Page::Project(id) => {
                 let channel = s.catalog.project_bots.iter().find(|c| &c.id == id)?;
                 Some(Self::Project { bot: id.clone(), thread: channel.thread_id.clone()?, run: channel.active_run_id.clone()? })
@@ -218,7 +218,7 @@ impl Target {
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
-            Page::Persona { .. } | Page::Project(_) => false,
+            Page::Persona { .. } | Page::Project(_) | Page::WorkerReference { .. } => false,
         }
     }
 }
@@ -393,7 +393,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     changed
 }
 
-pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
+pub(super) fn button(s: &State, compact: bool, c: &Colors) -> Option<El> {
     let target = Target::current(s)?;
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
@@ -404,27 +404,11 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     } else {
         "Stop this turn"
     };
+    let tint = if busy { c.muted } else { c.secondary };
     Some(
-        row()
-            .key("stop-turn")
-            .min_h(32.)
-            .px(8.)
-            .items_center()
-            .gap(6.)
-            .radius(7.)
-            .role("button")
-            .focusable(true)
-            .disabled(busy)
-            .label(help)
-            .help(help)
-            .cursor(Cursor::Pointer)
-            .hover_fill(c.hover)
-            .child(el().size(9., 9.).radius(2.).fill(c.secondary))
-            .child(label(
-                if pending { "Stopping…" } else { "Stop" },
-                META,
-                c.secondary,
-            ))
+        super::worker_header::action("stop-turn", help, compact, busy, c)
+            .child(el().size(8., 8.).radius(2.).fill(tint))
+            .child(label(if pending { "Stopping…" } else { "Stop" }, META, tint))
             .on_press(move |s: &mut State| {
                 if Target::current(s).as_ref() == Some(&target) {
                     s.turn_control
@@ -616,7 +600,7 @@ mod tests {
         let channel = &mut s.catalog.project_bots[0];
         channel.active_run_id = Some("successor".into());
         s.send_started.insert(s.page.clone(), crate::RecentSend {
-            id: "old".into(), at: std::time::Instant::now(), run_seen: false, last_receipt: None,
+            id: "old".into(), at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
         });
         let current = Target::composer(&s).unwrap();
         assert_eq!(current.request().1, json!({"projectBotId":"project","threadId":"bot-thread","runId":"successor"}));

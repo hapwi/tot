@@ -60,11 +60,18 @@ test("the final native update boundary defers busy work without hiding identity 
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
-        if (specifier.endsWith("/host-service.ts"))
-          return next(
-            "data:text/javascript,export const serviceStatus=async()=> 'inactive'; export const serviceStoppedAfterInterrupt=async()=>false; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceStop=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''",
-            context,
-          );
+        if (specifier.endsWith("/host-service.ts")) {
+          const module = new URL("../src/host-service.ts", import.meta.url);
+          const fake = `
+            export * from ${JSON.stringify(module.href)};
+            export const serviceStatus = async () => "inactive";
+            export const serviceStoppedAfterInterrupt = async () => false;
+            export const serviceStart = () => { throw new Error("Unexpected service start"); };
+            export const serviceStop = () => { throw new Error("Unexpected service stop"); };
+            export const serviceReload = () => { throw new Error("Unexpected service reload"); };
+          `;
+          return next(`data:text/javascript,${encodeURIComponent(fake)}`, context);
+        }
         if (specifier === "./t3-client.ts")
           return next(
             "data:text/javascript,export const T3ChatClient=globalThis.__totBoundaryFixture.Client",

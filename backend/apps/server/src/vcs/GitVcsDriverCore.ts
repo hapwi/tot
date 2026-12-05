@@ -1,3 +1,8 @@
+import {
+  readManagedWorktreeOwner,
+  unpublishedOrigin,
+  writeManagedWorktreeOwner,
+} from "../workspace/managedWorktreeOwner.ts";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Crypto from "effect/Crypto";
@@ -3426,6 +3431,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
     const targetBranch = input.newRefName ?? input.refName;
+    const owner = input.newRefName && options?.managedOwner;
+    const unpublished = owner
+      ? yield* unpublishedOrigin(
+          (args) => runGitStdout("GitVcsDriver.createWorktree.provenance", input.cwd, args),
+          targetBranch,
+        )
+      : null;
     const sanitizedBranch = targetBranch.replace(/\//g, "-");
     // resolve: a cwd like `<repo>/sub/..` must not name the folder `..`.
     const repoName = path.basename(path.resolve(input.cwd));
@@ -3563,6 +3575,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           baseBranch,
         ]);
       }
+    }
+
+    if (owner) {
+      yield* writeManagedWorktreeOwner(
+        (args) => runGitStdout("GitVcsDriver.createWorktree.provenance", worktreePath, args),
+        { ...owner, branch: targetBranch, unpublishedOrigin: unpublished },
+      );
     }
 
     return {
@@ -3905,6 +3924,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? input.newBranch
       : yield* resolveAvailableBranchName(input.cwd, input.newBranch);
 
+    const read = (args: string[]) => runGitStdout("GitVcsDriver.renameBranch.provenance", input.cwd, args);
+    const owner = yield* readManagedWorktreeOwner(read);
+    const unpublished = owner?.branch === input.oldBranch
+      ? yield* unpublishedOrigin(read, targetBranch)
+      : null;
+
     yield* executeGit(
       "GitVcsDriver.renameBranch",
       input.cwd,
@@ -3915,6 +3940,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       },
     );
 
+    if (owner?.branch === input.oldBranch)
+      yield* writeManagedWorktreeOwner(read, { ...owner, branch: targetBranch, unpublishedOrigin: unpublished });
     return { branch: targetBranch };
   });
 

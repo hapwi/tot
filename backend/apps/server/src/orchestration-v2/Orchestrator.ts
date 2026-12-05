@@ -1,3 +1,4 @@
+import { nativeFailureWakeDetail } from "./nativeFailureEvidence.ts";
 import { idleThreadDeletionAllowed } from "./IdleThreadDeletion.ts";
 import { verifyTotFactProof } from "../totFact.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -7,6 +8,7 @@ import type {
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
+import type { NativeAttemptReceipts } from "@t3tools/contracts";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -325,6 +327,13 @@ export interface OrchestratorV2Shape {
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, OrchestratorProjectionError>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, OrchestratorV2Error>;
+  readonly getNativeAttemptObservations: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<
+    Pick<NativeAttemptReceipts, "total" | "items">,
+    OrchestratorProjectionError
+  >;
   readonly getTurnItem: (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
@@ -460,6 +469,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "provider-session.detach":
     case "message.dispatch":
     case "notification.delivery.accept":
+    case "project.worker-note.record":
     case "tot.fact.record":
     case "prepared-run.release":
     case "prepared-run.progress":
@@ -580,28 +590,32 @@ function delegatedCompletionWakeDetail(
   parentRunId: RunId,
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
 ): string {
-  if (projection.thread.id.startsWith("tot-project-bot:")) {
-    const reports = taskIds.slice(0, 6).flatMap((id) => {
-      const task = projection.subagents.find((candidate) =>
-        candidate.id === id && candidate.threadId === projection.thread.id &&
-        candidate.runId === parentRunId && candidate.origin === "app_owned" &&
-        candidate.childThreadId !== null && isTerminalDelegatedTaskStatus(candidate.status),
-      );
-      if (!task) return [];
+  const tasks = taskIds.slice(0, 6).flatMap((id) => {
+    const task = projection.subagents.find((candidate) =>
+      candidate.id === id && candidate.threadId === projection.thread.id &&
+      candidate.runId === parentRunId && candidate.origin === "app_owned" &&
+      candidate.childThreadId !== null && isTerminalDelegatedTaskStatus(candidate.status),
+    );
+    return task ? [task] : [];
+  });
+  const attemptDetails = tasks.flatMap((task) => task.nativeFailureEvidence
+    ? [`Recorded native attempts for ${task.id}: ${nativeFailureWakeDetail(task.nativeFailureEvidence)}`] : []);
+  const attempts = attemptDetails.length ? `\n\n${attemptDetails.join("\n")}` : "";
+  if (projection.thread.id.startsWith("tot-project-bot:") && tasks.length) {
+    const reports = tasks.map((task) => {
       const title = task.title?.trim().replace(/\s+/g, " ").slice(0, 100) || "Project worker";
       const result = task.result?.trim() || "No written result.";
       const excerpt = result.length > 2_000 ? `${result.slice(0, 2_000)}…` : result;
-      return [`${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`];
+      return `${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`;
     });
-    if (reports.length) {
-      const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
-      return `Worker handoff\n\n${reports.join("\n\n")}${more}`;
-    }
+    const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
+    return `Worker handoff\n\n${reports.join("\n\n")}${more}${attempts}`;
   }
   const taskList = taskIds.join(", ");
-  return taskIds.length === 1
+  const delivery = taskIds.length === 1
     ? `Delegated task ${taskList} reached a terminal state. Use task_status with taskId ${taskList} to read the result.`
     : `Delegated tasks ${taskList} reached terminal states. Use task_status with each taskId to read the results.`;
+  return delivery + attempts;
 }
 
 function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]): boolean {
@@ -2478,6 +2492,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Thread ${command.threadId} is deleted.`,
+      });
+    }
+    if (
+      command.type === "thread.pin" && command.requireOpen &&
+      (thread.settledAt !== null || thread.settledOverride === "settled" || thread.archivedAt !== null)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A project bot cannot reopen a settled or archived worker by pinning it.",
       });
     }
     if (
@@ -10363,6 +10387,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const nativeFailureEvidence = yield* projectionStore.getNativeFailureEvidence(childThreadId, childRun.id).pipe(
+        Effect.catch(() => Effect.logWarning("Native worker failure evidence could not be projected", {
+          childThreadId, runId: childRun.id,
+        }).pipe(Effect.as(undefined))),
+      );
       const parentRun =
         task.runId === null
           ? undefined
@@ -10376,6 +10405,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        nativeFailureEvidence,
         completedAt: now,
         updatedAt: now,
       };
@@ -10810,6 +10840,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     });
 
+  const dispatchProjectWorkerNote = Effect.fn("orchestrationV2.projectWorkerNote")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { type: "project.worker-note.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { thread, subagents } = yield* projectionStore.getThreadRecords(command.threadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    }).pipe(mapDispatchError(command));
+    const assignment = subagents.find((task) =>
+      task.id === command.taskId && task.origin === "app_owned" && task.threadId === command.threadId &&
+      task.childThreadId === command.senderThreadId && task.completionDelivery?.state !== "disposed" &&
+      (task.status === "pending" || task.status === "running" || task.status === "waiting"));
+    if (!thread.id.startsWith("tot-project-bot:") || thread.archivedAt || thread.deletedAt || !assignment)
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A project note needs the worker's active assignment.",
+      });
+    const now = yield* DateTime.now;
+    const event = emit(events, command);
+    const message = {
+      id: command.messageId, threadId: command.threadId, runId: null, nodeId: null,
+      createdBy: "agent", creationSource: "server", senderThreadId: command.senderThreadId,
+      role: "user", text: command.text, attachments: [], streaming: false, createdAt: now, updatedAt: now,
+      notification: {
+        source: { kind: "delegated_task", taskIds: [command.taskId], childThreadId: command.senderThreadId },
+        outcome: "updated", summary: "Worker note", projectUpdate: "note",
+      },
+    } satisfies OrchestrationV2ConversationMessage;
+    yield* event({ type: "message.updated", threadId: command.threadId, occurredAt: now, payload: message });
+    yield* event({
+      type: "turn-item.updated", threadId: command.threadId, occurredAt: now,
+      payload: {
+        id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+        threadId: command.threadId, runId: null, nodeId: null,
+        providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: [] }),
+        status: "completed", title: "Worker note", startedAt: now, completedAt: now, updatedAt: now,
+        type: "user_message", inputIntent: "turn_start", messageId: message.id,
+        createdBy: message.createdBy, creationSource: message.creationSource, senderThreadId: message.senderThreadId,
+        text: message.text, attachments: message.attachments,
+      },
+    });
+  });
+
   // A Tot-authored factual message in the thread, recorded without starting or steering a run.
   // The same message ID is a no-op, so retries and restarts append it once.
   const dispatchTotFact = Effect.fn("orchestrationV2.totFact")(function* (
@@ -11221,6 +11295,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "notification.delivery.accept":
         yield* dispatchNotificationAccepted(command, events);
+        break;
+      case "project.worker-note.record":
+        yield* dispatchProjectWorkerNote(command, events);
         break;
       case "tot.fact.record":
         yield* dispatchTotFact(command, events);
@@ -11877,6 +11954,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projectionStore
         .getMessageCount(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+    getNativeAttemptObservations: (threadId, runId) =>
+      projectionStore.getNativeAttemptObservations(threadId, runId).pipe(
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ),
     getTurnItem: (input) =>
       projectionStore
         .getTurnItem(input)
@@ -12013,6 +12094,7 @@ const layerUnavailable: Layer.Layer<OrchestratorV2> = Layer.succeed(
     getThreadHistoryPage: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getTimelinePage: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getMessageCount: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
+    getNativeAttemptObservations: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getTurnItem: ({ threadId }) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getThreadRecords: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getThreadProjection: (threadId) =>

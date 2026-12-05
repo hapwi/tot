@@ -112,7 +112,10 @@ test("private children sharing Tot's workspace receive an execution role rather 
     text("thread:delegated-task:child", "/projects/example")]) {
     assert.match(role, /local checkout and dev server/);
     assert.match(role, /development or sandbox targets/);
-    assert.match(role, /real transactions each require explicit authorization for that action and target/);
+    assert.match(role, /Other production writes and real transactions require separate approval for the action and target/);
+    assert.match(role, /use the project's existing compatible cache and an authorized idle QA device/);
+    assert.match(role, /remove only scratch created exclusively for that run/);
+    assert.match(role, /Do not clean arbitrary project outputs or installed apps/);
   }
   assert.doesNotMatch(projectBot, /COORDINATOR_ONLY_POLICY_SENTINEL/);
   for (const id of ["thread:delegated-task:child", "thread:delegated-task:nested-child"])

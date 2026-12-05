@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
+import { withSmokeScratch } from "./smoke-scratch.ts";
 
 const exec = promisify(execFile);
 
@@ -24,8 +24,6 @@ const executable =
   target === "darwin-arm64"
     ? join(artifact.bundle, "Contents/MacOS/tot")
     : join(artifact.path, "tot");
-const temporary = await mkdtemp(join(tmpdir(), "tot-release-smoke-"));
-const children: ChildProcess[] = [];
 const freePort = async () => {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -36,8 +34,10 @@ const freePort = async () => {
 };
 async function wait(url: string, child: ChildProcess) {
   for (let i = 0; i < 60; i++) {
-    if (child.exitCode !== null)
-      throw new Error(`Packaged process exited before becoming ready: ${child.exitCode}`);
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(
+        `Packaged process exited before becoming ready: ${child.signalCode ?? child.exitCode}`,
+      );
     try {
       const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(500) });
       if (response.ok) return await response.json();
@@ -47,7 +47,7 @@ async function wait(url: string, child: ChildProcess) {
   }
   throw new Error(`Packaged host readiness timed out: ${url}`);
 }
-try {
+await withSmokeScratch(async (temporary, start) => {
   const port = await freePort();
   const backendPort = await freePort();
   const environment = Object.fromEntries(
@@ -56,7 +56,7 @@ try {
     ),
   );
   const node = join(host, "bin/node");
-  const backend = spawn(
+  const backend = start(
     node,
     [
       join(host, "runtime/tot-chat/dist/bin.mjs"),
@@ -70,14 +70,13 @@ try {
     ],
     { env: environment, stdio: ["ignore", "ignore", "inherit"] },
   );
-  children.push(backend);
   const descriptor = await wait(
     `http://127.0.0.1:${backendPort}/.well-known/t3/environment`,
     backend,
   );
   if (!descriptor.environmentId || descriptor.orchestrationProtocolVersion !== 2)
     throw new Error("The packaged native backend is not usable.");
-  const server = spawn(node, [join(host, "src/server.ts")], {
+  const server = start(node, [join(host, "src/server.ts")], {
     cwd: host,
     env: {
       ...environment,
@@ -87,7 +86,6 @@ try {
     },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  children.push(server);
   const machine = await wait(`http://127.0.0.1:${port}/api/machines`, server);
   if (
     !machine.instanceId ||
@@ -113,6 +111,12 @@ try {
   });
   if (!help.stdout.includes("Usage: tot-rune"))
     throw new Error("The packaged native Tot executable did not answer --help.");
+  const version = await exec(executable, ["--version"], {
+    env: { ...environment, HOME: temporary },
+    timeout: 15000,
+  });
+  if (version.stdout.trim() !== `tot-rune ${artifact.version}`)
+    throw new Error("The packaged native Tot executable reported a different version.");
   let refusedPairingArg = false;
   try {
     await exec(executable, ["https://host.ts.net/#tot-pair=%7B%7D"], {
@@ -129,7 +133,7 @@ try {
   if (target === "linux-x64" && typeof artifact.appImage === "string") {
     const appImageTmp = join(temporary, "appimage-tmp");
     await mkdir(appImageTmp, { recursive: true });
-    const appImage = spawn(artifact.appImage, ["--help"], {
+    const appImage = start(artifact.appImage, ["--help"], {
       stdio: ["ignore", "pipe", "inherit"],
       env: {
         ...environment,
@@ -143,7 +147,7 @@ try {
     const expected = "Usage: tot-rune";
     let previous = "";
     let sawHelp = false;
-    appImage.stdout.on("data", (chunk: Buffer) => {
+    appImage.stdout!.on("data", (chunk: Buffer) => {
       const text = previous + chunk.toString();
       sawHelp ||= text.includes(expected);
       previous = text.slice(1 - expected.length);
@@ -202,18 +206,4 @@ try {
   console.log(
     `Packaged ${target} native Tot client, host and backend started with isolated state; no Electron runtime, provider turn or external connection was created.`,
   );
-} finally {
-  for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
-  await Promise.all(
-    children.map(async (child) => {
-      if (child.exitCode !== null) return;
-      const force = setTimeout(() => child.kill("SIGKILL"), 5000);
-      try {
-        await once(child, "exit");
-      } finally {
-        clearTimeout(force);
-      }
-    }),
-  );
-  await rm(temporary, { recursive: true, force: true });
-}
+});

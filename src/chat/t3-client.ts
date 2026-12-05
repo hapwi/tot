@@ -2,6 +2,7 @@ import { resolveProjectScripts } from "../../backend/packages/shared/src/project
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ChatProjection } from "./contracts.ts";
 import type { ProjectPullRequestListInput, ProjectPullRequestListPage } from "./project-pull-requests.ts";
 import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
 import type {
@@ -308,6 +309,62 @@ export class T3ChatClient {
       headers: { Authorization: `Bearer ${auth.accessToken}` },
       signal,
     });
+  }
+
+  async *olderFindingMessages(threadId: string, assertCurrent: () => void) {
+    const runtime = this.runtime();
+    const auth = this.store.get("chat-t3-auth");
+    if (!auth || !this.authorized() || auth.endpoint !== runtime.endpoint)
+      throw new Error("Tot's saved conversation is unavailable.");
+    const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}`;
+    const signal = AbortSignal.timeout(5_000);
+    const read = async <T>(suffix: string): Promise<T> => {
+      assertCurrent();
+      const response = await fetch(new URL(path + suffix, auth.endpoint), {
+        headers: {
+          authorization: `Bearer ${auth.accessToken}`,
+          "x-t3-orchestration-protocol": "2",
+        },
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok)
+        throw new Error(`Saved conversation history returned HTTP ${response.status}.`);
+      const data: T = await response.json();
+      assertCurrent();
+      return data;
+    };
+
+    const snapshot = await read<{
+      projection: Pick<ChatProjection, "thread" | "messages">;
+      historyCursor: string | null;
+    }>("/bounded?compactTurnItems=1");
+    if (snapshot.projection.thread.id !== threadId)
+      throw new Error("The findings thread changed.");
+    yield snapshot.projection.messages;
+
+    let cursor = snapshot.historyCursor;
+    for (let page = 0; cursor && page < 4; page++) {
+      const history = await read<{
+        items: ChatProjection["visibleTurnItems"];
+        nextCursor: string | null;
+      }>(`/history?${new URLSearchParams({ cursor, view: "conversation" })}`);
+      yield history.items.flatMap(({ sourceThreadId, item }) => {
+        if (sourceThreadId !== threadId || item.threadId !== threadId ||
+            item.type !== "assistant_message" || item.status !== "completed")
+          return [];
+        return [{
+          id: item.messageId,
+          threadId,
+          role: "assistant" as const,
+          runId: item.runId,
+          text: item.text,
+          streaming: item.streaming,
+          createdAt: item.completedAt ?? item.updatedAt,
+        }];
+      });
+      cursor = history.nextCursor === cursor ? null : history.nextCursor;
+    }
   }
 
   async simulatorInput(hostId: string, deviceId: string) {

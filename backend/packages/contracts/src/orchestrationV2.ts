@@ -678,6 +678,47 @@ export const OrchestrationV2SubagentWorkflow = Schema.Struct({
 });
 export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWorkflow.Type;
 
+// Do not forward arbitrary tool titles, names, inputs, outputs, or provider messages.
+export const nativeFailureToolNames = [
+  "Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebSearch", "apply_patch", "functions.exec",
+] as const;
+export const NATIVE_FAILURE_EVIDENCE_LIMIT = 8;
+const NativeFailureToolName = Schema.Literals(nativeFailureToolNames);
+const NativeAttemptItem = { itemId: TurnItemId };
+export const nativeAttemptFailureSources = ["codex-completion", "claude-result", "acp-status"] as const;
+export const NativeAttemptFailureSource = Schema.Literals(nativeAttemptFailureSources);
+export const NativeAttemptReceipts = Schema.Struct({
+  runId: RunId,
+  requestMessageId: MessageId,
+  total: NonNegativeInt,
+  items: Schema.Array(Schema.Struct({
+    itemId: TurnItemId,
+    source: NativeAttemptFailureSource,
+    outcome: Schema.Literal("failed"),
+    action: Schema.Literals(["command", "tool"]),
+    tool: Schema.optional(NativeFailureToolName),
+    observedAt: IsoDateTime,
+    exitCode: Schema.optional(Schema.Int),
+  })).check(Schema.isMaxLength(NATIVE_FAILURE_EVIDENCE_LIMIT)),
+});
+export type NativeAttemptReceipts = typeof NativeAttemptReceipts.Type;
+
+export const NativeFailureEvidence = Schema.Struct({
+  runId: RunId,
+  total: PositiveInt,
+  items: Schema.Array(Schema.Union([
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("command"), exitCode: Schema.NullOr(Schema.Int) }),
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("tool"), tool: Schema.optional(NativeFailureToolName) }),
+    Schema.Struct({ ...NativeAttemptItem, kind: Schema.Literal("approval-declined"), requestId: RuntimeRequestId }),
+    Schema.Struct({
+      ...NativeAttemptItem,
+      kind: Schema.Literal("provider"),
+      status: Schema.Literals(["failed", "retry-recovered"]),
+    }),
+  ])).check(Schema.isMaxLength(NATIVE_FAILURE_EVIDENCE_LIMIT)),
+});
+export type NativeFailureEvidence = typeof NativeFailureEvidence.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -710,6 +751,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
+  nativeFailureEvidence: Schema.optional(NativeFailureEvidence),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,
@@ -1075,11 +1117,14 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
 );
 export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
 
+export const ProjectWorkerUpdate = Schema.Literals(["coordination", "report", "note"]);
+
 export const OrchestrationV2Notification = Schema.Struct({
   source: OrchestrationV2NotificationSource,
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
   summary: TrimmedNonEmptyString,
   detail: Schema.optional(Schema.String),
+  projectUpdate: Schema.optional(ProjectWorkerUpdate),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
@@ -1277,6 +1322,8 @@ export type OrchestrationV2UserMessageInputIntent =
   typeof OrchestrationV2UserMessageInputIntent.Type;
 
 const OrchestrationV2TurnItemBaseFields = {
+  // Set only on the exact native outcome frame, not on a synthesized teardown status.
+  attemptFailureSource: Schema.optional(NativeAttemptFailureSource),
   toolNonExecutionKind: Schema.optional(Schema.String),
   toolSurface: Schema.optional(ToolActivitySurface),
   toolIcon: Schema.optional(ToolActivityIcon),
@@ -2635,6 +2682,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     orderKey: Schema.optional(TrimmedNonEmptyString),
+    requireOpen: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unpin"),
@@ -3013,6 +3061,15 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
  * send them.
  */
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("project.worker-note.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    senderThreadId: ThreadId,
+    taskId: NodeId,
+    messageId: MessageId,
+    text: TrimmedNonEmptyString,
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),
     commandId: CommandId,

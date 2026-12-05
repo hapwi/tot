@@ -34,6 +34,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -809,6 +811,272 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
     const parentAfterChildLink = yield* projections.getThreadProjection(parentThreadId);
     assert.deepEqual(parentAfterChildLink.thread.linkedPullRequest, parentPullRequest);
     assert.deepEqual(parentAfterChildLink.thread.pullRequests, parent.thread.pullRequests);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("worker notes are searchable and replayable without creating lead runs", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("tot-project-bot:note-fixture");
+    const projectId = ProjectId.make("project:worker-notes");
+    const projectStore = yield* ProjectStore.ProjectStoreV2;
+    const at = DateTime.formatIso(yield* DateTime.now);
+    yield* projectStore.apply({
+      sequence: 1, eventId: EventId.make("note-fixture-project"), aggregateKind: "project", aggregateId: projectId,
+      occurredAt: at, commandId: null, causationEventId: null, correlationId: null, metadata: {},
+      type: "project.created",
+      payload: {
+        projectId, title: "Worker notes fixture", workspaceRoot: "/notes",
+        defaultModelSelection: modelSelection, scripts: [], createdAt: at, updatedAt: at,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("create-bot-for-note"), threadId,
+      projectId, title: "Verify a deployment", modelSelection,
+      runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+      createdBy: "user", creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch", commandId: CommandId.make("request-for-note"), threadId,
+      messageId: MessageId.make("message:request-for-note"), text: "Verify the deployment.",
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    const parent = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request", commandId: CommandId.make("delegate-for-note"),
+      parentThreadId: threadId, parentRunId: parent.id, parentNodeId: parent.rootNodeId!,
+      task: "Read the exact deployment receipt.", modelSelection,
+      runtimeMode: "approval-required", interactionMode: "default", createdBy: "agent", creationSource: "mcp",
+    });
+    const task = (yield* orchestrator.getThreadRecords(threadId, ["subagents"])).subagents[0]!;
+    const senderThreadId = task.childThreadId!;
+    const attempted = {
+      type: "project.worker-note.record" as const, threadId, senderThreadId, taskId: task.id,
+      commandId: CommandId.make("wrong-worker-note"), messageId: MessageId.make("message:wrong-worker-note"),
+      text: "This must not be recorded from an unrelated thread.",
+    };
+    yield* orchestrator.dispatch({ ...attempted, senderThreadId: ThreadId.make("unrelated-worker") }).pipe(Effect.flip);
+    const recovered = "Deployment read timed out. The exact retry returned HTTP 200 and the expected receipt.";
+    const noteMeasurements: number[] = [], oldMeasurements: number[] = [];
+    const sample = (type: "note" | "old", n: number) => Effect.gen(function* () {
+      const commandId = CommandId.make(`note-fixture:${type}:${n}`);
+      const messageId = MessageId.make(`message:note-fixture:${type}:${n}`);
+      const text = n === 0 && type === "note" ? recovered : "Worker owns the isolated checkout.";
+      const before = performance.now();
+      const receipt = yield* type === "note"
+        ? orchestrator.dispatch({ ...attempted, commandId, messageId, text })
+        : orchestrator.dispatch({
+            type: "message.dispatch", threadId, commandId, messageId, text, senderThreadId,
+            attachments: [], dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent", creationSource: "server",
+            notification: { source: { kind: "delegated_task", taskIds: [task.id] }, outcome: "updated", summary: "Worker message" },
+          });
+      (type === "note" ? noteMeasurements : oldMeasurements).push(performance.now() - before);
+      assert.deepEqual(receipt.storedEvents.map(({ event }) => event.type), type === "note"
+        ? ["message.updated", "turn-item.updated"]
+        : ["run.created", "run-attempt.created", "node.updated", "checkpoint-scope.created", "message.updated"]);
+      return { commandId, messageId };
+    });
+    for (let n = 0; n < 5; n++) {
+      yield* sample("old", n);
+      yield* sample("note", n);
+    }
+    const note = { ...attempted, commandId: CommandId.make("note-fixture:note:0"),
+      messageId: MessageId.make("message:note-fixture:note:0"), text: recovered };
+    const sequence = yield* orchestrator.getThreadEventSequence(threadId);
+    const replay = yield* orchestrator.dispatch(note);
+    assert.deepEqual(replay.storedEvents.map(({ event }) => event.type), ["message.updated", "turn-item.updated"]);
+    assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
+    const records = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+    assert.equal(records.runs.length, 6);
+    const stored = records.messages.filter((message) => message.id === note.messageId);
+    assert.deepEqual(stored.map((message) => [message.runId, message.text]), [[null, recovered]]);
+    const activity = yield* orchestrator.getTimelinePage(threadId, { view: "activity", limit: 40 });
+    assert.include(activity.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const project = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
+    assert.notInclude(project.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const search = yield* orchestrator.searchThread({ threadId, query: "exact retry returned" });
+    assert.equal(search.totalMatches, 1);
+    if (process.env.TOT_WAKE_MEASUREMENT) console.log(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["tot-chat:diagnostic-fixture", "tot-project-bot:diagnostic-fixture"])(
+  "delivers exact-run native failures with one existing completion for %s",
+  (name) => Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make(name);
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("diagnostic-lead"), threadId,
+      projectId: ProjectId.make("project:diagnostic-evidence"), modelSelection, title: "Lead",
+      runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+      createdBy: "user", creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch", commandId: CommandId.make("diagnostic-request"), threadId,
+      messageId: MessageId.make("message:diagnostic-request"), text: "Verify the project on the isolated host.",
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    const parent = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request", commandId: CommandId.make("diagnostic-worker"),
+      parentThreadId: threadId, parentRunId: parent.id, parentNodeId: parent.rootNodeId!,
+      task: "Verify the build", modelSelection, runtimeMode: "approval-required",
+      interactionMode: "default", completionWake: "always", createdBy: "agent", creationSource: "mcp",
+    });
+    const task = (yield* orchestrator.getThreadRecords(threadId, ["subagents"])).subagents[0]!;
+    const childThreadId = task.childThreadId!;
+    const run = (yield* orchestrator.getThreadRecords(childThreadId, ["runs"])).runs[0]!;
+    const item = (id: string, ordinal: number) => ({
+      id: TurnItemId.make(id), threadId: childThreadId, runId: run.id, ordinal, nodeId: run.rootNodeId,
+      providerThreadId: run.providerThreadId, providerTurnId: null, nativeItemRef: null,
+      parentItemId: null, title: null, startedAt: now, completedAt: now, updatedAt: now,
+    });
+    const requestId = RuntimeRequestId.make("declined-access");
+    const failure = { class: "transport_error", message: "token=fixture-secret", code: null, retryable: true } as const;
+    const rows = [
+      { ...item("command-nonzero", 20), type: "command_execution", status: "completed",
+        input: "API_KEY=fixture-secret command", output: "fixture-secret", exitCode: 2 },
+      { ...item("tool-failed", 21), type: "dynamic_tool", status: "failed", toolName: "fixture-secret",
+        input: { token: "fixture-secret" }, output: { error: "fixture-secret" } },
+      { ...item("decline-item", 22), type: "approval_request", status: "completed",
+        requestId, requestKind: "command", prompt: "fixture-secret" },
+      { ...item("retry-recovered", 23), type: "error", status: "completed", failure,
+        retry: { attempt: 1, maxAttempts: 3, retryDelayMs: null } },
+      { ...item("provider-failed", 24), type: "error", status: "failed", failure },
+      { ...item("safe-tool-name", 25), type: "dynamic_tool", status: "failed", toolName: "Read",
+        input: { token: "fixture-secret" }, output: { error: "fixture-secret" } },
+      { ...item("other-run", 25), type: "dynamic_tool", status: "failed",
+        runId: RunId.make("not-this-run"), toolName: "tool", input: {} },
+      { ...item("tool-cancelled", 26), type: "dynamic_tool", status: "cancelled", toolName: "tool", input: {} },
+      { ...item("command-cancelled", 29), type: "command_execution", status: "cancelled",
+        input: "command stopped by the user", exitCode: 130 },
+      { ...item("not-denied", 27), type: "approval_request", status: "failed",
+        requestId: RuntimeRequestId.make("missing-approval"), requestKind: "command" },
+      { ...item("zero-exit", 28), type: "command_execution", status: "completed",
+        input: "command", exitCode: 0, output: "error-shaped text with no structured failure" },
+    ] as const;
+    for (const row of rows)
+      yield* projection.apply({
+        id: EventId.make(`diagnostic:${row.id}`), type: "turn-item.updated",
+        threadId: childThreadId, runId: row.runId!, occurredAt: now, payload: row,
+      });
+    yield* projection.apply({
+      id: EventId.make("diagnostic:declined"), type: "runtime-request.updated",
+      threadId: childThreadId, runId: run.id, occurredAt: now, payload: {
+        id: requestId, nodeId: run.rootNodeId!, nativeRequestRef: null, providerTurnId: null,
+        kind: "command", status: "resolved", decision: "decline",
+        responseCapability: { type: "not_resumable", reason: "Request resolved" }, createdAt: now, resolvedAt: now,
+      },
+    });
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    assert.lengthOf(before.messages, 1, "failed attempts do not separately wake a working lead");
+    yield* projection.apply({
+      id: EventId.make("diagnostic:completed"), type: "run.updated",
+      threadId: childThreadId, runId: run.id, occurredAt: now,
+      payload: { ...run, status: "completed", completedAt: now },
+    });
+    yield* orchestrator.recoverDelegatedTask(childThreadId, run.id);
+    yield* orchestrator.recoverDelegatedTask(childThreadId, run.id);
+    const reserved = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs
+      .find((record) => record.id === parent.id)?.delegatedCompletion?.delivery;
+    assert.deepEqual(reserved?.taskIds, [task.id]);
+    // This fixture has no continuation worker. Accept the one native reservation
+    // with the same message dispatch used by the continuation service.
+    const dispatch = {
+      type: "message.dispatch", commandId: CommandId.make("diagnostic-delivery"),
+      threadId, messageId: reserved!.messageId, text: "Delegated task result.",
+      attachments: [], dispatchMode: { type: "queue_after_active" }, createdBy: "agent", creationSource: "server",
+      delegatedCompletion: { parentRunId: parent.id, generation: reserved!.generation, taskIds: [task.id] },
+    } as const;
+    yield* orchestrator.dispatch(dispatch);
+    yield* orchestrator.dispatch(dispatch);
+    const final = yield* orchestrator.getThreadProjection(threadId);
+    const persisted = final.subagents.find((row) => row.id === task.id)?.nativeFailureEvidence;
+    assert.deepEqual(persisted, {
+      runId: run.id, total: 6, items: [
+        { itemId: "command-nonzero", kind: "command", exitCode: 2 },
+        { itemId: "tool-failed", kind: "tool" },
+        { itemId: "decline-item", kind: "approval-declined", requestId },
+        { itemId: "retry-recovered", kind: "provider", status: "retry-recovered" },
+        { itemId: "provider-failed", kind: "provider", status: "failed" },
+        { itemId: "safe-tool-name", kind: "tool", tool: "Read" },
+      ],
+    });
+    const wakes = final.messages.filter((message) => message.delegatedCompletion);
+    assert.lengthOf(wakes, 1);
+    assert.include(wakes[0]?.text, "command exit 2");
+    assert.include(wakes[0]?.text, "provider retry recovered");
+    assert.include(wakes[0]?.text, "does not mean the request is blocked");
+    assert.notInclude(JSON.stringify([persisted, wakes]), "fixture-secret");
+    assert.lengthOf(final.contextTransfers.filter((transfer) => transfer.type === "subagent_result"), 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("retains exact native attempt receipts mid-turn through duplicate, rewrite and rebuild", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:attempt-evidence");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("attempt-create"), threadId,
+      projectId: ProjectId.make("project:attempt-evidence"), modelSelection, title: "Diagnostic worker",
+      runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+      createdBy: "user", creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch", commandId: CommandId.make("attempt-request"), threadId,
+      messageId: MessageId.make("message:attempt-request"), text: "Run the checked action.",
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    const [run] = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs;
+    const attempt = (id: string, ordinal: number) => ({
+      id: TurnItemId.make(id), threadId, runId: run!.id, ordinal, nodeId: run!.rootNodeId,
+      providerThreadId: run!.providerThreadId, providerTurnId: null,
+      nativeItemRef: { driver: ProviderDriverKind.make("codex"), nativeId: "private-native-reference", strength: "strong" },
+      parentItemId: null, title: "secret input", startedAt: now, completedAt: now, updatedAt: now,
+    } as const);
+    const toolFailure = {
+      ...attempt("one", 10), type: "dynamic_tool", status: "failed", toolName: "secret-input-tool",
+      attemptFailureSource: "codex-completion", input: { token: "secret input" }, output: "secret output",
+    } as const;
+    const rows = [
+      toolFailure,
+      { ...toolFailure, toolName: "Read" }, // duplicate cannot replace the first receipt
+      { ...toolFailure, status: "completed", attemptFailureSource: undefined },
+      { ...attempt("two", 11), type: "command_execution", status: "completed", exitCode: 2,
+        attemptFailureSource: "codex-completion", input: "secret command", output: "secret output" },
+      { ...attempt("unobserved", 12), type: "dynamic_tool", status: "failed", toolName: "Read",
+        input: {}, output: "timeout-shaped text" },
+      { ...toolFailure, ...attempt("weak-ref", 13),
+        nativeItemRef: { ...toolFailure.nativeItemRef, strength: "weak" } },
+    ] as const;
+    yield* sink.write({ events: rows.map((payload, index) => ({
+      id: EventId.make(`attempt-evidence:${index}`), type: "turn-item.updated" as const,
+      threadId, runId: run!.id, occurredAt: now, payload,
+    })) });
+    const read = orchestrator.getNativeAttemptObservations(threadId, run!.id);
+    const result = yield* read;
+    assert.deepEqual(result, { total: 2, items: [
+      { itemId: "one", action: "tool", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now) },
+      { itemId: "two", action: "command", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now), exitCode: 2 },
+    ] });
+    assert.notInclude(JSON.stringify(result), "secret");
+    assert.notInclude(JSON.stringify(result), "private-native-reference");
+    assert.deepEqual(yield* orchestrator.getNativeAttemptObservations(threadId, RunId.make("other-run")), { total: 0, items: [] });
+    assert.includeDeepMembers(
+      [...((yield* projection.getNativeFailureEvidence(threadId, run!.id))?.items ?? [])],
+      [{ itemId: "one", kind: "tool" }, { itemId: "two", kind: "command", exitCode: 2 }],
+    );
+
+    assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, 1);
+    const rebuild = Effect.flatMap(ProjectionMaintenance.ProjectionMaintenanceV2, (service) => service.rebuild);
+    yield* rebuild.pipe(Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provide(EventStore.layer))));
+    assert.deepEqual(yield* read, result);
   }).pipe(Effect.provide(layerTest)),
 );
 

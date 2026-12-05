@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+bundled-desktop = []
+
 [lib]
 crate-type = ["rlib", "staticlib"]
 
@@ -19,6 +22,7 @@ time = { version = "0.3", features = ["formatting"] }
 
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 sha2 = "0.11"
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std"] }
 uuid = { version = "1", features = ["v4"] }
 tungstenite = { version = "0.29", features = ["native-tls"] }
 

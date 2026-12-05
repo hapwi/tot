@@ -1,7 +1,7 @@
 //! Live assignment and coordinator activity tabs, addressed by their host work ID.
 use crate::{
     host::Host,
-    work_area::{AgentCandidate, ProjectSubView, WorkAreaState, WorkTab, WorkTabKind},
+    work_area::{ProjectSubView, WorkAreaState, WorkTab, WorkTabKind},
 };
 use rune::Latest;
 use serde::Deserialize;
@@ -18,7 +18,6 @@ pub struct RecordWorker {
     pub status: String,
     pub environment_id: Option<String>,
     pub project_id: Option<String>,
-    pub project_title: Option<String>,
 }
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -195,26 +194,6 @@ impl WorkAreaState {
         if let Some(t) = self.active_tab() {
             self.read_record(t.id, Read::Recent);
         }
-    }
-    pub(crate) fn record_worker(&mut self, worker: RecordWorker) {
-        let known = self
-            .catalog_agents
-            .iter()
-            .find(|a| worker.environment_id.is_none() && a.thread_id == worker.thread_id)
-            .cloned();
-        let candidate = known.unwrap_or_else(|| AgentCandidate {
-            project_bot_id: String::new(),
-            project_name: worker
-                .project_title
-                .or(worker.project_id)
-                .unwrap_or_default(),
-            thread_id: worker.thread_id,
-            title: worker.title,
-            role: None,
-            status: worker.status,
-            attention: None,
-        });
-        self.open_agent_in_environment(&candidate, worker.environment_id);
     }
     pub(crate) fn record_changes(&mut self, project: &str, worker: Option<&str>) {
         let title = self

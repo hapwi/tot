@@ -143,6 +143,15 @@ describe("orchestrator MCP contracts", () => {
     expect(request.threads[1]?.target?.driverKind).toBe("claudeAgent");
   });
 
+  it("accepts explicit worker update classifications without changing the default send", () => {
+    const send = { threadId: "tot-project-bot:fixture", message: "Message for the project lead." };
+    expect(decodeThreadSendInput(send).projectUpdate).toBeUndefined();
+    expect(decodeThreadSendInput({ ...send, projectUpdate: "coordination" }).projectUpdate).toBe("coordination");
+    expect(decodeThreadSendInput({ ...send, projectUpdate: "report" }).projectUpdate).toBe("report");
+    expect(decodeThreadSendInput({ ...send, projectUpdate: "note" }).projectUpdate).toBe("note");
+    expect(() => decodeThreadSendInput({ ...send, projectUpdate: "ignore" })).toThrow();
+  });
+
   it("decodes project-scoped thread orchestration requests", () => {
     expect(
       decodeThreadListInput({

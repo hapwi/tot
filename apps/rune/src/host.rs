@@ -2,7 +2,7 @@ mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
-pub use history::{HistoryCursor, HistoryPage};
+pub use history::{HistoryCursor, HistoryPage, SendPhase};
 pub(crate) use history::HistoryError;
 use crate::transcript::{Attachment, Message, ThreadItem};
 use reqwest::{
@@ -57,6 +57,8 @@ pub struct Channel {
     #[serde(default)]
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
+    #[serde(default, skip_serializing)]
+    pub settled_workers: Vec<SettledWorker>,
     #[serde(default)]
     #[serde(skip_serializing)]
     pub working: bool,
@@ -94,6 +96,19 @@ struct Assignment {
     thread_id: Option<String>,
     run: Option<Run>,
 }
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledWorker {
+    pub thread_id: String,
+    pub title: String,
+}
+
+impl SettledWorker {
+    pub fn task_title(&self) -> String {
+        task_name(&self.title).unwrap_or_else(|| "Untitled task".into())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
@@ -348,10 +363,30 @@ pub struct Catalog {
     #[serde(default, skip_serializing)]
     pub activity_workers_current: Option<bool>,
     #[serde(default, skip_serializing)]
+    pub unfinished_work: Option<Vec<UnfinishedWork>>,
+    #[serde(default, skip_serializing)]
     pub generating_image: bool,
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedWork {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub reason: String,
+    pub project_id: Option<String>,
+    pub target: Option<UnfinishedTarget>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum UnfinishedTarget {
+    PullRequest { url: String },
+    Worker { thread_id: String },
+}
+
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityWorker {
@@ -838,6 +873,40 @@ impl Host {
             .map_err(|_| "Invalid voice address.")?;
         Ok((url, reply.ticket))
     }
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn check_dictation(&self) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct Reply { available: bool }
+
+        let request = self.client.get(self.origin.join("/api/voice/dictation").unwrap())
+            .timeout(Duration::from_secs(5));
+        let response = self.send_request(request)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err("This Tot host does not support desktop dictation yet.".into());
+        }
+        let reply: Reply = self.validate_response(response)?.json()
+            .map_err(|_| "This Tot host did not confirm dictation is available.")?;
+        if !reply.available {
+            return Err("Dictation is unavailable on this Tot host.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn transcribe_dictation(&self, pcm: Vec<u8>) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Reply { text: String }
+
+        let reply: Reply = self.execute(
+            self.client.post(self.origin.join("/api/voice/dictation").unwrap())
+                .header("x-tot-request", "1")
+                .header("content-type", "application/octet-stream")
+                .timeout(Duration::from_secs(70))
+                .body(pcm),
+        )?;
+        Ok(reply.text)
+    }
+
     pub fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<bool, String> {
         if id.trim().is_empty() {
             return Err("Choose a project channel to pin.".into());
@@ -855,8 +924,11 @@ impl Host {
         }
         Err("The host did not confirm the pin change.".into())
     }
-    pub fn catalog(&self) -> Result<Catalog, String> {
-        let mut catalog: Catalog = self.execute(self.client.get(self.origin.join("/api/act-as").unwrap()))?;
+    pub fn catalog(&self, in_flight: bool, settled_project: Option<&str>) -> Result<Catalog, String> {
+        let mut url = self.origin.join("/api/act-as").unwrap();
+        if in_flight { url.query_pairs_mut().append_pair("inFlight", "1"); }
+        if let Some(project) = settled_project { url.query_pairs_mut().append_pair("settledProject", project); }
+        let mut catalog: Catalog = self.execute(self.client.get(url))?;
         self.window.inline_registration.store(catalog.inline_chat_window, std::sync::atomic::Ordering::Relaxed);
         for channel in &mut catalog.project_bots {
             channel.merge_team_runs();
@@ -1359,7 +1431,7 @@ mod tests {
             Some("https://Controller.Example:443/"),
         )
         .unwrap();
-        let channels = host.catalog().unwrap().project_bots;
+        let channels = host.catalog(false, None).unwrap().project_bots;
         assert_eq!(channels[0].workers[0].title, "Interface");
         let thread = channels[0].thread_id.as_deref();
         let recent = host.history_page(thread, true, None).unwrap();

@@ -1,3 +1,4 @@
+import { workerUserEvidence } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 import { ownerRequestId, recordRequestOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -750,6 +751,7 @@ export class WorkerMcp {
     let scopedSend = false;
     let sharedCheckout = false;
     let queuedRequest: string | null = null;
+    let followupEvidence = "";
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -926,6 +928,16 @@ export class WorkerMcp {
         (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId)
       )
         throw new Error("The worker project differs from the selected request.");
+      if (args.userEvidence !== undefined) {
+        if (selectedBrief)
+          throw new Error("Include userEvidence in the prepared brief, not alongside briefId.");
+        const evidenceWorkId = queuedRequest ?? sourceWorkId;
+        const user = store.get(`provider-input:${evidenceWorkId}`)?.kind === "user"
+          ? chat.work(evidenceWorkId)
+          : null;
+        followupEvidence = workerUserEvidence(args.userEvidence, user ? [user.request] : []);
+        delete args.userEvidence;
+      }
       // A refused historical target received no instruction. Only bind a pending delivery
       // after validating its owner; uncertain sends still retain their exact destination.
       retainWorkerDelivery(
@@ -1085,6 +1097,7 @@ export class WorkerMcp {
     let dispatchBrief: DeveloperBrief | null = selectedBrief;
     if ((launch || send) && typeof args.message === "string") {
       let content = selectedBrief?.content ?? args.message;
+      if (followupEvidence) content = `${content}\n\n${followupEvidence}`;
       if (send && sharedCheckout)
         content = `${content}\n\nAnother thread is also working in this checkout right now. Leave files it is changing alone and check git status before committing.`;
       // Preparing a first correction can precede its canonical goal association. Bind the report

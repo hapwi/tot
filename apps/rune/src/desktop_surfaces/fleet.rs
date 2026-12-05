@@ -277,6 +277,8 @@ pub(super) struct Fleet {
     pub sidebar_open: bool,
     pub feedback: Option<String>,
     pub notes_open: bool,
+    pub sidebar_notes_open: bool,
+    pub host_notes_open: Option<String>,
     pub host_read_error: Option<String>,
     pub peers_error: Option<String>,
     peers_read: Latest<Result<Vec<Peer>, String>>,
@@ -1116,7 +1118,16 @@ impl DesktopSurfacesState {
         }
         match action {
             SidebarCapsuleAction::Retry => self.request_client_update_download(),
-            SidebarCapsuleAction::RestartDesktop => self.confirm_client_update_install(),
+            SidebarCapsuleAction::RestartDesktop => {
+                if matches!(&self.client_update_phase, self_update::ClientUpdatePhase::Ready { offer, .. }
+                    if offer.returning_to_stable)
+                {
+                    self.open_updates();
+                    self.client_update_confirm_install = true;
+                } else {
+                    self.confirm_client_update_install();
+                }
+            }
             SidebarCapsuleAction::Dismiss => {
                 if matches!(self.client_update_phase, ClientUpdatePhase::Error { .. }) {
                     self.client_update_phase = ClientUpdatePhase::Idle;
@@ -1148,11 +1159,12 @@ impl DesktopSurfacesState {
                     ..
                 }
         );
-        let version = desktop.then(|| self.client_update_env.app_version.clone());
+        let env = desktop.then(|| self.client_update_env.clone());
+        let channel = self.desktop_update_channel;
         let client = self.client.clone();
         self.fleet.discovery.request((), move |_| Discovery {
             updates: client.fetch_updates(),
-            desktop: version.map(|v| self_update::check_client_update(&client, &v, false)),
+            desktop: env.map(|env| self_update::check_desktop_channel(&client, &env, channel, false)),
         });
         self.read_peers();
     }
@@ -1181,6 +1193,9 @@ impl DesktopSurfacesState {
                     offer,
                     checked_at_ms: self_update::now_ms(),
                 };
+                if self.fleet.notes_open || self.fleet.sidebar_notes_open {
+                    self.open_latest_notes();
+                }
             }
             Some(Ok(None)) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
                 self.client_update_phase = ClientUpdatePhase::Current {
@@ -1200,7 +1215,9 @@ impl DesktopSurfacesState {
                 .as_ref()
                 .and_then(|d| d.host_update.as_ref())
                 .is_some_and(|v| v.available);
-        let desktop = if delegated_local {
+        let desktop = if delegated_local || self.desktop_update_channel == super::snapshot_updates::UpdateChannel::Latest
+            || super::snapshot_updates::running_snapshot()
+        {
             // A background hosting desktop on this exact computer owns updating both host & app.
             None
         } else {
@@ -2592,7 +2609,7 @@ pub(crate) fn sidebar_update_card<S: 'static>(
 ) -> El {
     let width = (size.0 - 24.).clamp(1., 376.);
     let height = (size.1 - 76.).clamp(80., 480.);
-    let close_btn = row()
+    let close_btn = super::ui::neutral_focus(row(), c)
         .key("sidebar-update-close")
         .size(26., 26.)
         .items_center()
@@ -2617,6 +2634,7 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
 
+
 fn sidebar_offer_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -2630,6 +2648,13 @@ fn sidebar_offer_card<S: 'static>(
     let checking = s.update_check_pending();
     let local_hosted = s.coordinates_local_host();
 
+    let desktop_offer = s.desktop_offer_for_notes();
+    let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
+    let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
+    let lifecycle_visible = matches!(&s.client_update_phase,
+        ClientUpdatePhase::Checking | ClientUpdatePhase::Downloading { .. }
+        | ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Installing { .. }
+        | ClientUpdatePhase::Error { context: ErrorContext::Download | ErrorContext::Install, .. });
     let title = if count > 1 {
         format!("Update {count} devices?")
     } else if count == 1 {
@@ -2645,6 +2670,12 @@ fn sidebar_offer_card<S: 'static>(
                     .map_or("host", |h| h.name.as_str())
             )
         }
+    } else if latest_offer.is_some() {
+        "Latest snapshot".to_owned()
+    } else if track_offer.is_some() {
+        "Switch to Stable".to_owned()
+    } else if lifecycle_visible {
+        "Desktop update".to_owned()
     } else if checking {
         "Checking for updates…".to_owned()
     } else {
@@ -2657,13 +2688,8 @@ fn sidebar_offer_card<S: 'static>(
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
     }
-    if let ClientUpdatePhase::Error {
-        context: ErrorContext::Download | ErrorContext::Install,
-        message,
-        ..
-    } = &s.client_update_phase
-    {
-        details = details.child(banner(message, true, c));
+    if lifecycle_visible {
+        details = details.child(super::settings_system::desktop_update_status(s, c));
     }
 
     // Updatable devices in exact execution order.
@@ -2798,8 +2824,27 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(card_box(skipped_box, c, 8.));
     }
 
-    if row_count == 0 && !checking && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
+    if let Some(offer) = track_offer {
+        let note = if lifecycle_visible {
+            "Open Update settings to continue.".to_owned()
+        } else {
+            format!("Tot {}. Open Update settings to continue.", offer.display_version())
+        };
+        details = details.child(txt(&note, META, c.secondary).w_full().wrap());
+    } else if row_count == 0 && !checking && !lifecycle_visible && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
+    }
+    if let Some(offer) = desktop_offer {
+        details = details.child(super::settings_system::desktop_notes_disclosure(
+            s, offer, write, c, true,
+        ));
+    }
+    for target in &plan.hosts {
+        if let Some(from) = &target.from_version {
+            details = details.child(super::settings_system::host_notes_disclosure(
+                s, write, c, &format!("sidebar-notes-{}", target.instance), from, &target.version, 175.,
+            ));
+        }
     }
     // Other paired clients may not have a remote update controller.
     details = details.child(
@@ -2935,6 +2980,20 @@ fn sidebar_run_card<S: 'static>(
     }
 
     details = details.child(well_box(rows, c, 8.));
+    if let Some(offer) = s.desktop_offer_for_notes()
+        && run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version)
+    {
+        details = details.child(super::settings_system::desktop_notes_disclosure(s, offer, write, c, true));
+    } else if let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
+        details = details.child(super::settings_system::host_notes_disclosure(
+            s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,
+        ));
+    } else if let Some(host) = &run.connected_host && let Some(from) = &host.target.from_version {
+        details = details.child(super::settings_system::host_notes_disclosure(
+            s, write, c, "sidebar-run-host", from, &host.target.version, 175.,
+        ));
+    }
+
 
     if !run.skipped.is_empty() {
         let mut skipped_box = col().w_full().gap(3.).padding(8.).child(txt(
@@ -3048,13 +3107,19 @@ fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColor
         .children((!note.is_empty()).then(|| txt(note, BADGE, c.muted).w_full().wrap()))
 }
 
+pub(super) const PROGRESS_HEIGHT: f32 = 6.;
+
 pub(super) fn update_progress(key: &'static str, percent: u8, c: &ThemeColors) -> El {
     let pct = percent.min(100) as f32;
-    well_box(row().key(key).role("progressbar").label("Update progress").range_value(f64::from(pct), 0., 100.)
-        .w_full().h(5.)
-        .children((pct > 0.).then(|| el().key("client-updates-progress-bar").h(5.)
-            .radius(2.5).fill(c.accent).grow(pct)))
-        .child(el().grow(100. - pct)), c, 2.5)
+    well_box(
+        row().key(key).role("progressbar").label("Update progress").range_value(f64::from(pct), 0., 100.)
+            .w_full().h(PROGRESS_HEIGHT).clip_rounded(PROGRESS_HEIGHT / 2.)
+            .child(el().key("update-progress-fill").h(PROGRESS_HEIGHT)
+                .w_frac(pct / 100.).radius(PROGRESS_HEIGHT / 2.).fill(c.accent)
+                .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT))),
+        c,
+        PROGRESS_HEIGHT / 2.,
+    )
 }
 
 pub(super) fn run_step_row(
@@ -3080,9 +3145,10 @@ pub(super) fn run_step_row(
         .child(txt(name, LABEL, c.text).w_full().wrap())
         .child(txt(&version, BADGE, c.muted).w_full().wrap())
         .child(txt(&detail, META, fg).w_full().wrap().role("status"));
-    if let Some(percent) = progress {
-        item = item.child(update_progress("update-step-progress", percent, c));
-    }
+    item = item.child(match progress {
+        Some(percent) => update_progress("update-step-progress", percent, c),
+        None => el().h(PROGRESS_HEIGHT),
+    });
     if let Some(err) = status.error_message() {
         item = item.child(txt(err, META, c.error).w_full().wrap().role("alert"));
     }

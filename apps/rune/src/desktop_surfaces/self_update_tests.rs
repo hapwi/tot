@@ -811,6 +811,8 @@ fn update_helper_rolls_back_on_relaunch_failure_and_reports_honestly() {
     };
     let staged = StagedUpdate {
         version: "0.81.0".into(),
+        snapshot_commit: None,
+        stable_return: None,
         stage_dir,
         staged_payload: staged_app,
         payload_is_dir: true,
@@ -896,8 +898,10 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
     surfaces.client_update_phase = ClientUpdatePhase::Available {
         offer: ClientUpdateOffer {
             version: "0.81.0".into(),
+            snapshot: None,
+            returning_to_stable: false,
             release_url: "https://github.com/hapwi/tot/releases/tag/v0.81.0".into(),
-            notes: None,
+            history: Default::default(), stable_label_version: None,
         },
         checked_at_ms: 1,
     };
@@ -946,6 +950,8 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
     };
     let staged = StagedUpdate {
         version: "0.81.0".into(),
+        snapshot_commit: None,
+        stable_return: None,
         stage_dir,
         staged_payload: staged_app,
         payload_is_dir: true,
@@ -1856,8 +1862,10 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
         s.client_update_phase = ClientUpdatePhase::Available {
             offer: ClientUpdateOffer {
                 version: "1.5.1".into(),
+                snapshot: None,
+                returning_to_stable: false,
                 release_url: "https://github.com/hapwi/tot/releases/tag/v1.5.1".into(),
-                notes: None,
+                history: Default::default(), stable_label_version: None,
             },
             checked_at_ms: 0,
         };
@@ -1882,11 +1890,15 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
     ClientUpdatePhase::Ready {
         offer: ClientUpdateOffer {
             version: version.into(),
+            snapshot: None,
+            returning_to_stable: false,
             release_url: format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
-            notes: None,
+            history: Default::default(), stable_label_version: None,
         },
         staged: StagedUpdate {
             version: version.into(),
+            snapshot_commit: None,
+            stable_return: None,
             stage_dir: stage_dir.clone(),
             staged_payload: stage_dir.join("Tot-linux-x64"),
             payload_is_dir: true,
@@ -2093,6 +2105,7 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2362,6 +2375,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_blocks_peer
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2505,6 +2519,7 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2753,6 +2768,7 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2879,6 +2895,7 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
             version: Some("0.81.0".into()),
             release_url: None,
             notes: None,
+            ..Default::default()
         }),
         policy: None,
     });
@@ -2952,4 +2969,96 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
     }
     assert!(has(&rt, "sidebar-update-popover"), "clicking compact error icon opens popover");
     assert!(has(&rt, "sidebar-update-retry"), "retry action is available inside popover");
+}
+
+#[test]
+fn stable_return_offers_current_published_release_even_if_older_but_not_an_alpha() {
+    let from_feed = |version: &str| serde_json::from_value(json!({
+        "available": false,
+        "version": version,
+        "releaseUrl": format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
+    })).unwrap();
+    assert!(select_stable_offer(from_feed("1.11.4"), "1.11.5", false).unwrap().is_none());
+    for installed in ["1.11.4", "1.11.5"] {
+        let offer = select_stable_offer(from_feed("1.11.4"), installed, true).unwrap().unwrap();
+        assert_eq!(offer.display_version(), "1.11.4 · Stable");
+    }
+    assert!(select_stable_offer(from_feed("1.11.5-alpha.1"), "1.11.5", true).is_err());
+}
+
+#[test]
+fn stable_return_requires_exact_or_verified_forward_host_source() {
+    let build = snapshot_updates::InstalledBuild {
+        channel: "snapshot".into(), source_commit: valid_commit(), sequence: Some(512),
+        ..Default::default()
+    };
+    let manifest = |version: &str, commit: &str, sequence: Option<u64>| {
+        let mut value: serde_json::Value = serde_json::from_str(
+            &sample_manifest_json(version, "linux", "x64", "unused.zip", &"a".repeat(64), &"b".repeat(64), ""),
+        ).unwrap();
+        value["sourceCommit"] = json!(commit);
+        value["sequence"] = json!(sequence);
+        serde_json::from_value::<ReleaseManifest>(value).unwrap()
+    };
+    let other = "b".repeat(40);
+    let installed = "1.11.4";
+    assert_eq!(check_stable_host_source(&build, installed, &manifest(installed, &build.source_commit, None)), Ok(()));
+    assert_eq!(check_stable_host_source(&build, installed, &manifest("1.11.5", &other, Some(513))), Ok(()));
+    for rejected in [
+        manifest("1.11.3", &other, Some(511)),
+        manifest(installed, &other, Some(512)),
+        manifest("1.11.5", &other, None),
+        manifest("1.11.5", &other, Some(511)),
+    ] {
+        let reason = check_stable_host_source(&build, installed, &rejected).unwrap_err();
+        assert!(reason.contains("not verified to support this host’s saved data"));
+        assert!(reason.contains("back up this host"));
+    }
+}
+
+#[test]
+fn stable_return_shipped_mac_identity_is_accepted_for_both_channels() {
+    let version = "1.11.4";
+    let names = asset_names(version, TargetPlatform::DarwinArm64).unwrap();
+    let digest = "a".repeat(64);
+    let signing = "Developer ID Application: Fixture Name (FIXTURE123)";
+    let mut raw: serde_json::Value = serde_json::from_str(&sample_manifest_json(
+        version, "darwin", "arm64", &names.archive, &digest, &"b".repeat(64), signing,
+    )).unwrap();
+    raw["notarization"] = json!("Notarized and stapled");
+    let installed = MacSigningIdentity { authority: signing.into(), team_id: "FIXTURE123".into() };
+    let manifest: ReleaseManifest = serde_json::from_value(raw.clone()).unwrap();
+    verify_manifest(&manifest, version, TargetPlatform::DarwinArm64, &names, &digest, true).unwrap();
+    verify_mac_release_provenance(&manifest, &installed).unwrap();
+    let stage = ScratchDir::new("stable-release-identity");
+    let target = StableReturn { scope: StableSwitchScope::PairedDesktop, source_commit: valid_commit() };
+    let identity = stage.path().join("tot-release.json");
+    let mut packaged = json!({ "channel": "release", "sourceCommit": valid_commit(),
+        "version": version, "sourceTag": "v1.11.4" });
+    fs::write(&identity, packaged.to_string()).unwrap();
+    verify_stable_return_payload(stage.path(), &manifest, &target).unwrap();
+    packaged["sourceCommit"] = json!("b".repeat(40));
+    fs::write(&identity, packaged.to_string()).unwrap();
+    assert!(verify_stable_return_payload(stage.path(), &manifest, &target).is_err());
+
+    let snapshot: snapshot_updates::Snapshot = serde_json::from_value(json!({
+        "schemaVersion": 1, "channel": "snapshot", "sourceRepository": "hapwi/tot",
+        "sourceBranch": "main", "sourceCommit": valid_commit(), "version": version,
+        "sequence": 300, "target": "darwin-arm64", "issuedAt": 1, "expiresAt": 2,
+        "assets": {
+            "manifest": {"name": names.manifest, "size": 1, "sha256": digest},
+            "archive": {"name": names.archive, "size": 1, "sha256": digest}
+        }
+    })).unwrap();
+    raw["channel"] = json!("snapshot");
+    raw["sourceBranch"] = json!("main");
+    raw["sequence"] = json!(300);
+    raw.as_object_mut().unwrap().remove("sourceTag");
+    let verify_snapshot = |raw| {
+        let candidate = serde_json::from_value(raw).unwrap();
+        verify_package_manifest(&candidate, version, TargetPlatform::DarwinArm64, &names, &digest, true, Some(&snapshot))
+    };
+    assert_eq!(verify_snapshot(raw.clone()), Ok(()));
+    raw["bundleId"] = json!("com.hapwi.tot.rune");
+    assert!(verify_snapshot(raw).unwrap_err().contains("bundle identifier"));
 }

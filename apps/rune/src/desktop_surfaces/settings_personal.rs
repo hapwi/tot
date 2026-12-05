@@ -3,7 +3,7 @@
 use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
-    BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, input_field,
+    BODY, LABEL, META, SECTION_TITLE, badge_pill, card_box, confirm_bar, input_field,
     preference_row, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
     well_box,
 };
@@ -24,7 +24,7 @@ pub fn settings_appearance_body<S: 'static>(
     let effective = s.appearance.effective();
 
     let device = s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override();
-    let mut target_row = row().w_full().gap(8.).items_center().child(
+    let mut target_row = row().w_full().flex_wrap().gap(8.).items_center().child(
         segment_track("appearance-target", c)
             .child(segment(
                 "appearance-target-host".into(),
@@ -67,7 +67,7 @@ pub fn settings_appearance_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("SCOPE", SECTION_TITLE, c.muted))
+            .child(txt("Where changes apply", SECTION_TITLE, c.text))
             .child(card_box(
                 col()
                     .w_full()
@@ -101,12 +101,12 @@ pub fn settings_appearance_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("MODE", SECTION_TITLE, c.muted))
+            .child(txt("Color mode", SECTION_TITLE, c.text))
             .child(modes),
     );
 
-    let mut list = col().w_full().gap(8.);
-    for theme in bundled_themes() {
+    let mut list = col().w_full();
+    for (index, theme) in bundled_themes().iter().enumerate() {
         let light_selected = effective.palettes.light == theme.id;
         let dark_selected = effective.palettes.dark == theme.id;
         let both_selected = light_selected && dark_selected;
@@ -129,30 +129,21 @@ pub fn settings_appearance_body<S: 'static>(
                 .child(el().size(9., 9.).radius(3.).fill(colors.message_action))
         };
 
-        let theme_row = card_box(
-            row()
+        let name_and_swatches = row().grow(1.).min_w(150.).gap(8.).items_center()
+            .child(swatch_pair(&theme.light))
+            .child(swatch_pair(&theme.dark))
+            .child(txt(
+                &theme.label, LABEL,
+                if light_selected || dark_selected { c.text } else { c.secondary },
+            ).key("theme-name").grow(1.).min_w(0.).wrap());
+        let theme_row = row()
                 .key(format!("theme-row-{}", theme.id))
-                .w_full()
+                .w_full().flex_wrap()
                 .px(12.)
                 .py(10.)
                 .gap(10.)
                 .items_center()
-                .child(swatch_pair(&theme.light))
-                .child(swatch_pair(&theme.dark))
-                .child(
-                    txt(
-                        &theme.label,
-                        LABEL,
-                        if light_selected || dark_selected {
-                            c.text
-                        } else {
-                            c.secondary
-                        },
-                    )
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.),
-                )
+                .child(name_and_swatches)
                 .child(
                     segment_track(format!("theme-palettes-{}", theme.id), c)
                         .label(format!("{} palettes", theme.label))
@@ -186,10 +177,10 @@ pub fn settings_appearance_body<S: 'static>(
                                 write(root).apply_appearance_change(None, None, Some(&id_dark));
                             },
                         )),
-                ),
-            c,
-            10.,
-        );
+                );
+        if index > 0 {
+            list = list.child(el().w_full().h(1.).fill(c.edge_soft));
+        }
         list = list.child(theme_row);
     }
 
@@ -197,20 +188,20 @@ pub fn settings_appearance_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("THEMES", SECTION_TITLE, c.muted))
+            .child(txt("Themes", SECTION_TITLE, c.text))
             .child(txt(
                 "Pick one theme, or separate Light and Dark palettes.",
                 META,
                 c.secondary,
             ))
-            .child(list),
+            .child(card_box(list, c, 10.)),
     );
 
     body = body.child(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("MOTION", SECTION_TITLE, c.muted))
+            .child(txt("Motion", SECTION_TITLE, c.text))
             .child(card_box(
                 row()
                     .w_full()
@@ -229,7 +220,7 @@ pub fn settings_appearance_body<S: 'static>(
                                 "Follows your system’s reduced motion setting.",
                                 META,
                                 c.secondary,
-                            )),
+                            ).w_full().wrap()),
                     )
                     .child(toggle_pill(
                         "settings-motion-toggle",
@@ -261,9 +252,8 @@ pub fn settings_general_body<S: 'static>(
     let can_write = s.client.scopes().can_write_settings;
 
     if !can_write {
-        body = body.child(banner(
-            "Host settings are read-only on this connection (settings:write scope required). You can still customize Appearance for this device.",
-            false,
+        body = body.child(super::ui::permission_note(
+            "This connection can view host settings, but not change them. You can still customize Appearance on this device.",
             c,
         ));
     }
@@ -355,7 +345,7 @@ pub fn settings_general_body<S: 'static>(
                     .gap(10.)
                     .child(
                         well_box(
-                            text_input(&s.instructions_edit, BODY)
+                            super::ui::neutral_focus(text_input(&s.instructions_edit, BODY), c)
                                 .key("settings-instructions")
                                 .w_full()
                                 .min_h(80.)
@@ -412,13 +402,13 @@ pub fn settings_memory_body<S: 'static>(
     let can_write = s.client.scopes().can_write_settings;
     let busy = s.memory_load.is_pending() || s.mutation.is_pending();
 
-    let mut view_row = row().w_full().gap(6.).items_center();
+    let mut views = segment_track("memory-view", c).flex_wrap();
     for view_tab in [
         MemoryViewTab::Current,
         MemoryViewTab::Review,
         MemoryViewTab::History,
     ] {
-        view_row = view_row.child(secondary_button(
+        views = views.child(segment(
             format!("memory-view-{}", view_tab.as_wire()),
             view_tab.label(),
             s.memory_view == view_tab,
@@ -427,14 +417,15 @@ pub fn settings_memory_body<S: 'static>(
             move |root: &mut S| write(root).set_memory_view(view_tab),
         ));
     }
-    view_row = view_row.child(el().grow(1.)).child(secondary_button(
+    let view_row = row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+        .child(views).child(secondary_button(
         "memory-refresh".into(),
-        if busy { "Loading…" } else { "Refresh" },
+        if busy { "Refreshing…" } else { "Refresh" },
         false,
         busy,
         c,
         move |root: &mut S| write(root).request_memory_load(),
-    ));
+    ).min_w(96.));
 
     let search_row = row()
         .w_full()
@@ -467,7 +458,7 @@ pub fn settings_memory_body<S: 'static>(
 
     if let Some(page_data) = &s.memory_data {
         if !page_data.scopes.is_empty() {
-            let mut scope_row = row().w_full().gap(6.).items_center();
+            let mut scope_row = row().w_full().flex_wrap().gap(6.).items_center();
             scope_row = scope_row.child(secondary_button(
                 "memory-scope-all".into(),
                 "All",
@@ -575,7 +566,7 @@ pub fn settings_memory_body<S: 'static>(
                     item = item.child(txt(&entry.value, BODY, c.text).w_full().wrap());
                 }
 
-                let mut meta_row = row().w_full().gap(6.).items_center();
+                let mut meta_row = row().w_full().flex_wrap().gap(6.).items_center();
                 if let Some(cat) = &entry.category {
                     meta_row = meta_row.child(badge_pill(cat, c.pill, c.secondary));
                 }
@@ -603,7 +594,7 @@ pub fn settings_memory_body<S: 'static>(
                         },
                     ));
                 } else {
-                    let mut actions = row().w_full().gap(6.).items_center();
+                    let mut actions = row().w_full().flex_wrap().gap(6.).items_center();
                     if proposal {
                         let e1 = entry.clone();
                         let e2 = entry.clone();

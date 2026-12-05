@@ -1,13 +1,13 @@
 //! Photos and files on a message: the composer's attach control, drop target and removable
 //! draft chips, and the read-only chips a sent message shows.
 
-use super::{Colors, chat_media::Thumbnail};
+use super::{Colors, chat_media::{Thumbnail, Viewer, ViewerSource}};
 use crate::{
     State,
     attachments::{DraftAttachment, DraftStatus},
     transcript::{Attachment, size_label},
 };
-use rune::{Cursor, Easing, El, FileDialogOptions, Icon, LoopSpec, TextStyle, col, el, icon, row, text};
+use rune::{Cursor, Easing, El, FileDialogOptions, Icon, Image, LoopSpec, TextStyle, col, el, icon, row, text};
 
 const NAME: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const META: TextStyle = TextStyle::new(11., 400.).lh(14.);
@@ -368,12 +368,47 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
     )
 }
 
-/// The open draft preview: the image fitted to the window, or an honest summary for other
-/// files. Escape, the close button or a press outside closes it; the draft stays attached.
-pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
+fn fit_picture(image: &Image, bounds: (f32, f32), max_scale: f32) -> (f32, f32) {
+    let [w, h] = image.size().unwrap_or([1, 1]).map(|value| value as f32);
+    let scale = (bounds.0 / w).min(bounds.1 / h).min(max_scale);
+    (w * scale, h * scale)
+}
+
+fn preview_picture(v: &Viewer, image: &Image, size: (f32, f32), c: &Colors) -> El {
+    el().key("draft-preview-image").size(size.0, size.1)
+        .radius(10.).continuous_corners().clip_rounded(10.).fill(c.well).border(1., c.edge_soft)
+        .label(format!("{} preview", v.name)).role("img")
+        .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+}
+
+fn preview_placeholder(v: &Viewer, c: &Colors) -> El {
+    text(v.error.as_deref().unwrap_or("Loading preview…"))
+        .font(NAME).color(c.secondary).padding(24.).wrap().role("status")
+}
+
+fn sent_preview_body(v: &Viewer, bounds: (f32, f32), scale: f32, c: &Colors) -> El {
+    let stage = v.thumbnail.as_ref().map_or(bounds, |image| fit_picture(image, bounds, f32::INFINITY));
+    let body = if let Some(image) = &v.picture {
+        preview_picture(v, image, fit_picture(image, stage, 2.), c)
+    } else if let Some(image) = &v.thumbnail {
+        let fitted = fit_picture(image, stage, f32::INFINITY);
+        let native = fit_picture(image, stage, 1. / scale);
+        if fitted == native || v.error.is_some() {
+            preview_picture(v, image, native, c)
+        } else {
+            preview_placeholder(v, c)
+        }
+    } else {
+        preview_placeholder(v, c)
+    };
+    el().size(stage.0, stage.1).center().clip_rounded(10.).fill(c.well).child(body)
+}
+
+pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> Option<El> {
     let v = s.media.viewer.as_ref()?;
-    let max_w = (window.0 - 64.).max(160.);
-    let max_h = (window.1 - 140.).max(120.);
+    let max_w = (window.0 - 64.).clamp(1., 720.);
+    let max_h = (window.1 - 140.).clamp(1., 640.);
+    let bounds = (max_w, max_h);
     let detail = size_label(v.size);
     let header = row().w_full().h(44.).pl(14.).pr(6.).gap(10.).items_center()
         .child(kind_icon(v.image, c))
@@ -386,29 +421,17 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
                 super::chat_media::close_viewer(s);
                 tx.focus_when_shown("message", false);
             }));
-    let body = match (&v.picture, &v.error) {
-        (Some(image), _) => {
-            let [w, h] = image.size().unwrap_or([1, 1]);
-            // Gently upscale small images (like icons) up to 2x while staying inside the viewport.
-            let scale = (max_w / w.max(1) as f32).min(max_h / h.max(1) as f32).min(2.0);
-            let shown_w = (w as f32 * scale).clamp(1., max_w);
-            let shown_h = (h as f32 * scale).clamp(1., max_h);
-            el().key("draft-preview-image")
-                .size(shown_w, shown_h)
-                .radius(10.)
-                .continuous_corners()
-                .clip_rounded(10.)
-                .fill(c.well)
-                .border(1., c.edge_soft)
-                .label(format!("{} preview", v.name)).role("img")
-                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-        }
-        (None, Some(error)) => text(error.clone()).font(NAME).color(c.secondary).padding(24.).wrap(),
-        (None, None) if v.image => text("Loading preview…").font(NAME).color(c.secondary).padding(24.).role("status"),
-        (None, None) => col().w(320f32.min(max_w)).padding(20.).gap(6.).items_center()
+    let body = if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
+        sent_preview_body(v, bounds, scale, c)
+    } else if let Some(image) = &v.picture {
+        preview_picture(v, image, fit_picture(image, bounds, 2.), c)
+    } else if v.image {
+        preview_placeholder(v, c).max_w(max_w)
+    } else {
+        col().w(320f32.min(max_w)).padding(20.).gap(6.).items_center()
             .child(el().size(44., 44.).radius(10.).fill(c.pill).center().child(icon(&FILE, 20.).color(c.secondary)))
             .child(text("No preview for this file type").font(NAME).color(c.text))
-            .child(text("It will be sent as an attachment.").font(META).color(c.muted)),
+            .child(text("It will be sent as an attachment.").font(META).color(c.muted))
     };
     let card = col().key("draft-preview").role("dialog").label(format!("Preview {}", v.name))
         .max_w(max_w + 24.).min_w(280f32.min(max_w)).items_center()
@@ -513,6 +536,108 @@ mod tests {
         }
         rt.invalidate();
         settle(rt);
+    }
+
+    #[test]
+    fn sent_preview_stays_bounded_while_the_original_loads() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::mpsc, thread};
+
+        for (viewport, scale, warm, success, sharp_thumbnail) in [
+            ((940., 1004.), 1., true, true, false),
+            ((414., 480.), 2., true, true, false),
+            ((414., 480.), 1., true, true, true),
+            ((680., 360.), 1., false, true, false),
+            ((940., 1004.), 2., true, false, false),
+            ((414., 480.), 1., false, false, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut s = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+            s.rail_hidden = true;
+            s.messages = serde_json::from_value(serde_json::json!([{
+                "id": "fixture", "role": "user", "text": "Photo",
+                "photos": [{"id": "photo", "type": "image", "name": "Portrait.png", "mimeType": "image/png"}],
+            }])).unwrap();
+            let file = s.messages[0].photos[0].clone();
+            let (release, wait) = mpsc::channel();
+            let (requested, fetching) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let photo = rune::FramePixels {
+                    width: 1000, height: 1250, scale: 1.,
+                    rgba: [52, 140, 205, 255].repeat(1_250_000).into(),
+                }.to_png().unwrap();
+                for thumbnail in [true, false].into_iter().filter(|thumbnail| !thumbnail || warm) {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert!(line.starts_with("GET /api/photo?"), "{line}");
+                    while line != "\r\n" {
+                        line.clear();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    }
+                    if !thumbnail {
+                        requested.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    let (status, body): (&str, &[u8]) = if thumbnail || success {
+                        ("200 OK", &photo)
+                    } else {
+                        ("503 Unavailable", b"")
+                    };
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                    socket.write_all(body).unwrap();
+                }
+            });
+            let mut rt = Runtime::new(s, view, viewport, Env::new(true, scale));
+            let poll = |rt: &mut Runtime<State>| {
+                let start = Instant::now();
+                while !super::super::chat_media::poll(&mut rt.state) {
+                    assert!(start.elapsed() < Duration::from_secs(5), "photo request never resolved");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                rt.invalidate();
+                settle(rt);
+            };
+            if warm {
+                assert!(super::super::chat_media::load_visible(&mut rt.state));
+                poll(&mut rt);
+                assert_eq!(rt.state.media.preview(&file).unwrap().size(), Some([282, 352]));
+            } else {
+                settle(&mut rt);
+            }
+            press(&mut rt, "entry/fixture/file/0");
+            fetching.recv_timeout(Duration::from_secs(5)).unwrap();
+            settle(&mut rt);
+            let opening = find(&rt, "draft-preview").unwrap();
+            let opening_photo = find(&rt, "draft-preview-image");
+            release.send(()).unwrap();
+            poll(&mut rt);
+            server.join().unwrap();
+
+            let finished = find(&rt, "draft-preview").unwrap();
+            let finished_photo = find(&rt, "draft-preview-image");
+            assert_eq!(opening, finished, "photo completion moved the dialog at {viewport:?} ({opening_photo:?} to {finished_photo:?})");
+            let [x, y, w, h] = finished;
+            assert!(x >= 20. && x + w <= viewport.0 - 20. && y >= 36. && y + h <= viewport.1 - 36.);
+            assert!(w <= 744. && h <= 708.);
+            if sharp_thumbnail {
+                let [_, _, w, h] = opening_photo.expect("the thumbnail fits at native resolution");
+                assert!(w * scale <= 282. && h * scale <= 352.);
+            } else {
+                assert!(opening_photo.is_none(), "show loading until the image can fit without enlarging the thumbnail");
+            }
+            if success {
+                assert_eq!(rt.state.media.viewer.as_ref().unwrap().picture.as_ref().unwrap().size(), Some([1000, 1250]));
+                let [_, _, w, h] = finished_photo.unwrap();
+                assert!((w / h - 0.8).abs() < 0.01);
+            } else if warm {
+                let [_, _, w, h] = finished_photo.unwrap();
+                assert!(w * scale <= 282. && h * scale <= 352., "fallback must not upscale");
+            } else {
+                assert!(finished_photo.is_none());
+                assert!(rt.state.media.viewer.as_ref().unwrap().error.is_some());
+            }
+        }
     }
 
     #[test]

@@ -82,6 +82,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
+import { projectBotAssignment, projectBotAssignmentTool } from "./project-bot-assignments.ts";
 import { threadFindings, threadFindingsTool } from "./thread-findings.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
@@ -1953,6 +1954,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     return [...ids];
   }
+  private nativeChildCloseoutPending = false;
+
   receiveNativeChildren(children: ChatSubagent[], snapshot = false) {
     const session = this.requireSession();
     for (const child of children) {
@@ -1990,7 +1993,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       // A check deferred while this child ran becomes ready now; recovery sends it at most once.
       else if (prior?.phase === "pending") closeoutReady = true;
     }
-    if (closeoutReady) queueMicrotask(() => this.recover());
+    if (closeoutReady && !this.nativeChildCloseoutPending) {
+      this.nativeChildCloseoutPending = true;
+      queueMicrotask(() => {
+        this.nativeChildCloseoutPending = false;
+        this.recover();
+      });
+    }
     // A verified V2 snapshot replaces the old quarantine for native child activity.
     if (snapshot && session.nativeChildGate)
       this.saveSession({
@@ -3627,7 +3636,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
-  // A signed, factual assistant message in Tot Chat's own thread. It needs no model turn, so it
+  // A signed, factual assistant message. It needs no model turn, so it
   // lands while the coordinator is busy or waiting on an unrelated question, and a repeated
   // message ID is recorded once. The command returns only after T3 commits the message, and a
   // forged or unsupported command throws. It never starts, steers or answers anything.
@@ -3643,9 +3652,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       context?: NonNullable<ChatMessage["context"]>;
     },
     assertCurrent?: () => void,
+    targetThreadId?: string,
   ) {
     const session = this.session();
     if (!this.active() || !session) return null;
+    const threadId = targetThreadId ?? session.threadId;
     const secret = (await readFile(this.rpc.runtime().secretFile, "utf8")).trim();
     assertCurrent?.();
     await this.rpc.request(
@@ -3653,7 +3664,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       {
         type: "tot.fact.record",
         commandId: `tot-fact:${fact.messageId}:${fact.attempt}`,
-        threadId: session.threadId,
+        threadId,
         messageId: fact.messageId,
         text: fact.text,
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
@@ -3662,7 +3673,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(fact.visual ? { visual: fact.visual } : {}),
         proof: totFactProof(
           {
-            threadId: session.threadId,
+            threadId,
             messageId: fact.messageId,
             text: fact.text,
             ...(fact.attachments ? { attachments: fact.attachments } : {}),
@@ -3872,16 +3883,23 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const work = this.work(id);
     if (work?.message_id !== id) return;
     const input = this.store.get(`provider-input:${id}`);
-    const runId = input?.runId ?? input?.targetRunId;
-    const run = runId && this.store.get(`chat-run:${session.id}:${runId}`);
+    const runId = input?.runId;
+    const run = runId ? this.store.get(`chat-run:${session.id}:${runId}`) : null;
     const intake = this.store.get(`chat-intake:${id}`);
+    const stopTarget = runId ?? input?.targetRunId;
     const held = this.store.get(`stop:${id}`) ||
       (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
-      (runId && this.store.get(`stopped-run:${runId}`));
+      (stopTarget && this.store.get(`stopped-run:${stopTarget}`));
     const working = ["sending", "running"].includes(work.status) && !held &&
       !["terminal", "rejected"].includes(input?.phase ?? "") &&
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
-    return { id, working };
+    if (!working) return { id, working };
+    // A proposed steer target is not this message's run until native intake binds it.
+    const phase = run?.status === "running" ? "working"
+      : run?.status === "starting" || run?.status === "preparing" ? "starting"
+      : run?.status === "queued" || (!input && intake?.delivery === "pending") ? "queued"
+      : "received";
+    return { id, working, phase };
   }
 
   async interruptMessage(messageId: string) {
@@ -4470,7 +4488,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, cross-project decision, blocker or unfinished step you cannot resolve in an existing worker. Include verified work and the exact remaining step. Delegate implementation within your own project and stay responsible through integration.",
+                          "Send Tot an update, decision, blocker or unfinished step you cannot resolve in an existing worker. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]
@@ -4478,7 +4496,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectMemoryTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4537,7 +4555,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         if (child && !consultation && childProjection && params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(childProjection, claims.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            childProjection,
+            claims.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (isShadcnTool(params.name) && !consultation) {
@@ -4662,6 +4686,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (params.arguments ?? {}) as Record<string, unknown>,
             childProjection,
             assertInvocation,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (params.name === projectBotAssignmentTool.name) {
+          if (!projectBot || !registeredPersona() || !childProjection)
+            throw new Error("Only an active registered project bot can route a project assignment.");
+          result = await projectBotAssignment(
+            this, claims, childProjection, (params.arguments ?? {}) as Record<string, unknown>, assertInvocation,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
@@ -4792,7 +4824,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         assertInvocation = this.nativeMcp.invocationGuard(claims);
         if (params.name === threadFindingsTool.name) {
           assertInvocation();
-          result = threadFindings(projection, session.threadId, params.arguments ?? {});
+          result = await threadFindings(
+            projection,
+            session.threadId,
+            params.arguments ?? {},
+            (threadId) => this.rpc.olderFindingMessages(threadId, assertInvocation),
+          );
+          assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);

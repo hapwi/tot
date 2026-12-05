@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { bundledWorkspaceContracts, hostBundleFiles } from "../scripts/host-bundle.ts";
+import { hostBundleFiles } from "../scripts/host-bundle.ts";
 import {
   hostUpdateAvailable,
   readHostInstallation,
@@ -18,22 +18,36 @@ test("released host source loads host links without the development checkout", a
   const output = await mkdtemp(join(tmpdir(), "tot-host-module-"));
   t.after(() => rm(output, { recursive: true, force: true }));
   const root = resolve(import.meta.dirname, "..");
-  const files = hostBundleFiles(root).filter(
-    (name) =>
-      name.startsWith("src/") ||
-      name.startsWith("desktop/") ||
-      name.startsWith("vendor/hapstack/") ||
-      name.startsWith("vendor/shadcn/") ||
-      bundledWorkspaceContracts.includes(name) ||
-      name === "scripts/desktop-host-session.ts" ||
-      name === "package.json",
-  );
+  const files = hostBundleFiles(root);
+  for (const name of [
+    "src/server.ts",
+    "scripts/desktop-host-session.ts",
+    "scripts/desktop-service.ts",
+    "scripts/host-install.ts",
+    "scripts/pair-machine.ts",
+    "scripts/routine-webhook-relay.ts",
+    "backend/packages/contracts/src/projectWorkerUpdate.ts",
+    "vendor/hapstack/LICENSE",
+  ])
+    assert.ok(files.includes(name), name);
+  for (const name of [
+    "scripts/desktop-build.ts",
+    "scripts/release-smoke.ts",
+    "scripts/tot-chat-runtime-package.ts",
+    "network/tailnet/main.go",
+    "network/tailnet/main_test.go",
+  ])
+    assert.ok(!files.includes(name), name);
   for (const name of files) {
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
   }
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
+  const { personaMessageId } = await import(
+    pathToFileURL(join(output, "src/chat/persona-threads.ts")).href
+  );
+  assert.equal(typeof personaMessageId, "function");
   const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
   assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
@@ -45,6 +59,7 @@ test("released host source loads host links without the development checkout", a
   // an unowned session must import cleanly and touch no installed service.
   const child = spawn(process.execPath, [join(output, "scripts/desktop-host-session.ts")], {
     cwd: output,
+    env: { ...process.env, HOME: output, XDG_DATA_HOME: output, XDG_CONFIG_HOME: output },
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
   let diagnostic = "";

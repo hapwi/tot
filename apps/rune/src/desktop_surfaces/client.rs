@@ -150,6 +150,13 @@ impl DesktopClient {
         self.origin.origin().ascii_serialization()
     }
 
+    pub(super) fn is_loopback(&self) -> bool {
+        self.origin.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        })
+    }
+
     pub(super) fn instance_id(&self) -> &str {
         &self.instance
     }
@@ -1082,6 +1089,16 @@ impl DesktopClient {
         current_version: &str,
         refresh: bool,
     ) -> Result<DesktopReleaseCheck, String> {
+        self.execute(self.desktop_update_request(current_version, refresh)?)
+    }
+
+    pub(super) fn fetch_live_stable_label(&self, version: &str, refresh: bool) -> Option<String> {
+        self.execute::<DesktopReleaseCheck>(
+            self.desktop_update_request(version, refresh).ok()?.timeout(Duration::from_secs(5)),
+        ).ok()?.version
+    }
+
+    fn desktop_update_request(&self, current_version: &str, refresh: bool) -> Result<RequestBuilder, String> {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
@@ -1093,7 +1110,7 @@ impl DesktopClient {
         if refresh {
             req = req.query(&[("refresh", "1")]);
         }
-        self.execute(req)
+        Ok(req)
     }
 
     /// Requests a short-lived direct GitHub release download ticket from the authenticated host.

@@ -479,7 +479,7 @@ fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
 }
 
 #[test]
-fn conversation_heading_messages_and_composer_share_one_centered_column() {
+fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
     for width in [390., 820., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Project("project".into());
@@ -498,14 +498,20 @@ fn conversation_heading_messages_and_composer_share_one_centered_column() {
                 .rect
         };
         let [x, y, w, h] = rect("composer");
-        for name in ["conversation-heading", "entry/0"] {
-            let [left, _, size, _] = rect(name);
-            assert!(
-                (left - x).abs() <= 1. && (size - w).abs() <= 1.,
-                "{width}: {name} {left} {size}, composer {x} {w}"
-            );
-        }
-        let [sx, sy, sw, sh] = rect("send-button");
+        let [left, _, size, _] = rect("entry/0");
+        assert!(
+            (left - x).abs() <= 1. && (size - w).abs() <= 1.,
+            "{width}: message column {left} {size}, composer {x} {w}"
+        );
+        let [heading_x, heading_y, heading_w, heading_h] = rect("conversation-heading");
+        let heading_start = find(&rt, "sidebar-toggle")
+            .filter(|toggle| overlaps(*toggle, [x, heading_y, w, heading_h]))
+            .map_or(x, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
+        assert!(
+            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w).abs() <= 1.,
+            "{width}: heading {heading_x} {heading_w}, expected {heading_start} to {}", x + w
+        );
+        let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
         assert!(sx >= x && sx + sw <= x + w && ((sy + sh / 2.) - (y + h / 2.)).abs() <= 1.);
         assert_eq!(
             elements
@@ -554,7 +560,7 @@ fn worker_threads_show_recorded_reasoning_without_a_composer() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("worker-reasoning")
             && e.text.as_deref() == Some("Medium")));
-        for key in ["composer", "message", "send-button", "attach-files"] {
+        for key in ["composer", "message", "send-button", "dictation-button", "attach-files"] {
             assert!(find(&rt, key).is_none(), "{key} visible on a read-only worker");
         }
         rt.state.editor = TextEdit::new("Do not send");
@@ -671,8 +677,8 @@ fn sidebar_toggles_by_button_and_chord() {
     rt.key(chord('k'));
     rt.frame(0.);
     rt.frame(0.);
-    assert!(!rt.state.rail_hidden);
-    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("project-search")));
+    assert!(rt.state.rail_hidden, "search leaves the sidebar collapsed");
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("project-palette-query")));
 }
 
 #[test]
@@ -1330,7 +1336,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.transcript_scroll.set([214., 300.]);
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., reached_end_by_hand: false }));
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -1341,7 +1347,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     }
     s.open(Page::Project("bot-11".into()));
     assert!(s.history_loaded);
-    assert_eq!(s.restore_scroll, Some(Some(214.)));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.saved_y), Some(214.));
     server.join().unwrap();
 }
 
@@ -1393,6 +1399,51 @@ fn first_working_receipt_invalidates_an_unchanged_snapshot() {
     };
     assert!(s.recent_loaded(page()));
     assert!(!s.recent_loaded(page()));
+}
+
+#[test]
+fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
+    let message = |id: &str, role: &str, run: &str, second: u8, position: u64, streaming: bool| {
+        serde_json::from_value::<Message>(json!({
+            "id": id, "role": role, "run_id": run, "text": id,
+            "created_at": format!("2026-12-01T12:00:{second:02}.000Z"),
+            "position": position, "streaming": streaming,
+        })).unwrap()
+    };
+    let first = || message("first", "user", "first-run", 1, 1, false);
+    let later = || message("later", "user", "later-run", 2, 2, false);
+    let update = |streaming| message("early-progress", "assistant", "first-run", 3, 5, streaming);
+    let early_reply = || message("early-reply", "assistant", "first-run", 4, 3, false);
+    let later_reply = || message("later-reply", "assistant", "later-run", 5, 4, false);
+    let page = |messages| HistoryPage { messages, older: None, tracked_send: None };
+    let mut s = state("http://127.0.0.1:1", false);
+    s.older_messages = vec![first()];
+    s.messages = vec![later(), early_reply(), later_reply()];
+    assert!(s.recent_loaded(page(vec![later(), update(true), early_reply(), later_reply()])));
+    assert!(s.recent_loaded(page(vec![later(), update(false), early_reply(), later_reply()])));
+    let ids: Vec<_> = s.older_messages.iter().chain(&s.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect();
+    assert_eq!(ids, ["first", "later", "early-progress", "early-reply", "later-reply"]);
+    assert!(!s.messages[1].streaming);
+
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for width in [1180., 390.] {
+        rt.set_viewport((width, 760.), 1.);
+        settle(&mut rt);
+        assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
+        assert!(find(&rt, "entry/early-reply/sender").is_none());
+        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
+        let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
+        assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));
+    }
+    rt.state.recent_loaded(page(vec![
+        first(), message("later", "user", "first-run", 2, 2, false), update(false),
+        early_reply(),
+    ]));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/early-progress/earlier-request").is_none(), "same-run steering stays together");
 }
 
 #[test]
@@ -1720,6 +1771,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     let mut s = state(&endpoint, false);
     s.catalog.ordered_chat_delivery = true;
+    if persona_thread.is_none() {
+        s.catalog.activity_workers = Some(serde_json::from_value(json!([{
+            "threadId":"background-worker", "rootThreadId":"other-thread"
+        }])).unwrap());
+    }
     let page = if let Some(thread) = persona_thread {
         s.catalog.ordered_persona_delivery = true;
         s.catalog.personas = serde_json::from_value(json!([{
@@ -1759,8 +1815,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
+    if persona_thread.is_none() {
+        assert_main_prompt_pending(&rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Sending message"));
+    assert_eq!(send.label.as_deref(), Some("Message pending"));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -1815,6 +1875,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         thread::sleep(Duration::from_millis(5));
     }
 
+    if persona_thread.is_none() {
+        settle(&mut rt);
+        assert_main_prompt_pending(&rt);
+        assert!(find(&rt, "working-indicator").is_none());
+    }
+
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
     rt.state.messages = vec![];
     rt.state.reconcile();
@@ -1839,9 +1905,124 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert!(rt.state.thread_starting(), "an older send cannot finish the current one");
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
+    if persona_thread.is_none() {
+        for (receipt_id, phase, label) in [
+            (id1.as_str(), "working", None),
+            (id2.as_str(), "queued", Some("Queued")),
+            (id2.as_str(), "starting", Some("Starting")),
+            (id2.as_str(), "working", Some("Working")),
+        ] {
+            rt.state.recent_loaded(HistoryPage {
+                tracked_send: Some(serde_json::from_value(json!({
+                    "id": receipt_id, "working": true, "phase": phase,
+                })).unwrap()),
+                messages: vec![],
+                older: None,
+            });
+            rt.invalidate();
+            settle(&mut rt);
+            if let Some(label) = label {
+                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
+            } else {
+                assert_main_prompt_pending(&rt);
+            }
+        }
+    }
     rt.state.recent_loaded(receipt(&id2, false));
     assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none());
     server.join().unwrap();
+}
+
+fn assert_main_prompt_pending(rt: &Runtime<State>) {
+    let elements = rt.elements();
+    assert!(elements.iter().all(|e| e.exiting || !matches!(
+        e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+    )), "routine delivery status must not be visible");
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
+    assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
+        "1 worker in progress, Message pending. Open work in flight"
+    } else {
+        "Message pending"
+    }));
+}
+
+#[test]
+fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+    for width in [390., 1180.] {
+        for has_workers in [false, true] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.catalog.activity_workers = Some(if has_workers {
+                serde_json::from_value(json!([{
+                    "threadId":"background-worker", "rootThreadId":"other-thread"
+                }])).unwrap()
+            } else {
+                vec![]
+            });
+            let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
+            settle(&mut rt);
+            let composer = find(&rt, "composer").unwrap();
+            let slot = find(&rt, "composer-activity-slot").unwrap();
+            let card = find(&rt, "composer-activity");
+            let transcript = find(&rt, "transcript-stage").unwrap();
+            rt.update(|s, _| {
+                s.editor = TextEdit::new("One prompt");
+                assert!(s.send());
+            });
+            let page = Page::Main;
+            let id = rt.state.outbox.entries(&page)[0].id.clone();
+            let key = format!("entry/{id}");
+            settle(&mut rt);
+            let bubble = find(&rt, &key).unwrap();
+            for acknowledged in [false, true] {
+                if acknowledged {
+                    rt.update(|s, _| {
+                        s.outbox.apply_result(&page, &id, Ok(()), &s.host.clone(), None);
+                        s.recent_loaded(HistoryPage {
+                            messages: vec![serde_json::from_value(json!({
+                                "role": "user", "id": id, "text": "One prompt",
+                            })).unwrap()],
+                            older: None,
+                            tracked_send: Some(serde_json::from_value(json!({
+                                "id": id, "working": true, "phase": "received",
+                            })).unwrap()),
+                        });
+                        s.reconcile();
+                    });
+                    settle(&mut rt);
+                } else if has_workers {
+                    press(&mut rt, "composer-activity");
+                    assert!(rt.state.in_flight);
+                    rt.update(|s, _| {
+                        let mut refreshed = catalog();
+                        refreshed.activity_workers = serde_json::from_value(json!([{
+                            "threadId":"background-worker", "rootThreadId":"other-thread"
+                        }])).unwrap();
+                        refreshed.unfinished_work = serde_json::from_value(json!([{
+                            "id":"held", "title":"Install Tot on iPhone", "status":"On hold",
+                            "reason":"Waiting for you to resume it."
+                        }])).unwrap();
+                        assert!(s.refreshed(Ok(refreshed)));
+                    });
+                    settle(&mut rt);
+                    press(&mut rt, "unfinished/held");
+                    assert!(rt.state.in_flight && rt.state.page == Page::Main);
+                    rt.update(|s, _| assert!(s.back()));
+                    settle(&mut rt);
+                }
+                assert_main_prompt_pending(&rt);
+                assert_eq!(find(&rt, "composer").unwrap(), composer);
+                assert_eq!(find(&rt, "composer-activity-slot").unwrap(), slot);
+                assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
+                assert_eq!(find(&rt, &key).unwrap(), bubble);
+                if has_workers {
+                    assert_eq!(find(&rt, "composer-activity"), card);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2240,9 +2421,9 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             let key = format!("entry/{id}");
             let snapshot = |rt: &Runtime<State>| {
                 let elements = rt.elements();
-                let [_, top, _, height] = find(rt, "transcript").unwrap();
-                assert!(elements.iter().all(|e| e.rect[1] < top || e.rect[1] >= top + height
-                    || !matches!(e.text.as_deref(), Some("Sending…" | "Sent"))), "routine delivery label in {page:?} at {width}");
+                assert!(elements.iter().all(|e| e.exiting || !matches!(
+                    e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+                )), "routine delivery label in {page:?} at {width}");
                 assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));
@@ -2419,6 +2600,9 @@ struct AttachmentHost {
     history: Vec<Value>,
     worker_history: Vec<Value>,
     interrupted_history: usize,
+    stall_history: Option<std::sync::mpsc::Receiver<()>>,
+    hold_project_send: Option<std::sync::mpsc::Receiver<()>>,
+    project_tracked_send: Option<Value>,
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
 }
@@ -2480,6 +2664,13 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     return;
                 }
+                if path.starts_with("/api/agent?") && let Some(wait) = h.stall_history.take() {
+                    drop(h);
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                    return;
+                }
+                let hold = (path == "/api/project-chat/message")
+                    .then(|| h.hold_project_send.take()).flatten();
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
                         let id = format!("photo-{}", h.uploads.len() + 1);
@@ -2541,10 +2732,21 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                             "error":"Tot’s conversation backend is temporarily unavailable."
                         }))
                     }
-                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => ("200 OK", json!({"items":h.worker_history})),
+                    "/api/agent" if path.contains("threadId=child") || path.contains("threadId=bot-thread") => {
+                        let mut result = json!({"items":h.worker_history});
+                        if let Some(receipt) = &h.project_tracked_send
+                            && receipt["id"].as_str().is_some_and(|id| path.contains(&format!("trackMessageId={id}"))) {
+                            result["trackedSend"] = receipt.clone();
+                        }
+                        ("200 OK", result)
+                    }
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
                 drop(h);
+                if let Some(wait) = hold {
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                    return;
+                }
                 let reply = reply.to_string();
                 let _ = write!(
                     conn,
@@ -2702,8 +2904,16 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     rt.state.attach(Page::Main, std::slice::from_ref(&extra));
     pump(&mut rt, "third upload", |s| s.attachments.all_ready(&Page::Main));
     let third = rt.state.attachments.entries(&Page::Main)[2].id.clone();
-    press(&mut rt, &format!("remove-attachment/{third}"));
-    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2, "{:?}", rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("attachment") || k.starts_with("composer"))).map(|e| (e.key.clone(), e.rect)).collect::<Vec<_>>());
+    settle(&mut rt);
+    let remove_key = format!("remove-attachment/{third}");
+    let remove = find(&rt, &remove_key).unwrap();
+    let composer = find(&rt, "composer").unwrap();
+    assert!(!overlaps(remove, composer), "Remove {remove:?} overlaps composer {composer:?}");
+    press(&mut rt, &remove_key);
+    assert_eq!(
+        rt.state.attachments.entries(&Page::Main).iter().map(|item| &item.id).collect::<Vec<_>>(),
+        chips.iter().collect::<Vec<_>>()
+    );
     let start = Instant::now();
     while fixture.lock().unwrap().discards.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -2971,9 +3181,12 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     settle(&mut rt);
     let single = find(&rt, "composer").unwrap();
     let controls_bottom = |rt: &Runtime<State>, [_, y, _, h]: [f32; 4]| {
-        for key in ["attach-files", "send-button"] {
-            let [_, by, _, bh] = find(rt, key).unwrap();
-            assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+        for key in ["attach-files", "send-button", "dictation-button"] {
+            if let Some([_, by, _, bh]) = find(rt, key) {
+                assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+            } else {
+                assert_eq!(key, if rt.state.editor.text.is_empty() { "send-button" } else { "dictation-button" });
+            }
         }
     };
     controls_bottom(&rt, single);
@@ -3074,6 +3287,11 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.messages[0].streaming = true;
     assert!(!s.mark_visible_reply_read());
     s.messages[0].streaming = false;
+    assert!(!s.mark_visible_reply_read(), "no receipt before geometry");
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.palette.open = true;
+    assert!(!s.mark_visible_reply_read(), "the command palette covers the transcript");
+    s.palette.open = false;
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["main"], "reply");
     s.read_receipts.clear();
@@ -3114,6 +3332,255 @@ fn opening_an_unread_chat_reveals_a_divider_before_its_first_unread_reply() {
     assert!(find(&rt, "unread-divider").is_some(), "the marker stays for this visit after the receipt advances");
 }
 
+fn numbered_replies(start: usize, end: usize) -> Vec<Message> {
+    serde_json::from_value(json!((start..end).map(|i| json!({
+        "role": "assistant", "id": format!("reply-{i}"), "text": format!("Reply {i}"),
+    })).collect::<Vec<_>>())).unwrap()
+}
+
+#[test]
+fn unread_opening_hides_a_cached_page_until_the_first_unread_reply_can_land() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = numbered_replies(0, 40);
+    s.open(Page::Main);
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "entry/reply-39").is_none(), "stale history painted before the unread boundary was known");
+}
+
+#[test]
+fn unread_worker_return_lands_on_the_first_unseen_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.read_receipts.insert("worker:child".into(), "reply-10".into());
+    s.open(Page::Worker { project: "project".into(), thread: "child".into() });
+    s.worker_history.cancel();
+    s.next_read = f64::MAX;
+    s.recent_loaded(HistoryPage {
+        messages: numbered_replies(0, 40), tracked_send: None, older: None,
+    });
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, viewport_y, _, _] = find(&rt, "transcript").unwrap();
+    let [_, divider_y, _, divider_h] = find(&rt, "unread-divider").expect("worker has no unread divider");
+    let [_, reply_y, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!((0. ..= 32.).contains(&(divider_y - viewport_y)), "divider must land at the top");
+    assert!(reply_y >= divider_y + divider_h);
+    assert_eq!(rt.state.read_receipts["worker:child"], "reply-10");
+}
+
+#[test]
+fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let worker = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.page = worker.clone();
+    s.history_loaded = true;
+    let assignment = || serde_json::from_value(json!({
+        "role": "agent", "id": "assignment", "text": "Review the panel.",
+    })).unwrap();
+    s.messages = vec![assignment()];
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    assert!(s.mark_visible_reply_read());
+    assert_eq!(s.read_receipts["worker:child"], "assignment");
+    s.open(Page::Main);
+    s.open(worker);
+    s.worker_history.cancel();
+    let mut messages = vec![assignment()];
+    messages.extend(numbered_replies(0, 30));
+    s.recent_loaded(HistoryPage { messages, tracked_send: None, older: None });
+    s.history_error = None;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    let [_, first, ..] = find(&rt, "entry/reply-0").unwrap();
+    assert!(first > line && first - line < 50.);
+    assert_eq!(rt.state.read_receipts["worker:child"], "assignment");
+}
+
+#[test]
+fn unread_opening_waits_for_an_earlier_page_and_reveals_in_one_frame() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.next_read = f64::MAX;
+    s.open(Page::Main);
+    s.recent_loaded(HistoryPage {
+        messages: numbered_replies(20, 50), tracked_send: None,
+        older: Some(HistoryCursor::Main("earlier".into())),
+    });
+    let (release, wait) = std::sync::mpsc::channel();
+    s.earlier.request((), move |_| {
+        wait.recv().unwrap();
+        Ok(HistoryPage { messages: numbered_replies(0, 20), older: None, tracked_send: None })
+    });
+    let mut rt = Runtime::new(s, view, (1120., 700.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert!(find(&rt, "transcript-opening").is_some());
+    assert!(find(&rt, "entry/reply-20").is_none());
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+    release.send(()).unwrap();
+    pump(&mut rt, "unread boundary page", |s| s.transcript_opening.is_none());
+    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    let [_, first, ..] = find(&rt, "entry/reply-11").unwrap();
+    assert!((line - top - 16.).abs() < 2., "first visible frame landed at y={line}, viewport starts at {top}");
+    assert!(first > line && first - line < 50.);
+    let separator = rt.elements().into_iter().find(|node| node.key.as_deref() == Some("unread-divider")).unwrap();
+    assert_eq!((&*separator.role, separator.label.as_deref()), ("separator", Some("New messages")));
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+
+    rt.update(|s, _| s.older_messages[8].text = "An earlier card now takes up more room.\n\n".repeat(14));
+    settle(&mut rt);
+    assert!((find(&rt, "entry/reply-11").unwrap()[1] - first).abs() <= 1., "growth above the viewport moved the first unread reply");
+}
+
+#[test]
+fn unread_receipt_survives_an_unrelated_or_stale_page_and_a_concurrent_read() {
+    let root = std::env::temp_dir().join(format!("tot-viewport-receipts-{}", uuid::Uuid::new_v4()));
+    let store = || crate::startup_cache::ReadReceiptStore::in_root(&root, "fixture");
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.read_receipt_store = Some(store());
+    s.catalog.latest_reply_id = Some("reply-49".into());
+    s.read_receipts = store().initialize(&HashMap::from([("main".into(), "reply-10".into())])).unwrap();
+    s.open(Page::Main);
+    s.messages = numbered_replies(25, 50);
+    let mut tx = Tx::default();
+    assert!(s.place_unread_divider());
+    assert!(s.unread_visit.is_none(), "a disjoint window does not establish what is unread");
+    assert!(s.land_transcript(&mut tx));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., reached_end_by_hand: false }));
+    assert!(!s.mark_visible_reply_read(), "unknown order must not overwrite the saved receipt");
+
+    s.messages = numbered_replies(0, 50);
+    store().record("main", "reply-55").unwrap();
+    assert!(s.mark_visible_reply_read());
+    assert_eq!(s.read_receipts["main"], "reply-55");
+    assert_eq!(store().load().unwrap()["main"], "reply-55");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unread_opening_reconnects_without_a_late_jump_after_timeout() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-39".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    s.messages = numbered_replies(0, 30);
+    s.open(Page::Main);
+    s.transcript_opening.as_mut().unwrap().expires = Instant::now();
+    let mut rt = Runtime::new(s, view, (1100., 700.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert!(find(&rt, "entry/reply-29").is_some());
+    assert!(find(&rt, "unread-divider").is_none());
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+    rt.update(|_, tx| tx.scroll_key_to("entry/reply-18", 40.));
+    settle(&mut rt);
+    let position = find(&rt, "entry/reply-18").unwrap()[1];
+    rt.update(|s, _| {
+        s.history_error = Some(HistoryNotice::Reconnecting);
+    });
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.history_error = None;
+    });
+    settle(&mut rt);
+    assert!((find(&rt, "entry/reply-18").unwrap()[1] - position).abs() <= 1.);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+}
+
+#[test]
+fn unread_opening_accepts_history_ahead_of_the_catalog() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply-10".into());
+    s.read_receipts.insert("main".into(), "reply-10".into());
+    s.history_loaded = true;
+    s.messages = numbered_replies(0, 40);
+    s.next_read = f64::MAX;
+    s.open(Page::Main);
+    let mut rt = Runtime::new(s, view, (390., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let [_, top, ..] = find(&rt, "transcript").unwrap();
+    let [_, line, ..] = find(&rt, "unread-divider").unwrap();
+    assert!((line - top - 16.).abs() < 2.);
+    assert_eq!(rt.state.read_receipts["main"], "reply-10");
+}
+
+#[test]
+fn unread_opening_without_a_boundary_restores_the_saved_offset_or_latest() {
+    for saved in [Some(430.), None] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.latest_reply_id = Some("reply-39".into());
+        s.transcript_opening = Some(TranscriptOpening::new(saved, true));
+        s.recent_loaded(HistoryPage { messages: numbered_replies(0, 40), older: None, tracked_send: None });
+        s.next_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        assert!(find(&rt, "unread-divider").is_none());
+        let position = rt.state.transcript_scroll.get().unwrap();
+        match saved {
+            Some(y) => {
+                assert!((position.offset - y).abs() < 1.);
+                assert!(!rt.state.read_receipts.contains_key("main"));
+            }
+            None => {
+                assert!(position.at_end());
+                assert_eq!(rt.state.read_receipts["main"], "reply-39");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn unread_worker_native_snapshots() {
+    let Ok(dir) = std::env::var("TOT_UNREAD_SNAP_DIR") else { return; };
+    for (name, size, loaded) in [
+        ("worker-loading-wide", "1120x734", false),
+        ("worker-unread-wide", "1120x734", true),
+        ("worker-unread-narrow", "390x734", true),
+    ] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.open(Page::Worker { project: "project".into(), thread: "child".into() });
+        s.worker_history.cancel();
+        s.next_read = f64::MAX;
+        s.read_receipts.insert("worker:child".into(), "reply-10".into());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        if loaded {
+            let mut rows = numbered_replies(0, 45);
+            rows[11].text = "First unread reply. The transcript opened here without showing the latest message first.".into();
+            rows[12].text = "This is the next reply. Scroll down to continue reading the thread.".into();
+            s.recent_loaded(HistoryPage { messages: rows, older: None, tracked_send: None });
+        } else {
+            s.worker_history.request(move || {
+                let _ = wait.recv();
+                Ok(HistoryPage { messages: vec![], older: None, tracked_send: None })
+            }, None);
+        }
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS, families: crate::APP_FAMILIES, poll: Some(poll),
+            ..rune::AppSpec::new("Unread worker fixture", (1120., 734.), || unreachable!(), view)
+        };
+        let out = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
+            .try_run().unwrap();
+        drop(release);
+    }
+}
+
 #[test]
 fn a_reply_in_an_open_chat_keeps_its_divider_until_the_composer_is_active() {
     let mut s = state("http://127.0.0.1:1", false);
@@ -3127,7 +3594,7 @@ fn a_reply_in_an_open_chat_keeps_its_divider_until_the_composer_is_active() {
     ])).unwrap();
     s.capture_live_unread(Some("seen".into()));
     assert!(s.place_unread_divider());
-    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, reveal: false, live: true }) if before == "first"));
+    assert!(matches!(s.unread_visit, Some(UnreadVisit::Placed { ref before, live: true }) if before == "first"));
     assert!(!s.clear_live_unread_if_active());
     s.editor.focused = true;
     s.window_focused = false;
@@ -3162,7 +3629,7 @@ fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
+fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view() {
     for width in [390., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Main;
@@ -3171,7 +3638,7 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         rt.frame(0.);
         let elements = rt.elements();
         let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
-        assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
+        assert_eq!(find("dictation-button").label.as_deref(), Some("Dictate message"));
         let [sx, _, sw, _] = find("voice-strip").rect;
         let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
         let [x, _, w, _] = find(surface).rect;
@@ -3203,13 +3670,13 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
         assert!(elements.iter().all(|e|
-            e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
+            e.key.as_deref() != Some("voice-retry")));
     }
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_phone_stays_visible_when_hovered_directly() {
+fn tot_chat_live_voice_button_stays_visible_without_hover() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
     rt.frame(0.);
     let opacity = |rt: &Runtime<State>| {
@@ -3217,25 +3684,21 @@ fn tot_chat_phone_stays_visible_when_hovered_directly() {
     };
     let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
     let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
-    assert!(opacity(&rt) < 0.01, "phone is hidden at rest");
+    assert!(opacity(&rt) > 0.99, "Live Voice is visible at rest");
     rt.pointer_move(row_x + 24., row_y + row_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "hovering the row reveals the phone");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible on row hover");
     rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the revealed phone stays visible under the pointer");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible under the pointer");
     rt.pointer_leave();
     settle(&mut rt);
-    assert!(opacity(&rt) < 0.01, "leaving the row hides the phone again");
-    // A direct entry from the row below must reveal the same control.
-    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible when the pointer leaves");
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
+fn tot_chat_unread_dot_keeps_trailing_edge_beside_phone() {
     let opacity = |rt: &Runtime<State>, key: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
     };
@@ -3253,12 +3716,12 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let dot = find(&rt, "sidebar-unread/main").unwrap();
         let phone = find(&rt, "main-call").unwrap();
         let row_end = row[0] + row[2];
-        assert!(opacity(&rt, "main-call") < 0.01, "phone hidden at rest");
+        assert!(opacity(&rt, "main-call") > 0.99, "Live Voice is visible at rest");
         assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
         assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
         assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
 
-        // Hover reveals the phone beside the dot; nothing moves.
+        // Hover does not move the phone or unread dot.
         rt.pointer_move(row[0] + 24., centre_y(row));
         settle(&mut rt);
         assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
@@ -3271,7 +3734,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         rt.pointer_leave();
         settle(&mut rt);
 
-        // Keyboard focus on the row reveals the same layout.
+        // Keyboard focus on the row preserves the same layout.
         for _ in 0..30 {
             if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
                 break;
@@ -3281,7 +3744,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         }
         assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
         settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99, "keyboard focus reveals the phone");
+        assert!(opacity(&rt, "main-call") > 0.99, "the phone stays visible on keyboard focus");
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
 
         // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
@@ -3305,7 +3768,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.frame(0.);
         press(&mut rt, "main-call");
-        rt.frame(0.);
+        settle(&mut rt);
         assert!(find(&rt, "main-call").is_none());
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
     }
@@ -3320,13 +3783,13 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
     rt.frame(0.);
     let elements = rt.elements();
     let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
-    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start voice call with Tot")));
+    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start Live Voice with Tot")));
     let row = find(&rt, "main").unwrap();
     assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
     press(&mut rt, "main-call");
     assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
     assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
-    rt.frame(0.);
+    settle(&mut rt);
     assert!(find(&rt, "voice-docked").is_some());
     assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
     press(&mut rt, "main");
@@ -3705,6 +4168,96 @@ fn worker_history_reconciles_stream_updates_and_window_jumps() {
 }
 
 #[test]
+fn project_delivery_history_timeout_reconnects_without_replacing_the_transcript() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        worker_history: vec![json!({
+            "type":"assistant_message", "itemId":"cached", "text":"Review is underway.",
+        })],
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.host.set_history_fixture_timeout(Duration::from_millis(150));
+    s.page = Page::Project("project".into());
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.state.load();
+    pump(&mut rt, "cached project history", |s| s.history_loaded);
+
+    for (attempt, expected) in [HistoryNotice::Retrying, HistoryNotice::Reconnecting].into_iter().enumerate() {
+        let (_release, stall) = mpsc::channel();
+        fixture.lock().unwrap().stall_history = Some(stall);
+        rt.state.load();
+        pump(&mut rt, "project history timeout", |s| !s.history_pending());
+        if let Some(HistoryNotice::Failed(error)) = &rt.state.history_error {
+            panic!("project history timeout became a red error: {error}");
+        }
+        assert!(rt.state.history_error == Some(expected), "timeout attempt {attempt}");
+        assert!(find(&rt, "entry/cached").is_some());
+    }
+    assert!(find(&rt, "history-reconnecting").is_some());
+
+    rt.state.load();
+    pump(&mut rt, "project history reconnect", |s| s.history_error.is_none());
+    settle(&mut rt);
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(find(&rt, "entry/cached").is_some());
+    assert!(fixture.lock().unwrap().sends.is_empty());
+}
+
+#[test]
+fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let page = Page::Project("project".into());
+    for receipt_first in [true, false] {
+        let (release, hold) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost {
+            hold_project_send: Some(hold),
+            ..Default::default()
+        }));
+        let endpoint = serve_attachment_host(fixture.clone());
+        let mut s = state(&endpoint, false);
+        s.catalog.ordered_chat_delivery = true;
+        s.page = page.clone();
+        s.next_read = f64::MAX;
+        s.editor = TextEdit::new("Keep the report local.");
+        assert!(s.send());
+        let id = s.outbox.entries(&page)[0].id.clone();
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        pump(&mut rt, "one project POST", |_| fixture.lock().unwrap().sends.len() == 1);
+
+        let fail_post = |rt: &mut Runtime<State>| {
+            release.send(()).unwrap();
+            pump(rt, "lost POST reply", |s| !s.outbox.sending_message(&page, &id));
+        };
+        if !receipt_first {
+            fail_post(&mut rt);
+            assert!(rt.state.outbox.entries(&page)[0].is_failed());
+        }
+
+        fixture.lock().unwrap().project_tracked_send = Some(json!({"id":id,"working":false}));
+        rt.state.load();
+        pump(&mut rt, "recovered project receipt", |s| s.history_loaded && !s.history_pending());
+        assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
+        if receipt_first {
+            fail_post(&mut rt);
+            assert_eq!(rt.state.outbox.entries(&page)[0].status, outbox::EntryStatus::Confirmed);
+        }
+        settle(&mut rt);
+        assert!(find(&rt, "retry-send").is_none());
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.sends.len(), 1);
+        let (route, body) = &h.sends[0];
+        assert_eq!(route, "/api/project-chat/message");
+        assert_eq!(body["messageId"], id);
+        assert_eq!(body["text"], "Keep the report local.");
+    }
+}
+
+#[test]
 fn worker_history_recovers_in_place_after_backend_interruption() {
     use std::sync::{Arc, Mutex};
     let fixture = Arc::new(Mutex::new(AttachmentHost {
@@ -3715,12 +4268,19 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
-    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
-    s.next_read = f64::MAX;
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].workers.clear();
+    s.catalog.project_bots[0].settled_workers.push(host::SettledWorker {
+        thread_id: "child".into(), title: "Saved worker".into(),
+    });
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "team-settled/child");
+    rt.state.next_read = f64::MAX;
     rt.poll = Some(poll);
-    rt.state.load();
+    assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
     pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
+    settle(&mut rt);
     assert!(find(&rt, "composer").is_none());
 
     fixture.lock().unwrap().interrupted_history = 1;
@@ -3833,8 +4393,10 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
             assert!(start.elapsed() < Duration::from_secs(3));
             thread::sleep(Duration::from_millis(2));
         };
-        rt.state.recent_loaded(page);
-        rt.invalidate();
+        rt.update(|s, tx| {
+            s.recent_loaded(page);
+            s.land_transcript(tx);
+        });
         settle(&mut rt);
         let keys = ["entry/images/file/0", "entry/images/file/1"];
         let cold = keys.map(|key| find(&rt, key).unwrap());

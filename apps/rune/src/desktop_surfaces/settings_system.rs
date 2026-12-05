@@ -25,9 +25,8 @@ pub fn settings_host_devices_body<S: 'static>(
     let busy = s.mutation.is_pending();
 
     if !can_manage {
-        body = body.child(banner(
-            "Managing paired devices, worker environments, and linked Tot hosts requires full control access.",
-            false,
+        body = body.child(super::ui::permission_note(
+            "This connection can view devices. To manage devices, worker environments, or linked hosts, use a connection with full control.",
             c,
         ));
     }
@@ -36,16 +35,16 @@ pub fn settings_host_devices_body<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .child(txt("THIS HOST & PAIRED DEVICES", SECTION_TITLE, c.muted))
+            .child(txt("Connected host", SECTION_TITLE, c.text).role("heading").level(2))
             .child(el().grow(1.))
             .child(secondary_button(
                 "host-devices-refresh".into(),
-                if loading { "Loading…" } else { "Refresh" },
+                if loading { "Refreshing…" } else { "Refresh" },
                 false,
                 loading || busy,
                 c,
                 move |root: &mut S| write(root).request_host_devices_load(),
-            ).min_w(78.)),
+            ).min_w(96.)),
     );
 
     if let Some(data) = &s.host_devices_data {
@@ -83,7 +82,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 .w_full()
                 .gap(8.)
                 .items_center()
-                .child(txt("YOUR DEVICES", SECTION_TITLE, c.muted))
+                .child(txt("Paired devices", SECTION_TITLE, c.text))
                 .child(el().grow(1.));
             if can_manage_devices {
                 devices_header = devices_header.child(secondary_button(
@@ -276,7 +275,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 row()
                     .w_full()
                     .items_center()
-                    .child(txt("WORKER ENVIRONMENTS", SECTION_TITLE, c.muted))
+                    .child(txt("Worker environments", SECTION_TITLE, c.text))
                     .child(el().grow(1.))
                     .child(secondary_button(
                         "envs-discover".into(),
@@ -536,7 +535,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 col()
                     .w_full()
                     .gap(8.)
-                    .child(txt("LINKED TOT HOSTS", SECTION_TITLE, c.muted))
+                    .child(txt("Linked Tot hosts", SECTION_TITLE, c.text))
                     .child(card_box(links_card, c, 10.)),
             );
         }
@@ -1119,6 +1118,147 @@ fn own_device_pairing_panel<S: 'static>(
 // Updates
 // ---------------------------------------------------------------------------
 
+fn desktop_update_channel_row<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> El {
+    use super::{self_update::ClientUpdatePhase, snapshot_updates::UpdateChannel};
+    let configured = super::snapshot_updates::configured();
+    let blocked = s.update_check_pending() || s.fleet_busy() || s.fleet.confirm.is_some()
+        || s.client_update_confirm_install
+        || matches!(s.client_update_phase, ClientUpdatePhase::Downloading { .. } | ClientUpdatePhase::Installing { .. });
+    let mut picker = super::ui::segment_track("desktop-update-channel", c).label("Update channel");
+    for (channel, key, label) in [
+        (UpdateChannel::Stable, "updates-channel-stable", "Stable"),
+        (UpdateChannel::Latest, "updates-channel-latest", "Latest"),
+    ] {
+        picker = picker.child(super::ui::segment(
+            key.into(), label, s.desktop_update_channel == channel,
+            blocked || (channel == UpdateChannel::Latest && !configured), c,
+            move |root: &mut S| write(root).change_desktop_update_channel(channel),
+        ));
+    }
+    col().key("desktop-update-channel-row").w_full().gap(6.).pt(10.)
+        .border_sides([1., 0., 0., 0.], c.edge_soft)
+        .child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
+            .child(txt("Update channel", LABEL, c.text))
+            .child(picker))
+        .child(
+        txt(
+            match s.desktop_update_channel {
+                UpdateChannel::Stable if super::snapshot_updates::running_snapshot() =>
+                    "Tot is still running Latest. Download Stable and confirm installation to switch.",
+                _ if !configured => "Latest is not configured in this build. Stable tracks published versions.",
+                UpdateChannel::Stable => "Published versions.",
+                UpdateChannel::Latest => "Signed snapshots of main. Tot installs only when you confirm.",
+            },
+            META, c.secondary,
+        ).w_full().wrap()
+    )
+}
+
+pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -> El {
+    use super::self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage};
+
+    let label = |offer: &ClientUpdateOffer| {
+        if offer.snapshot.is_some() { offer.display_version() }
+        else { format!("Version {}", offer.display_version()) }
+    };
+    let (title, detail, tone, progress) = match &s.client_update_phase {
+        ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. }
+            if s.client_update_last_notice.is_some() => (
+            "Desktop update complete",
+            s.client_update_last_notice.as_deref().unwrap_or_default().to_owned(),
+            c.working,
+            None,
+        ),
+        ClientUpdatePhase::Idle => (
+            "Check for a new version",
+            "Look for a new desktop version on the selected update channel.".into(),
+            c.secondary,
+            None,
+        ),
+        ClientUpdatePhase::Checking => (
+            "Checking for updates",
+            "Looking for a new desktop version on the selected update channel.".into(),
+            c.secondary,
+            None,
+        ),
+        ClientUpdatePhase::Current { .. } => (
+            "Up to date",
+            "This desktop is running the latest version on its update track.".into(),
+            c.working,
+            None,
+        ),
+        ClientUpdatePhase::Available { offer, .. } => (
+            "Update available",
+            s.client_update_env.manual_reason.as_ref().map_or_else(
+                || format!("{} is ready to download.", label(offer)),
+                |reason| format!("{}. {reason}", label(offer)),
+            ),
+            c.secondary,
+            None,
+        ),
+        ClientUpdatePhase::Downloading { offer, progress, stage } => (
+            match stage {
+                DownloadStage::Authorizing => "Preparing download",
+                DownloadStage::Downloading => "Downloading update",
+                DownloadStage::Verifying => "Verifying update",
+                DownloadStage::Unpacking => "Unpacking update",
+                DownloadStage::Preparing => "Preparing to install",
+            },
+            format!("{}. Keep Tot open until the download is ready.", label(offer)),
+            c.secondary,
+            Some(*progress),
+        ),
+        ClientUpdatePhase::Ready { offer, .. } => (
+            "Ready to install",
+            format!("{} is verified. Tot will quit and reopen when you install it.", label(offer)),
+            c.working,
+            None,
+        ),
+        ClientUpdatePhase::Installing { version } => (
+            "Installing and reopening Tot",
+            format!("Applying version {version}. This window will close and Tot will reopen."),
+            c.secondary,
+            None,
+        ),
+        ClientUpdatePhase::Error { message, .. } if super::fleet::disconnected(message) => (
+            "Host connection",
+            s.reconnect_message().to_owned(),
+            c.paused,
+            None,
+        ),
+        ClientUpdatePhase::Error { context, message, retained_offer, .. } => (
+            if retained_offer.as_ref().is_some_and(|offer| offer.returning_to_stable) {
+                "Could not switch to Stable"
+            } else {
+                context.prefix()
+            },
+            message.clone(),
+            c.error,
+            None,
+        ),
+    };
+    let is_error = tone == c.error;
+    col().key("client-updates-status").w_full().gap(6.).min_w(0.)
+        .instant_changes()
+        .child(row().w_full().gap(8.).items_start()
+            .child(col().grow(1.).min_w(0.).min_h(56.).gap(3.)
+                .child(txt(title, PAGE_TITLE, if is_error { c.error } else { c.text }).w_full().wrap()
+                    .role(if is_error { "alert" } else { "status" })
+                    .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() }))
+                .child(txt(&detail, META, c.secondary).w_full().wrap_anywhere()))
+            .children(progress.map(|pct| {
+                txt(&format!("{}%", pct.min(100)), META, c.text).w(42.).align(rune::Align::End)
+            })))
+        .child(match progress {
+            Some(percent) => super::fleet::update_progress("client-updates-progress-track", percent, c).animated_changes(),
+            None => el().h(super::fleet::PROGRESS_HEIGHT),
+        })
+}
+
 fn client_self_update_section<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -1131,97 +1271,19 @@ fn client_self_update_section<S: 'static>(
     let can_read = s.client.scopes().can_read;
     // Cached results stay visible during a re-check, but nothing acts on them until it lands.
     let checking = s.update_check_pending();
-    let mut section = col().w_full().gap(8.);
+    let installed = env.installed_build_label();
     let heading = if s.coordinates_local_host() {
-        format!("{} · v{}", s.host_display_name(), env.app_version)
+        format!("{} · {installed}", s.host_display_name())
     } else {
-        format!("This desktop · v{}", env.app_version)
+        format!("This desktop · {installed}")
     };
-    let (status_line, is_error) = match phase {
-        ClientUpdatePhase::Idle => {
-            if let Some(notice) = &s.client_update_last_notice {
-                (notice.clone(), false)
-            } else {
-                (
-                    "Check for updates through your connected Tot host.".to_owned(),
-                    false,
-                )
-            }
-        }
-        ClientUpdatePhase::Checking => (
-            "Checking your Tot host for desktop updates…".to_owned(),
-            false,
-        ),
-        ClientUpdatePhase::Current { .. } => (
-            "Up to date".into(),
-            false,
-        ),
-        ClientUpdatePhase::Available { offer, .. } => {
-            if let Some(reason) = &env.manual_reason {
-                (
-                    format!("Version v{} is available. {reason}", offer.version),
-                    false,
-                )
-            } else {
-                (
-                    format!(
-                        "Version {} is available.",
-                        offer.version
-                    ),
-                    false,
-                )
-            }
-        }
-        ClientUpdatePhase::Downloading {
-            offer,
-            progress,
-            stage,
-        } => (
-            format!(
-                "Version {} · {} · {}%",
-                offer.version,
-                stage.label(),
-                progress
-            ),
-            false,
-        ),
-        ClientUpdatePhase::Ready { offer, .. } => (
-            format!("Version {} is ready to install.", offer.version),
-            false,
-        ),
-        ClientUpdatePhase::Installing { version } => (
-            format!("Applying v{version} and relaunching Tot…"),
-            false,
-        ),
-        ClientUpdatePhase::Error {
-            context, message, ..
-        } if super::fleet::disconnected(message) => (s.reconnect_message().to_owned(), false),
-        ClientUpdatePhase::Error { context, message, .. } => (format!("{}: {message}", context.prefix()), true),
-    };
-
-    let mut header_row = row()
-        .w_full()
-        .gap(10.)
-        .items_center()
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .gap(3.)
-                .child(txt(&heading, LABEL, c.text).w_full().wrap())
-                .child(
-                    txt(&status_line, META, if is_error { c.error } else { c.secondary })
-                        .w_full()
-                        .wrap(),
-                ),
-        );
-
+    let mut actions = row().key("client-updates-actions").w_full().flex_wrap().instant_changes()
+        .min_h(34.).gap(8.).items_center().justify_end();
     // Explicit primary action control: never auto-downloads or auto-installs.
     match phase {
         ClientUpdatePhase::Available { offer, .. } if !s.fleet_busy() && s.fleet.confirm.is_none() => {
             if env.manual_reason.is_some() {
-                header_row = header_row.child(external_url_button(
+                actions = actions.child(external_url_button(
                     "client-updates-open-release".into(),
                     "Open release",
                     &offer.release_url,
@@ -1229,9 +1291,9 @@ fn client_self_update_section<S: 'static>(
                     move |root: &mut S, res| write(root).record_settings_url_open(res),
                 ));
             } else {
-                header_row = header_row.child(primary_button(
+                actions = actions.child(primary_button(
                     "client-updates-download",
-                    "Download update",
+                    if offer.returning_to_stable { "Download Stable" } else { "Download update" },
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
@@ -1239,7 +1301,7 @@ fn client_self_update_section<S: 'static>(
             }
         }
         ClientUpdatePhase::Ready { .. } if !s.client_update_confirm_install && s.fleet.confirm.is_none() && !s.fleet_busy() => {
-            header_row = header_row.child(primary_button("client-updates-install", "Install & relaunch", checking, c,
+            actions = actions.child(primary_button("client-updates-install", "Install & relaunch", checking, c,
                 move |root: &mut S| { let s = write(root); s.client_update_confirm_install = !s.update_check_pending(); }));
         }
         ClientUpdatePhase::Error {
@@ -1247,7 +1309,7 @@ fn client_self_update_section<S: 'static>(
             retained_offer: Some(_),
             ..
         } if env.manual_reason.is_none() => {
-            header_row = header_row.child(primary_button(
+            actions = actions.child(primary_button(
                 "client-updates-retry-download",
                 "Retry download",
                 !can_read || checking,
@@ -1260,7 +1322,7 @@ fn client_self_update_section<S: 'static>(
             retained_staged: Some(_),
             ..
         } if !s.client_update_confirm_install => {
-            header_row = header_row.child(primary_button(
+            actions = actions.child(primary_button(
                 "client-updates-retry-install", "Retry install", checking,
                 c,
                 move |root: &mut S| {
@@ -1275,32 +1337,36 @@ fn client_self_update_section<S: 'static>(
     let mut card = col()
         .key("client-updates-card")
         .w_full()
-        .padding(12.)
-        .gap(10.)
-        .child(header_row);
+        .padding(14.)
+        .gap(8.)
+        .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+        .child(desktop_update_status(s, c));
 
-    if let ClientUpdatePhase::Downloading { progress, .. } = phase {
-        card = card.child(super::fleet::update_progress("client-updates-progress-track", *progress, c));
-    }
-
-    // Explicit install confirmation bar (preserves user control before quit & swap).
-    let confirm_version = match phase {
-        ClientUpdatePhase::Ready { staged, .. } => Some(staged.version.as_str()),
+    let confirm_offer = match phase {
+        ClientUpdatePhase::Ready { offer, .. } => Some(offer),
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
-            retained_staged: Some(staged),
+            retained_offer: Some(offer),
+            retained_staged: Some(_),
             ..
-        } => Some(staged.version.as_str()),
+        } => Some(offer),
         _ => None,
     };
-    if s.client_update_confirm_install
-        && let Some(ver) = confirm_version
+    let confirmation = if s.client_update_confirm_install
+        && let Some(offer) = confirm_offer
     {
-        card = card.child(confirm_bar(
+        let prompt = if offer.returning_to_stable {
+            if s.coordinates_local_host() {
+                format!("Install Stable {} and restart Tot and its host on this computer?", offer.version)
+            } else {
+                format!("Install Stable {} and reopen this desktop? Its connected host will not change.", offer.version)
+            }
+        } else {
+            format!("Install version {} and reopen Tot on this computer?", offer.display_version())
+        };
+        Some(confirm_bar(
             "client-updates-install-confirm",
-            &format!(
-                "Install version {ver} and reopen Tot on this computer?"
-            ),
+            &prompt,
             "Install & relaunch",
             "Cancel",
             false,
@@ -1308,37 +1374,149 @@ fn client_self_update_section<S: 'static>(
             c,
             move |root: &mut S| write(root).client_update_confirm_install = false,
             move |root: &mut S| write(root).confirm_client_update_install(),
+        ))
+    } else { None };
+
+    // Release notes when an offer is active.
+    if s.coordinates_local_host()
+        && matches!(phase, ClientUpdatePhase::Error { retained_offer: Some(offer), .. }
+            if offer.returning_to_stable)
+    {
+        actions = actions.child(external_url_button(
+            "client-stable-recovery".into(),
+            "Recovery steps",
+            "https://github.com/hapwi/tot/blob/main/docs/desktop-update-channels.md#recover-a-host-that-cannot-switch",
+            c,
+            move |root: &mut S, res| write(root).record_settings_url_open(res),
         ));
     }
 
-    // Release notes when an offer is active.
-    let offer_for_notes = match phase {
-        ClientUpdatePhase::Available { offer, .. }
-        | ClientUpdatePhase::Downloading { offer, .. }
-        | ClientUpdatePhase::Ready { offer, .. } => Some(offer),
-        ClientUpdatePhase::Error {
-            retained_offer: Some(offer),
-            ..
-        } => Some(offer),
-        _ => None,
-    };
-    if let Some(offer) = offer_for_notes
-        && let Some(notes) = &offer.notes
-    {
-        card = card.child(secondary_button("client-updates-notes".into(),
-            &format!("What’s new in {}", offer.version), s.fleet.notes_open, false, c,
-            move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; }));
-        if s.fleet.notes_open {
-            let mut items = col().w_full().gap(5.).padding(10.);
-            for item in &notes.items {
-                items = items.child(txt(item, META, c.secondary).w_full().wrap());
-            }
-            card = card.child(well_box(items, c, 8.));
-        }
-    }
+    card = card.child(actions).children(confirmation)
+        .children(s.desktop_offer_for_notes().map(|offer| desktop_notes_disclosure(s, offer, write, c, false)))
+        .child(desktop_update_channel_row(s, write, c));
+    card_box(card, c, 10.)
+}
 
-    section = section.child(card_box(card, c, 10.));
-    section
+fn update_notes_panel<S: 'static>(
+    key: String,
+    history: Option<&super::update_notes::UpdateHistory>,
+    height: f32,
+    c: &ThemeColors,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+) -> El {
+    let mut content = col().w_full().gap(12.).padding(10.);
+    if let Some(history) = history {
+        if let Some(notice) = &history.notice {
+            content = content.child(txt(notice, META, c.secondary).w_full().wrap().role("status").label(notice));
+        }
+        for (index, section) in history.sections.iter().enumerate() {
+            let mut release = col().w_full().gap(6.)
+                .child(txt(&section.title, LABEL, c.text).w_full().wrap().role("heading").level(3));
+            if let Some(notes) = &section.notes {
+                let mut list = col().w_full().gap(5.).role("list").label(&section.title);
+                for item in &notes.items {
+                    list = list.child(row().w_full().gap(8.).items_start().role("listitem").label(item)
+                        .child(txt("•", BODY, c.secondary).w(10.).a11y_hidden())
+                        .child(txt(item, BODY, c.text).grow(1.).min_w(0.).wrap_anywhere()));
+                }
+                release = release.child(list);
+                if notes.more != 0 {
+                    release = release.child(txt(&format!("{} more notes not shown.", notes.more), META, c.secondary).w_full().wrap());
+                }
+            } else {
+                let empty = if section.full_notes_url.is_some() {
+                    "No bullet notes to display. Read the full release notes."
+                } else {
+                    "No notes were published for this build."
+                };
+                release = release.child(txt(empty, META, c.secondary).w_full().wrap());
+            }
+            if section.shortened || section.notes.as_ref().is_some_and(|notes| notes.shortened) {
+                release = release.child(txt("Long notes were shortened.", META, c.secondary).w_full().wrap());
+            }
+            if let Some(url) = &section.full_notes_url
+                && (section.shortened || section.notes.as_ref().is_none_or(|notes| notes.shortened || notes.more > 0))
+            {
+                release = release.child(row().child(external_url_button(
+                    format!("{key}-full-{index}"), "Read full notes", url, c,
+                    move |root: &mut S, res| write(root).record_settings_url_open(res),
+                )));
+            }
+            content = content.child(release);
+        }
+    } else {
+        content = content.child(txt("Loading notes…", META, c.secondary).role("status").label("Loading notes"));
+    }
+    col().key(key.clone()).max_h(height).w_full().scroll(rune::ScrollSpec::default())
+        .on_key(move |_: &mut S, event, tx| {
+            match event.key {
+                rune::Key::PageUp => tx.scroll_page(key.clone(), -1),
+                rune::Key::PageDown => tx.scroll_page(key.clone(), 1),
+                rune::Key::Home => tx.scroll_to_y(key.clone(), 0.),
+                rune::Key::End => tx.scroll_to_bottom_instant(key.clone()),
+                _ => return false,
+            }
+            true
+        })
+        .role("region").label("What’s new").focusable(true)
+        .focus_ring(1.5, 1., c.secondary).border(1., c.edge_soft).radius(8.)
+        .child(content)
+}
+
+pub(super) fn desktop_notes_disclosure<S: 'static>(
+    s: &DesktopSurfacesState,
+    offer: &super::self_update::ClientUpdateOffer,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    sidebar: bool,
+) -> El {
+    let open = if sidebar { s.fleet.sidebar_notes_open } else { s.fleet.notes_open };
+    let key = if sidebar { "sidebar-update-notes" } else { "client-updates-notes" };
+    let button = secondary_button(key.into(), "What’s new", open, false, c,
+        move |root: &mut S| {
+            let s = write(root);
+            if sidebar { s.fleet.sidebar_notes_open = !open; } else { s.fleet.notes_open = !open; }
+            if !open { s.open_latest_notes(); }
+        }).expanded(open);
+    let panel = open.then(|| update_notes_panel::<S>(
+        format!("{key}-scroll"), s.offer_history(offer), if sidebar { 175. } else { 280. }, c, write,
+    ));
+    let earlier = (open && s.offer_history(offer).is_some_and(|history| history.continuation.is_some()))
+        .then(|| row().w_full().child(secondary_button(format!("{key}-earlier"),
+            if s.latest_notes_load.is_pending() { "Loading earlier notes…" } else { "Load earlier notes" },
+            false, s.latest_notes_load.is_pending(), c,
+            move |root: &mut S| write(root).load_earlier_latest_notes())));
+    let build = offer.snapshot.as_ref().map(|snapshot| {
+        let detail = format!("Commit {}{}", &snapshot.source_commit[..12],
+            if offer.stable_label_version.is_none() { " · Current Stable version unavailable" } else { "" });
+        txt(&detail, META, c.secondary).w_full().wrap()
+            .label(format!("Latest commit {}", snapshot.source_commit))
+    });
+    col().w_full().gap(6.).children(build)
+        .child(row().w_full().child(button))
+        .children(panel)
+        .children(earlier)
+}
+
+pub(super) fn host_notes_disclosure<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    surface: &str,
+    installed: &str,
+    target: &str,
+    height: f32,
+) -> El {
+    let key = format!("{surface}-notes-{installed}-{target}");
+    let open = s.fleet.host_notes_open.as_deref() == Some(&key);
+    let history = s.host_notes.as_ref().filter(|(stored, _)| stored == &key).map(|(_, history)| history);
+    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, height, c, write));
+    let (installed, target) = (installed.to_owned(), target.to_owned());
+    col().w_full().gap(6.)
+        .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,
+            move |root: &mut S| write(root).toggle_host_update_notes(key.clone(), installed.clone(), target.clone()))
+            .expanded(open)))
+        .children(panel)
 }
 
 pub(super) fn settings_updates_actions<S: 'static>(
@@ -1351,15 +1529,18 @@ pub(super) fn settings_updates_actions<S: 'static>(
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let working = s.fleet_busy();
-    let mut actions = row().key("settings-update-tools").gap(8.).items_center()
-        .child(secondary_button("client-updates-check".into(), if busy { "Checking…" } else { "Check for updates" },
-            false, busy || working || confirming || !s.scopes().can_read, c, move |root: &mut S| write(root).refresh_update_page())
-            .min_w(128.));
-    if plan.count() > 1 && !confirming {
-        actions = actions.child(primary_button("updates-all", "Update all", working || busy, c,
-            move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(plan.clone()); } }));
-    }
-    actions
+    let update_all = (plan.count() > 1 && !confirming).then(|| {
+        primary_button("updates-all", "Update all", working || busy, c,
+            move |root: &mut S| {
+                let s = write(root);
+                if !s.update_check_pending() { s.fleet.confirm = Some(plan.clone()); }
+            })
+    });
+    row().key("settings-update-tools").gap(8.).items_center().instant_changes()
+        .children(update_all)
+        .child(secondary_button("client-updates-check".into(), if checking { "Checking…" } else { "Check for updates" },
+            false, busy || working || confirming || !s.scopes().can_read, c,
+            move |root: &mut S| write(root).refresh_update_page()).w(140.))
 }
 
 pub fn settings_updates_body<S: 'static>(
@@ -1475,10 +1656,21 @@ pub fn settings_updates_body<S: 'static>(
             else { err.to_owned() }
         } else if let Some(view) = status {
             if let Some(r) = view.request.as_ref().filter(|_| view.updating()) {
-                format!("Updating to {} · {}{}", r.version, r.phase,
+                let stage = match r.phase.as_str() {
+                    "queued" => "Queued",
+                    "downloading" => "Downloading",
+                    "installing" => "Installing and restarting",
+                    _ => "Updating",
+                };
+                format!("{stage} · Version {}{}", r.version,
                     r.progress.map(|p| format!(" · {p:.0}%")).unwrap_or_default())
             } else if let Some(r) = view.request.as_ref().filter(|r| r.phase == "error") {
                 r.error.clone().unwrap_or_else(|| "Update failed. Try again.".into())
+            } else if key == "updates-start-host" && local_hosted
+                && s.desktop_update_channel == super::snapshot_updates::UpdateChannel::Stable
+                && super::snapshot_updates::running_snapshot()
+            {
+                "This host is still running Latest.".into()
             } else if key == "updates-start-host" && local_hosted && target.is_none() && next.is_some_and(|v| v != view.backend_version) {
                 format!("Updates together with this desktop app to v{}.", next.unwrap_or_default())
             } else if let Some(v) = next.filter(|v| *v != view.backend_version) {
@@ -1501,33 +1693,27 @@ pub fn settings_updates_body<S: 'static>(
             } else { "Up to date".into() }
         } else { "Checking…".into() };
         let mut top = row().w_full().gap(10.).items_center()
-            .child(col().grow(1.).min_w(0.).gap(3.).child(txt(&heading, LABEL, c.text)).child(txt(&message, META, c.secondary).w_full().wrap()));
+            .child(col().grow(1.).min_w(0.).gap(3.)
+                .child(txt(&heading, LABEL, c.text).w_full().wrap())
+                .child(txt(&message, META, c.secondary).w_full().wrap().role("status")));
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
             top = top.child(primary_button(key, "Update", working || checking, c,
                 move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(one.clone()); } }));
         }
-        let mut card = col().w_full().padding(12.).gap(10.).child(top);
-        if key == "updates-start-host" && delegated_local {
-            let offer_for_notes = match &s.client_update_phase {
-                super::self_update::ClientUpdatePhase::Available { offer, .. }
-                | super::self_update::ClientUpdatePhase::Downloading { offer, .. }
-                | super::self_update::ClientUpdatePhase::Ready { offer, .. } => Some(offer),
-                super::self_update::ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => Some(offer),
-                _ => None,
-            };
-            if let Some(offer) = offer_for_notes && let Some(notes) = &offer.notes {
-                card = card.child(secondary_button("client-updates-notes".into(),
-                    &format!("What’s new in {}", offer.version), s.fleet.notes_open, false, c,
-                    move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; }));
-                if s.fleet.notes_open {
-                    let mut items = col().w_full().gap(5.).padding(10.);
-                    for item in &notes.items {
-                        items = items.child(txt(item, META, c.secondary).w_full().wrap());
-                    }
-                    card = card.child(well_box(items, c, 8.));
-                }
-            }
+        let progress = status.and_then(|view| view.request.as_ref().filter(|_| view.updating()))
+            .and_then(|request| request.progress)
+            .map(|percent| super::fleet::update_progress("update-host-progress", percent.clamp(0., 100.).round() as u8, c));
+        let mut card = col().w_full().padding(14.).gap(8.).child(top).children(progress);
+        if let Some(view) = status
+            && let Some(version) = view.request.as_ref().filter(|_| view.updating()).map(|r| r.version.as_str())
+                .or(next.filter(|version| *version != view.backend_version))
+        {
+            card = card.child(host_notes_disclosure(s, write, c, key, &view.backend_version, version, 255.));
+        } else if key == "updates-start-host" && delegated_local
+            && let Some(offer) = s.desktop_offer_for_notes()
+        {
+            card = card.child(desktop_notes_disclosure(s, offer, write, c, false));
         }
         card_box(card, c, 10.)
     };
@@ -1554,7 +1740,7 @@ pub fn settings_updates_body<S: 'static>(
                 col()
                     .w_full()
                     .gap(8.)
-                    .child(txt("Update recovery", SECTION_TITLE, c.muted))
+                    .child(txt("Update recovery", SECTION_TITLE, c.text))
                     .child(card_box(
                         row()
                             .w_full()

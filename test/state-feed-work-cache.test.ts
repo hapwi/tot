@@ -65,3 +65,44 @@ test("the latest unread reply uses the same completed message as paginated histo
   assert.deepEqual(latest.messages.map(m => m.id), ["streaming", "user"]);
   assert.deepEqual(projector.messages(2, latest.cursor).messages.map(m => m.id), ["canonical"]);
 });
+
+test("Main Tot history carries the exact user run without reordering overlapping replies", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-history-order-"));
+  const store = new Store(directory);
+  const projector = new StateProjector({ store } as never);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const rows = [
+    { id: "older-request", role: "user", work_id: "older-request", text: "Check an example." },
+    { id: "newer-request", role: "user", work_id: "newer-request", text: "Thanks." },
+    { id: "newer-reply", role: "assistant", work_id: "newer-request", text: "You’re welcome." },
+    { id: "older-reply", role: "assistant", work_id: "older-request", text: "Here’s the example." },
+    { id: "unbound-user", role: "user", work_id: "older-request", text: "A separate message." },
+  ];
+  rows.forEach((row, index) => store.put("messages", {
+    ...row,
+    project_id: "__workspace__",
+    created_at: `2026-12-01T12:00:0${index === 3 ? 1 : index}.000Z`,
+  }));
+  for (const prefix of ["older", "newer"]) {
+    store.set(`work-source:${prefix}-request`, {
+      backend: "tot-t3", sessionId: "session", epoch: "epoch", environmentId: "environment",
+      threadId: "main", messageId: `${prefix}-request`, runId: `${prefix}-run`,
+    });
+    store.set(`message-source:${prefix}-reply`, {
+      backend: "tot-t3", sessionId: "session", environmentId: "environment",
+      threadId: "main", messageId: `${prefix}-reply`, runId: `${prefix}-run`, streaming: false,
+    });
+  }
+  const latest = projector.messages(3);
+  const earlier = projector.messages(3, latest.cursor);
+  assert.deepEqual([...earlier.messages, ...latest.messages].map((row) => [row.id, row.run_id]), [
+    ["older-request", "older-run"],
+    ["newer-request", "newer-run"],
+    ["older-reply", "older-run"],
+    ["newer-reply", "newer-run"],
+    ["unbound-user", null],
+  ]);
+});

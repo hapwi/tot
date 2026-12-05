@@ -1,3 +1,4 @@
+import { LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
 import { releaseFeedName } from "../desktop/release-version.ts";
 import { SHELL } from "./desktop-build.ts";
 import { Arch } from "builder-util";
@@ -76,8 +77,8 @@ Name=Tot
 Exec=AppRun %U
 Terminal=false
 Type=Application
-Icon=tot
-StartupWMClass=tot-desktop
+Icon=${LINUX_DESKTOP_ID}
+StartupWMClass=${LINUX_DESKTOP_ID}
 X-AppImage-Version=${version}
 Comment=Your persistent head developer
 Categories=Development;IDE;
@@ -128,9 +129,11 @@ export async function packNativeAppImage({
     }
     await writeFile(join(stageDir, "AppRun"), APP_RUN_SCRIPT, { mode: 0o755 });
     await chmod(join(stageDir, "AppRun"), 0o755);
-    await writeFile(join(stageDir, "tot.desktop"), linuxDesktopEntry(version), { mode: 0o644 });
+    await writeFile(join(stageDir, `${LINUX_DESKTOP_ID}.desktop`), linuxDesktopEntry(version), {
+      mode: 0o644,
+    });
     const icon = join(stageDir, "resources/app/icon.png");
-    await copyFile(icon, join(stageDir, "tot.png"));
+    await copyFile(icon, join(stageDir, `${LINUX_DESKTOP_ID}.png`));
     await copyFile(icon, join(stageDir, ".DirIcon"));
 
     const runtimeData = await readFile(runtime);

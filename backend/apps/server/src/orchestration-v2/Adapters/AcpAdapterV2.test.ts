@@ -1133,6 +1133,14 @@ describe("AcpAdapterV2", () => {
                       },
                     },
                     ...streamedWrite("root-write"),
+                    {
+                      sessionUpdate: "tool_call_update",
+                      toolCallId: "explicit-failed-tool",
+                      title: "Read",
+                      kind: "read",
+                      status: "failed",
+                      rawOutput: "private fixture data",
+                    },
                     ...streamedWrite("child-write", "child-a"),
                     ...Array.from({ length: 5 }, (_, index) => ({
                       sessionUpdate: "tool_call_update" as const,
@@ -1204,6 +1212,10 @@ describe("AcpAdapterV2", () => {
           Stream.runCollect,
         ),
       ).flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []));
+      const failed = items.find((item) => item.nativeItemRef?.nativeId === "explicit-failed-tool");
+      assert.equal(failed?.attemptFailureSource, "acp-status");
+      const reported = items.filter((item) => item.attemptFailureSource);
+      assert.lengthOf(reported, 1);
       for (const toolCallId of ["root-write", "child-write"]) {
         const writes = items.filter((item) => item.nativeItemRef?.nativeId?.endsWith(toolCallId));
         assert.isAtLeast(writes.length, chunks / 10, toolCallId);
