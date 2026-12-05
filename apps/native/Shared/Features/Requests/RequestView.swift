@@ -292,8 +292,9 @@ struct RequestDock: View {
             submit(docked)
         } label: {
             HStack(spacing: 6) {
-                if isSending { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                Text(isSending ? "Sending…" : "Send answer")
+                ProgressView().controlSize(.small)
+                    .opacity(isSending ? 1 : 0).accessibilityHidden(true)
+                Text("Send answer")
             }
             .frame(minHeight: 34)
         }
@@ -301,6 +302,7 @@ struct RequestDock: View {
         .tint(Color(uiColor: .label))
         .foregroundStyle(Color(uiColor: .systemBackground))
         .disabled(!valid || !ready)
+        .accessibilityValue(isSending ? "Answer pending" : "")
         .accessibilityIdentifier("tot.request-dock.send")
     }
 

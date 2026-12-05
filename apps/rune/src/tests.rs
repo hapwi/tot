@@ -1396,6 +1396,51 @@ fn first_working_receipt_invalidates_an_unchanged_snapshot() {
 }
 
 #[test]
+fn overlapping_main_replies_keep_chronology_and_show_which_run_is_replying() {
+    let message = |id: &str, role: &str, run: &str, second: u8, position: u64, streaming: bool| {
+        serde_json::from_value::<Message>(json!({
+            "id": id, "role": role, "run_id": run, "text": id,
+            "created_at": format!("2026-12-01T12:00:{second:02}.000Z"),
+            "position": position, "streaming": streaming,
+        })).unwrap()
+    };
+    let first = || message("first", "user", "first-run", 1, 1, false);
+    let later = || message("later", "user", "later-run", 2, 2, false);
+    let update = |streaming| message("early-progress", "assistant", "first-run", 3, 5, streaming);
+    let early_reply = || message("early-reply", "assistant", "first-run", 4, 3, false);
+    let later_reply = || message("later-reply", "assistant", "later-run", 5, 4, false);
+    let page = |messages| HistoryPage { messages, older: None, tracked_send: None };
+    let mut s = state("http://127.0.0.1:1", false);
+    s.older_messages = vec![first()];
+    s.messages = vec![later(), early_reply(), later_reply()];
+    assert!(s.recent_loaded(page(vec![later(), update(true), early_reply(), later_reply()])));
+    assert!(s.recent_loaded(page(vec![later(), update(false), early_reply(), later_reply()])));
+    let ids: Vec<_> = s.older_messages.iter().chain(&s.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect();
+    assert_eq!(ids, ["first", "later", "early-progress", "early-reply", "later-reply"]);
+    assert!(!s.messages[1].streaming);
+
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for width in [1180., 390.] {
+        rt.set_viewport((width, 760.), 1.);
+        settle(&mut rt);
+        assert!(find(&rt, "entry/early-progress/earlier-request").is_some());
+        assert!(find(&rt, "entry/early-reply/sender").is_none());
+        assert!(find(&rt, "entry/later-reply/sender").is_some());
+        assert!(find(&rt, "entry/later-reply/earlier-request").is_none());
+        let y = |id: &str| find(&rt, &format!("entry/{id}")).unwrap()[1];
+        assert!(y("later") < y("early-progress") && y("early-progress") < y("later-reply"));
+    }
+    rt.state.recent_loaded(page(vec![
+        first(), message("later", "user", "first-run", 2, 2, false), update(false),
+        early_reply(),
+    ]));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "entry/early-progress/earlier-request").is_none(), "same-run steering stays together");
+}
+
+#[test]
 fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = (10..40).map(|i| reply(&format!("m{i}"))).collect();
@@ -1720,6 +1765,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     let mut s = state(&endpoint, false);
     s.catalog.ordered_chat_delivery = true;
+    if persona_thread.is_none() {
+        s.catalog.activity_workers = Some(serde_json::from_value(json!([{
+            "threadId":"background-worker", "rootThreadId":"other-thread"
+        }])).unwrap());
+    }
     let page = if let Some(thread) = persona_thread {
         s.catalog.ordered_persona_delivery = true;
         s.catalog.personas = serde_json::from_value(json!([{
@@ -1759,8 +1809,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
     assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
+    if persona_thread.is_none() {
+        assert_main_prompt_pending(&rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Sending message"));
+    assert_eq!(send.label.as_deref(), Some("Message pending"));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -1815,6 +1869,12 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         thread::sleep(Duration::from_millis(5));
     }
 
+    if persona_thread.is_none() {
+        settle(&mut rt);
+        assert_main_prompt_pending(&rt);
+        assert!(find(&rt, "working-indicator").is_none());
+    }
+
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
     rt.state.messages = vec![];
     rt.state.reconcile();
@@ -1839,9 +1899,105 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert!(rt.state.thread_starting(), "an older send cannot finish the current one");
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
+    if persona_thread.is_none() {
+        for (receipt_id, phase, label) in [
+            (id1.as_str(), "working", None),
+            (id2.as_str(), "queued", Some("Queued")),
+            (id2.as_str(), "starting", Some("Starting")),
+            (id2.as_str(), "working", Some("Working")),
+        ] {
+            rt.state.recent_loaded(HistoryPage {
+                tracked_send: Some(serde_json::from_value(json!({
+                    "id": receipt_id, "working": true, "phase": phase,
+                })).unwrap()),
+                messages: vec![],
+                older: None,
+            });
+            rt.invalidate();
+            settle(&mut rt);
+            if let Some(label) = label {
+                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
+            } else {
+                assert_main_prompt_pending(&rt);
+            }
+        }
+    }
     rt.state.recent_loaded(receipt(&id2, false));
     assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none());
     server.join().unwrap();
+}
+
+fn assert_main_prompt_pending(rt: &Runtime<State>) {
+    let elements = rt.elements();
+    assert!(elements.iter().all(|e| e.exiting || !matches!(
+        e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+    )), "routine delivery status must not be visible");
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
+    assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
+        "1 worker in progress, Message pending. Open work in flight"
+    } else {
+        "Message pending"
+    }));
+}
+
+#[test]
+fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+    for width in [390., 1180.] {
+        for has_workers in [false, true] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.catalog.activity_workers = Some(if has_workers {
+                serde_json::from_value(json!([{
+                    "threadId":"background-worker", "rootThreadId":"other-thread"
+                }])).unwrap()
+            } else {
+                vec![]
+            });
+            let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
+            settle(&mut rt);
+            let composer = find(&rt, "composer").unwrap();
+            let slot = find(&rt, "composer-activity-slot").unwrap();
+            let card = find(&rt, "composer-activity");
+            let transcript = find(&rt, "transcript-stage").unwrap();
+            rt.update(|s, _| {
+                s.editor = TextEdit::new("One prompt");
+                assert!(s.send());
+            });
+            let page = Page::Main;
+            let id = rt.state.outbox.entries(&page)[0].id.clone();
+            let key = format!("entry/{id}");
+            settle(&mut rt);
+            let bubble = find(&rt, &key).unwrap();
+            for acknowledged in [false, true] {
+                if acknowledged {
+                    rt.update(|s, _| {
+                        s.outbox.apply_result(&page, &id, Ok(()), &s.host.clone(), None);
+                        s.recent_loaded(HistoryPage {
+                            messages: vec![serde_json::from_value(json!({
+                                "role": "user", "id": id, "text": "One prompt",
+                            })).unwrap()],
+                            older: None,
+                            tracked_send: Some(serde_json::from_value(json!({
+                                "id": id, "working": true, "phase": "received",
+                            })).unwrap()),
+                        });
+                        s.reconcile();
+                    });
+                    settle(&mut rt);
+                }
+                assert_main_prompt_pending(&rt);
+                assert_eq!(find(&rt, "composer").unwrap(), composer);
+                assert_eq!(find(&rt, "composer-activity-slot").unwrap(), slot);
+                assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
+                assert_eq!(find(&rt, &key).unwrap(), bubble);
+                if has_workers {
+                    assert_eq!(find(&rt, "composer-activity"), card);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2240,9 +2396,9 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
             let key = format!("entry/{id}");
             let snapshot = |rt: &Runtime<State>| {
                 let elements = rt.elements();
-                let [_, top, _, height] = find(rt, "transcript").unwrap();
-                assert!(elements.iter().all(|e| e.rect[1] < top || e.rect[1] >= top + height
-                    || !matches!(e.text.as_deref(), Some("Sending…" | "Sent"))), "routine delivery label in {page:?} at {width}");
+                assert!(elements.iter().all(|e| e.exiting || !matches!(
+                    e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
+                )), "routine delivery label in {page:?} at {width}");
                 assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(&body)).count(), 1);
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Show full message")));
                 assert!(elements.iter().any(|e| e.label.as_deref() == Some("Save plan.txt")));

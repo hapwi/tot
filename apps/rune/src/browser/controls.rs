@@ -2,6 +2,8 @@ use super::{Browser, PendingAnnotation, FIELD, GLOBE, HEADING, META, NOTE, Page,
 use crate::browser_engine::{AnnotationMode, Cmd, SiteData, TabId, next_tab_id};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::browser_engine::PageAppearance;
+#[cfg(target_os = "linux")]
+use crate::browser_engine::passwords::{PasswordAction, https_origin};
 use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
 
 pub(super) const MORE: Icon = crate::hugeicons::MORE_HORIZONTAL;
@@ -41,6 +43,34 @@ impl Viewport {
 }
 
 impl Browser {
+    fn private_sign_in_target(&self) -> Option<TabId> {
+        let tab = self.tab()?;
+        let url = reqwest::Url::parse(&tab.url).ok()?;
+        (tab.shareable() && tab.committed && !tab.loading && tab.error.is_none()
+            && !tab.floating && !tab.bot_controlled() && url.scheme() == "https"
+            && url.has_host() && url.username().is_empty() && url.password().is_none())
+            .then_some(tab.id)
+    }
+    fn begin_private_sign_in(&mut self) {
+        let Some(id) = self.private_sign_in_target() else { return; };
+        self.dismiss_panel();
+        self.privatize_sign_in(id);
+        self.send(Cmd::Focus { id });
+    }
+    #[cfg(target_os = "linux")]
+    fn password_target(&self) -> Option<(TabId, reqwest::Url)> {
+        let tab = self.tab()?;
+        let page = reqwest::Url::parse(&tab.url).ok()?;
+        https_origin(&page)?;
+        (tab.private_sign_in && tab.committed && !tab.loading && tab.error.is_none() &&
+            !tab.floating && !tab.bot_controlled()).then_some((tab.id, page))
+    }
+    #[cfg(target_os = "linux")]
+    fn password_action(&mut self, action: PasswordAction) {
+        let Some((id, page)) = self.password_target() else { return; };
+        self.dismiss_panel();
+        self.send(Cmd::Password { id, page, action });
+    }
     pub(super) fn current_page(&self) -> Option<Page> {
         let tab = self.tab()?;
         Page::new(&tab.url, &tab.title)
@@ -104,7 +134,8 @@ impl Browser {
         Some(url.to_string())
     }
     fn begin_annotation(&mut self) {
-        if self.current_page().is_none() || self.engine.is_none() { return; }
+        if self.current_page().is_none() || self.engine.is_none()
+            || self.tab().is_some_and(|tab| tab.private_sign_in) { return; }
         self.dismiss_panel();
         self.panel = Some(Panel::Annotate);
         self.annotation_comment = TextEdit::new("");
@@ -117,6 +148,7 @@ impl Browser {
     pub(super) fn attach_annotation(&mut self) {
         if self.annotation_pending.is_some() { return; }
         let (Some(target), Some(tab)) = (self.annotation_target.clone(), self.tab()) else { return; };
+        if tab.private_sign_in { return; }
         let (id, url) = (tab.id, tab.url.clone());
         let request = next_tab_id();
         // Keep the composer draft clean like T3 Code: only carry an explicit annotation comment,
@@ -256,7 +288,7 @@ pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
             .on_press_tx(move |s: &mut S, tx| {
                 if let Err(error) = tx.open_url(&page.url) { get(s).notice = Some(error.to_string()); }
             });
-        let ready = b.tab().is_some_and(|tab| tab.error.is_none());
+        let ready = b.tab().is_some_and(|tab| tab.error.is_none() && !tab.private_sign_in);
         [super::tool("browser-toolbar-annotate", "Annotate page", &crate::icons::ANNOTATE, ready, c,
              move |s: &mut S| get(s).begin_annotation()),
          super::tool("browser-toolbar-screenshot", "Attach screenshot to draft", &CAMERA,
@@ -434,6 +466,11 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
         .child(close)
 }
 
+pub(super) fn private_sign_in_status(c: &ThemeColors) -> El {
+    bar(c).child(text("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")
+        .font(NOTE).color(c.secondary).w_full().wrap().role("status"))
+}
+
 pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     bar(c).child(text(b.notice.as_deref().unwrap_or_default()).font(NOTE).color(c.secondary).grow(1.).min_w(0.).single_line())
         .child(super::tool("browser-notice-close", "Dismiss notice", &CLOSE, true, c, move |s: &mut S| get(s).notice = None))
@@ -445,12 +482,25 @@ pub(super) fn viewport_bar<S: 'static>(viewport: Viewport, get: fn(&mut S) -> &m
         .child(button("browser-viewport-fit", "Fit work area", true, c, move |s: &mut S, _| get(s).set_viewport(Viewport::Fit)))
 }
 
+#[cfg(target_os = "linux")]
+fn password_buttons<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
+    if !b.tab().is_some_and(|tab| tab.private_sign_in) { return None; }
+    let ready = b.password_target().is_some();
+    Some(col().w_full().children([
+        ("browser-password-fill", "Fill saved password", PasswordAction::Fill),
+        ("browser-password-save", "Save password from this form", PasswordAction::Save),
+        ("browser-password-forget", "Remove saved password", PasswordAction::Forget),
+    ].map(|(key, label, action)| button(key, label, ready, c,
+        move |s: &mut S, _| get(s).password_action(action)))))
+}
+
 pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let web = b.current_page().is_some();
     let tab = b.tab();
     let zoom = tab.map_or(DEFAULT_ZOOM, |t| t.zoom);
     let viewport = tab.map_or(Viewport::Fit, |t| t.viewport);
     let floating = tab.is_some_and(|tab| tab.floating);
+    let private = tab.is_some_and(|tab| tab.private_sign_in);
     let site = tab.and_then(|tab| super::library::site_host(&tab.url));
     let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
     let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(8.);
@@ -458,21 +508,29 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         .border_sides([0., 0., 0., 1.], c.edge_soft).scroll(ScrollSpec::default())
         .child(row().w_full().items_center().child(text("Browser controls").font(ROW).color(c.text).grow(1.).min_w(0.).px(8.).single_line())
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
+        .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
+            b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
+        .children({
+            #[cfg(target_os = "linux")]
+            { password_buttons(b, get, c) }
+            #[cfg(not(target_os = "linux"))]
+            { None::<El> }
+        })
         .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| { get(s).dismiss_panel(); get(s).navigate(HOME); }))
         .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
-            web && b.engine.is_some(), c, move |s: &mut S, _| {
+            web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
                 get(s).on_active(|id| Cmd::Float { id, active: !floating });
                 get(s).dismiss_panel();
             }))
-        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && b.engine.is_some(), c, move |s: &mut S, _| {
+        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::VideoPictureInPicture { id });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-float-current-video", "Float current video", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
+        .child(button("browser-float-current-video", "Float current video", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::PrepareFloatVideo { id });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-annotate", "Annotate page", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
+        .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
         .child(button("browser-menu-find", "Find in page", web, c, move |s: &mut S, tx| get(s).open_find(tx)))
         .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
             if let Some(page) = get(s).current_page() { tx.copy(page.url); }
@@ -527,8 +585,51 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             get(s).on_active(|id| Cmd::Reload { id, hard: true });
             get(s).dismiss_panel();
         }))
-        .child(button("browser-devtools", "Developer tools", web, c, move |s: &mut S, _| {
+        .child(button("browser-devtools", "Developer tools", web && !private, c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::DevTools { id });
             get(s).dismiss_panel();
         }))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod password_tests {
+    use super::*;
+    use crate::browser_engine::Event;
+    use rune::{Cx, Env, Runtime};
+
+    fn surface(browser: &Browser, _: &mut Cx<Browser>) -> El {
+        super::super::view(browser, |b| b, &[], &ThemeColors::new(true))
+    }
+
+    #[test]
+    fn password_menu_is_available_only_in_a_private_https_tab() {
+        let keys = ["browser-password-fill", "browser-password-save", "browser-password-forget"];
+        for width in [430., 820.] {
+            let mut browser = Browser::new();
+            browser.new_tab("https://signin.example.test/");
+            let id = browser.tab().unwrap().id;
+            browser.apply(Event::Committed { id });
+            browser.apply(Event::Loading { id, loading: false });
+            browser.toggle_menu();
+            let mut rt = Runtime::new(browser, surface, (width, 600.), Env::new(true, 1.));
+            rt.frame(0.);
+            assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| keys.contains(&k))));
+
+            rt.state.begin_private_sign_in();
+            rt.state.toggle_menu();
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.password_target().unwrap().0, id);
+            for key in keys {
+                let [x, y, w, h] = rt.elements().iter()
+                    .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+                assert!(x >= 0. && y >= 0. && w > 0. && h > 0. && x + w <= width && y + h <= 600.);
+            }
+
+            rt.state.apply(Event::Loading { id, loading: true });
+            assert!(rt.state.password_target().is_none());
+            rt.state.apply(Event::Url { id, url: "http://signin.example.test/".into() });
+            rt.state.apply(Event::Loading { id, loading: false });
+            assert!(rt.state.password_target().is_none());
+        }
+    }
 }

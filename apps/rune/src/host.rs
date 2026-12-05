@@ -2,7 +2,7 @@ mod history;
 pub(crate) mod chat_updates;
 pub(crate) mod work_window;
 pub(crate) mod stash;
-pub use history::{HistoryCursor, HistoryPage};
+pub use history::{HistoryCursor, HistoryPage, SendPhase};
 pub(crate) use history::HistoryError;
 use crate::transcript::{Attachment, Message, ThreadItem};
 use reqwest::{

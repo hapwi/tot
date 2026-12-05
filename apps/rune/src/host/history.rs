@@ -29,10 +29,23 @@ impl HistoryError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendPhase {
+    Sending,
+    Received,
+    Queued,
+    Starting,
+    Working,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Deserialize)]
 pub struct TrackedSend {
     pub id: String,
     pub working: bool,
+    pub phase: Option<SendPhase>,
 }
 
 pub struct HistoryPage {

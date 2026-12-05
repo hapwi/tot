@@ -54,11 +54,20 @@ enum Page {
         project: String,
         thread: String,
     },
+    WorkerReference { thread: String, environment: Option<String> },
 }
+
+impl Page {
+    fn is_worker(&self) -> bool {
+        matches!(self, Self::Worker { .. } | Self::WorkerReference { .. })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum History {
     Main,
     Thread(String, bool),
+    WorkerReference(String, Option<String>),
     Empty,
     Unavailable,
 }
@@ -92,6 +101,7 @@ struct RecentSend {
     at: std::time::Instant,
     run_seen: bool,
     last_receipt: Option<std::time::Instant>,
+    receipt_phase: Option<host::SendPhase>,
 }
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
@@ -198,7 +208,7 @@ struct State {
     surfaces: desktop_surfaces::DesktopSurfacesState,
     /// Live questions and approvals, shared by the response drawer and In flight.
     decisions: decisions::DecisionState,
-    /// The native Work area (project tools, agent tabs, launcher, simulator & browser).
+    /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
@@ -236,6 +246,7 @@ impl State {
                 thread,
             } if project(id).is_some() => History::Thread(thread.clone(), false),
             Page::Worker { .. } => History::Unavailable,
+            Page::WorkerReference { thread, environment } => History::WorkerReference(thread.clone(), environment.clone()),
         }
     }
     fn generating_image(&self) -> bool {
@@ -245,6 +256,7 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => self.catalog.project_bots.iter()
                 .find(|channel| &channel.id == id).map(|channel| &channel.image_generations),
             Page::Persona { id, .. } => self.persona(id).map(|persona| &persona.image_generations),
+            Page::WorkerReference { .. } => None,
         }) else { return false; };
         generations.is_some_and(|items| items.iter().any(|item| item.thread_id == thread_id && item.status == "running"))
     }
@@ -256,10 +268,15 @@ impl State {
         let tracking = self.send_started.get(&self.page).map(|send| send.id.clone());
         let host = self.host.clone();
         match self.target() {
-            History::Thread(thread, false) => {
+            target @ (History::Thread(_, false) | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
+                    let (thread, environment) = match target {
+                        History::Thread(thread, _) => (thread, None),
+                        History::WorkerReference(thread, environment) => (thread, environment),
+                        _ => unreachable!(),
+                    };
                     self.worker_history.request(move || {
-                        host.history_with_receipt(Some(&thread), false, None, None, None)
+                        host.history_with_receipt(Some(&thread), false, None, environment.as_deref(), None)
                     }, self.wake.clone());
                 }
             }
@@ -293,13 +310,14 @@ impl State {
             return;
         };
         let host = self.host.clone();
-        let (thread, project) = match self.target() {
-            History::Main => (None, false),
-            History::Thread(thread, project) => (Some(thread), project),
+        let (thread, project, environment) = match self.target() {
+            History::Main => (None, false, None),
+            History::Thread(thread, project) => (Some(thread), project, None),
+            History::WorkerReference(thread, environment) => (Some(thread), false, environment),
             _ => return,
         };
         self.earlier.request(cursor, move |cursor| {
-            host.history_page(thread.as_deref(), project, Some(&cursor))
+            host.history_in_environment(thread.as_deref(), project, Some(&cursor), environment.as_deref())
         });
     }
     /// A refreshed recent window. Once earlier pages are shown, rows merge by id, so the
@@ -312,8 +330,9 @@ impl State {
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
             if receipt.working {
-                changed |= send.last_receipt.is_none();
+                changed |= send.last_receipt.is_none() || send.receipt_phase != receipt.phase;
                 send.last_receipt = Some(std::time::Instant::now());
+                send.receipt_phase = receipt.phase;
             } else {
                 self.send_started.remove(&self.page);
                 changed = true;
@@ -327,7 +346,7 @@ impl State {
             self.older = page.older;
             return changed;
         }
-        if matches!(self.page, Page::Worker { .. }) {
+        if self.page.is_worker() {
             // Keep an already-paged prefix only while it joins the fresh window.
             // A rollback/deletion or a burst past the whole window requires a new cursor.
             let first = page.messages.first().and_then(|m| m.id.as_deref());
@@ -354,9 +373,12 @@ impl State {
         // not by repeatedly searching the entire retained tail for each incoming row.
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
+        let older_count = if self.page == Page::Main { self.older_messages.len() } else { 0 };
         let mut replacements = Vec::new();
         let mut seen = vec![false; page.messages.len()];
-        for (i, message) in self.messages.iter().enumerate() {
+        for (i, message) in self.older_messages.iter().take(older_count)
+            .chain(&self.messages).enumerate()
+        {
             if let Some(index) = message.id.as_deref().and_then(|id| incoming.remove(id)) {
                 seen[index] = true;
                 if message != &page.messages[index] {
@@ -366,12 +388,26 @@ impl State {
         }
         drop(incoming);
         let mut messages: Vec<_> = page.messages.into_iter().map(Some).collect();
-        changed |= !replacements.is_empty() || seen.contains(&false);
+        let added = seen.contains(&false);
+        changed |= !replacements.is_empty() || added;
         for (from, to) in replacements {
-            self.messages[to] = messages[from].take().expect("replacement is unique");
+            let message = messages[from].take().expect("replacement is unique");
+            if to < older_count {
+                self.older_messages[to] = message;
+            } else {
+                self.messages[to - older_count] = message;
+            }
         }
         self.messages.extend(messages.into_iter().zip(seen).filter_map(|(m, already_seen)|
             if already_seen { None } else { m }));
+        if added && self.page == Page::Main && self.older_messages.iter().chain(&self.messages)
+            .all(|message| message.chronology().is_some())
+        {
+            // A reply recovered after a reconnect can belong inside an already visible page.
+            self.older_messages.append(&mut self.messages);
+            self.older_messages.sort_by(|a, b| a.chronology().cmp(&b.chronology()));
+            self.messages = self.older_messages.split_off(older_count);
+        }
         changed
     }
     /// An earlier page goes above the shown history, keeping the first shown row in place.
@@ -520,7 +556,7 @@ impl State {
             }
             Page::Persona { id, thread: None } => Some((id, self.persona(id)?.latest_reply_id.as_deref()?)),
             Page::Persona { thread: Some(_), .. } => None,
-            Page::Worker { .. } => None,
+            Page::Worker { .. } | Page::WorkerReference { .. } => None,
         }
     }
 
@@ -813,6 +849,24 @@ impl State {
         self.switch_conversation(page);
         self.capture_unread_visit();
     }
+    fn open_worker_reference(&mut self, worker: work_area_record::RecordWorker) -> Page {
+        let project = self.catalog.project_bots.iter().find(|bot| {
+            worker.environment_id.is_none()
+                && worker.project_id.as_ref().is_none_or(|id| bot.project_id.as_ref() == Some(id))
+                && bot.workers.iter().any(|w| w.thread_id == worker.thread_id)
+        });
+        let page = if let Some(project) = project {
+            Page::Worker { project: project.id.clone(), thread: worker.thread_id }
+        } else {
+            Page::WorkerReference { thread: worker.thread_id, environment: worker.environment_id }
+        };
+        self.open(page.clone());
+        if matches!(page, Page::WorkerReference { .. }) {
+            self.worker_title = worker.title;
+        }
+        page
+    }
+
     fn close_project_pulls(&mut self) {
         self.work_area_state.inset_pulls_open = false;
         self.restore_scroll = Some(self.away_from_latest.then(|| self.transcript_scroll.get()[0]));
@@ -846,7 +900,7 @@ impl State {
                 .map(|w| w.task_title().to_owned())
                 .unwrap_or_else(|| "Worker".into());
         }
-        if matches!(self.target(), History::Main | History::Thread(..)) {
+        if matches!(self.target(), History::Main | History::Thread(..) | History::WorkerReference(..)) {
             self.recent.push_back(CachedHistory {
                 target: self.target(),
                 messages: std::mem::take(&mut self.messages),
@@ -889,7 +943,7 @@ impl State {
             self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
-            self.worker_history_cached = cached.loaded && matches!(self.page, Page::Worker { .. });
+            self.worker_history_cached = cached.loaded && self.page.is_worker();
             self.messages = cached.messages;
             self.older_messages = cached.earlier;
             self.older = cached.cursor;
@@ -946,7 +1000,7 @@ impl State {
         self.retry_entry(None)
     }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
-        if matches!(self.page, Page::Worker { .. }) { return false; }
+        if self.page.is_worker() { return false; }
         let direct = self.outbox.entries(&self.page).iter()
             .find(|entry| entry.is_failed() && id.is_none_or(|wanted| entry.id == wanted))
             .filter(|entry| matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_)))
@@ -987,19 +1041,19 @@ impl State {
                 Page::Main => true,
                 Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
                 Page::Persona { id, .. } => self.persona(id).is_some(),
-                Page::Worker { .. } => false,
+                Page::Worker { .. } | Page::WorkerReference { .. } => false,
             }
     }
     /// Adds picked or dropped files to `page`'s draft and starts their uploads.
     fn attach(&mut self, page: Page, paths: &[std::path::PathBuf]) {
-        if matches!(page, Page::Worker { .. }) { return; }
+        if page.is_worker() { return; }
         self.attachment_note = self
             .attachments
             .add(page.clone(), paths, &self.host, self.wake.as_ref())
             .map(|note| (page, note));
     }
     fn deliver(&mut self, mut text: String) -> bool {
-        if matches!(self.page, Page::Worker { .. }) || !self.can_chat { return false; }
+        if self.page.is_worker() || !self.can_chat { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {
@@ -1067,7 +1121,7 @@ impl State {
     fn track_send(&mut self, id: String) {
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None,
+            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1096,7 +1150,7 @@ impl State {
             Page::Persona { id, thread } => self.persona(id)
                 .and_then(|persona| persona.thread_status(thread.as_deref()))
                 .is_some_and(|status| status != "Working"),
-            Page::Worker { .. } => false,
+            Page::Worker { .. } | Page::WorkerReference { .. } => false,
         };
         if blocked { return false; }
         if let Some(entry) = self.outbox.entries(&self.page).iter().find(|entry| entry.id == send.id) {
@@ -1108,6 +1162,40 @@ impl State {
         if self.outbox.sending_message(&self.page, &send.id) { return true; }
         if send.run_seen && send.last_receipt.is_none() { return false; }
         send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15)
+    }
+    fn main_send_phase(&self) -> Option<host::SendPhase> {
+        use host::SendPhase;
+        use outbox::EntryStatus;
+
+        if self.page != Page::Main || activity::coordinator_needs_attention(&self.decisions) {
+            return None;
+        }
+        let send = self.send_started.get(&Page::Main)?;
+        let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
+        match entry.map(|entry| &entry.status) {
+            Some(EntryStatus::Failed(_)) => return None,
+            Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
+            _ => {}
+        }
+        if !self.thread_starting() {
+            return None;
+        }
+        if let Some(phase) = send.receipt_phase.filter(|phase| *phase != SendPhase::Unknown) {
+            return Some(phase);
+        }
+        let session = self.activity.coordinator_session();
+        if session.is_some_and(|session| session.active_work_id.as_ref() == Some(&send.id))
+            && activity::coordinator_is_working(session, &self.decisions)
+        {
+            return Some(SendPhase::Working);
+        }
+        if send.last_receipt.is_some() || entry.is_some_and(|entry| entry.status == EntryStatus::Confirmed) {
+            Some(SendPhase::Received)
+        } else if self.outbox.sending_message(&Page::Main, &send.id) {
+            Some(SendPhase::Sending)
+        } else {
+            None
+        }
     }
     fn has_visible_working_indicator(&self) -> bool {
         let rail_visible = if self.narrow.get() {
@@ -1158,7 +1246,6 @@ impl State {
         };
         if closing { self.surfaces.close_sidebar_update_popover(); }
     }
-    /// Steps back one level: an open overlay, the filter, then from a worker to its project.
     /// Opens the conversation a decision belongs to: its project bot or worker thread.
     fn open_decision(&mut self, target: &decisions::DecisionTarget) {
         let Some(thread) = target.thread_id.as_deref() else {
@@ -1249,7 +1336,7 @@ impl State {
                 .iter()
                 .find(|c| &c.id == id)
                 .and_then(|c| c.project_id.clone()),
-            Page::Main | Page::Persona { .. } => None,
+            Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
         };
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
@@ -1280,6 +1367,7 @@ impl State {
         self.work_area = false;
         self.browser.park();
     }
+    /// Steps back one level through the open overlay or conversation.
     fn back(&mut self) -> bool {
         if self.message_actions.take().is_some() { return true; }
         if self.stash.open { self.stash.open = false; return true; }
@@ -1310,6 +1398,8 @@ impl State {
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
+        } else if matches!(self.page, Page::WorkerReference { .. }) {
+            self.open(Page::Main);
         } else {
             return false;
         }
@@ -1453,7 +1543,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Err(error) => {
                 let notice = match error {
                     HistoryError::BackendUnavailable if s.history_loaded
-                        && !matches!(s.page, Page::Worker { .. }) && !matches!(
+                        && !s.page.is_worker() && !matches!(
                         s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)
                     ) => HistoryNotice::Retrying,
                     HistoryError::BackendUnavailable => HistoryNotice::Reconnecting,
@@ -1573,11 +1663,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    if let Some(target) = s.work_area_state.take_open_page() {
-        s.open(Page::Worker {
-            project: target.project_id,
-            thread: target.thread_id,
-        });
+    if let Some(worker) = s.work_area_state.take_worker() {
+        s.open_worker_reference(worker);
         changed = true;
     }
     let browser_chrome = s.work_area && s.window_actions.visible;
@@ -1685,7 +1772,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
             Page::Main => s.activity.refresh_coordinator_if_idle(&s.host),
-            Page::Project(_) | Page::Persona { .. } | Page::Worker { .. } => {
+            Page::Project(_) | Page::Persona { .. } | Page::Worker { .. } | Page::WorkerReference { .. } => {
                 if !s.refresh.is_pending() {
                     s.refresh_catalog();
                 }
@@ -1717,7 +1804,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if main { s.activity.refresh_coordinator_if_idle(&s.host); }
             let visible_thread_changed = if s.page == Page::Main { main } else { threads };
             if visible_thread_changed && workspace_view::conversation_shown(s)
-                && matches!(s.target(), History::Main | History::Thread(..)) {
+                && matches!(s.target(), History::Main | History::Thread(..) | History::WorkerReference(..)) {
                 s.load();
             }
             if projects { s.refresh_catalog(); }
@@ -1775,7 +1862,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.in_flight || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
-            Page::Main | Page::Persona { .. } => false,
+            Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };
         visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
     });

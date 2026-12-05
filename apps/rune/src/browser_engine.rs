@@ -5,8 +5,8 @@
 //! thread, so the Rune UI thread never pumps GTK. On native Wayland, WebKitGTK keeps
 //! the same browser tabs in a separate native window because foreign child surfaces cannot be embedded.
 //!
-//! Web content never receives Tot host credentials: no IPC handler, initialization script,
-//! custom protocol or shared storage; only http(s) and about:blank navigate.
+//! Web content never receives Tot host credentials. There is no page-world IPC handler,
+//! custom protocol or shared storage. Only http(s) and about:blank navigate.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -19,6 +19,9 @@ mod filter;
 #[cfg(target_os = "linux")]
 #[path = "browser_engine/linux_filter.rs"]
 mod linux_filter;
+#[cfg(target_os = "linux")]
+#[path = "browser_engine/passwords.rs"]
+pub(crate) mod passwords;
 #[cfg(target_os = "macos")]
 #[path = "browser_engine/mac_filter.rs"]
 mod mac_filter;
@@ -117,6 +120,8 @@ pub(crate) enum Cmd {
     Screenshot { id: TabId },
     Annotate { id: TabId, mode: AnnotationMode },
     AttachAnnotation { id: TabId, url: String, request: u64 },
+    #[cfg(target_os = "linux")]
+    Password { id: TabId, page: reqwest::Url, action: passwords::PasswordAction },
     ClearSiteData { id: TabId, host: String, kind: SiteData },
     Appearance { id: TabId, appearance: PageAppearance },
     AdBlocking { enabled: bool, sites: Vec<String>, reload: Option<TabId> },
@@ -128,7 +133,7 @@ pub(crate) enum Cmd {
     Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, guard: DeviceCommandGuard },
-    DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
+    DeviceNavigate { id: TabId, url: Option<String>, guard: DeviceCommandGuard },
     Focus { id: TabId },
     /// Return keyboard focus from web content to the Rune window.
     FocusParent,
@@ -165,7 +170,7 @@ pub(crate) enum Event {
     Committed { id: TabId },
     Visited { id: TabId },
     History { id: TabId, back: bool, forward: bool },
-    OpenTab { id: TabId, url: String },
+    OpenTab { id: TabId, opener: TabId, url: String },
     AddressSubmitted { id: TabId, input: String },
     CloseTab { id: TabId },
     Floated { id: TabId, active: bool },
@@ -422,7 +427,7 @@ mod imp {
         HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::HashMap,
         rc::{Rc, Weak},
         sync::{Mutex, mpsc::{Receiver, Sender, channel}},
@@ -537,10 +542,13 @@ mod imp {
         floating: Option<Floating>,
         parked_sizes: HashMap<TabId, [i32; 2]>,
         shown: Option<TabId>,
+        password_epoch: Rc<Cell<u64>>,
+        password_busy: Rc<Cell<bool>>,
     }
     struct Floating { id: TabId, window: gtk::Window, home: gtk::Container }
     impl Drop for Thread {
         fn drop(&mut self) {
+            self.password_epoch.set(self.password_epoch.get().wrapping_add(1));
             dock(self);
             self.popups.borrow_mut().clear();
             self.views.clear();
@@ -647,6 +655,7 @@ mod imp {
                             blocking: Default::default(),
                             floating: None,
                             parked_sizes: HashMap::new(), shown: None,
+                            password_epoch: Default::default(), password_busy: Default::default(),
                         });
                     }
                     Msg::Run(Cmd::Shutdown) => g.current = None,
@@ -747,20 +756,20 @@ mod imp {
         rows
     }
 
-    fn popup_handler(container: Container, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+    fn popup_handler(opener: TabId, container: Container, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
         Box::new(move |url, features| {
             let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
             let id = next_tab_id();
             let base = wry::WebViewBuilder::new().with_related_view(features.opener.webview);
             let built = container.build(builder(base, id, None, &out,
-                popup_handler(container.clone(), out.clone(), popups.clone(), blocking.clone())));
+                popup_handler(id, container.clone(), out.clone(), popups.clone(), blocking.clone())));
             match built {
                 Ok(view) => {
                     let webview = view.webview();
                     bind_view(id, &webview, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, url });
+                    out.post(Event::OpenTab { id, opener, url });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Err(error) => {
@@ -784,6 +793,7 @@ mod imp {
 
     fn bind_view(id: TabId, view: &webkit2gtk::WebView, out: &Outbox) {
         use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime};
+        super::passwords::bind_world(view);
         // Keep the isolated world alive between snapshot and click. Without a
         // registered script WebKitGTK discards its element references after evaluation.
         if let Some(manager) = view.user_content_manager() {
@@ -944,7 +954,7 @@ mod imp {
         let gtk_view = |t: &Thread, id| t.views.get(&id).map(|v| v.webview());
         match cmd {
             Cmd::Open { id, url } => {
-                let popup = popup_handler(t.container.clone(), t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
+                let popup = popup_handler(id, t.container.clone(), t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
                 let built = t.container.build(builder(wry::WebViewBuilder::new_with_web_context(context), id, None, &t.out, popup));
                 match built {
                     Ok(view) => {
@@ -958,6 +968,7 @@ mod imp {
                 }
             }
             Cmd::Close { id } => {
+                if t.shown == Some(id) { t.password_epoch.set(t.password_epoch.get().wrapping_add(1)); }
                 if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
                 t.views.remove(&id);
                 t.parked_sizes.remove(&id);
@@ -1005,6 +1016,27 @@ mod imp {
             Cmd::Find { id, query, backwards } => {
                 if let Some(v) = gtk_view(t, id) { actions::find(&v, &query, backwards); }
             }
+            Cmd::Password { id, page, action } => {
+                if t.native.is_some() {
+                    return t.out.post(Event::Notice(
+                        "Password autofill needs an embedded Work tab. Native Wayland isn’t supported yet.".into(),
+                    ));
+                }
+                let Some(view) = gtk_view(t, id).filter(|_| t.shown == Some(id) && t.floating.is_none()) else { return; };
+                if t.password_busy.replace(true) {
+                    return t.out.post(Event::Notice("Wait for the current password action to finish.".into()));
+                }
+                let epoch = t.password_epoch.clone();
+                let selected = epoch.get();
+                let busy = t.password_busy.clone();
+                let out = t.out.clone();
+                gtk::glib::MainContext::ref_thread_default().spawn_local(async move {
+                    let message = super::passwords::operate(&view, action, page,
+                        || selected == epoch.get() && !super::bot_input(id)).await;
+                    busy.set(false);
+                    out.post(Event::Notice(message.into()));
+                });
+            }
             Cmd::DevTools { id } => {
                 if let Some(v) = gtk_view(t, id) { actions::inspector(&v); }
             }
@@ -1049,6 +1081,7 @@ mod imp {
             Cmd::Show { id, rect, cuts } => {
                 let previous = t.shown;
                 t.shown = id;
+                if previous != id { t.password_epoch.set(t.password_epoch.get().wrapping_add(1)); }
                 if let (Some(native), Container::Native(stack)) = (&t.native, &t.container) {
                     if let Some((id, view)) = id.and_then(|id| t.views.get(&id).map(|view| (id, view))) {
                         let web = view.webview();
@@ -1100,10 +1133,10 @@ mod imp {
                     }
                 }
             }
-            Cmd::DeviceNavigate { id, url, live } => {
+            Cmd::DeviceNavigate { id, url, guard } => {
                 if let Some(view) = gtk_view(t, id) {
                     configure_filter(&t.blocking, &t.out, &view, move |v| {
-                        if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                        if !guard.live() { return; }
                         if let Some(url) = url { v.load_uri(&url); } else { v.reload(); }
                     });
                 }
@@ -1413,12 +1446,12 @@ mod imp {
         }
     }
 
-    fn popup_handler(parent: rune::WindowHandle, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<mac_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+    fn popup_handler(opener: TabId, parent: rune::WindowHandle, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<mac_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
         Box::new(move |url, features| {
             let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
             let id = next_tab_id();
             let base = wry::WebViewBuilder::new().with_webview_configuration(features.opener.target_configuration);
-            let popup = popup_handler(parent.clone(), out.clone(), popups.clone(), blocking.clone());
+            let popup = popup_handler(id, parent.clone(), out.clone(), popups.clone(), blocking.clone());
             let built = parent.with_raw_handle(|raw| builder(base, id, None, &out, popup).build_as_child(&raw));
             match built {
                 Ok(Ok(view)) => {
@@ -1427,7 +1460,7 @@ mod imp {
                     let webview = view.webview().into_super();
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, url });
+                    out.post(Event::OpenTab { id, opener, url });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Ok(Err(error)) => {
@@ -1507,7 +1540,7 @@ mod imp {
             views.extend(self.popups.borrow_mut().drain());
             match cmd {
                 Cmd::Open { id, url } => {
-                    let popup = popup_handler(self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
+                    let popup = popup_handler(id, self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
                     let built = self
                         .parent
                         .with_raw_handle(|raw| builder(wry::WebViewBuilder::new(), id, None, &self.out, popup).build_as_child(&raw));
@@ -1659,10 +1692,10 @@ mod imp {
                         let _ = view.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
                     }
                 }
-                Cmd::DeviceNavigate { id, url, live } => {
+                Cmd::DeviceNavigate { id, url, guard } => {
                     if let Some(view) = views.get(&id) {
                         configure_filter(&self.blocking, &self.out, &view.webview(), move |v| {
-                            if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                            if !guard.live() { return; }
                             if let Some(url) = url {
                                 if let Some(url) = NSURL::URLWithString(&objc2_foundation::NSString::from_str(&url)) {
                                     unsafe { v.loadRequest(&NSURLRequest::requestWithURL(&url)); }

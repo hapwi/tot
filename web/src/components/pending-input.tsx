@@ -176,7 +176,7 @@ export function PendingInputPanel({
               kind: status === "answered" ? "success" : "warning",
               message:
                 status === "answered"
-                  ? "Answer sent."
+                  ? "Answer recorded."
                   : "This question has already been resolved. Your draft is saved on this device.",
             };
             showNotice(confirmation);
@@ -187,7 +187,7 @@ export function PendingInputPanel({
                 kind: "warning",
                 message:
                   status === "answered"
-                    ? "Answer sent. Could not refresh other questions."
+                    ? "Answer recorded. Could not refresh other questions."
                     : "This question was resolved. Could not refresh other questions. Your draft is saved.",
               });
             });
@@ -607,7 +607,7 @@ function QuestionForm({
         ) : (
           <span role="status" className="self-center text-xs text-muted-foreground">
             {submitting
-              ? "Sending…"
+              ? "Answer pending"
               : last
                 ? "Choose an option to send."
                 : "Choose an option to continue."}
@@ -786,14 +786,18 @@ function QuestionFormButton({
       type="submit"
       size="sm"
       className="min-h-11 shrink-0 rounded-lg px-4 md:min-h-9"
+      aria-label={submitting ? "Answer pending" : undefined}
+      aria-busy={submitting}
       disabled={
         last
           ? blocked || !complete
           : blocked || (resolveAnswer(question, answer) === null && question.required !== false)
       }
     >
-      {submitting && <LoaderCircleIcon className="animate-spin" />}
-      {last ? (submitting ? "Sending…" : retry ? "Retry" : "Send") : "Continue"}
+      {last && (
+        <LoaderCircleIcon aria-hidden="true" className={submitting ? "animate-spin" : "invisible"} />
+      )}
+      {last ? (retry ? "Retry" : "Send") : "Continue"}
     </Button>
   );
 }
