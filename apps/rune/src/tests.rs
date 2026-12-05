@@ -505,7 +505,7 @@ fn conversation_heading_messages_and_composer_share_one_centered_column() {
                 "{width}: {name} {left} {size}, composer {x} {w}"
             );
         }
-        let [sx, sy, sw, sh] = rect("send-button");
+        let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
         assert!(sx >= x && sx + sw <= x + w && ((sy + sh / 2.) - (y + h / 2.)).abs() <= 1.);
         assert_eq!(
             elements
@@ -554,7 +554,7 @@ fn worker_threads_show_recorded_reasoning_without_a_composer() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("worker-reasoning")
             && e.text.as_deref() == Some("Medium")));
-        for key in ["composer", "message", "send-button", "attach-files"] {
+        for key in ["composer", "message", "send-button", "dictation-button", "attach-files"] {
             assert!(find(&rt, key).is_none(), "{key} visible on a read-only worker");
         }
         rt.state.editor = TextEdit::new("Do not send");
@@ -3127,9 +3127,12 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     settle(&mut rt);
     let single = find(&rt, "composer").unwrap();
     let controls_bottom = |rt: &Runtime<State>, [_, y, _, h]: [f32; 4]| {
-        for key in ["attach-files", "send-button"] {
-            let [_, by, _, bh] = find(rt, key).unwrap();
-            assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+        for key in ["attach-files", "send-button", "dictation-button"] {
+            if let Some([_, by, _, bh]) = find(rt, key) {
+                assert!((y + h - by - bh - 6.).abs() <= 1., "{key} must stay in the bottom corner");
+            } else {
+                assert_eq!(key, if rt.state.editor.text.is_empty() { "send-button" } else { "dictation-button" });
+            }
         }
     };
     controls_bottom(&rt, single);
@@ -3318,7 +3321,7 @@ fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
+fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view() {
     for width in [390., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Main;
@@ -3327,7 +3330,7 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         rt.frame(0.);
         let elements = rt.elements();
         let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
-        assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
+        assert_eq!(find("dictation-button").label.as_deref(), Some("Dictate message"));
         let [sx, _, sw, _] = find("voice-strip").rect;
         let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
         let [x, _, w, _] = find(surface).rect;
@@ -3359,13 +3362,13 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
         assert!(elements.iter().all(|e|
-            e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
+            e.key.as_deref() != Some("voice-retry")));
     }
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_phone_stays_visible_when_hovered_directly() {
+fn tot_chat_live_voice_button_stays_visible_without_hover() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
     rt.frame(0.);
     let opacity = |rt: &Runtime<State>| {
@@ -3373,25 +3376,21 @@ fn tot_chat_phone_stays_visible_when_hovered_directly() {
     };
     let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
     let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
-    assert!(opacity(&rt) < 0.01, "phone is hidden at rest");
+    assert!(opacity(&rt) > 0.99, "Live Voice is visible at rest");
     rt.pointer_move(row_x + 24., row_y + row_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "hovering the row reveals the phone");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible on row hover");
     rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
     settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the revealed phone stays visible under the pointer");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible under the pointer");
     rt.pointer_leave();
     settle(&mut rt);
-    assert!(opacity(&rt) < 0.01, "leaving the row hides the phone again");
-    // A direct entry from the row below must reveal the same control.
-    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone reveals on direct hover");
+    assert!(opacity(&rt) > 0.99, "the phone stays visible when the pointer leaves");
 }
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
+fn tot_chat_unread_dot_keeps_trailing_edge_beside_phone() {
     let opacity = |rt: &Runtime<State>, key: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
     };
@@ -3409,12 +3408,12 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let dot = find(&rt, "sidebar-unread/main").unwrap();
         let phone = find(&rt, "main-call").unwrap();
         let row_end = row[0] + row[2];
-        assert!(opacity(&rt, "main-call") < 0.01, "phone hidden at rest");
+        assert!(opacity(&rt, "main-call") > 0.99, "Live Voice is visible at rest");
         assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
         assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
         assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
 
-        // Hover reveals the phone beside the dot; nothing moves.
+        // Hover does not move the phone or unread dot.
         rt.pointer_move(row[0] + 24., centre_y(row));
         settle(&mut rt);
         assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
@@ -3427,7 +3426,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         rt.pointer_leave();
         settle(&mut rt);
 
-        // Keyboard focus on the row reveals the same layout.
+        // Keyboard focus on the row preserves the same layout.
         for _ in 0..30 {
             if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
                 break;
@@ -3437,7 +3436,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         }
         assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
         settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99, "keyboard focus reveals the phone");
+        assert!(opacity(&rt, "main-call") > 0.99, "the phone stays visible on keyboard focus");
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
 
         // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
@@ -3461,7 +3460,7 @@ fn tot_chat_unread_dot_keeps_trailing_edge_beside_revealed_phone() {
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.frame(0.);
         press(&mut rt, "main-call");
-        rt.frame(0.);
+        settle(&mut rt);
         assert!(find(&rt, "main-call").is_none());
         assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
     }
@@ -3476,13 +3475,13 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
     rt.frame(0.);
     let elements = rt.elements();
     let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
-    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start voice call with Tot")));
+    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start Live Voice with Tot")));
     let row = find(&rt, "main").unwrap();
     assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
     press(&mut rt, "main-call");
     assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
     assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
-    rt.frame(0.);
+    settle(&mut rt);
     assert!(find(&rt, "voice-docked").is_some());
     assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
     press(&mut rt, "main");

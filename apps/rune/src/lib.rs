@@ -4,6 +4,8 @@ mod appearance;
 mod browser;
 mod browser_engine;
 mod decisions;
+#[cfg(not(target_os = "ios"))]
+mod dictation;
 mod desktop_surfaces;
 mod host;
 mod hugeicons;
@@ -213,6 +215,8 @@ struct State {
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
     voice: Option<workspace_view::voice_strip::Call>,
+    #[cfg(not(target_os = "ios"))]
+    dictation: dictation::Dictation,
     /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
     voice_notice: Option<String>,
     voice_overlay: workspace_view::voice_strip::OverlayPosition,
@@ -876,6 +880,8 @@ impl State {
         self.unread_visit = None;
         let scroll_y = self.away_from_latest.then(|| self.transcript_scroll.get()[0]);
         self.away_from_latest = false;
+        #[cfg(not(target_os = "ios"))]
+        self.dictation.cancel();
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
         self.composer_commands.reset_picker();
@@ -975,6 +981,8 @@ impl State {
         if !self.deliver(text) {
             return false;
         }
+        #[cfg(not(target_os = "ios"))]
+        self.dictation.cancel();
         self.editor = TextEdit::new("");
         self.editor.focused = true;
         self.drafts.remove(&self.page);
@@ -1725,6 +1733,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= workspace_view::voice_strip::poll(s, tx);
+    #[cfg(not(target_os = "ios"))]
+    { changed |= workspace_view::composer_dictation::poll(s); }
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed || s.media.check_due() { changed |= workspace_view::chat_media::load_visible(s); }
@@ -2141,6 +2151,8 @@ impl State {
             browser: browser::Browser::new(),
             window_actions: Default::default(),
             voice: None,
+            #[cfg(not(target_os = "ios"))]
+            dictation: Default::default(),
             voice_notice: None,
             voice_overlay: Default::default(),
         }
