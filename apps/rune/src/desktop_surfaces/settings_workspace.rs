@@ -4,11 +4,11 @@ use super::DesktopSurfacesState;
 use super::models::HapstackKind;
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, danger_button,
-    external_url_button, input_field, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
-    well_box,
+    external_url_button, input_field, neutral_focus, primary_button, secondary_button, segment,
+    segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
-use rune::{El, col, el, row, text_input};
+use rune::{Cursor, El, col, el, row, text_input};
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -682,6 +682,55 @@ fn run_outcome(status: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+fn routine_action_button<S: 'static>(
+    key: String,
+    label: &str,
+    expanded: Option<bool>,
+    disabled: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let prominent = expanded.is_none();
+    let fg = if disabled {
+        c.muted
+    } else if prominent || expanded == Some(true) {
+        c.text
+    } else {
+        c.secondary
+    };
+    let mut button = neutral_focus(row(), c)
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .disabled(disabled)
+        .min_w(if prominent { 80. } else { 64. })
+        .min_h(40.)
+        .px(12.)
+        .items_center()
+        .justify_center()
+        .radius(8.)
+        .continuous_corners()
+        .child(txt(label, if prominent { LABEL } else { META }, fg));
+    if let Some(expanded) = expanded {
+        button = button.expanded(expanded);
+        if expanded {
+            button = button.fill(c.pill);
+        }
+    } else {
+        button = button.fill(if disabled { c.well } else { c.pill })
+            .border(1., if disabled { c.edge_soft } else { c.edge_top });
+    }
+    if disabled {
+        button
+    } else {
+        button.cursor(Cursor::Pointer)
+            .hover_fill(if prominent { c.raised } else { c.pill })
+            .press_fill(c.well_hover)
+            .on_press(on_press)
+    }
+}
+
 pub fn settings_routines_body<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -761,7 +810,7 @@ pub fn settings_routines_body<S: 'static>(
         };
         let title = row().w_full().gap(10.).items_center()
             .child(txt(&routine.title, LABEL, c.text).max_lines(1).shrink().min_w(0.))
-            .child(status);
+            .child(row().child(status));
 
         // One quiet line of facts: schedule, owner, next run, last outcome.
         let mut facts = row().w_full().flex_wrap().gap(6.).items_center();
@@ -800,29 +849,31 @@ pub fn settings_routines_body<S: 'static>(
             );
         }
 
-        let actions = row().gap(6.).items_center()
-            .child(secondary_button(
+        let actions = row().gap(8.).items_center()
+            .child(routine_action_button(
                 format!("routine-toggle-{}", routine.id),
                 if is_paused { "Resume" } else { "Pause" },
-                false, !can_write || busy, c,
+                None, !can_write || busy, c,
                 move |root: &mut S| write(root).run_routine_action(
                     rid_toggle.clone(), if is_paused { "resume" } else { "pause" },
                 ),
             ))
-            .child(secondary_button(
+            .child(routine_action_button(
                 format!("routine-edit-{}", routine.id),
-                "Edit", is_editing, !can_edit || busy || is_editing, c,
+                "Edit", Some(is_editing), !can_edit || busy || is_editing, c,
                 move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
             ))
-            .child(secondary_button(
+            .child(routine_action_button(
                 format!("routine-delete-{}", routine.id),
-                "Delete", is_confirming_del, !can_write || busy, c,
+                "Delete", Some(is_confirming_del), !can_write || busy, c,
                 move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
             ));
         let head = if narrow {
-            col().w_full().gap(12.).child(details.w_full()).child(actions)
+            col().w_full().gap(12.).child(details.w_full())
+                .child(actions.w_full().flex_wrap().justify_end())
         } else {
-            row().w_full().gap(16.).items_start().child(details).child(actions)
+            row().w_full().flex_wrap().gap(12.).items_center().justify_end()
+                .child(details.w(240.).min_w(240.)).child(actions)
         };
         let mut card = col().key(format!("routine-row-{}", routine.id))
             .w_full().padding(16.).gap(12.).child(head);
