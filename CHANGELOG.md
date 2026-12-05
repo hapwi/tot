@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Maintenance
+
+- Prepare and verify Stable updates for linked computers before confirming installation. Linked computers update before the host carrying your connection, and the paired desktop restarts last.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

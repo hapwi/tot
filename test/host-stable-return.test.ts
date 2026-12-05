@@ -15,7 +15,8 @@ test("Stable return refuses migrated or forked native state without changing eit
   const current = migrationManifestFromSource(readFileSync(
     new URL("../backend/apps/server/src/persistence/Migrations.ts", import.meta.url), "utf8",
   ));
-  assert.deepEqual(current.at(-1), [64, "TurnItemMessageOrdinalIndex"]);
+  const [head, headName] = current.at(-1)!;
+  const future = head + 1;
   writeFileSync(manifest, JSON.stringify(current));
   const native = new DatabaseSync(join(dir, "userdata/statev2.sqlite"));
   const tot = new DatabaseSync(join(dir, "tot.sqlite"));
@@ -40,23 +41,23 @@ test("Stable return refuses migrated or forked native state without changing eit
   assert.throws(() => host.controller({ ...switchRequest, instanceId: "another-host" }), /host changed/);
   assert.throws(() => host.controller({ ...switchRequest, localTargetCommit: target }), /newer exact Tot build/);
   assert.throws(() => host.controller({ ...switchRequest, localTarget: "1.11.3" }), /newer exact Tot build/);
-  native.exec("UPDATE effect_sql_migrations SET name='ForkWithSameHead' WHERE migration_id=64");
-  assert.throws(() => host.controller(switchRequest), /migration 64.+Keep using Latest/);
-  native.exec("UPDATE effect_sql_migrations SET name='TurnItemMessageOrdinalIndex' WHERE migration_id=64");
-  apply.run(65, "FutureSnapshotOnlyMigration");
-  assert.throws(() => host.controller(switchRequest), /migration 65.+Keep using Latest/);
+  native.prepare("UPDATE effect_sql_migrations SET name=? WHERE migration_id=?").run("ForkWithSameHead", head);
+  assert.throws(() => host.controller(switchRequest), new RegExp(`migration ${head}.+Keep using Latest`));
+  native.prepare("UPDATE effect_sql_migrations SET name=? WHERE migration_id=?").run(headName, head);
+  apply.run(future, "FutureSnapshotOnlyMigration");
+  assert.throws(() => host.controller(switchRequest), new RegExp(`migration ${future}.+Keep using Latest`));
   assert.equal(host.view().request, null);
   assert.deepEqual(tot.prepare("SELECT id FROM messages").get()?.id, "tot-conversation");
   assert.deepEqual(native.prepare("SELECT id FROM threads").get()?.id, "native-thread");
-  assert.equal(native.prepare("SELECT name FROM effect_sql_migrations WHERE migration_id=65").get()?.name, "FutureSnapshotOnlyMigration");
-  native.exec("DELETE FROM effect_sql_migrations WHERE migration_id=65");
+  assert.equal(native.prepare("SELECT name FROM effect_sql_migrations WHERE migration_id=?").get(future)?.name, "FutureSnapshotOnlyMigration");
+  native.prepare("DELETE FROM effect_sql_migrations WHERE migration_id=?").run(future);
 
   const request = host.controller(switchRequest).request;
   assert.equal(request?.returnToStable, true);
   assert.equal(request?.phase, "installing");
-  apply.run(65, "ChangedAfterPreparation");
-  assert.throws(() => host.controller({ ...latest, requestId: request?.id, phase: "installing" }), /migration 65/);
-  native.exec("DELETE FROM effect_sql_migrations WHERE migration_id=65");
+  apply.run(future, "ChangedAfterPreparation");
+  assert.throws(() => host.controller({ ...latest, requestId: request?.id, phase: "installing" }), new RegExp(`migration ${future}`));
+  native.prepare("DELETE FROM effect_sql_migrations WHERE migration_id=?").run(future);
   assert.equal(host.controller(latest).request?.phase, "installing");
   assert.equal(host.controller({ ...latest, id: "reopened", installedChannel: "stable" }).request?.phase, "completed");
   assert.equal(stableHostMigrationBlocker(manifest, commit, { ...runtime, sourceCommit: target })?.includes("build could not be verified"), true);

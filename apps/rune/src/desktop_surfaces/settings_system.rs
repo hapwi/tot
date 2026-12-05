@@ -1566,7 +1566,7 @@ pub(super) fn settings_updates_actions<S: 'static>(
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let update_all = (plan.count() > 1 && !confirming).then(|| {
-        primary_button("updates-all", "Update all", busy || s.mutation.is_pending(), c,
+        primary_button("updates-all", "Update all", busy || s.mutation.is_pending() || s.waiting_for_preparation(&plan), c,
             move |root: &mut S| {
                 let s = write(root);
                 if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
@@ -1592,21 +1592,28 @@ pub fn settings_updates_body<S: 'static>(
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let working = s.fleet_busy();
+    if s.preparation_request_pending() {
+        body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
+            .w_full().wrap().role("status"));
+    } else if plan.count() > 1 && !confirming && !working
+        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
+    {
+        body = body.child(card_box(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
+            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
+            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
+                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
+    }
     if let Some(pending) = &s.fleet.confirm {
         let local_hosted = s.coordinates_local_host();
-        let mut lines = Vec::new();
-        if local_hosted && let Some(v) = &pending.desktop {
-            lines.push(format!("This desktop & host · v{v} (restarts first)"));
-        }
-        for target in &pending.hosts {
-            let suffix = if target.peer.is_none() && (pending.hosts.len() > 1 || pending.desktop.is_some()) {
-                " (updates first)"
-            } else if target.peer.is_some() && (pending.hosts.iter().any(|h| h.peer.is_none()) || (local_hosted && pending.desktop.is_some())) {
-                " (after host recovers)"
-            } else {
-                ""
-            };
+        let mut lines: Vec<_> = pending.hosts.iter().filter(|target| target.peer.is_some())
+            .map(|target| format!("{} · v{}", target.name, target.version)).collect();
+        for target in pending.hosts.iter().filter(|target| target.peer.is_none()) {
+            let suffix = if pending.hosts.len() > 1 { " (after linked computers)" } else { "" };
             lines.push(format!("{} · v{}{suffix}", target.name, target.version));
+        }
+        if local_hosted && let Some(v) = &pending.desktop {
+            let suffix = if !pending.hosts.is_empty() { " (restarts last)" } else { "" };
+            lines.push(format!("This desktop & host · v{v}{suffix}"));
         }
         if !local_hosted && let Some(v) = &pending.desktop {
             let suffix = if !pending.hosts.is_empty() { " (restarts last)" } else { "" };
@@ -1639,12 +1646,12 @@ pub fn settings_updates_body<S: 'static>(
             let status = if desktop.status.is_done() {
                 run.connected_host.as_ref().map_or(&desktop.status, |host| &host.status)
             } else { &desktop.status };
-            steps = steps.child(super::fleet::run_step_row("This desktop & host", &desktop.version, status, None, c));
+            steps = steps.child(super::fleet::run_step_row("This desktop & host", &desktop.version, status, Some("Restarts last"), c));
         } else if let Some(host) = &run.connected_host {
-            steps = steps.child(super::fleet::run_step_row(&host.target.name, &host.target.version, &host.status, None, c));
+            steps = steps.child(super::fleet::run_step_row(&host.target.name, &host.target.version, &host.status, Some("After linked computers"), c));
         }
         for peer in &run.peers {
-            steps = steps.child(super::fleet::run_step_row(&peer.target.name, &peer.target.version, &peer.status, Some("Waiting for host"), c));
+            steps = steps.child(super::fleet::run_step_row(&peer.target.name, &peer.target.version, &peer.status, None, c));
         }
         if combined.is_none() && let Some(desktop) = &run.desktop {
             steps = steps.child(super::fleet::run_step_row("This desktop", &desktop.version, &desktop.status, Some("Restarts last"), c));
@@ -1688,14 +1695,27 @@ pub fn settings_updates_body<S: 'static>(
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let heading = status.map_or_else(|| name.to_owned(), |v| format!("{name} · v{}", v.backend_version));
         let app_ver = s.client_update_env.app_version.as_str();
+        let preparation = status.and_then(|view| view.preparation());
         let message = if let Some(err) = error {
             if super::fleet::disconnected(err) && key == "updates-start-host" { s.reconnect_message().to_owned() }
             else { err.to_owned() }
         } else if let Some(view) = status {
-            if let Some(r) = view.request.as_ref().filter(|_| view.updating()) {
+            if let Some(r) = preparation {
+                let stage = match (r.phase.as_str(), r.detail.as_deref()) {
+                    ("prepared", _) => "Verified and ready to install",
+                    ("preparing", _) => "Waiting for the hosting app",
+                    (_, Some("authorizing")) => "Authorizing download",
+                    (_, Some("downloading")) => "Downloading",
+                    (_, Some("verifying")) => "Verifying files",
+                    (_, Some("unpacking")) => "Unpacking files",
+                    _ => "Preparing files",
+                };
+                format!("{stage} · Version {}", r.version)
+            } else if let Some(r) = view.request.as_ref().filter(|_| view.updating()) {
                 let stage = match r.phase.as_str() {
                     "queued" => "Queued",
                     "downloading" => "Downloading",
+                    "committing" => "Waiting to install verified files",
                     "installing" => "Installing and restarting",
                     _ => "Updating",
                 };
@@ -1722,6 +1742,7 @@ pub fn settings_updates_body<S: 'static>(
                 else if key == "updates-start-host" && delegated_local {
                     format!("Version {v} is available. Updates both this computer’s host and desktop app.")
                 }
+                else if target.is_some() && !view.staging { format!("Version {v} is available. This host downloads when you confirm its update.") }
                 else { format!("Version {v} is available.") }
             } else if key == "updates-start-host" && delegated_local && !view.backend_version.is_empty() && view.backend_version != app_ver {
                 format!("Host updated to v{}. Reopen Tot to switch this window from v{app_ver}.", view.backend_version)
@@ -1733,19 +1754,42 @@ pub fn settings_updates_body<S: 'static>(
                 }
             } else { "Up to date".into() }
         } else { "Checking…".into() };
-        let mut top = row().w_full().gap(10.).items_center()
+        let top = row().w_full().gap(10.).items_center()
             .child(col().grow(1.).min_w(0.).gap(3.)
                 .child(txt(&heading, LABEL, c.text).w_full().wrap())
                 .child(txt(&message, META, c.secondary).w_full().wrap().role("status")));
+        let mut actions = row().w_full().gap(6.);
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
-            top = top.child(primary_button(key, "Update", checking || s.update_controls_locked(), c,
-                move |root: &mut S| { let s = write(root); if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(one.clone()); } }));
+            if preparation.is_none_or(|r| r.phase == "prepared" && r.version == t.version) {
+                actions = actions.child(primary_button(key, if preparation.is_some() { "Install…" } else { "Update…" }, checking || s.update_controls_locked(), c,
+                    move |root: &mut S| { let s = write(root); if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(one.clone()); } }));
+            }
+            if preparation.is_none() && s.can_prepare_target(t) {
+                let t = t.clone();
+                let retry = status.and_then(|view| view.request.as_ref()).is_some_and(|r| r.phase == "error");
+                actions = actions.child(secondary_button(format!("{key}-prepare"), if retry { "Retry preparation" } else { "Prepare" },
+                    false, working || checking, c, move |root: &mut S| write(root).prepare_fleet(Some(t.clone()))));
+            }
         }
-        let progress = status.and_then(|view| view.request.as_ref().filter(|_| view.updating()))
+        let can_discard = preparation.is_some() && !read_only && error.is_none() && !confirming;
+        if let Some(r) = preparation.filter(|_| can_discard) && let Some(view) = status {
+            let t = super::fleet::Target {
+                peer: key.strip_prefix("update-peer-").map(str::to_owned),
+                instance: view.instance_id.clone(), name: name.to_owned(),
+                version: r.version.clone(), from_version: None,
+            };
+            let id = r.id.clone();
+            actions = actions.child(secondary_button(format!("{key}-cancel-prepare"),
+                if r.phase == "prepared" { "Discard download" } else { "Cancel preparation" }, false, working, c,
+                move |root: &mut S| write(root).cancel_host_preparation(t.clone(), id.clone())));
+        }
+        let progress = preparation.filter(|r| r.detail.as_deref() == Some("downloading"))
+            .or_else(|| status.and_then(|view| view.request.as_ref().filter(|_| view.updating())))
             .and_then(|request| request.progress)
             .map(|percent| super::fleet::update_progress("update-host-progress", percent.clamp(0., 100.).round() as u8, c));
-        let mut card = col().w_full().padding(14.).gap(8.).child(top).children(progress);
+        let mut card = col().w_full().padding(14.).gap(8.).child(top).children(progress)
+            .children((can_discard || (target.is_some() && !confirming)).then_some(actions));
         if let Some(view) = status
             && let Some(version) = view.request.as_ref().filter(|_| view.updating()).map(|r| r.version.as_str())
                 .or(next.filter(|version| *version != view.backend_version))
@@ -1773,7 +1817,7 @@ pub fn settings_updates_body<S: 'static>(
     // its version, so a second identical card appears only when the host has its own news.
     let host_news = s.fleet.host_read_error.is_some()
         || host_target.is_some()
-        || local.is_some_and(|v| v.updating() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
+        || local.is_some_and(|v| v.updating() || v.preparation().is_some() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
     if delegated_local || !local_hosted || host_news {
         body = body.child(render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), host_target, !can_manage).key("updates-host-card"));
     }
