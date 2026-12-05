@@ -502,14 +502,27 @@ const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervi
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
 const voiceKey = new VoiceKey(dataDir);
+function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
+  const id = input.browserClientId;
+  if (id === undefined) return workArea.register(input, access);
+  if (input.nativePreview !== true) {
+    desktopBrowsers.client(id, access);
+    return workArea.register(input, access);
+  }
+  const browser = desktopBrowsers.windowBrowser(id, access);
+  return workArea.register(
+    { ...input, browserClientId: browser.pending ? undefined : browser.id },
+    access,
+    browser.pending ? browser.id : undefined,
+  );
+}
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
   if (input.chatWindow === undefined) return workArea.bindRequest(id, input, access);
   const window = input.chatWindow;
   if (!isRecord(window) || typeof window.windowKey !== "string" || window.clientToken !== undefined ||
       input.clientToken !== undefined || input.clientBrowser !== undefined)
     throw new Error("Invalid sending window.");
-  if (window.browserClientId !== undefined) desktopBrowsers.client(window.browserClientId, access);
-  const { clientToken } = workArea.register(window, access);
+  const { clientToken } = registerWorkWindow(window, access);
   workArea.bind(id, clientToken, access);
 }
 chatProvider.nativeMcp.browsers = desktopBrowsers;
@@ -2634,11 +2647,8 @@ const server = createServer(async (req, res) => {
             input,
           ),
         );
-      if (url.pathname === "/api/workbench/client") {
-        if (input.browserClientId !== undefined)
-          desktopBrowsers.client(input.browserClientId, access);
-        return json(res, 200, workArea.register(input, access));
-      }
+      if (url.pathname === "/api/workbench/client")
+        return json(res, 200, registerWorkWindow(input, access));
       if (url.pathname === "/api/workbench/action")
         return json(
           res,

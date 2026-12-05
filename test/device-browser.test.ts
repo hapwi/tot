@@ -10,6 +10,8 @@ import { WebSocket } from "ws";
 import { Store } from "../src/store.ts";
 import { DeviceBrowser } from "../desktop/device-browser.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
+import { WorkArea } from "../src/work-area.ts";
+import type { T3 } from "../src/t3.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
@@ -245,6 +247,71 @@ test("phone/PWA browsing prefers the hosting desktop, then another connected bro
     /No connected Tot desktop browser/,
     "a restarted app host must not borrow a separate signed-out profile",
   );
+});
+
+test("a pending replacement registration cannot displace a connected host browser", (t) => {
+  const { browsers, connect, response, store } = fixture(t);
+  const mac = connect("mac");
+  const registerHost = () => browsers.register({ instanceId: randomUUID(), hosting: true }, {}, true);
+  const electron = registerHost();
+  const first = response();
+  browsers.attachClient(electron.clientId, {}, first.res);
+  const replacement = registerHost();
+  assert.equal(browsers.backgroundClientId(true), electron.clientId);
+  assert.equal(browsers.backgroundClientId(), electron.clientId);
+  const second = response();
+  browsers.attachClient(replacement.clientId, {}, second.res);
+  assert.equal(browsers.backgroundClientId(true), electron.clientId);
+  first.res.destroy();
+  assert.equal(browsers.backgroundClientId(true), replacement.clientId);
+  assert.equal(store.get("desktop-browser-host-client"), replacement.clientId);
+  assert.throws(() => browsers.connected(electron.clientId), /disconnected/);
+  second.res.destroy();
+  assert.equal(browsers.backgroundClientId(), mac.clientId);
+  assert.throws(() => browsers.backgroundClientId(true), /host computer's Tot browser is offline/);
+  browsers.attachClient(replacement.clientId, {}, response().res);
+  assert.equal(browsers.backgroundClientId(true), replacement.clientId);
+});
+
+test("a cold window can retain its exact Electron browser across registration and reconnect, not another pairing", async (t) => {
+  const { browsers, store, response, connect } = fixture(t);
+  const area = new WorkArea(store, { connection: () => ({ environmentId: "tot" }) } as T3, "http://localhost");
+  const chat = { store, engine: { workArea: area } } as unknown as T3ChatCoordinator;
+  const native = new NativeMcp(chat);
+  native.browsers = browsers;
+  const macAuth = { device: { deviceId: "mac" } };
+  const linux = connect("linux");
+  const instanceId = randomUUID();
+  const beforeRestart = new DesktopBrowsers(store, chat).register({ instanceId }, macAuth);
+  const cold = browsers.windowBrowser(beforeRestart.clientId, macAuth);
+  assert.equal(cold.pending, true);
+  assert.throws(() => browsers.windowBrowser(linux.clientId, macAuth), /not registered with the host/);
+  assert.throws(() => browsers.windowBrowser("not-a-browser-id", macAuth), /not registered with the host/);
+
+  const bind = (source: string, access: WorkClientAccess) => {
+    const window = area.register({ nativePreview: true }, access, cold.id);
+    area.bind(source, window.clientToken, access);
+  };
+  bind("mac-request-after-restart", macAuth);
+  bind("other-request-after-restart", linux.auth);
+  assert.equal(native.browserReachable("mac-request-after-restart"), false);
+
+  const mac = browsers.register({ instanceId, label: "Mac" }, macAuth);
+  assert.equal(mac.clientId, beforeRestart.clientId);
+  assert.equal(native.browserReachable("other-request-after-restart"), false);
+  assert.equal(native.browserReachable("mac-request-after-restart"), true);
+  assert.equal(store.get("work-client:mac-request-after-restart")?.browserClientId, mac.clientId);
+  const status = () => browsers.call(mac.clientId, "main", "preview_status", {}, async () => {
+    assert.fail("no implicit tab or alternate browser");
+  });
+  await assert.rejects(status(), /browser on Mac is disconnected/);
+  const first = response();
+  browsers.attachClient(mac.clientId, macAuth, first.res);
+  assert.equal((await status()).structuredContent?.device, "Mac");
+  first.res.destroy();
+  await assert.rejects(status(), /browser on Mac is disconnected/);
+  browsers.attachClient(mac.clientId, macAuth, response().res);
+  assert.equal((await status()).structuredContent?.device, "Mac");
 });
 
 test("Tot and personas open host browser tabs in the background unless visibility is explicit", async (t) => {

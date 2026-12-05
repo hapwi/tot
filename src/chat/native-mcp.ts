@@ -90,7 +90,12 @@ type BrowserRoute =
   | { binding: "unresolved" }
   | { binding: "background"; sourceWorkId: string; hostOnly?: true }
   | { binding: "host"; clientId: null }
-  | { binding: "device"; clientId: string };
+  | { binding: "device"; clientId: string; pinnedByRoutine?: true };
+
+const browserTabTarget = (operation: string, args: Record<string, unknown>) =>
+  operation === BROWSER_ACT
+    ? browserActionTabId(args)
+    : typeof args.tabId === "string" ? args.tabId : undefined;
 
 type ChildReceipt = {
   taskId: string;
@@ -460,6 +465,13 @@ export class NativeMcp {
       // Use the assignment bound to this call, even after the check focuses another task.
       // A child result keeps the device and browser profile of the request that started the child.
       const kind = this.chat.store.get(`work-kind:${sourceWorkId}`);
+      if (kind === "routine-control") {
+        const occurrence = this.chat.store.get(`routine-browser:${sourceWorkId}`);
+        if (occurrence?.browserClientId)
+          return { binding: "device", clientId: occurrence.browserClientId, pinnedByRoutine: true };
+        if (occurrence?.sourceWorkId && occurrence.sourceWorkId !== sourceWorkId)
+          return this.browserRoute(occurrence.sourceWorkId);
+      }
       const original =
         kind === "request-control"
           ? assignmentWorkId
@@ -472,17 +484,17 @@ export class NativeMcp {
     }
     if (saved && !saved.browserClientId && live?.nativePreview) return { binding: "unresolved" };
     let id = saved ? saved.browserClientId : live?.browserClientId;
-    // A desktop can finish browser registration just after sending. Accept the first
-    // browser from that exact live window, then keep the route pinned like any other input.
-    if (
-      saved?.nativePreview &&
-      id === `disconnected:${saved.clientId}` &&
-      live?.clientId === saved.clientId &&
-      live.nativePreview &&
-      live.browserClientId
-    ) {
-      id = live.browserClientId;
-      this.chat.store.set(key, { ...saved, browserClientId: id });
+    if (saved?.nativePreview && id === `disconnected:${saved.clientId}`) {
+      const pending = saved.pendingBrowser;
+      const registered = pending && this.browsers?.registeredOnDevice(pending.id, pending.deviceId);
+      const linkedWindow = live?.clientId === saved.clientId && live.nativePreview
+        ? live.browserClientId
+        : undefined;
+      id = registered ? pending.id : linkedWindow ?? id;
+      if (registered || linkedWindow) {
+        const { pendingBrowser: _pending, ...binding } = saved;
+        this.chat.store.set(key, { ...binding, browserClientId: id });
+      }
     }
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };
@@ -509,55 +521,49 @@ export class NativeMcp {
         : { binding: "background", sourceWorkId: value.sourceWorkId };
     if (value.binding === "unresolved") return { binding: "unresolved" };
     if (value.binding === "host") return { binding: "host", clientId: null };
-    if (value.binding === "device" && typeof value.clientId === "string" && value.clientId)
-      return { binding: "device", clientId: value.clientId };
     if (typeof value.clientId === "string" && value.clientId.startsWith("disconnected:"))
       return { binding: "unresolved" };
     if (typeof value.clientId === "string" && value.clientId)
-      return { binding: "device", clientId: value.clientId };
+      return {
+        binding: "device",
+        clientId: value.clientId,
+        ...(value.binding === "device" && value.pinnedByRoutine === true && { pinnedByRoutine: true }),
+      };
     // Legacy explicit null is a host binding. Unknown routes use binding "unresolved".
     if (value.clientId === null) return { binding: "host", clientId: null };
     return undefined;
   }
   /** One exact child receipt can supply a deliberate route. Several receipts are not a guess. */
-  private receiptRoute(childThreadId: string): BrowserRoute | undefined {
+  private receiptRoute(childThreadId: string, parentThreadId: string | null): BrowserRoute | undefined {
     // The child's accepted dispatch names its request; that request's device is the child's.
     const environmentId = this.chat.rpc.runtime().environmentId;
     const bound = environmentId
       ? actingFor(this.chat.store, { environmentId, threadId: childThreadId })
       : null;
-    if (bound?.route === "child")
-      return bound.stopped ? { binding: "unresolved" } : this.browserRoute(bound.originId);
-    // Receipts accepted before the shared record existed.
-    const rows = this.chat.store.db
-      .prepare(
-        "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.childThreadId')=? LIMIT 2",
-      )
-      .all(childThreadId) as { value: string }[];
-    if (!rows.length) return undefined;
-    if (rows.length !== 1) return { binding: "unresolved" };
-    let receipt: { sourceWorkId?: unknown };
-    try {
-      receipt = JSON.parse(String(rows[0]?.value)) as { sourceWorkId?: unknown };
-    } catch {
-      return undefined;
+    if (bound?.route === "child") {
+      if (bound.stopped) throw new Error("The browser request's source has stopped.");
+      return this.browserRoute(bound.originId);
     }
-    if (typeof receipt.sourceWorkId !== "string" || !receipt.sourceWorkId) return undefined;
-    const route = this.browserRoute(receipt.sourceWorkId);
-    return route;
+    if (!environmentId || !parentThreadId) return undefined;
+
+    const rows = this.chat.store.statement(
+      `SELECT json_extract(value,'$.sourceWorkId') AS sourceWorkId
+        FROM settings WHERE key LIKE 'chat-child-receipt:%'
+        AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.threadId')=?
+        AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.accepted')=1 LIMIT 2`,
+    ).all(childThreadId, parentThreadId, environmentId);
+    if (!rows.length) return undefined;
+    const source = rows[0]?.sourceWorkId;
+    if (rows.length !== 1 || typeof source !== "string" || !source)
+      return { binding: "unresolved" };
+    if (this.chat.store.get(`stop:${source}`))
+      throw new Error("The browser request's source has stopped.");
+    return this.browserRoute(source);
   }
-  private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
-    const run = projection.runs.find((item) => {
-      const provider = projection.providerThreads.find(
-        (thread) => thread.id === item.providerThreadId,
-      );
-      return (
-        ["preparing", "starting", "running", "waiting"].includes(item.status) &&
-        isRecord(claims) &&
-        provider?.providerInstanceId === claims.providerInstanceId &&
-        provider?.providerSessionId === claims.runtimeProviderSessionId
-      );
-    });
+  private childBrowserRoute(
+    projection: ChatProjection,
+    run: ChatProjection["runs"][number] | undefined,
+  ): BrowserRoute {
     if (projection.thread.id.startsWith("tot-project-bot:") && run) {
       const binding = projectBotBinding(
         this.chat.store,
@@ -594,7 +600,7 @@ export class NativeMcp {
     if (messageBound?.stopped) return { binding: "unresolved" };
     if (personaInput?.routineBrowserClientId &&
         this.chat.store.get(`persona-request-kind:${projection.thread.id}:${inputId}`) === "routine")
-      return { binding: "device", clientId: personaInput.routineBrowserClientId };
+      return { binding: "device", clientId: personaInput.routineBrowserClientId, pinnedByRoutine: true };
     const personaSource = personaInput?.sourceWorkId ?? messageBound?.originId;
     if (personaSource) {
       const source = personaSource;
@@ -626,23 +632,17 @@ export class NativeMcp {
             runId: run.id,
           })
         : null;
-    if (runBound?.route === "child")
-      return runBound.stopped ? { binding: "unresolved" } : this.browserRoute(runBound.originId);
-    const key = `desktop-browser-thread:${projection.thread.id}`;
-    const current = this.storedRoute(this.chat.store.get(key));
-    if (current && current.binding !== "unresolved") return current;
-    const parent = this.storedRoute(
-      this.chat.store.get(`desktop-browser-thread:${projection.thread.lineage.parentThreadId}`),
-    );
-    const adopted =
-      parent && parent.binding !== "unresolved" ? parent : this.receiptRoute(projection.thread.id);
-    if (adopted && adopted.binding !== "unresolved") {
-      this.chat.store.set(key, adopted);
-      return adopted;
+    if (runBound?.route === "child") {
+      if (runBound.stopped) throw new Error("The browser request's source has stopped.");
+      return this.browserRoute(runBound.originId);
     }
-    // Autonomous threads without a requesting device use the host's background browser.
-    // A known but currently disconnected request still belongs to its original computer.
-    if (parent || adopted) return { binding: "unresolved" };
+    const parentId = projection.thread.lineage.parentThreadId;
+    const receipt = this.receiptRoute(projection.thread.id, parentId ?? null);
+    if (receipt) return receipt;
+    const current = this.storedRoute(this.chat.store.get(`desktop-browser-thread:${projection.thread.id}`));
+    if (current) return current;
+    // The parent's latest browser can belong to an entirely different request.
+    if (parentId) return { binding: "unresolved" };
     return { binding: "background", sourceWorkId: projection.thread.id, hostOnly: true };
   }
   /** Each queued persona input retains its own requesting device, including late client links. */
@@ -1363,31 +1363,30 @@ export class NativeMcp {
       }
       return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
-    const retained =
-      typeof args.tabId === "string"
-        ? this.browsers?.workerTabClient?.(projection.thread.id, args.tabId)
-        : undefined;
     const threadId = projection.thread.id;
-    const hostTab =
-      typeof args.tabId === "string" &&
-      this.browsers?.ownsCreatedTab?.(null, threadId, args.tabId, threadId);
+    const route = this.childBrowserRoute(projection, activeRun || undefined);
+    const requestedTab = browserTabTarget(operation, args);
+    const tabId = route.binding === "device" && route.pinnedByRoutine ? undefined : requestedTab;
+    const retained = tabId ? this.browsers?.workerTabClient?.(threadId, tabId) : undefined;
+    const hostTab = tabId && this.browsers?.ownsCreatedTab?.(null, threadId, tabId, threadId);
+    const currentProjectRequest = () => projectBot && activeRun
+      ? projectBotBinding(this.chat.store, this.chat.requireSession().environmentId, projection, activeRun.id)
+      : null;
+    const originId = currentProjectRequest()?.originId;
     const assertBrowserCurrent = () => {
       assertCurrent();
-      if (!projectBot || operation !== BROWSER_SCREENSHOT || !activeRun) return;
-      const binding = projectBotBinding(
-        this.chat.store,
-        this.chat.requireSession().environmentId,
-        projection,
-        activeRun.id,
-      );
-      if (!binding || binding.stopped) throw new Error("The project request is no longer active.");
+      const origin = currentProjectRequest();
+      if (origin?.stopped || origin?.originId !== originId ||
+          (projectBot && !origin && (retained || hostTab)))
+        throw new Error("The project request is no longer active.");
     };
+    assertBrowserCurrent();
     return this.callBrowser(
       retained
         ? { binding: "device", clientId: retained }
         : hostTab
           ? { binding: "host", clientId: null }
-          : this.childBrowserRoute(projection, claims),
+          : route,
       projection,
       operation,
       args,
@@ -1561,13 +1560,12 @@ export class NativeMcp {
     if (browserComputer !== "request" && browserComputer !== "workerHost")
       throw new Error("Choose the requesting computer or the project worker host.");
     const requestRoute = routes.size === 1 ? routes.values().next().value : undefined;
-    const tabId = name === BROWSER_ACT
-      ? browserActionTabId(input)
-      : typeof input.tabId === "string" ? input.tabId : undefined;
+    const tabId = browserTabTarget(name, input);
     // A new device request keeps its own browser. An exact owned tab can still be continued
     // on its original computer, as can an unambiguous existing session with no device link.
     const retained =
       browserComputer === "request" && sources.length &&
+      !sources.some(({ route }) => route.binding === "device" && route.pinnedByRoutine) &&
       (tabId !== undefined || !requestRoute || requestRoute.binding === "unresolved")
         ? this.browsers?.workerTabClient?.(projection.thread.id, tabId)
         : undefined;

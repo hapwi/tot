@@ -4,6 +4,8 @@
 
 ### Host
 
+- You can send chat messages while your desktop browser reconnects. Tot keeps browsing on the original computer when it returns.
+- Project bots and personas can continue an exact tab they own. Routines keep the browser of the request that created them unless you explicitly choose the host browser.
 - Chat no longer shows internal browser completion markers in Codex progress updates.
 - Follow-ups can reach a project bot while it handles a worker update. They still queue when the provider cannot accept a live correction or a decision is pending.
 - Project bots can recover the original request behind older worker updates. They still cannot continue a stopped worker or bypass a pending approval.
