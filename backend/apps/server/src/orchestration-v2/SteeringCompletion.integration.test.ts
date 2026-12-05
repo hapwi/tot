@@ -698,6 +698,50 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   return { events, started, steered, layer, startFirstTurn };
 });
 
+it.effect.each(["tot-chat", "tot-project-bot"])(
+  "does not steer past earlier queued user input in %s",
+  (scope) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const name = `ordered-user-input-${scope}`;
+        const { layer, startFirstTurn, steered } = yield* nextTurnSelectionHarness(
+          name, false, ThreadId.make(`${scope}:${name}`),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const threadId = yield* startFirstTurn;
+          const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+          const dispatch = (id: string, auto: boolean) => orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(id),
+            text: id,
+            attachments: [],
+            createdBy: "user",
+            creationSource: scope === "tot-chat" ? "web" : "server",
+            ...(auto ? { deliveryIntent: "auto" as const, preserveActiveModel: true } : {}),
+            dispatchMode: auto && scope === "tot-chat"
+              ? { type: "steer_active", targetRunId: active.id }
+              : auto ? { type: "start_immediately" } : { type: "queue_after_active" },
+          });
+          yield* dispatch("earlier-user-input", false);
+          yield* dispatch("later-user-input", true);
+          yield* dispatch("later-user-input", true);
+          yield* worker.drain();
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            projection.runs.filter((run) => run.status === "queued")
+              .map((run) => run.userMessageId),
+            ["earlier-user-input", "later-user-input"],
+          );
+          assert.deepEqual(steered, []);
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
 it.effect("delivers a project follow-up steered into an unassigned worker run once", () =>
   Effect.scoped(
     Effect.gen(function* () {
