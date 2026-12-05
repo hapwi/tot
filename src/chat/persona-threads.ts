@@ -1,4 +1,4 @@
-import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
+import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
@@ -145,12 +145,12 @@ function projectReplyRoute(projection: ChatProjection, runId: string) {
   if (!projection.thread.id.startsWith("tot-project-bot:")) return undefined;
   const origin = projection.runs.find((run) => run.id === runId)?.userMessageId;
   if (projectWorkerUpdateKind(projection.messages.find((message) => message.id === origin)) !== "coordination")
-    return undefined;
+    return (_message: ChatMessage | undefined, text: string) => stripProjectUpdatePrefix(text);
   const firstUserAt = projection.messages.reduce((first, message) =>
     message.runId === runId && message.role === "user" && message.createdBy === "user"
       ? Math.min(first, Date.parse(message.createdAt)) : first, Infinity);
   return (message: ChatMessage | undefined, text: string) => {
-    if (text.startsWith(PROJECT_UPDATE_PREFIX)) return text.slice(PROJECT_UPDATE_PREFIX.length);
+    if (text.startsWith(PROJECT_UPDATE_PREFIX)) return stripProjectUpdatePrefix(text);
     if (message && (message.attachments?.length || Date.parse(message.createdAt) >= firstUserAt)) return text;
     return null;
   };
