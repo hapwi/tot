@@ -2,35 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.17.0
-
-### Live Voice
-
-- Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
-
-### Chat
-
-- Open project bot and worker conversations update live on iPhone and desktop. Accepted messages appear on connected devices without showing a second copy of the local send.
-- Main Tot resumes queued messages after a late follow-up moves to its own turn. Already accepted messages are not sent again.
-- Follow-ups in Tot and project bot chat can steer as soon as a starting provider turn is ready. Stops and held or earlier queued messages still take precedence.
-- Project chat keeps internal Tot handoff briefs in activity while showing direct user messages and the bot’s replies in the conversation.
-
-### Desktop
-
-- Recently opened project chats keep their messages visible while Tot fetches new replies.
-- On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.
-- The Chat button and title sit closer to the left edge of the Pull requests page.
-- What’s new opens by default in the update popover. Long release notes scroll inside their section while Update settings stays visible.
-- Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
-- Verification popups return you to the Tot tab that opened them. If a site needs a passkey or security key that Tot can't use, open the site in your default browser from More browser controls.
-
-### Projects and workers
-
-- An unrelated project chat message no longer blocks a worker follow-up you already authorized in the same turn. Stops, holds, and pending decisions still apply.
-- A project bot can answer the exact worker question it was notified about after the worker receives a follow-up. Approval requests still need your decision.
-- Project bots can start a handoff from your verified request and follow-ups without repeating them word for word. Your limits, holds, and approval requirements still apply.
-- Long worker threads open faster in Rune and show an earlier message when recent work steps fill the first page. Loading older history preserves the expanded work groups already on screen.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -92,6 +63,39 @@ Candidate: 1.17.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.17.0 - 2026-12-05
+
+### Live Voice
+
+- Live Voice no longer cuts off queued replies when captions arrive late. A slow status lookup no longer mutes your next question's answer, and delayed captions have more time to reach a delegated request.
+
+### Chat
+
+- Open project bot and worker conversations update live on iPhone and desktop. Accepted messages appear on connected devices without showing a second copy of the local send.
+- Main Tot resumes queued messages after a late follow-up moves to its own turn. Already accepted messages are not sent again.
+- Follow-ups in Tot and project bot chat can steer as soon as a starting provider turn is ready. Stops and held or earlier queued messages still take precedence.
+- Project chat keeps internal Tot handoff briefs in activity while showing direct user messages and the bot’s replies in the conversation.
+
+### Desktop
+
+- Recently opened project chats keep their messages visible while Tot fetches new replies.
+- On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.
+- The Chat button and title sit closer to the left edge of the Pull requests page.
+- What’s new opens by default in the update popover. Long release notes scroll inside their section while Update settings stays visible.
+- Project changes uses a plus/minus icon in the top bar to distinguish it from Pull requests.
+- Verification popups return you to the Tot tab that opened them. If a site needs a passkey or security key that Tot can't use, open the site in your default browser from More browser controls.
+
+### Projects and workers
+
+- An unrelated project chat message no longer blocks a worker follow-up you already authorized in the same turn. Stops, holds, and pending decisions still apply.
+- A project bot can answer the exact worker question it was notified about after the worker receives a follow-up. Approval requests still need your decision.
+- Project bots can start a handoff from your verified request and follow-ups without repeating them word for word. Your limits, holds, and approval requirements still apply.
+- Long worker threads open faster in Rune and show an earlier message when recent work steps fill the first page. Loading older history preserves the expanded work groups already on screen.
+
+<!--
+Verified private Stable release 470707536, source f0d82444fdbc241c5b3a96e77ad1cc3a761388d5, 12 assets.
+-->
 
 ## 1.16.0 - 2026-12-05
 
