@@ -608,6 +608,7 @@ export interface Settings {
   [key: `task-identity:${string}`]: TaskIdentity;
   [key: `task-closed:${string}`]: { taskId: string; recordedAt: string };
   [key: `closed-worker:${string}`]: { taskId: string };
+  [key: `worker-dismiss-attempt:${string}`]: { commandId: string; expectedIdleRunIds: string[] };
   [key: `task-change:${string}`]: TaskChange;
   [
     key: `chat-thread-settlement:${string}`

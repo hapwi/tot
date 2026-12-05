@@ -1,3 +1,4 @@
+import { idleThreadDeletionBlock } from "../../backend/packages/shared/src/idleThreadDeletion.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { mergeRetained } from "../accepted-runs.ts";
@@ -56,7 +57,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. An exactly owned settled run can be inspected but not resumed. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -116,6 +117,7 @@ export function workerOwner(
   >,
   runId: string | null,
   botThreadId?: string,
+  inspectSettled = false,
 ) {
   const { store } = chat;
   const target = { environmentId, threadId: thread.id };
@@ -124,8 +126,7 @@ export function workerOwner(
   if (
     thread.archivedAt ||
     thread.deletedAt ||
-    thread.settledAt ||
-    thread.settledOverride === "settled" ||
+    (!inspectSettled && (thread.settledAt || thread.settledOverride === "settled")) ||
     owner?.projectId !== thread.projectId ||
     store.get(`closed-worker:${environmentId}:${thread.id}`) ||
     (botThreadId !== undefined && parent !== botThreadId)
@@ -186,6 +187,7 @@ export async function controlProjectWorker(
   botThreadId?: string,
   pauseOriginId?: string,
   clientAccess?: { deviceId: string | null },
+  authorizeChange?: () => Promise<string | undefined>,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
@@ -253,11 +255,15 @@ export async function controlProjectWorker(
   current();
   const { thread, runs } = projection;
   const activeRun = runs.findLast((item) => item.status !== "queued" && !terminalRunStatuses.has(item.status));
-  const run = activeRun ??
+  const exactRead = action === "read" && typeof runId === "string";
+  const latest = activeRun ??
     runs.findLast((item) => item.status !== "queued" && !(item.status === "cancelled" && item.queueHeld)) ??
     runs.at(-1);
+  const run = exactRead ? runs.find((item) => item.id === runId) : latest;
+  const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
+  const inspectSettled = Boolean(botThreadId && (exactRead || (action === "resume" && run?.id === runId)));
   const target = { environmentId, threadId };
-  const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId);
+  const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId, inspectSettled);
   if (thread.id !== threadId || !owner || !run)
     throw new Error("Choose a live, queued or paused worker in this Tot project.");
   const stop = store.get(`stopped-run:${run.id}`);
@@ -292,7 +298,8 @@ export async function controlProjectWorker(
   const view = {
     ...target,
     runId: run.id,
-    supportsExactControl: true,
+    supportsExactControl: !settled && latest?.id === run.id,
+    ...(settled ? { settled: true } : {}),
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
     ...(failure?.class === "usage_limit" ? { usageLimit: { resetAt, autoResume: recovery?.autoResume === true } } : {}),
@@ -301,6 +308,14 @@ export async function controlProjectWorker(
   };
   if (action === "read") return view;
   if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
+  if (settled)
+    throw new Error(interrupted && !paused
+      ? "This worker was cancelled and settled. It cannot be resumed. Verify what remains before starting separate work."
+      : "This worker is settled and cannot be changed here.");
+  if (authorizeChange) {
+    pauseOriginId = await authorizeChange();
+    current();
+  }
 
   if (recoverWorktree) {
     if (run.id !== runId || missingWorktree === null || input.worktreePath !== missingWorktree)
@@ -761,9 +776,7 @@ export type DismissWorkerResult = {
 };
 
 /**
- * Stop, delete, and clean up a worker thread that the user no longer needs.
- * Records a durable dismissal fact so the project bot and coordinator forget it
- * and stop following up without triggering an unrequested chat turn.
+ * Delete an idle worker the user no longer needs and record the confirmed dismissal.
  */
 export async function dismissProjectWorker(
   chat: T3ChatCoordinator,
@@ -784,68 +797,68 @@ export async function dismissProjectWorker(
   )
     throw new Error("Only project worker threads can be deleted here.");
 
-  let projection = await rpc.request("orchestration.getThreadProjection", { threadId });
+  const current = () => {
+    if (chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
+        rpc.runtime().environmentId !== environmentId)
+      throw new Error("The Tot host changed. Reopen the worker before deleting.");
+  };
+  const read = async () => {
+    const projection = await rpc.request("orchestration.getThreadProjection", { threadId });
+    current();
+    if (projection.thread.id !== threadId || !projection.thread.lineage.parentThreadId)
+      throw new Error("Only project worker threads can be deleted here.");
+    return projection;
+  };
+  const projection = await read();
   const { thread } = projection;
-  if (!thread.lineage.parentThreadId)
-    throw new Error("Only project worker threads can be deleted here.");
-
+  const parentThreadId = thread.lineage.parentThreadId!;
   const title = thread.title || "Project work";
   const projectId = thread.projectId ?? null;
-  const parentThreadId = thread.lineage.parentThreadId;
   const worktreePath = thread.worktreePath ?? null;
+  const attemptKey = `worker-dismiss-attempt:${environmentId}:${threadId}` as const;
+  const namedBlock = (snapshot: ChatProjection) =>
+    idleThreadDeletionBlock(snapshot)?.replace(/^This worker/, `“${title}”`);
 
-  // 1. Interrupt any still-active runs so the thread can be cleanly deleted.
-  const activeRuns = projection.runs.filter((run) => !terminalRunStatuses.has(run.status));
-  for (const run of activeRuns) {
-    store.set(`stopped-run:${run.id}`, {
-      threadId,
-      stopMode: "stop",
-      retiredEnvironmentId: environmentId,
-      requestedAt: new Date().toISOString(),
-    });
-    await chat
-      .command({
-        type: "run.interrupt",
-        commandId: `tot-worker-dismiss-stop:${threadId}:${run.id}`,
-        threadId,
-        runId: run.id,
-        holdQueue: true,
-        reason: "User deleted this worker thread because it is no longer needed.",
-      })
-      .catch(() => {});
-  }
-  if (activeRuns.length > 0) {
-    const deadline = Date.now() + 6000;
-    while (Date.now() < deadline) {
-      projection = await rpc.request("orchestration.getThreadProjection", { threadId });
-      if (projection.runs.every((run) => terminalRunStatuses.has(run.status))) break;
-      await new Promise((r) => setTimeout(r, 200));
+  if (thread.deletedAt && store.get(`dismissed-worker:${environmentId}:${threadId}`))
+    return { ok: true, threadId, projectId, title, worktreeCleaned: false };
+  if (!thread.deletedAt) {
+    const block = namedBlock(projection);
+    if (block) throw new Error(block);
+    const attempt = store.get(attemptKey) ?? {
+      commandId: `tot-worker-dismiss-delete:${randomUUID()}`,
+      expectedIdleRunIds: projection.runs.map((run) => run.id),
+    };
+    store.set(attemptKey, attempt);
+    const cleanupKey = workerDeleteCleanupKey(environmentId, threadId);
+    if (projectId && worktreePath && thread.branch)
+      store.set(cleanupKey, { projectId, threadId, path: worktreePath, branch: thread.branch });
+    try {
+      await rpc.request("orchestration.dispatchCommand", {
+        type: "thread.delete", threadId, ...attempt,
+      }, { mutation: true });
+    } catch (error) {
+      current();
+      const rejected = error instanceof Error && "rejectedBeforeCommit" in error &&
+        error.rejectedBeforeCommit === true;
+      if (rejected && store.get(attemptKey)?.commandId === attempt.commandId) {
+        store.delete(attemptKey);
+        store.delete(cleanupKey);
+      }
+      const observed = await read().catch(() => null);
+      current();
+      if (!observed?.thread.deletedAt) {
+        const block = observed && namedBlock(observed);
+        throw new Error(block ?? (rejected
+          ? "The worker changed before deletion. Review it and confirm Delete again."
+          : "Worker deletion is unconfirmed. Reopen the worker before trying again."), { cause: error });
+      }
     }
+    current();
   }
 
-  if (!projection.thread.deletedAt && projectId && worktreePath && thread.branch) {
-    store.set(workerDeleteCleanupKey(environmentId, threadId), {
-      projectId, threadId, path: worktreePath, branch: thread.branch,
-    });
-  }
-
-  // 2. Delete the native worker thread in Orchestrator V2 if not already deleted.
-  if (!projection.thread.deletedAt) {
-    await rpc.request(
-      "orchestration.dispatchCommand",
-      {
-        type: "thread.delete",
-        commandId: `tot-worker-dismiss-delete:${threadId}`,
-        threadId,
-        expectedIdleRunIds: projection.runs.map((run) => run.id),
-      },
-      { mutation: true },
-    );
-  }
-
-  // 3. Clean up leftovers in Tot's store and record a durable dismissal notice for the agent.
   const dismissedAt = new Date().toISOString();
   store.transaction(() => {
+    store.delete(attemptKey);
     store.set(`closed-worker:${environmentId}:${threadId}`, {
       dismissedByUser: true,
       dismissedAt,

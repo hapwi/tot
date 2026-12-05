@@ -4,9 +4,9 @@ import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
 
-const maxAssignmentRuns = 512;
+const maxAssignmentRuns = 768;
 const maxAssignmentInputs = 1024;
-const maxAssignmentBytes = 1024 * 1024;
+const maxAssignmentBytes = 1280 * 1024;
 const activeAssignmentRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   ["running", "waiting", "starting", "preparing"].includes(run.status);
 
