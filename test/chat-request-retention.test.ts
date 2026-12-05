@@ -1187,6 +1187,36 @@ test("a terminal child arriving after its parent creates one bounded closeout ch
   assert.equal(store.get("chat-request-review:session:run")?.phase, "sent");
 });
 
+test("a burst of repeated terminal child observations schedules one Main Tot closeout", async (t) => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  store.set("chat-retained-request:first", { ...store.get("chat-retained-request:first")!, retained: true });
+  store.set("chat-child-receipt:child", {
+    taskId: "child", childThreadId: "child-thread", sessionId: "session",
+    environmentId: "tot", threadId: "thread", sourceWorkId: "first", accepted: true,
+  });
+  store.set("chat-native-child:session:child", { status: "running" });
+  finish();
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  const child = {
+    id: "child", threadId: "thread", runId: "run", origin: "app_owned",
+    childThreadId: "child-thread", status: "completed", result: "Verified result",
+  } as Parameters<typeof chat.receiveNativeChildren>[0][number];
+  const recoveries: (() => void)[] = [];
+  t.mock.method(globalThis, "queueMicrotask", (fn: () => void) => recoveries.push(fn));
+  t.mock.method(chat, "recover", () => { chat.recoverRequests(); });
+  const dispatches = t.mock.method(chat, "dispatch", async () => {});
+  const since = performance.now();
+  for (let i = 0; i < 40; i++) chat.receiveNativeChildren([child]);
+  recoveries.forEach((recover) => recover());
+  const elapsed = performance.now() - since;
+  if (process.env.TOT_WAKE_MEASUREMENT)
+    console.log(JSON.stringify({ inputs: 40, recoveryCallbacks: recoveries.length, dispatches: dispatches.mock.callCount(), elapsed }));
+  assert.equal(dispatches.mock.callCount(), 1);
+  assert.deepEqual(store.get("chat-child-receipt:child")?.projectionResult, "Verified result");
+  assert.equal(recoveries.length, 1);
+});
+
 test("addressed accepts concrete result evidence without weakening cancellation requirements", async (t) => {
   const { store, chat, overlap } = fixture(t);
   overlap();

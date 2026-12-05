@@ -2412,6 +2412,27 @@ test("a project bot reads its own project's local issues but cannot change them 
   assert.equal((await f.call("list_issues", {})).result.isError, true);
 });
 
+test("a project worker can classify an exact note without bypassing its request's stop", async (t) => {
+  const f = workerQuestionFixture(t);
+  const { threadId } = f.target;
+  f.worker.runs[0]!.providerThreadId = "worker-provider";
+  f.worker.providerThreads.push({
+    id: "worker-provider", providerSessionId: "worker-session", providerInstanceId: "fixture-provider",
+  } as ChatProjection["providerThreads"][number]);
+  const claims = { threadId, runtimeProviderSessionId: "worker-session" };
+  const args = { threadId: f.botId, message: "I will use the isolated checkout.", projectUpdate: "coordination" };
+  const send = () => f.invoke("t3_thread_send", args, claims);
+  assert.ok(!(await send()).result.isError);
+  const sent = f.nativeCalls.at(-1);
+  assert.deepEqual(sent?.arguments, { ...args, clientRequestId: (sent?.arguments as Record<string, unknown>).clientRequestId });
+  assert.ok(!(await send()).result.isError);
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, sent?.arguments);
+  const before = f.nativeCalls.length;
+  f.store.set("stop:input", true);
+  assert.match((await send()).result.content[0].text, /unavailable|stopped/);
+  assert.equal(f.nativeCalls.length, before);
+});
+
 test("a later project-bot worker report can steer and stop only its owned, unheld workers", async (t) => {
   const f = signedWorkerFixture(t);
   const bot = f.projections.get(f.botId)!;

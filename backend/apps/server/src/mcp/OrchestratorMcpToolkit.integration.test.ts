@@ -3839,6 +3839,38 @@ describe("orchestrator MCP toolkit", () => {
             const originalOwner = teamChildren[0]!;
             const owner = yield* waitForProjection(orchestrator, originalOwner.childThreadId,
               (projection) => projection.providerTurns.some((turn) => turn.status === "running"));
+            const ownerScope = {
+              ...invocation,
+              requestNamespace: "mcp-project-worker-note",
+              thread: {
+                ...invocation.thread!,
+                threadId: owner.thread.id,
+                providerSessionId: owner.providerThreads[0]!.providerSessionId!,
+              },
+            };
+            const noteArgs = {
+              threadId: projectBot, message: "Worker owns the isolated checkout.",
+              projectUpdate: "note", clientRequestId: "record-fixture-owner-note",
+            };
+            const beforeNote = (yield* orchestrator.getThreadProjection(projectBot)).runs.length;
+            const noteCall = yield* invokeAs(ownerScope, "t3_thread_send", noteArgs);
+            const note = yield* decodeThreadSendResult(noteCall.structuredContent).pipe(Effect.orDie);
+            expect(note).toMatchObject({ status: "recorded", delivery: "recorded", runId: null, taskId: originalOwner.taskId });
+            const retry = yield* invokeAs(ownerScope, "t3_thread_send", noteArgs);
+            expect(retry.structuredContent).toEqual(noteCall.structuredContent);
+            const botAfterNote = yield* orchestrator.getThreadProjection(projectBot);
+            expect(botAfterNote.runs).toHaveLength(beforeNote);
+            expect(botAfterNote.messages.filter((message) => message.id === note.messageId)).toHaveLength(1);
+            const readNote = (view: "activity" | "project-conversation") => invokeAs(botScope, "t3_thread_read", {
+              threadId: projectBot, view, itemId: `turn-item:message:${encodeURIComponent(note.messageId)}`,
+            }).pipe(Effect.flatMap((call) => Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult)(call.structuredContent)));
+            expect((yield* readNote("activity")).items).toMatchObject([{
+              projectActivityOnly: true, text: noteArgs.message, runId: null, createdBy: "agent",
+            }]);
+            expect((yield* readNote("project-conversation")).items).toEqual([]);
+            expect(declaredFailure(yield* invokeAs(botScope, "t3_thread_send", {
+              ...noteArgs, threadId: owner.thread.id,
+            }))?.code).toBe("invalid_request");
             const queuedMerge = {
               threadId: owner.thread.id, mode: "queue", clientRequestId: "authorized-fixture-merge",
               message: "Finish the required checks and merge fixture PR 42 as authorized.",

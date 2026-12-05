@@ -460,6 +460,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "provider-session.detach":
     case "message.dispatch":
     case "notification.delivery.accept":
+    case "project.worker-note.record":
     case "tot.fact.record":
     case "prepared-run.release":
     case "prepared-run.progress":
@@ -10820,6 +10821,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     });
 
+  const dispatchProjectWorkerNote = Effect.fn("orchestrationV2.projectWorkerNote")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { type: "project.worker-note.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { thread, subagents } = yield* projectionStore.getThreadRecords(command.threadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    }).pipe(mapDispatchError(command));
+    const assignment = subagents.find((task) =>
+      task.id === command.taskId && task.origin === "app_owned" && task.threadId === command.threadId &&
+      task.childThreadId === command.senderThreadId && task.completionDelivery?.state !== "disposed" &&
+      (task.status === "pending" || task.status === "running" || task.status === "waiting"));
+    if (!thread.id.startsWith("tot-project-bot:") || thread.archivedAt || thread.deletedAt || !assignment)
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A project note needs the worker's active assignment.",
+      });
+    const now = yield* DateTime.now;
+    const event = emit(events, command);
+    const message = {
+      id: command.messageId, threadId: command.threadId, runId: null, nodeId: null,
+      createdBy: "agent", creationSource: "server", senderThreadId: command.senderThreadId,
+      role: "user", text: command.text, attachments: [], streaming: false, createdAt: now, updatedAt: now,
+      notification: {
+        source: { kind: "delegated_task", taskIds: [command.taskId], childThreadId: command.senderThreadId },
+        outcome: "updated", summary: "Worker note", projectUpdate: "note",
+      },
+    } satisfies OrchestrationV2ConversationMessage;
+    yield* event({ type: "message.updated", threadId: command.threadId, occurredAt: now, payload: message });
+    yield* event({
+      type: "turn-item.updated", threadId: command.threadId, occurredAt: now,
+      payload: {
+        id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+        threadId: command.threadId, runId: null, nodeId: null,
+        providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: [] }),
+        status: "completed", title: "Worker note", startedAt: now, completedAt: now, updatedAt: now,
+        type: "user_message", inputIntent: "turn_start", messageId: message.id,
+        createdBy: message.createdBy, creationSource: message.creationSource, senderThreadId: message.senderThreadId,
+        text: message.text, attachments: message.attachments,
+      },
+    });
+  });
+
   // A Tot-authored factual message in the thread, recorded without starting or steering a run.
   // The same message ID is a no-op, so retries and restarts append it once.
   const dispatchTotFact = Effect.fn("orchestrationV2.totFact")(function* (
@@ -11231,6 +11276,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "notification.delivery.accept":
         yield* dispatchNotificationAccepted(command, events);
+        break;
+      case "project.worker-note.record":
+        yield* dispatchProjectWorkerNote(command, events);
         break;
       case "tot.fact.record":
         yield* dispatchTotFact(command, events);

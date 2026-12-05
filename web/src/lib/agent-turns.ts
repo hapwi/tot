@@ -4,7 +4,7 @@ import type { AgentThreadResponse, ThreadItem, VisualArtifact } from "./api";
 
 export const threadItemKey = (item: ThreadItem) => item.itemId ?? `position:${item.position}`;
 export const threadUser = (item: ThreadItem) =>
-  item.type === "user_message" || item.createdBy === "user";
+  !item.projectActivityOnly && (item.type === "user_message" || item.createdBy === "user");
 export const threadAssistant = (item: ThreadItem) => item.type === "assistant_message";
 const live = (status?: string | null) =>
   /^(preparing|queued|starting|running|waiting|in_progress|inProgress|started|streaming|pending)$/.test(
@@ -63,9 +63,9 @@ export function agentTurns(
     );
     const terminal = [...projected]
       .reverse()
-      .find((item) => threadAssistant(item) && item.text?.trim());
+      .find((item) => threadAssistant(item) && !item.projectActivityOnly && item.text?.trim());
     const work = projected.filter((item) => item !== terminal);
-    const hasWork = work.some((item) => !threadAssistant(item));
+    const hasWork = work.some((item) => !threadAssistant(item) || item.projectActivityOnly);
     const push = (item: ThreadItem) =>
       rows.push({ kind: "message", key: threadItemKey(item), item });
     if (hasWork) {

@@ -195,6 +195,7 @@ export type ThreadItem = {
   type?: string;
   title?: string | null;
   text?: string | null;
+  projectActivityOnly?: true;
   status?: string | null;
   createdBy?: string | null;
   creationSource?: string | null;

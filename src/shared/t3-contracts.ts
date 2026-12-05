@@ -671,6 +671,7 @@ export interface T3Tools {
           type: "image" | "file";
         }>;
         mergeStartsRun?: boolean;
+        projectActivityOnly?: true;
         mergedPullRequests?: Array<{ repository: string; number: number; title: string; url: string }>;
         nextTextOffset?: number | null | null;
         position: number;

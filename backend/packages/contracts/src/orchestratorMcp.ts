@@ -31,6 +31,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  ProjectWorkerUpdate,
 } from "./orchestrationV2.ts";
 import {
   ProviderOptionDescriptor,
@@ -437,6 +438,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   text: Schema.NullOr(Schema.String),
   textTruncated: Schema.Boolean,
   streaming: Schema.optional(Schema.Boolean),
+  projectActivityOnly: Schema.optional(Schema.Literal(true)),
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
   updatedAt: IsoDateTime,
 });
@@ -451,9 +453,23 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+const ProjectWorkerEvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(2000));
+export const ProjectWorkerDiagnostic = Schema.Struct({
+  state: Schema.Literals(["failed", "unknown", "blocked", "recovered"]),
+  request: ProjectWorkerEvidenceText,
+  action: ProjectWorkerEvidenceText,
+  observation: ProjectWorkerEvidenceText,
+  evidence: ProjectWorkerEvidenceText,
+  recovery: ProjectWorkerEvidenceText,
+  nextStep: ProjectWorkerEvidenceText,
+});
+export type ProjectWorkerDiagnostic = typeof ProjectWorkerDiagnostic.Type;
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
+  projectUpdate: Schema.optional(ProjectWorkerUpdate),
+  projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),
   resumeRunId: Schema.optional(RunId),
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"])),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -463,10 +479,10 @@ export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInp
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   messageId: MessageId,
-  runId: RunId,
+  runId: Schema.NullOr(RunId),
   taskId: Schema.optional(NodeId),
-  status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  status: Schema.Union([OrchestrationV2RunStatus, Schema.Literal("recorded")]),
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted", "recorded"]),
   queueHeld: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;

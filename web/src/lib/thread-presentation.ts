@@ -139,6 +139,7 @@ export function activityLabel(item: ThreadItem) {
   if (item.type === "command_execution") return commandSummary(text);
   if (item.type === "file_change") return `Edit ${text.split("\n")[0] || "file"}`;
   if (item.type === "reasoning") return "Thinking";
+  if (item.type === "assistant_message" && item.projectActivityOnly) return "Coordination reply";
   if (item.type === "dynamic_tool") {
     try {
       const tool = JSON.parse(text);
