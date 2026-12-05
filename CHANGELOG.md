@@ -15,6 +15,7 @@
 
 ### Desktop
 
+- Recently opened project chats keep their messages visible while Tot fetches new replies.
 - On native Wayland, the Work tab and your system's window switcher identify the separate Tot Browser window by name.
 - The Chat button and title sit closer to the left edge of the Pull requests page.
 - What’s new opens by default in the update popover. Long release notes scroll inside their section while Update settings stays visible.
@@ -37,7 +38,7 @@
 
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
-- Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Earlier activity remains available on request.
+- Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
 

@@ -11,7 +11,7 @@ pub enum HistoryCursor {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HistoryError {
     BackendUnavailable,
-    WorkerAccessLost,
+    ThreadAccessLost,
     Other(String),
 }
 
@@ -23,7 +23,7 @@ impl HistoryError {
     pub(crate) fn message(self) -> String {
         match self {
             Self::BackendUnavailable => "Tot’s conversation backend is temporarily unavailable.".into(),
-            Self::WorkerAccessLost => "Worker history is no longer available. Reconnect to Tot.".into(),
+            Self::ThreadAccessLost => "Conversation history is no longer available. Reconnect to Tot.".into(),
             Self::Other(message) => message,
         }
     }
@@ -120,9 +120,9 @@ impl Host {
             }.header("accept", "application/json")).map_err(|error| {
                 if project { HistoryError::BackendUnavailable } else { HistoryError::Other(error) }
             })?;
-            if !project && (matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
-                || response.status().is_success() && !self.instance_matches(&response)) {
-                return Err(HistoryError::WorkerAccessLost);
+            if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
+                || response.status().is_success() && !self.instance_matches(&response) {
+                return Err(HistoryError::ThreadAccessLost);
             }
             let window: ThreadWindow = if response.status() == StatusCode::SERVICE_UNAVAILABLE
                 && self.instance_matches(&response) {

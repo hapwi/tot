@@ -413,9 +413,8 @@ mod tests {
     fn worker_progress_waits_for_the_unread_opening() {
         let mut s = fixture(false);
         s.transcript_opening = Some(crate::TranscriptOpening {
-            saved_y: None,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(5),
-            check_unread: true,
+            ..crate::TranscriptOpening::new(None, true)
         });
         let mut rt = Runtime::new(s, view, (1050., 720.), Env::new(true, 1.));
         settle(&mut rt);

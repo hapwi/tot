@@ -131,11 +131,17 @@ struct TranscriptOpening {
     saved_y: Option<f32>,
     expires: std::time::Instant,
     check_unread: bool,
+    cached_project: bool,
+    previewed: bool,
 }
 
 impl TranscriptOpening {
     fn new(saved_y: Option<f32>, check_unread: bool) -> Self {
-        Self { saved_y, check_unread, expires: std::time::Instant::now() + Duration::from_secs(8) }
+        Self {
+            saved_y, check_unread,
+            expires: std::time::Instant::now() + Duration::from_secs(8),
+            cached_project: false, previewed: false,
+        }
     }
 }
 
@@ -358,7 +364,9 @@ impl State {
         self.worker_page_seams.clear();
         self.older = None;
     }
-    fn clear_worker_history(&mut self) {
+    fn clear_thread_history(&mut self) {
+        self.history.cancel();
+        self.worker_history.cancel();
         self.messages.clear();
         self.recent.clear();
         self.forget_earlier();
@@ -827,19 +835,39 @@ impl State {
             if needs_live_catalog || needs_worker_history
                 || (!self.history_loaded && self.history_pending())
                 || matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
+                if opening.cached_project && !opening.previewed
+                    && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
+                    && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after)) {
+                    let opening = self.transcript_opening.as_mut().unwrap();
+                    opening.previewed = true;
+                    tx.instant();
+                    if let Some(y) = opening.saved_y {
+                        tx.scroll_to_y("transcript", y);
+                    } else {
+                        tx.scroll_to_bottom_instant("transcript");
+                    }
+                    return true;
+                }
                 return false;
             }
         }
         let Some(opening) = self.transcript_opening.take() else { return false; };
+        if opening.cached_project && !opening.previewed { tx.instant(); }
         if expired && !self.history_loaded && self.history_pending() && self.history_error.is_none() {
             self.history_error = Some(HistoryNotice::Reconnecting);
         }
-        if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
-            tx.scroll_key_to("unread-divider", 16.);
-        } else if let Some(y) = opening.saved_y {
-            tx.scroll_to_y("transcript", y);
-        } else {
-            tx.scroll_to_bottom_instant("transcript");
+        let reader_moved = opening.previewed && self.away_from_latest
+            && self.transcript_scroll.get().is_some_and(|scroll| {
+                opening.saved_y.is_none_or(|saved| (scroll.offset - saved).abs() > 1.)
+            });
+        if !reader_moved {
+            if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
+                tx.scroll_key_to("unread-divider", 16.);
+            } else if let Some(y) = opening.saved_y {
+                tx.scroll_to_y("transcript", y);
+            } else {
+                tx.scroll_to_bottom_instant("transcript");
+            }
         }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
             self.unread_visit = None;
@@ -1236,7 +1264,9 @@ impl State {
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
-            self.transcript_opening = Some(TranscriptOpening::new(cached.scroll_y, true));
+            let mut opening = TranscriptOpening::new(cached.scroll_y, true);
+            opening.cached_project = cached.loaded && matches!(self.page, Page::Project(_));
+            self.transcript_opening = Some(opening);
             self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
@@ -1892,8 +1922,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         s.history_error, Some(HistoryNotice::Retrying | HistoryNotice::Reconnecting)
                     ) => HistoryNotice::Retrying,
                     HistoryError::BackendUnavailable => HistoryNotice::Reconnecting,
-                    error @ HistoryError::WorkerAccessLost => {
-                        s.clear_worker_history();
+                    error @ HistoryError::ThreadAccessLost => {
+                        s.clear_thread_history();
                         tx.instant();
                         changed = true;
                         HistoryNotice::Failed(error.message())
@@ -1914,9 +1944,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 s.reconcile();
                 s.prefetch_history();
             }
-            Err(error @ HistoryError::WorkerAccessLost) => {
-                s.worker_history.cancel();
-                s.clear_worker_history();
+            Err(error @ HistoryError::ThreadAccessLost) => {
+                s.clear_thread_history();
                 s.history_error = Some(HistoryNotice::Failed(error.message()));
                 tx.instant();
             }

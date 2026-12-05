@@ -2554,8 +2554,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_user_run = None;
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
-    let opening = s.transcript_opening.is_some();
-    if in_worker || opening {
+    let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
+    if in_worker || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
     }

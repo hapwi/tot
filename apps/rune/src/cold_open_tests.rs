@@ -1,6 +1,7 @@
-use super::tests::{find, state};
+use super::tests::{find, press, state};
 use super::*;
 use rune::{Env, Runtime};
+use rune::render::{Offscreen, Renderer, OFFSCREEN_FORMAT, write_png};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -48,13 +49,22 @@ fn fixture_response(path: &str) -> (&'static str, String) {
 type Observation = (&'static str, Instant, Instant, usize);
 
 fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
+    serve_with(catalog_delay, fixture_response)
+}
+
+fn serve_with(
+    catalog_delay: Duration,
+    response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
+) -> (String, mpsc::Receiver<Observation>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, observed) = mpsc::channel();
+    let response = Arc::new(response);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let sent = sent.clone();
+            let response = response.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -76,7 +86,7 @@ fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
                 } else {
                     "other"
                 };
-                let (status, body) = fixture_response(path);
+                let (status, body) = response(path);
                 if write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).is_ok() && status == "200 OK" {
                     let _ = sent.send((family, received, Instant::now(), body.len()));
                 }
@@ -86,11 +96,109 @@ fn serve(catalog_delay: Duration) -> (String, mpsc::Receiver<Observation>) {
     (endpoint, observed)
 }
 
+#[test]
+fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reply = |id: &str, n| format!("{id}-reply-{n}");
+    let catalog = move |head| json!({
+        "projectBots": (["orchard", "river"].map(|id| json!({
+            "id": id, "name": id, "threadId": id, "latestReplyId": reply(id, head)
+        })))
+    });
+    let head = Arc::new(AtomicUsize::new(1799));
+    let server_head = head.clone();
+    let (endpoint, _) = serve_with(Duration::ZERO, move |path| {
+        let end = server_head.load(Ordering::Relaxed);
+        if path.starts_with("/api/act-as") { return ("200 OK", catalog(end).to_string()); }
+        let Some(id) = ["orchard", "river"].into_iter()
+            .find(|id| path.starts_with(&format!("/api/agent?threadId={id}&"))) else {
+            return ("404 Not Found", "{}".into());
+        };
+        if end == 0 { return ("403 Forbidden", "{}".into()); }
+        if end > 1799 { thread::sleep(Duration::from_millis(400)); }
+        let items: Vec<_> = (end - 49..=end).flat_map(|index| [
+            json!({"type":"user_message","itemId":format!("{id}-ask-{index}"),"text":"How did the validation go?"}),
+            json!({"type":"assistant_message","itemId":reply(id,index),"messageId":reply(id,index),
+                "text": format!("**{id} report {index}.**\n\n{}", "Checked the boundary and recorded follow-up work. ".repeat(8))}),
+        ]).collect();
+        ("200 OK", json!({"items":items,"historyBefore":2*(end-49)}).to_string())
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(catalog(1799)).unwrap()));
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    s.read_receipts = ["orchard", "river"].map(|id| (id.to_owned(), reply(id, 1799))).into();
+    let mut rt = Runtime::new(s, view, (860., 734.), Env::new(true, 1.));
+    let mut snapshots = None;
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let open = |rt: &mut Runtime<State>, id: &str| {
+        press(rt, &format!("project/{id}"));
+    };
+    for id in ["orchard", "river"] {
+        open(&mut rt, id);
+        drive(&mut rt, Instant::now(), id, |rt| find(rt, &format!("entry/{}", reply(id,1799))).is_some());
+        assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    }
+    for round in 1..=3 {
+        let latest = 1799 + round;
+        head.store(latest, Ordering::Relaxed);
+        rt.update(|s, _| { s.refreshed(Ok(serde_json::from_value(catalog(latest)).unwrap())); });
+        for (id, other) in [("orchard", "river"), ("river", "orchard")] {
+            let start = Instant::now();
+            open(&mut rt, id);
+            let loading = find(&rt, "transcript-opening").is_some();
+            let cache = find(&rt, &format!("entry/{}", reply(id,latest-1))).is_some();
+            let first_frame_ms = start.elapsed().as_millis();
+            assert!(!loading && cache, "warm {id} first frame at {first_frame_ms} ms: loading={loading}, cached_tail={cache}");
+            assert!(rt.state.messages.iter().all(|message| message.id.as_deref().is_none_or(|key| key.starts_with(id))));
+            let other_key = format!("entry/{}", reply(other,latest-1));
+            assert!(!rt.elements().iter().any(|element| element.key.as_deref() == Some(&other_key)
+                && element.visible[2] > 0. && element.visible[3] > 0.),
+                "outgoing {other} reply is still visible when {id} opens");
+            assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "cached"); }
+            let fresh = drive(&mut rt, start, "fresh project reply", |rt|
+                find(rt, &format!("entry/{}", reply(id,latest))).is_some());
+            let [_, top, _, height] = find(&rt, "transcript").unwrap();
+            let [_, divider, _, divider_height] = find(&rt, "unread-divider").unwrap();
+            let [_, first, ..] = find(&rt, &format!("entry/{}", reply(id,latest))).unwrap();
+            assert!(divider >= top && divider + divider_height <= first && first < top + height,
+                "unread divider and first unread should land together in the viewport: top={top}, divider={divider}, first={first}");
+            println!("round {round} {id}: cached first frame {first_frame_ms} ms, fresh unread reply {} ms", fresh.duration_since(start).as_millis());
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "fresh"); }
+            rt.update(|s, tx| s.jump_to_latest(tx));
+            drive(&mut rt, start, "read receipt", |rt| rt.state.read_receipts[id] == reply(id,latest));
+        }
+    }
+    head.store(0, Ordering::Relaxed);
+    open(&mut rt, "orchard");
+    drive(&mut rt, Instant::now(), "access revoked", |rt| {
+        matches!(rt.state.history_error, Some(HistoryNotice::Failed(_)))
+    });
+    assert!(find(&rt, "entry/orchard-reply-1802").is_none());
+}
+
+fn project_switch_snapshot(
+    rt: &mut Runtime<State>, snapshots: &mut Option<(rune::Gpu, Renderer, Offscreen)>, name: &str,
+) {
+    let Some(dir) = std::env::var_os("TOT_PROJECT_SWITCH_SNAPSHOT_DIR") else { return; };
+    let (gpu, renderer, target) = snapshots.get_or_insert_with(|| {
+        let gpu = rune::Gpu::headless();
+        let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let target = Offscreen::new(&gpu.device, 860, 734);
+        (gpu, renderer, target)
+    });
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+    let out = std::path::PathBuf::from(dir).join(format!("{name}.png"));
+    write_png(&out, 860, 734, &target.read(&gpu.device)).unwrap();
+}
+
 fn drive(
     rt: &mut Runtime<State>,
     start: Instant,
     label: &str,
-    check: impl Fn(&Runtime<State>) -> bool,
+    mut check: impl FnMut(&Runtime<State>) -> bool,
 ) -> Instant {
     loop {
         rt.frame(start.elapsed().as_secs_f64());
@@ -103,6 +211,50 @@ fn drive(
         );
         rt.update(|_, tx| tx.request_poll());
         thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn empty_cache_open_stage_timings() {
+    for delay in [Duration::ZERO, Duration::from_millis(240)] {
+        for trial in 0..3 {
+            let (endpoint, _) = serve_with(Duration::ZERO, move |path| {
+                if path.starts_with("/api/messages?") || path.starts_with("/api/agent?") {
+                    thread::sleep(delay);
+                }
+                fixture_response(path)
+            });
+            let start = Instant::now();
+            let mut s = state(&endpoint, false);
+            s.catalog = Catalog::default();
+            s.next_read = f64::MAX;
+            s.next_history_read = f64::MAX;
+            let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+            rt.poll = Some(poll);
+            setup_workspace(&mut rt.state, Arc::new(|| {}));
+            let measure = |rt: &mut Runtime<State>, at: Instant, surface: &str| {
+                let mut loading = None;
+                let usable = drive(rt, at, surface, |rt| {
+                    let frame = rt.elements();
+                    let visible = |key| frame.iter().any(|el| el.key.as_deref() == Some(key)
+                        && !el.exiting && el.opacity > 0. && el.visible[3] > 0.);
+                    if visible("transcript-opening") { loading.get_or_insert_with(Instant::now); }
+                    visible("entry/reply-49") && visible("message") && !visible("transcript-opening")
+                });
+                println!("{}", json!({
+                    "trial": trial, "surface": surface, "addedHistoryDelayMs": delay.as_millis(),
+                    "usableMs": usable.duration_since(at).as_millis(),
+                    "loadingVisibleMs": loading.map(|first| usable.duration_since(first).as_millis())
+                }));
+            };
+            measure(&mut rt, start, "desktop-startup");
+            drive(&mut rt, start, "catalog", |rt| rt.state.catalog_loaded);
+            rt.state.recent.clear();
+            let click = Instant::now();
+            press(&mut rt, "project/project");
+            measure(&mut rt, click, "first-project-click");
+        }
     }
 }
 
