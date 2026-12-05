@@ -4054,6 +4054,13 @@ function contextualAssignmentFixture(t: test.TestContext) {
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [], threads: [source.thread, recipient.thread, f.parent.thread],
   }));
+  t.mock.method(f.chat.rpc, "request", async (_tag: string, { threadId, projectBotAssignmentRunId }: {
+    threadId: string; projectBotAssignmentRunId?: string;
+  }) => {
+    const projection = f.projections.get(threadId)!;
+    return projectBotAssignmentRunId
+      ? { ...projection, projectBotAssignmentThroughRunId: projectBotAssignmentRunId } : projection;
+  });
   const recipientCommands: Extract<ChatCommand, { type: "message.dispatch" }>[] = [];
   let steerNext = false;
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
@@ -4108,7 +4115,7 @@ test("a contextual cross-project assignment uses the original request and the li
   const quotes = [request, preference, start];
   assert.match((await send(request)).content[0].text, /complete, exact user instruction/);
   assert.match((await send(start)).content[0].text, /explicitly assign/);
-  assert.match((await send([request, start])).content[0].text, /every intervening user message/);
+  assert.match((await send([request, start])).content[0].text, /task-related follow-ups/);
   assert.match((await send([request.split(" Do not")[0]!, preference, start])).content[0].text,
     /complete original user instruction/);
   assert.match((await send(quotes, "unregistered")).content[0].text, /different registered project bot/);
@@ -4156,8 +4163,9 @@ test("a contextual cross-project assignment uses the original request and the li
   assert.equal((await send(quotes)).structuredContent?.assignmentId, assignmentId);
   const repeat = "Please start the work.";
   await post("retry", repeat);
-  const retried = (await send([...quotes, repeat])).structuredContent;
-  assert.equal(retried?.assignmentId, assignmentId);
+  const retry = await send([...quotes, repeat]);
+  const retried = retry.structuredContent;
+  assert.equal(retried?.assignmentId, assignmentId, retry.content[0].text);
   assert.equal(retried?.status, "queued");
   assert.deepEqual(recipientCommands.map(({ text }) => text), [quotes.join("\n\n")]);
   recipient.runs[0]!.status = "running";
@@ -4193,7 +4201,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   const request = "Would we be able to host on studioservices.com and add a download page? Add an App Store button but leave it disabled. Keep source files out of packaged builds.";
   const preference = "Can we use Rune for the download page on studioservices? Can you message that agent to start this work up so it works";
   const earlierStart = "Okay so the studioservices work needs to be started still";
-  const limit = "Studio Services is not set up yet. Keep the release local until we can host there.";
+  const limit = "Studio Services isnt setup yet, so keep the release local. Then we can host there.";
   const start = "can we also start the studo services changes locally ? ttell the bot";
   await post("original", request);
   steer();
@@ -4204,7 +4212,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
     threadId: source.thread.id, createdBy: "agent", creationSource: "server", text: "Internal worker note",
   });
   source.messages.push(note);
-  await post("limit", limit);
+  const restriction = await post("limit", limit);
   await post("earlier-start", earlierStart);
   for (let i = 0; i < 170; i++) {
     if (i % 20 === 0) {
@@ -4225,9 +4233,12 @@ test("a named cross-project start recovers old verified inputs without forwardin
     }
   }
   await post("start", start);
+  let canonicalHistory = true;
   t.mock.method(f.chat.rpc, "request", async (_tag: string, input: { threadId: string; projectBotAssignmentRunId?: string }) => {
     const projection = f.projections.get(input.threadId)!;
-    if (projection !== source || input.projectBotAssignmentRunId) return projection;
+    if (projection !== source) return projection;
+    if (input.projectBotAssignmentRunId && canonicalHistory)
+      return { ...projection, projectBotAssignmentThroughRunId: input.projectBotAssignmentRunId };
     const runs = projection.runs.slice(-8);
     const ids = new Set(runs.map((run) => run.id));
     return { ...projection, runs,
@@ -4235,11 +4246,24 @@ test("a named cross-project start recovers old verified inputs without forwardin
       turnItems: projection.turnItems.filter((item) => item.runId && ids.has(item.runId)),
     };
   });
-  const quotes = [request, preference, limit, earlierStart, start];
+  const quotes = [request, preference, earlierStart, start];
+  canonicalHistory = false;
+  assert.match((await send(quotes)).content[0].text, /Could not verify the complete assignment history/);
+  canonicalHistory = true;
+  restriction.text = "Pause the Studio Services assignment.";
+  assert.match((await send(quotes)).content[0].text, /task-related follow-ups/);
+  assert.match((await send([request, preference, restriction.text, earlierStart, start])).content[0].text,
+    /explicitly assign/);
+  restriction.text = limit;
+  f.store.set("stop:limit", true);
+  assert.match((await send(quotes)).content[0].text, /stopped or held/);
+  f.store.delete("stop:limit");
+  assert.deepEqual(recipientCommands, []);
   const result = await send(quotes);
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
-  assert.deepEqual(recipientCommands.map(({ text }) => text), [quotes.join("\n\n")]);
+  assert.deepEqual(recipientCommands.map(({ text }) => text),
+    [[request, preference, limit, earlierStart, start].join("\n\n")]);
   assert.equal(recipient.runs.length, 1);
 });
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Projects and workers
+
+- A local project handoff can pick up the original request and its limits after unrelated conversation without asking you to repeat the task.
+
 ### Desktop
 
 - Draft attachments sit in a compact tray attached to the chat composer. Large batches scroll without crowding the conversation.
