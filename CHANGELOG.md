@@ -8,10 +8,10 @@ Candidate: 1.12.0
 
 - Worker threads show live work steps in expandable rows, keep replies visible, and align Stop and Delete.
 
-- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot shows the installed commit and asks before installing and reopening.
+- Choose Stable for published versions or Latest for signed main snapshots when configured. Tot asks before installing and reopening.
 - Latest checks for new main commits every six hours and builds signed snapshots in GitHub Actions when configured. Builds do not publish updates.
 - Switch from Latest to the current Stable desktop release without waiting for a version bump. Tot asks before replacing the app and keeps a local host on Latest if Stable cannot safely use its data.
-- Desktop updates group What’s new by release, flag missing notes, and show a dated Latest build label alongside its exact source.
+- Settings → Updates shows when your desktop is up to date after an install and keeps the card compact when there are no notes to show. Stable and Latest show build labels without commit hashes, and What’s new groups notes by release.
 - Linux docks recognize a running Tot window and show its app icon.
 
 - When you return to a chat or worker thread with unread replies, the transcript opens at the New messages divider without flashing the latest messages first.
