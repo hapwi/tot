@@ -128,7 +128,7 @@ pub(crate) enum Cmd {
     Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, guard: DeviceCommandGuard },
-    DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
+    DeviceNavigate { id: TabId, url: Option<String>, guard: DeviceCommandGuard },
     Focus { id: TabId },
     /// Return keyboard focus from web content to the Rune window.
     FocusParent,
@@ -165,7 +165,7 @@ pub(crate) enum Event {
     Committed { id: TabId },
     Visited { id: TabId },
     History { id: TabId, back: bool, forward: bool },
-    OpenTab { id: TabId, url: String },
+    OpenTab { id: TabId, opener: TabId, url: String },
     AddressSubmitted { id: TabId, input: String },
     CloseTab { id: TabId },
     Floated { id: TabId, active: bool },
@@ -747,20 +747,20 @@ mod imp {
         rows
     }
 
-    fn popup_handler(container: Container, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+    fn popup_handler(opener: TabId, container: Container, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
         Box::new(move |url, features| {
             let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
             let id = next_tab_id();
             let base = wry::WebViewBuilder::new().with_related_view(features.opener.webview);
             let built = container.build(builder(base, id, None, &out,
-                popup_handler(container.clone(), out.clone(), popups.clone(), blocking.clone())));
+                popup_handler(id, container.clone(), out.clone(), popups.clone(), blocking.clone())));
             match built {
                 Ok(view) => {
                     let webview = view.webview();
                     bind_view(id, &webview, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, url });
+                    out.post(Event::OpenTab { id, opener, url });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Err(error) => {
@@ -944,7 +944,7 @@ mod imp {
         let gtk_view = |t: &Thread, id| t.views.get(&id).map(|v| v.webview());
         match cmd {
             Cmd::Open { id, url } => {
-                let popup = popup_handler(t.container.clone(), t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
+                let popup = popup_handler(id, t.container.clone(), t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
                 let built = t.container.build(builder(wry::WebViewBuilder::new_with_web_context(context), id, None, &t.out, popup));
                 match built {
                     Ok(view) => {
@@ -1100,10 +1100,10 @@ mod imp {
                     }
                 }
             }
-            Cmd::DeviceNavigate { id, url, live } => {
+            Cmd::DeviceNavigate { id, url, guard } => {
                 if let Some(view) = gtk_view(t, id) {
                     configure_filter(&t.blocking, &t.out, &view, move |v| {
-                        if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                        if !guard.live() { return; }
                         if let Some(url) = url { v.load_uri(&url); } else { v.reload(); }
                     });
                 }
@@ -1413,12 +1413,12 @@ mod imp {
         }
     }
 
-    fn popup_handler(parent: rune::WindowHandle, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<mac_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+    fn popup_handler(opener: TabId, parent: rune::WindowHandle, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<mac_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
         Box::new(move |url, features| {
             let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
             let id = next_tab_id();
             let base = wry::WebViewBuilder::new().with_webview_configuration(features.opener.target_configuration);
-            let popup = popup_handler(parent.clone(), out.clone(), popups.clone(), blocking.clone());
+            let popup = popup_handler(id, parent.clone(), out.clone(), popups.clone(), blocking.clone());
             let built = parent.with_raw_handle(|raw| builder(base, id, None, &out, popup).build_as_child(&raw));
             match built {
                 Ok(Ok(view)) => {
@@ -1427,7 +1427,7 @@ mod imp {
                     let webview = view.webview().into_super();
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, url });
+                    out.post(Event::OpenTab { id, opener, url });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Ok(Err(error)) => {
@@ -1507,7 +1507,7 @@ mod imp {
             views.extend(self.popups.borrow_mut().drain());
             match cmd {
                 Cmd::Open { id, url } => {
-                    let popup = popup_handler(self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
+                    let popup = popup_handler(id, self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
                     let built = self
                         .parent
                         .with_raw_handle(|raw| builder(wry::WebViewBuilder::new(), id, None, &self.out, popup).build_as_child(&raw));
@@ -1659,10 +1659,10 @@ mod imp {
                         let _ = view.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
                     }
                 }
-                Cmd::DeviceNavigate { id, url, live } => {
+                Cmd::DeviceNavigate { id, url, guard } => {
                     if let Some(view) = views.get(&id) {
                         configure_filter(&self.blocking, &self.out, &view.webview(), move |v| {
-                            if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                            if !guard.live() { return; }
                             if let Some(url) = url {
                                 if let Some(url) = NSURL::URLWithString(&objc2_foundation::NSString::from_str(&url)) {
                                     unsafe { v.loadRequest(&NSURLRequest::requestWithURL(&url)); }
