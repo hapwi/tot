@@ -65,7 +65,7 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors) -> El
 #[cfg(test)]
 mod tests {
     use super::super::{Page, State, view};
-    use crate::on_key;
+    use crate::{HistoryPage, on_key};
     use crate::{
         tests::{find, press, settle, state},
         transcript::ThreadItem,
@@ -170,6 +170,26 @@ mod tests {
                 rt.frame(0.);
             }
             assert!(rt.state.work_area);
+        }
+    }
+
+    #[test]
+    fn merged_pr_thread_event_keeps_its_place_when_verified_after_paging() {
+        for paged in [2, 3] {
+            let mut s = fixture();
+            s.messages.remove(2);
+            s.older_messages = s.messages.drain(..paged).collect();
+
+            for _ in 0..2 {
+                s.recent_loaded(HistoryPage {
+                    messages: fixture().messages,
+                    older: None,
+                    tracked_send: None,
+                });
+                let ids: Vec<_> = s.older_messages.iter().chain(&s.messages)
+                    .filter_map(|message| message.id.as_deref()).collect();
+                assert_eq!(ids, ["user", "claim", "merge", "related", "related-extra", "other", "late"]);
+            }
         }
     }
 
