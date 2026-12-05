@@ -126,6 +126,7 @@ pub fn active_thread_working(
             .find(|c| c.id == *project)
             .and_then(|c| c.workers.iter().find(|w| w.thread_id == *thread))
             .is_some_and(|w| run_is_working(&w.thread_id, &w.run, decisions)),
+        Page::WorkerReference { .. } => false,
     }
 }
 
