@@ -3316,6 +3316,7 @@ const server = createServer(async (req, res) => {
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId);
       const projectBots = actAs.projectBots();
+      const settledProject = url.searchParams.get("settledProject");
       return json(res, 200, {
         serverTimeMs: Date.now(),
         environmentId: environment ?? null,
@@ -3349,6 +3350,9 @@ const server = createServer(async (req, res) => {
             threadId,
             latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
             ...personaThreads.activity(bot.id),
+            ...(environment && settledProject === bot.id
+              ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }
+              : {}),
           };
         }),
         personas: actAs.list().map((persona) => ({

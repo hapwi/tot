@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tests::{find, press, settle, state};
-use rune::{Env, Runtime};
+use rune::{Env, KeyEvent, Mods, Runtime};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -69,7 +69,10 @@ fn adds_on_the_connected_host_from_its_own_listing() {
     // The test host lists its root again; Add registers whatever this host listed.
     rt.invalidate();
     settle(&mut rt);
-    press(&mut rt, "add-project-submit");
+    rt.update(|_, tx| tx.focus("add-project-submit", true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.frame(0.);
     wait(&mut rt.state.add_project);
     let (path, body) = seen.recv().unwrap();
     assert_eq!(path, "/api/projects/add");
@@ -122,13 +125,13 @@ fn without_a_host_on_this_computer_it_says_what_is_available() {
     assert!(find(&rt, "add-project-local-unavailable").is_none(), "no helper line about the missing local host");
     assert!(find(&rt, "add-project-place-local").is_none());
     press(&mut rt, "add-project-close");
-    assert!(!rt.state.add_project.open, "Close dismisses the popover");
+    assert!(!rt.state.add_project.open, "Close dismisses the palette");
     settle(&mut rt);
     assert!(find(&rt, "add-project").is_none());
 }
 
 #[test]
-fn the_sidebar_plus_opens_the_popover() {
+fn the_sidebar_plus_opens_add_in_the_palette() {
     let s = state("http://127.0.0.1:1", false);
     let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
     settle(&mut rt);

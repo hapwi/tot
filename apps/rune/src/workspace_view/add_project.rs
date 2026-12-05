@@ -1,4 +1,4 @@
-//! The sidebar's Add project popover. It registers a folder through one explicitly chosen Tot
+//! The project palette's Add project view. It registers a folder through one explicitly chosen Tot
 //! host's own browse and add APIs (Settings › Projects uses the same endpoints): the host this
 //! window is connected to, or, when the window is paired with another computer, the Tot host
 //! installed on this computer. Every path it submits came from that same host's own folder
@@ -10,7 +10,7 @@ use crate::desktop_surfaces::{
     DesktopClient,
     ui::{input_field, primary_button, secondary_button, segment, segment_track},
 };
-use rune::{Align, Latest, Side, TextEdit};
+use rune::{HasPopup, Latest, TextEdit, Tx};
 use std::path::PathBuf;
 
 /// One folder listing from a host's `/api/projects/browse`.
@@ -189,6 +189,7 @@ impl AddProject {
         let Some(client) = self.client(connected) else { return };
         let place = self.place;
         self.error = None;
+        self.notice = None;
         self.job.request((), move |_| (place, browse(&client, &path).map(Done::Folders)));
     }
 
@@ -201,6 +202,7 @@ impl AddProject {
     }
 
     pub fn submit(&mut self, connected: &DesktopClient) {
+        if self.busy() || self.notice.is_some() { return; }
         let Some(dir) = self.selected() else { return };
         let (root, machine) = (dir.path.clone(), dir.machine.clone());
         let Some(client) = self.client(connected) else { return };
@@ -273,14 +275,11 @@ pub(super) fn button(s: &State, c: &Colors) -> El {
         .role("button")
         .label("Add project")
         .help("Add project")
-        .focusable(true)
+        .focusable(true).press_on_return().has_popup(HasPopup::Dialog)
         .fill(if open { c.active } else { c.active.alpha(0.) })
         .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-            let local = resolve_local(&s.host.project_visit_identity());
-            s.add_project.toggle(&s.surfaces.client, local, s.wake.as_ref());
-            if s.add_project.open {
-                tx.focus_when_shown("add-project-path", false);
-            }
+            super::project_palette::open(s, tx, Some("add-project-button"));
+            super::project_palette::add(s, tx);
         })
         .child(icon(&work_area_view::ICON_PLUS, 12.).color(if open { c.text } else { c.muted }))
 }
@@ -295,7 +294,7 @@ fn place_name(a: &AddProject, place: Place) -> String {
     }
 }
 
-pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
+pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
     let a = &s.add_project;
     let busy = a.busy();
     let can_manage = match a.place {
@@ -303,15 +302,20 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
         Place::ThisComputer => true,
     };
 
-    let header = row().w_full().items_center().gap(8.).pl(6.)
-        .child(label("Add project", LABEL, c.text).grow(1.))
-        .child(el().key("add-project-close").size(28., 28.).center().radius(6.)
+    let header = row().w_full().items_center().gap(8.)
+        .child(el().key("add-project-back").size(34., 34.).center().radius(7.)
             .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
-            .role("button").label("Close").focusable(true)
-            .on_press(|s: &mut State| s.add_project.close())
-            .child(glyph(&icons::CLEAR, 11., c.secondary)));
-    let mut card = col().key("add-project").role("dialog").label("Add project")
-        .w(if narrow { 320. } else { 360. }).padding(10.).gap(8.).child(header);
+            .role("button").label("Back to project search").focusable(true).press_on_return()
+            .on_press_tx(super::project_palette::search)
+            .child(glyph(&icons::CHEVRON_LEFT, 15., c.secondary)))
+        .child(label("Add project", TITLE, c.text).grow(1.))
+        .child(el().key("add-project-close").size(34., 34.).center().radius(7.)
+            .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
+            .role("button").label("Close").focusable(true).press_on_return()
+            .on_press_tx(super::project_palette::close)
+            .child(glyph(&icons::CLEAR, 12., c.secondary)));
+    let mut card = col().key("add-project").w_full().min_h(0.).shrink()
+        .padding(12.).gap(8.).child(header);
 
     match &a.local {
         Local::Available(_) => {
@@ -333,12 +337,20 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
     }
 
     let go = |s: &mut State| {
+        if s.add_project.busy() { return; }
         let client = s.surfaces.client.clone();
         let path = s.add_project.path.text.trim().to_owned();
         s.add_project.browse(&client, path);
     };
     card = card.child(row().w_full().gap(6.).items_center()
-        .child(input_field("add-project-path", &a.path, "Folder location", "Folder path", c, |s: &mut State| &mut s.add_project.path).grow(1.).min_w(0.))
+        .child(text_input(&a.path, NAV_ITEM).key("add-project-path").role("textbox")
+            .label("Folder location").color(c.text).placeholder("Folder path", c.muted)
+            .autofocus().grow(1.).min_w(0.).h(36.).px(10.).py(8.)
+            .radius(8.).fill(c.well).border(1., c.edge)
+            .on_edit(|s: &mut State| &mut s.add_project.path)
+            .on_submit(move |s: &mut State, _: &mut Tx| {
+                if can_manage { go(s); }
+            }))
         .child(secondary_button("add-project-go".into(), "Go", false, busy || !can_manage, c, go)));
 
     let mut folders = col().key("add-project-folders").w_full().max_h(220.).min_h(0.).shrink().gap(1.)
@@ -348,9 +360,9 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
             card = card.child(input_field("add-project-filter", &a.filter, "Filter folders", "Find a folder here…", c,
                 |s: &mut State| &mut s.add_project.filter));
             let row_for = |key: String, name: &str, detail: &str, path: String| {
-                row().key(key).w_full().min_h(30.).px(8.).gap(8.).items_center().radius(6.)
+                row().key(key).w_full().min_h(if narrow { 40. } else { 32. }).px(8.).gap(8.).items_center().radius(6.)
                     .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
-                    .role("button").label(name.to_owned()).focusable(true).disabled(busy)
+                    .role("button").label(name.to_owned()).focusable(true).press_on_return().disabled(busy || !can_manage)
                     .child(label(name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
                     .child(label(detail, META, c.muted))
                     .on_press(move |s: &mut State| {
@@ -372,7 +384,7 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
                 folders = folders.child(label(if filter.is_empty() { "No folders here." } else { "No folders match." }, META, c.muted)
                     .padding(8.).key("add-project-no-folders"));
             }
-            card = card.child(well(folders, c, 8.).padding(3.));
+            card = card.child(well(folders, c, 8.).padding(3.).min_h(0.).shrink());
         }
         _ if a.error.is_none() => {
             card = card.child(label("Loading folders…", META, c.secondary).padding(8.).role("status"));
@@ -388,30 +400,20 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
         card = card.child(label(notice, META, c.secondary).wrap().px(6.).role("status").key("add-project-notice"));
     }
     let disabled = busy || !can_manage || a.selected().is_none();
-    let add_label = match a.selected() {
-        Some(dir) => format!("Add {}", folder_name(&dir.path)),
-        None => "Add folder".into(),
-    };
-    card = card.child(row().w_full().gap(8.).justify_end()
-        .child(secondary_button("add-project-cancel".into(), "Cancel", false, false, c, |s: &mut State| s.add_project.close()))
-        .child(primary_button("add-project-submit", &add_label, disabled, c, |s: &mut State| {
-            let client = s.surfaces.client.clone();
-            s.add_project.submit(&client);
-        })));
-
-    let card = surface(card, c, 11.)
-        .anchored_fit("add-project-button", if narrow { Side::Bottom } else { Side::Right }, Align::Start, 8.)
-        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
-            if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
-                s.add_project.close();
-                return true;
-            }
-            false
-        });
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .on_background_press(|s: &mut State| s.add_project.close()))
-        .child(card)
+    let added = !busy && a.notice.is_some();
+    let footer = row().w_full().gap(8.).justify_end();
+    card.child(if added {
+        footer.child(primary_button("add-project-done", "Done", false, c, |_: &mut State| {})
+            .press_on_return().on_press_tx(super::project_palette::search))
+    } else {
+        footer
+            .child(secondary_button("add-project-cancel".into(), "Cancel", false, false, c, |_: &mut State| {})
+                .press_on_return().on_press_tx(super::project_palette::search))
+            .child(primary_button("add-project-submit", "Add project", disabled, c, |s: &mut State| {
+                let client = s.surfaces.client.clone();
+                s.add_project.submit(&client);
+            }).press_on_return())
+    })
 }
 
 #[cfg(test)]

@@ -671,8 +671,8 @@ fn sidebar_toggles_by_button_and_chord() {
     rt.key(chord('k'));
     rt.frame(0.);
     rt.frame(0.);
-    assert!(!rt.state.rail_hidden);
-    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("project-search")));
+    assert!(rt.state.rail_hidden, "search leaves the sidebar collapsed");
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("project-palette-query")));
 }
 
 #[test]
@@ -4000,12 +4000,19 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
-    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
-    s.next_read = f64::MAX;
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].workers.clear();
+    s.catalog.project_bots[0].settled_workers.push(host::SettledWorker {
+        thread_id: "child".into(), title: "Saved worker".into(),
+    });
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "team-settled/child");
+    rt.state.next_read = f64::MAX;
     rt.poll = Some(poll);
-    rt.state.load();
+    assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
     pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
+    settle(&mut rt);
     assert!(find(&rt, "composer").is_none());
 
     fixture.lock().unwrap().interrupted_history = 1;

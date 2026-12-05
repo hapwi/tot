@@ -175,7 +175,7 @@ struct State {
     in_flight: bool,
     show_personas: bool,
     desktop_navigation: bool,
-    project_filter: TextEdit,
+    palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
     visit_storage: Option<project_visits::ProjectVisits>,
     visit_sender: Option<std::sync::mpsc::Sender<String>>,
@@ -503,8 +503,12 @@ impl State {
         self.refresh_epoch = self.pins.on_refresh_started();
         let host = self.host.clone();
         let cache = self.startup_cache.clone();
-        self.refresh.request(self.in_flight, move |in_flight| {
-            let catalog = host.catalog(in_flight)?;
+        let settled_project = match &self.page {
+            Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        self.refresh.request((self.in_flight, settled_project), move |(in_flight, project)| {
+            let catalog = host.catalog(in_flight, project.as_deref())?;
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {
@@ -869,6 +873,9 @@ impl State {
         }
         if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
             self.visit_project(id);
+            if !matches!(&self.page, Page::Project(current) | Page::Worker { project: current, .. } if current == id) {
+                self.next_read = 0.;
+            }
         }
         self.pins.close_menu();
         self.sidebar = false;
@@ -929,8 +936,10 @@ impl State {
                 .project_bots
                 .iter()
                 .find(|c| &c.id == project)
-                .and_then(|c| c.workers.iter().find(|w| &w.thread_id == thread))
-                .map(|w| w.task_title().to_owned())
+                .and_then(|c| {
+                    c.workers.iter().find(|w| &w.thread_id == thread).map(|w| w.task_title())
+                        .or_else(|| c.settled_workers.iter().find(|w| &w.thread_id == thread).map(host::SettledWorker::task_title))
+                })
                 .unwrap_or_else(|| "Worker".into());
         }
         if matches!(self.target(), History::Main | History::Thread(..) | History::WorkerReference(..)) {
@@ -1388,6 +1397,7 @@ impl State {
     }
     fn browser_route_visible(&self) -> bool {
         self.window_actions.visible
+            && !self.palette.open
             && !self.add_project.open
             && (!self.surfaces.is_open() || self.work_area_state.bench.split())
             && !self.surfaces.sidebar_update_open()
@@ -1426,8 +1436,6 @@ impl State {
             self.show_personas = false;
         } else if self.in_flight {
             self.in_flight = false;
-        } else if !self.project_filter.text.is_empty() {
-            self.project_filter = TextEdit::new("");
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
@@ -1453,6 +1461,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !s.embedded && s.media.viewer.is_some() {
+        return false;
+    }
+    if ev.is_command('k') && !ev.mods.shift && !ev.mods.alt {
+        if !tx.key_repeat() {
+            if s.palette.open {
+                workspace_view::project_palette::close(s, tx);
+            } else {
+                workspace_view::project_palette::open(s, tx, None);
+            }
+        }
+        return true;
+    }
+    if s.palette.open || s.add_project.open {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
@@ -1495,13 +1516,6 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('b') {
         s.toggle_sidebar();
-    } else if ev.is_command('k') {
-        if s.narrow.get() {
-            s.sidebar = true;
-        } else {
-            s.rail_hidden = false;
-        }
-        tx.focus_when_shown("project-search", true);
     } else if ev.is_command('e') && !s.embedded {
         if s.work_area {
             s.close_work_area();
@@ -2150,7 +2164,7 @@ impl State {
             in_flight: false,
             show_personas: false,
             desktop_navigation: false,
-            project_filter: TextEdit::new(""),
+            palette: Default::default(),
             visits: HashMap::new(),
             visit_storage: None,
             visit_sender: None,

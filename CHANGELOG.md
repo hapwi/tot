@@ -28,6 +28,8 @@
 
 ### Project chat
 
+- Rune opens a centered palette for finding and adding projects. Open it from the sidebar or with Command+K on Mac or Ctrl+K on other desktops. Project Team now lists settled worker threads so you can reopen their transcripts.
+
 - Confirmed GitHub merges now stand out in project chats. Each merge links to its pull request, with related replies grouped beneath it when they follow in order. Other messages stay in place.
 
 ### Main chat on desktop and iPhone

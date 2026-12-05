@@ -871,7 +871,7 @@ impl Browser {
     /// Applies a shortcut; `tx` focuses the address field.
     pub(crate) fn shortcut(&mut self, s: Shortcut, tx: &mut Tx) {
         if self.tab().is_some_and(|t| t.artifact.is_some())
-            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
+            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
             return;
         }
         match s {
@@ -901,12 +901,16 @@ impl Browser {
                     self.attach_annotation();
                 }
             }
-            Shortcut::MiniChat | Shortcut::ExpandWorkArea => {
+            Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea => {
                 self.send(Cmd::FocusParent);
-                let expand = s == Shortcut::ExpandWorkArea;
+                let (key, shift) = match s {
+                    Shortcut::ProjectPalette => ('k', false),
+                    Shortcut::ExpandWorkArea => ('b', true),
+                    _ => ('m', false),
+                };
                 self.pending_workspace_shortcut = Some(KeyEvent {
-                    key: Key::Command(if expand { 'b' } else { 'm' }),
-                    mods: rune::Mods { cmd: true, ctrl: true, shift: expand, ..Default::default() },
+                    key: Key::Command(key),
+                    mods: rune::Mods { cmd: true, ctrl: true, shift, ..Default::default() },
                 });
             }
             Shortcut::Back => self.back(),

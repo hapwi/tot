@@ -13,7 +13,7 @@ import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
-import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
+import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 import { replyPreferences } from "../provider/reply-preferences.ts";
@@ -230,6 +230,7 @@ export class PersonaThreads {
   readonly projectWork = new ProjectWorkFeed();
   private workspaceWorkers: Map<string, WorkspaceWorker> | null = null;
   private liveProjectWorkers: Map<string, LiveProjectWorker> | null = null;
+  private settledWorkerShells = new Map<string, NonNullable<ReturnType<typeof settledWorkerShell>>>();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
@@ -348,6 +349,16 @@ export class PersonaThreads {
     });
   }
 
+  settledWorkers(bot: Pick<Persona, "id" | "projectId">, environmentId: string) {
+    if (!bot.projectId || this.live?.environmentId !== environmentId) return [];
+    const roots = new Set(registeredProjectBotThreads(this.main.store, this.actAs, bot.id, bot.projectId));
+    return [...this.settledWorkerShells.values()]
+      .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
+        !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
+      .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
+      .map(({ threadId, title }) => ({ threadId, title }));
+  }
+
   activity(id: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
@@ -433,7 +444,8 @@ export class PersonaThreads {
   removeDismissedWorker(threadId: string) {
     const removedWorkspace = this.workspaceWorkers?.delete(threadId) ?? false;
     const removedLive = this.liveProjectWorkers?.delete(threadId) ?? false;
-    if (removedWorkspace || removedLive) this.actAs.changed();
+    const removedSettled = this.settledWorkerShells.delete(threadId);
+    if (removedWorkspace || removedLive || removedSettled) this.actAs.changed();
   }
 
   /** A paused run's retirement changes Tot state without a native runner event. */
@@ -1277,6 +1289,7 @@ export class PersonaThreads {
     if (item.kind === "snapshot") {
       const previousWorkspaceCount = this.workspaceWorkers?.size;
       this.workspaceWorkers = new Map();
+      this.settledWorkerShells.clear();
       const workers = new Map<string, LiveProjectWorker>();
       const hadBots = this.liveProjectBotPhases.size;
       this.liveProjectBotPhases.clear();
@@ -1285,12 +1298,14 @@ export class PersonaThreads {
         observeBrowser(thread);
         const state = workspaceWorkerState(this.main.store, thread);
         if (state) this.workspaceWorkers.set(thread.id, state);
+        const settled = settledWorkerShell(thread);
+        if (settled) this.settledWorkerShells.set(thread.id, settled);
         const worker = this.liveProjectWorker(thread, state);
         if (worker) workers.set(worker.threadId, worker);
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
       this.liveProjectWorkers = workers;
-      if (previousWorkspaceCount === undefined || previousWorkspaceCount || this.workspaceWorkers.size || hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
+      if (previousWorkspaceCount === undefined || previousWorkspaceCount || this.workspaceWorkers.size || this.settledWorkerShells.size || hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
       return;
     }
     const workers = this.liveProjectWorkers;
@@ -1300,12 +1315,19 @@ export class PersonaThreads {
       const removedBot = this.liveProjectBotPhases.delete(item.threadId);
       if (removedBot) this.projectBotPhases.delete(item.threadId);
       const removedWorker = this.workspaceWorkers?.delete(item.threadId);
-      if (workers.delete(item.threadId) || removedWorker || removedBot) this.actAs.changed();
+      const removedSettled = this.settledWorkerShells.delete(item.threadId);
+      if (workers.delete(item.threadId) || removedWorker || removedBot || removedSettled) this.actAs.changed();
     } else if (item.kind === "thread.updated") {
       observeBrowser(item.thread);
       const state = item.location === "active" ? workspaceWorkerState(this.main.store, item.thread) : null;
       const prior = this.workspaceWorkers?.get(item.thread.id);
       const changedWorker = JSON.stringify(prior ?? null) !== JSON.stringify(state);
+      const settled = item.location === "active" ? settledWorkerShell(item.thread) : null;
+      const changedSettled = JSON.stringify(this.settledWorkerShells.get(item.thread.id) ?? null) !== JSON.stringify(settled);
+      if (changedSettled) {
+        if (settled) this.settledWorkerShells.set(item.thread.id, settled);
+        else this.settledWorkerShells.delete(item.thread.id);
+      }
       if (changedWorker) {
         if (state) this.workspaceWorkers?.set(item.thread.id, state);
         else this.workspaceWorkers?.delete(item.thread.id);
@@ -1313,11 +1335,11 @@ export class PersonaThreads {
       const changedBot = item.location === "active" ? observeBot(item.thread) : this.liveProjectBotPhases.delete(item.thread.id);
       const worker = this.liveProjectWorker(item.thread, state);
       if (!worker) {
-        if (workers.delete(item.thread.id) || changedWorker || changedBot) this.actAs.changed();
+        if (workers.delete(item.thread.id) || changedWorker || changedSettled || changedBot) this.actAs.changed();
       } else if (JSON.stringify(worker) !== JSON.stringify(workers.get(worker.threadId))) {
         workers.set(worker.threadId, worker);
         this.actAs.changed();
-      } else if (changedWorker || changedBot) {
+      } else if (changedWorker || changedSettled || changedBot) {
         this.actAs.changed();
       }
     }
@@ -1374,6 +1396,7 @@ export class PersonaThreads {
           this.liveProjectBotPhases.clear();
           const hadWorkspace = this.workspaceWorkers != null;
           this.workspaceWorkers = null;
+          this.settledWorkerShells.clear();
           if (hadWorkspace) this.actAs.changed();
         }
         if (!live.closed && (this.pendingIds().length || this.hasBoundThreads()))
@@ -1384,6 +1407,7 @@ export class PersonaThreads {
   private stopListening() {
     if (!this.live) return;
     this.workspaceWorkers = null;
+    this.settledWorkerShells.clear();
     this.live.closed = true;
     this.projectWork.disconnect(this.live);
     this.live.client.close();
