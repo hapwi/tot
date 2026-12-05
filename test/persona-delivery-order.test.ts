@@ -1089,6 +1089,59 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
   assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId }) => threadId), ["research"]);
 });
 
+test("project chat worker status processes a large shell without rereading personas for each thread", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  let onItem: (item: unknown) => void = () => assert.fail("No shell subscription");
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, options: { onItem: (item: unknown) => void },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    onItem = options.onItem;
+    return new Promise(() => {});
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  for (let i = 0; i < 12; i++) {
+    const persona = f.actAs.save({ id: `persona-${i}`, name: `Persona ${i}`, instructions: "Inspect the fixture." });
+    f.store.set(`act-as-thread:${persona.id}`, `persona-thread-${i}`);
+  }
+  const delivery = await f.threads.send(bot.id, "Check the fixture.", "fixture-request", "fixture-request");
+  const root = delivery.threadId!;
+  const list = t.mock.method(f.actAs, "list");
+  const child = (id: string, parentThreadId: string, status: string, activeRunId: string | null) => ({
+    ...nativeThread(id), projectId: "calendar", status, activeRunId,
+    lineage: { relationshipToParent: "subagent", parentThreadId },
+  });
+  const snapshot = { kind: "snapshot", snapshot: { projects: [], threads: [
+    ...Array.from({ length: 900 }, (_, i) => ({ ...nativeThread(`other-${i}`), projectId: "calendar" })),
+    ...Array.from({ length: 300 }, (_, i) => ({
+      ...child(`settled-${i}`, root, "completed", null),
+      settledAt: "2026-12-03T22:00:00Z", settledOverride: "settled",
+    })),
+    child("running", root, "running", "active-run"),
+    child("nested", "running", "running", "nested-run"),
+    child("persona-worker", "persona-thread-0", "running", "persona-run"),
+  ] } };
+  const elapsed = [];
+  const shelves = [];
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    onItem(snapshot);
+    const workers = f.threads.composerWorkers("coordinator")?.map(({ threadId, rootThreadId }) => [threadId, rootThreadId]);
+    elapsed.push(performance.now() - start);
+    const settled = f.threads.settledWorkers(bot, "host");
+    shelves.push(performance.now() - start);
+    assert.equal(settled?.length, 300);
+    assert.deepEqual(workers, [["running", root], ["nested", root], ["persona-worker", "persona-thread-0"]]);
+  }
+  if (process.env.TOT_PROJECT_CHAT_BENCHMARK) {
+    const print = (times: number[]) => times.map((ms) => ms.toFixed(1)).join(", ");
+    t.diagnostic(`shell snapshot → exact worker status, ms: ${print(elapsed)}`);
+    t.diagnostic(`shell snapshot → settled results, ms: ${print(shelves)}`);
+  }
+  assert.ok(list.mock.callCount() <= 10, `persona directory was reread ${list.mock.callCount()} times across five snapshots`);
+});
+
 test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
@@ -1881,9 +1934,9 @@ test("settled project history follows native events and never lists dismissed or
     { ...settled, id: "helper", lineage: { ...settled.lineage, parentThreadId: worker.id } },
   ] } });
   assert.deepEqual(inventory(), [{ threadId: "saved", title: "Saved notes" }]);
-  assert.deepEqual(f.threads.settledWorkers(bot, "different-host"), []);
+  assert.equal(f.threads.settledWorkers(bot, "different-host"), null);
   update({ ...worker, settledAt: "2026-12-04T22:00:00Z", settledOverride: "settled" });
-  assert.deepEqual(inventory().map(({ threadId }) => threadId), ["layout", "saved"]);
+  assert.deepEqual(inventory()?.map(({ threadId }) => threadId), ["layout", "saved"]);
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
   update({ ...worker, settledAt: null, settledOverride: "active" });
   emit({ kind: "thread.removed", location: "active", threadId: "saved" });

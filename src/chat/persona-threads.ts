@@ -395,6 +395,7 @@ export class PersonaThreads {
     if (coordinatorThreadId && !this.live) this.listen();
     const workers = this.workspaceWorkers;
     if (!workers) return null;
+    const ownerOf = this.actAs.threadOwnerLookup();
     return [...workers].flatMap(([threadId, worker]) => {
       const { status, paused, attention, activeRunId } = worker.run;
       if (status !== "running" || !activeRunId || paused || attention) return [];
@@ -405,14 +406,14 @@ export class PersonaThreads {
         root = workers.get(root)!.parent;
       }
       if (ancestors.has(root)) return [];
-      const owner = this.actAs.threadOwner(root);
+      const owner = root === coordinatorThreadId ? undefined : ownerOf(root);
       if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) return [];
       return [{ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" }];
     });
   }
 
   settledWorkers(bot: Pick<Persona, "id" | "projectId">, environmentId: string) {
-    if (!bot.projectId || this.live?.environmentId !== environmentId) return [];
+    if (!this.workspaceWorkers || !bot.projectId || this.live?.environmentId !== environmentId) return null;
     const roots = new Set(registeredProjectBotThreads(this.main.store, this.actAs, bot.id, bot.projectId));
     return [...this.settledWorkerShells.values()]
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
@@ -1363,18 +1364,18 @@ export class PersonaThreads {
       .some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
   }
 
-  private needsBackgroundRelay(thread: ShellThread) {
+  private needsBackgroundRelay(thread: ShellThread, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>) {
     if (thread.deletedAt) return false;
-    const owner = this.actAs.threadOwner(thread.id);
+    const owner = ownerOf(thread.id);
     return Boolean(owner && (owner.projectBot || (!thread.activeRunId && thread.pullRequests?.length)));
   }
 
-  private liveProjectWorker(thread: ShellThread, state: WorkspaceWorker | null): LiveProjectWorker | undefined {
+  private liveProjectWorker(thread: ShellThread, state: WorkspaceWorker | null, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>): LiveProjectWorker | undefined {
     if (!state || !state.parent.startsWith("tot-project-bot:")) return;
     const { parent: parentThreadId, run } = state;
     const { status, attention, paused, heldQueueCount } = run;
     if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused)) return;
-    const owner = this.actAs.threadOwner(parentThreadId);
+    const owner = ownerOf(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
     return {
       threadId: thread.id,
@@ -1395,7 +1396,7 @@ export class PersonaThreads {
     };
   }
 
-  private observeOwnedRecency(item: ShellEvent, environmentId: string | undefined) {
+  private observeOwnedRecency(item: ShellEvent, environmentId: string | undefined, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>) {
     if (!environmentId || this.main.store.get("chat-t3-runtime")?.environmentId !== environmentId)
       return;
     if (item.kind !== "snapshot" && item.kind !== "thread.updated") return;
@@ -1404,7 +1405,7 @@ export class PersonaThreads {
       : [item.thread];
     const registered = new Set(this.actAs.projectBots().flatMap((bot) => bot.projectId ? [bot.projectId] : []));
     const recency = ownedShellProjectActivity(environmentId, threads, registered, (id) => {
-      const owner = this.actAs.threadOwner(id);
+      const owner = ownerOf(id);
       return owner?.projectBot ? owner.projectId : undefined;
     });
     if (Object.keys(recency.latestByProject).length &&
@@ -1420,9 +1421,9 @@ export class PersonaThreads {
     return true;
   }
 
-  private observeProjectWorkerActivity(item: ShellEvent) {
+  private observeProjectWorkerActivity(item: ShellEvent, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>) {
     const observeBot = (thread: ShellThread) => {
-      const owner = this.actAs.threadOwner(thread.id);
+      const owner = ownerOf(thread.id);
       if (!owner || (owner.projectBot && owner.projectId !== thread.projectId)) return false;
       const reply = thread.latestVisibleMessage;
       const replyChanged = !owner.projectBot && !thread.activeRunId && reply?.role === "assistant" &&
@@ -1440,7 +1441,7 @@ export class PersonaThreads {
       return true;
     };
     const observeBrowser = (thread: ShellThread) => {
-      const owner = this.actAs.threadOwner(
+      const owner = ownerOf(
         thread.lineage.relationshipToParent === "subagent"
           ? thread.lineage.parentThreadId ?? ""
           : thread.id,
@@ -1467,7 +1468,7 @@ export class PersonaThreads {
         if (state) this.workspaceWorkers.set(thread.id, state);
         const settled = settledWorkerShell(thread);
         if (settled) this.settledWorkerShells.set(thread.id, settled);
-        const worker = this.liveProjectWorker(thread, state);
+        const worker = this.liveProjectWorker(thread, state, ownerOf);
         if (worker) workers.set(worker.threadId, worker);
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
@@ -1500,7 +1501,7 @@ export class PersonaThreads {
         else this.workspaceWorkers?.delete(item.thread.id);
       }
       const changedBot = item.location === "active" ? observeBot(item.thread) : this.liveProjectBotPhases.delete(item.thread.id);
-      const worker = this.liveProjectWorker(item.thread, state);
+      const worker = this.liveProjectWorker(item.thread, state, ownerOf);
       if (!worker) {
         if (workers.delete(item.thread.id) || changedWorker || changedSettled || changedBot) this.actAs.changed();
       } else if (JSON.stringify(worker) !== JSON.stringify(workers.get(worker.threadId))) {
@@ -1533,16 +1534,20 @@ export class PersonaThreads {
             // Repository enrichment snapshots carry project metadata, with no thread inventory.
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
+            // All shell consumers see the same registrations without reopening persona files per thread.
+            const ownerOf = item.kind === "snapshot"
+              ? this.actAs.threadOwnerLookup()
+              : (id: string) => this.actAs.threadOwner(id);
             this.projectWork.update(live, live.environmentId, item);
-            this.observeOwnedRecency(item, live.environmentId);
-            this.observeProjectWorkerActivity(item);
+            this.observeOwnedRecency(item, live.environmentId, ownerOf);
+            this.observeProjectWorkerActivity(item, ownerOf);
             if (item.kind === "snapshot") {
               if (this.watchedThreads.size) this.fullCheckPending = true;
               for (const thread of item.snapshot.threads)
-                if (this.needsBackgroundRelay(thread))
+                if (this.needsBackgroundRelay(thread, ownerOf))
                   this.dirtyThreads.add(thread.id);
             } else if (item.kind === "thread.updated" && (
-              this.watchedThreads.has(item.thread.id) || this.needsBackgroundRelay(item.thread)
+              this.watchedThreads.has(item.thread.id) || this.needsBackgroundRelay(item.thread, ownerOf)
             )) {
               this.dirtyThreads.add(item.thread.id);
               if (item.thread.title) this.titles.set(item.thread.id, item.thread.title);

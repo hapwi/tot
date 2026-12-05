@@ -111,7 +111,7 @@ fn settled_project_worker_opens_the_exact_read_only_thread() {
         press(&mut rt, "team-settled/settled-layout");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Worker { project: "notes".into(), thread: "settled-layout".into() });
-        assert!(matches!(rt.state.target(), crate::History::Thread(thread, false) if thread == "settled-layout"));
+        assert!(matches!(rt.state.target(), crate::History::OwnedWorker { thread, .. } if thread == "settled-layout"));
         assert_eq!(rt.state.worker_title, "Polish the navigation layout");
         assert!(find(&rt, "message").is_none());
         assert!(find(&rt, "worker-header-delete").is_none());

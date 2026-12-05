@@ -1,11 +1,29 @@
 use super::*;
 
 pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
-    if project.settled_workers.is_empty() {
+    let workers = project.settled_workers();
+    if workers.is_empty() {
         return None;
     }
+    let expanded = s.expanded_settled.contains(&project.id);
+    let id = project.id.clone();
+    let header = row().key("team-settled-toggle").w_full()
+        .min_h(if s.embedded { 44. } else { 28. })
+        .px(8.).gap(6.).items_center().radius(7.)
+        .hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").label(format!("Settled, {}", workers.len())).expanded(expanded)
+        .focusable(true).press_on_return()
+        .on_press(move |s: &mut State| {
+            if !s.expanded_settled.remove(&id) { s.expanded_settled.insert(id.clone()); }
+        })
+        .child(label("Settled", SECTION, c.muted))
+        .child(label(&workers.len().to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary));
+    let section = col().key("team-settled").gap(5.).w_full().pt(15.).child(header);
+    if !expanded { return Some(section); }
     let mut group = well(col(), c, 11.).w_full().gap(2.).padding(3.);
-    for worker in &project.settled_workers {
+    for worker in workers {
         let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
         let selected = s.page == page;
         let title = worker.task_title();
@@ -24,9 +42,5 @@ pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
             });
         group = group.child(if selected { selected_fill(item, c) } else { item });
     }
-    Some(col().key("team-settled").gap(5.).w_full().pt(15.)
-        .child(row().px(8.).gap(6.).items_center()
-            .child(label("Settled", SECTION, c.muted))
-            .child(label(&project.settled_workers.len().to_string(), META, c.muted)))
-        .child(group))
+    Some(section.child(group))
 }
