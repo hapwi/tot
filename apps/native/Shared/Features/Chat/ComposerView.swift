@@ -92,9 +92,6 @@ struct ComposerView: View {
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { dictation.cancel() }
         }
-        .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil }, set: { if !$0 { dictation.notice = nil } })) {
-            Button("OK") { dictation.notice = nil }
-        } message: { Text(dictation.notice ?? "") }
         .onChange(of: store.composerFocusRequest) { _, _ in
             focusEditor()
         }
