@@ -489,6 +489,7 @@ mod imp {
             stack.show();
             let active = Rc::new(std::cell::Cell::new(None));
             let header = gtk::HeaderBar::new();
+            header.set_title(Some("Tot Browser"));
             header.set_show_close_button(true);
             let address = gtk::Entry::new();
             address.set_width_chars(42);

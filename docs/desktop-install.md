@@ -155,7 +155,11 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 ## Package assets locally
 
-The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser is embedded on X11 or XWayland. If Tot cannot connect to XWayland, it opens pages in a separate Tot Browser window on native Wayland. Browser tools work in both modes. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+
+Tot embeds the Work browser when its desktop window runs on X11 or XWayland. By default Tot uses X11 if the launch environment provides a reachable `DISPLAY`, even in a Wayland session. On native Wayland, WebKitGTK needs a GTK container and cannot attach to Tot's Rune window. The Work tab then controls a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
+
+To require the embedded mode on your next launch, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. This requires that the launcher inherit a working `DISPLAY`. The override fails explicitly if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to require native Wayland instead.
 
 If an X post or another site cannot play video in Tot on Linux, run
 `tot-desktop --check-browser-media`, or pass the same flag directly to the AppImage.
