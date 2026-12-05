@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.15.1
+
 ### Chat
 
 - Main Tot keeps queued user messages in order when a new message arrives during a reply.
