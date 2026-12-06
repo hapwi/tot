@@ -1085,11 +1085,12 @@ struct PhoneChannelView: View {
 
     private func observeMessages(_ items: [WorkerTranscript.Item]) {
         guard let api = store.api, let thread = reference else { return }
+        let conversation = thread.environmentId.map { ConversationTarget(environmentId: $0, threadId: thread.threadId) }
         let received = Dictionary(items.compactMap { item in item.clientRequestId.map { ($0, item) } },
                                   uniquingKeysWith: { _, next in next })
         outgoing.removeAll { echo in
             guard let item = received[echo.id], echo.isAcknowledged(by: item) else { return false }
-            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
+            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api, conversation: conversation)
             return true
         }
         guard let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
