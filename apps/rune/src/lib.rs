@@ -3,6 +3,8 @@ mod attachments;
 mod appearance;
 mod browser;
 mod browser_engine;
+#[cfg(target_os = "linux")]
+mod gtk_host;
 mod decisions;
 #[cfg(not(target_os = "ios"))]
 mod dictation;
@@ -2738,8 +2740,21 @@ fn run_desktop_window(
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app, quit)
     } else {
-        app.try_run()
+        run_desktop_app(app)
     }
+}
+
+fn run_desktop_app(app: App<State>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !rune::is_headless() && browser::capability() == browser::Capability::NativeWindow {
+        match gtk_host::probe().map_err(|error| error.to_string()).and_then(|gpu| {
+            gtk_host::initialize().map(|()| gpu)
+        }) {
+            Ok(gpu) => return gtk_host::run(app, gpu),
+            Err(error) => eprintln!("tot-rune: Using the native browser companion: {error}"),
+        }
+    }
+    app.try_run()
 }
 
 // Closing the host window must keep the service reachable from paired devices. Quit is explicit.
@@ -2777,7 +2792,7 @@ fn run_hosting_window(
         _ => {}
     });
     if cfg!(target_os = "linux") || tray.is_ok() {
-        app.keep_running().try_run()
+        run_desktop_app(app.keep_running())
     } else {
         // Keep the app reachable if macOS could not create its tray item.
         app.on_close_request(|_, tx| {

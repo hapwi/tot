@@ -1,29 +1,44 @@
 # Linux browser embedding
 
-Tot embeds WebKitGTK in the Rune window on X11 and XWayland. The page is a real X child with native keyboard and pointer input. It is not a screenshot or a remote stream. Native Wayland keeps the same WebKit browser in a separate GTK window named **Tot Browser**. Both modes use the existing device-local browser profile and keep the tab, site data, and control binding on the same device. Display selection and network settings are unchanged.
+Tot embeds system WebKitGTK in the Work area. X11 and XWayland still use a native X child window. On supported native Wayland sessions, GTK owns the Tot window and WebKit widget. Rune renders the rest of the app on a GPU-backed subsurface on the same Wayland connection. The page is not captured as an image, and native WebKit input, profiles and page permissions stay with WebKit.
 
-## Why Wayland differs
+## Native Wayland startup and recovery
 
-Rune owns its top-level window through Winit. Wry can create an X11 child for Rune, but its Wayland API builds WebKit inside a GTK container. GTK and Winit open their own connections to the Wayland compositor. A surface ID from one connection cannot be used as a subsurface parent on the other. A transient window can be associated with a parent, but it is still a separate window.
+Before starting the GTK host, Tot checks for Wayland subsurfaces, presentation feedback, and a GPU swapchain that supports copying to a transparent surface. If the check fails, Tot starts the existing Rune window and **Tot Browser** companion. Sessions that advertise a touchscreen at launch also use the companion. In the isolated fixture, WebKitGTK 2.54.3 stopped processing mouse clicks after a compositor cancelled a touchscreen gesture. This reproduced in a plain GTK3 WebKit window without Tot. Keeping those sessions on the companion avoids introducing new cancellation cases when Rune covers a page. No display selection, profiles, or network settings change.
 
-T3 Tot Checker (`c127d26b49`) has a different boundary. `HostedBrowserWebview.tsx` places an Electron `<webview>` inside the app's own Chromium renderer. `DesktopWindow.ts` requires a registered browser partition, a sandbox, and context isolation for that guest. This keeps the page inside the application without importing a foreign toolkit window. Copying that design into Rune would require changing the app window or browser engine and would not reuse Tot's WebKit profiles.
+The presentation and input paths use the same clipping geometry. An event can reach the browser only where the latest layout and the last compositor-confirmed frame both expose it. Touch and touchpad gestures keep their original owner. If Rune covers a browser gesture in progress, GTK cancels it rather than delivering the rest underneath the cover.
 
-The GTK-owned proof of concept showed that WebKit can embed when GTK owns the window. It did not show that GTK can host Rune's window, input, and accessibility tree. A GTK-owned Rune backend would need its own keyboard, IME, drag and drop, accessibility, and scaling verification. Rendering offscreen and forwarding input would also need to replace native widget behavior, so Tot does not use that approach.
+If the drawable or GPU is lost after startup, Tot parks the browser widget while rebuilding the Rune surface. The WebKit view and profile stay alive. Tot reattaches it after the compositor confirms a frame. If the automatic attempts fail, use **Graphics unavailable. Retry**. Tot does not reopen the browser in a second window midway through the session.
 
-References are [Wry 0.58 child view support](https://docs.rs/wry/0.58.0/wry/struct.WebViewBuilder.html#method.build_as_child), [the Wayland core protocol](https://wayland.freedesktop.org/docs/html/apa.html), and [Electron's guest view](https://www.electronjs.org/docs/latest/api/webview-tag).
+Rune controls and the WebKit page are reachable from the GTK application's AT-SPI tree. Password autofill and floating pages remain unavailable on native Wayland. This change does not alter the existing X11 or XWayland policies.
 
-## Reproduce on a private display
+## Why this architecture
 
-Start a development build on an isolated X server or headless compositor. Give each run temporary XDG directories and a separate `TOT_RUNE_BROWSER_DATA` directory. Use a loopback page with a labeled text field and a form that reports its value and `event.isTrusted`. Do not use an installed Tot binary or a signed-in profile.
+A Winit surface cannot serve as a parent for a GTK widget that uses another Wayland connection. A transient window still counts as a second window. The GTK-owned Rune bridge avoids both problems. It uses locally maintained copies of the two pinned crates that own the necessary runtime and Unix accessibility interfaces. See [dependency provenance](../vendor/rune/UPSTREAM.json).
 
-- On X11 and XWayland, open the page in Work, click the text field, then move the pointer over Tot's sidebar without clicking. Type and press Enter. The page should receive a trusted submission. Click in the Tot composer and confirm that subsequent text appears there. Return to the page and press **Ctrl+E**. Confirm that Work closes and Tot receives keyboard input.
-- On native Wayland, open the same page and confirm the compositor lists two separate top-level windows. Tile the windows side by side at 2× scale and set the browser window to 360 logical pixels wide. Compare the page's `innerWidth` with the compositor's window width. Type and submit using native input, then close Work and confirm that the companion hides.
-- Run the ignored WebKit background-page regression on an isolated display. It checks semantic observations and actions, password-field redaction, background visibility, and recovery after terminating the WebKit page process.
+The read-only T3 Tot Checker reference at `57685580655809ce1c67c8cf0ae8350fede3188d` takes a similar ownership approach through Electron. `HostedBrowserWebview.tsx` uses a Chromium guest in the desktop renderer, and the main process requires a registered partition, sandboxing and context isolation. Tot retains system WebKitGTK instead of switching engines or sharing an Electron session.
+
+## Verify on a private display
+
+Use a development binary, a private compositor or X server, a private session bus, temporary XDG directories, and a separate `TOT_RUNE_BROWSER_DATA`. Seed a browser favorite pointing to a loopback test page with a labeled form. Use native input and record the form value and `event.isTrusted` on submit. Do not use a signed-in profile or an installed binary.
+
+- On native Wayland, count the compositor's visible toplevels. Without a touchscreen seat, opening Work on the test page must leave one Tot toplevel. Check typing, Tab focus and wheel in the page, then open a Rune menu over the same region and repeat. The covered page must not receive those events.
+- Advertise touchscreen capability for the fixture seat. Tot must select the companion before GTK starts. With `TOT_RUNE_GTK_FIXTURE_HOST_TOUCH=1` in a debug build, the hosted touch check can run separately. A touch started in the page and moved under Rune's menu must cancel. To requalify the platform, cancel an actual compositor touch in a standalone GTK3 WebKit view and verify the next native mouse click still reaches the document.
+- Use a native AT-SPI client to activate Work and New browser tab, and find the labeled form under the same GTK application as the Rune controls. Close Work. The form must leave the accessible tree. Reopen Work and check that its value survived.
+- Suppress `wp_presentation` in the fixture compositor. Check for the startup fallback before the GTK host activates, two toplevels once Work opens, and trusted input in **Tot Browser**.
+- Set `TOT_RUNE_GTK_FIXTURE_LOSE_GPU` to a delay in milliseconds in a debug build. After the first trusted submission, wait for the device loss and replacement frame. The page must still contain the form value without another navigation and accept a second trusted submission. The toplevel count must stay one.
+- Repeat the trusted submission on X11 and XWayland. Moving the pointer over Tot without clicking must not steal keyboard focus. Verify that Work closes with **Ctrl+E** and that the page cannot navigate to or open a local file. Check profile persistence using the same disposable profile across app launches.
+
+The targeted WebKit regression exercises a background page, password-field redaction and recovery after terminating the WebKit page process.
 
 ```sh
 cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib native_linux_browser_acts_on_a_background_page_and_recovers -- --ignored
 ```
 
-On isolated Sway 1.12 with WebKitGTK 2.54.3, the embedded XWayland page accepted trusted input at display scales of 1× and 1.5×. At 2× on native Wayland, the narrower toolbar reduced the clipped 580px page layout to 360px, matching the width allotted by the compositor. Xvfb also accepted trusted input in the X11 child with the pointer over Rune.
+Use the stock widget below in the same private Wayland compositor and session bus. Have the loopback page record trusted `pointerdown`, `touchstart` and `touchcancel` events. Start a touchscreen sequence on the page and cancel it with the compositor's `wl_touch.cancel`; a JavaScript event would not exercise the failing input path. In the failing setup a physical mouse click registered before cancellation, and none registered after it. Re-enable embedding for touchscreen seats only after repeating that sequence and the hosted occluder test on a supported WebKitGTK build.
 
-These checks do not establish screen-reader, IME, mixed-DPI, or compositor parity. The T3 Tot Checker comparison is a source comparison, not a runtime acceptance result for Electron.
+```sh
+cc apps/rune/fixtures/wayland-stock-webkit.c -o "$XDG_RUNTIME_DIR/stock-webkit" \
+  $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1)
+GDK_BACKEND=wayland "$XDG_RUNTIME_DIR/stock-webkit" "$FIXTURE_URL"
+```

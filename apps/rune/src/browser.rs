@@ -77,6 +77,11 @@ pub(crate) fn take_emptied() -> bool {
 
 /// Embedding support given how this process was started.
 pub fn capability() -> Capability {
+    #[cfg(target_os = "linux")]
+    if crate::gtk_host::selected() {
+        return Capability::Embedded;
+    }
+
     if cfg!(target_os = "macos") {
         return Capability::Embedded;
     }

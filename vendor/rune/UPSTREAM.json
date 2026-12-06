@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/anomalyco/rune",
+  "commit": "e598e8f9b29460df2595942e1da8cd5388531740",
+  "paths": ["crates/rune", "vendor/accesskit_unix"],
+  "licenses": ["MIT", "Apache-2.0"],
+  "accesskitUnixPublishedSource": {
+    "repository": "https://github.com/AccessKit/accesskit",
+    "commit": "f3026222559c7f5f46d8f25cb7404de68eb149f0",
+    "version": "0.24.1"
+  },
+  "note": "Cargo overrides only these two already-pinned packages. The small workspace manifest points sibling packages at the same Rune commit. No build step fetches patches or regenerates these sources. When updating Rune, resync these paths against the new pin and review the platform/external_host, renderer and AT-SPI integration before enabling the update."
+}

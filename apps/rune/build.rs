@@ -1,6 +1,9 @@
 use std::path::Path;
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_wayland_host();
+    }
     println!("cargo:rerun-if-env-changed=TOT_APP_VERSION");
     let pkg_json = Path::new("../../package.json");
     println!("cargo:rerun-if-changed={}", pkg_json.display());
@@ -29,4 +32,18 @@ fn main() {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
 
     println!("cargo:rustc-env=TOT_APP_VERSION={version}");
+}
+
+fn build_wayland_host() {
+    let sources = Path::new("src/gtk_host/native");
+    println!("cargo:rerun-if-changed={}", sources.display());
+    let gtk = pkg_config::probe_library("gtk+-3.0").expect("GTK 3 development files");
+    let wayland = pkg_config::probe_library("wayland-client").expect("Wayland client development files");
+    cc::Build::new()
+        .includes(gtk.include_paths)
+        .includes(wayland.include_paths)
+        .include(sources)
+        .files(["gtk_bridge.c", "presented_pane.c", "presentation-time-protocol.c"].map(|p| sources.join(p)))
+        .flag_if_supported("-Wno-unused-parameter")
+        .compile("tot_wayland_host");
 }
