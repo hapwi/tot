@@ -3052,7 +3052,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
     endpoint
 }
 
-fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+pub(crate) fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     let start = Instant::now();
     while !done(&rt.state) {
         assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
@@ -5828,31 +5828,21 @@ fn worker_first_readable_text_fixture() {
         thread::sleep(Duration::from_millis(30));
     }
     open(&mut rt, "rapid");
-    if find(&rt, "worker-log-toggle").is_some() {
-        assert!(rt.state.messages.iter().all(|message| message.worker_activity.is_none()));
-        assert!(rt.state.worker_log.page.is_none());
-        assert!(find(&rt, "worker-log-panel").is_none());
+    if rt.state.messages.iter().all(|message| message.worker_activity.is_none()) {
+        assert!(find(&rt, "worker-log-toggle").is_none());
         let latest = rt.state.messages.last().unwrap().id.clone().unwrap();
+        pump(&mut rt, "inline work activity", |s| !s.worker_log.segments.is_empty());
+        assert!(rt.state.worker_log.segments[0].rows.iter().any(|message| message.worker_activity.is_some()));
         assert!(find(&rt, &format!("entry/{latest}")).is_some());
-        press(&mut rt, "worker-log-toggle");
-        pump(&mut rt, "worker activity", |s| s.worker_log.page.is_some());
-        assert!(find(&rt, "worker-log-panel").is_some());
-        assert!(rt.state.worker_log.page.as_ref().unwrap().messages.iter().any(|message| message.worker_activity.is_some()));
-        settle(&mut rt);
-        let [x, y, w, h] = find(&rt, "worker-log-earlier").unwrap();
-        let hit = rt.element_at_with(x + w / 2., y + h / 2., rune::Pick::new().interactive(true));
-        assert_eq!(hit.as_ref().and_then(|hit| hit.key()), Some("worker-log-earlier"), "activity control at {:?}: {hit:?}", [x, y, w, h]);
-        press(&mut rt, "worker-log-earlier");
-        assert!(rt.state.worker_log.previous, "Earlier activity did not handle the click");
+        let Some(HistoryCursor::Thread(position)) = rt.state.worker_log.segments[0].older else {
+            panic!("long worker must be paginated");
+        };
+        let earlier = format!("worker-activity-before/{position}/action");
+        press(&mut rt, &earlier);
+        assert!(rt.state.worker_log.pending(), "earlier activity did not handle the click");
         pump(&mut rt, "earlier activity", |s| !s.worker_log.pending());
         assert!(rt.state.worker_log.error.is_none());
-        assert!(find(&rt, "worker-log-latest").is_some());
-        settle(&mut rt);
-        press(&mut rt, "worker-log-toggle");
-        assert!(!rt.state.worker_log.open, "Activity did not close");
-        settle(&mut rt);
-        assert!(find(&rt, "worker-log-panel").is_none());
-        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        assert!(find(&rt, &earlier).is_none());
         if rt.state.older_messages.is_empty() {
             press(&mut rt, "load-earlier");
             pump(&mut rt, "earlier messages", |s| !s.older_messages.is_empty());

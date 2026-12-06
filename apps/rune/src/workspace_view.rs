@@ -28,6 +28,8 @@ pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod merge_events;
 mod worker_activity;
+#[cfg(test)]
+mod worker_activity_fixture;
 mod worker_header;
 mod persona_icons;
 pub(crate) mod composer_stash;
@@ -735,6 +737,12 @@ fn conversation_shown_under_work_area(s: &State) -> bool {
 
 pub(crate) fn conversation_shown(s: &State) -> bool {
     conversation_shown_under_work_area(s) && (!s.work_area || s.work_area_state.bench.split())
+}
+
+pub(crate) fn worker_transcript_shown(s: &State) -> bool {
+    conversation_shown(s) || (conversation_shown_under_work_area(s) && s.work_area
+        && work_area_view::mini_chat_shown(&s.work_area_state, s.narrow.get())
+        && !s.work_area_state.mini_chat.minimized && !s.work_area_state.reveal.lingering())
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -2412,9 +2420,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
+    let compact_actions = header_width < 425.;
+    let mut worker_actions = in_worker
+        .then(|| worker_header::actions(s, project, worker, &c))
+        .flatten();
     if !split && in_worker {
         let (target, name) = project.map_or((Page::Main, "Tot"), |p| (Page::Project(p.id.clone()), p.name.as_str()));
-        header_col = header_col.child(recessed(
+        let back = recessed(
             row()
                 .key("open-project")
                 .h(if s.embedded { 44. } else { WORKER_BACK_H })
@@ -2422,7 +2434,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.)
                 .role("button")
                 .label(project.map_or_else(|| "Back to Tot".into(), |p| format!("Open project {}", p.name)))
-                .focusable(true)
+                .focusable(true).press_on_return()
                 .on_press(move |s: &mut State| s.open(target.clone()))
                 .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15))
                 .child(mark(s, project, 16., &c))
@@ -2433,7 +2445,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .max_lines(1),
                 ),
             &c,
-        ));
+        );
+        let tools = row().gap(8.).items_center()
+            .children(if compact_actions { None } else { worker_actions.take() })
+            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c)));
+        header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
+            .items_center().child(back).child(el().grow(1.)).child(tools));
     }
 
     // Worker task titles may span several lines. Project identity stays on one line.
@@ -2542,23 +2559,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         heading = heading.child(el().grow(1.));
     }
-    let compact_actions = header_width < 425.;
-    let mut worker_actions = in_worker
-        .then(|| worker_header::actions(s, project, worker, &c))
-        .flatten();
     if !compact_actions {
         heading = heading.children(worker_actions.take().map(El::self_center));
     }
-    let worker_log_thread = match &s.page {
-        Page::Worker { thread, .. } => Some(thread.as_str()),
-        _ => None,
-    };
-    let mut log_toggle = worker_log_thread.filter(|_| !mini)
-        .map(|thread| worker_activity::log_toggle(s, thread, &c));
-    if !compact_actions {
-        heading = heading.children(log_toggle.take());
-    }
-    if !split && let Some(roster) = roster.as_ref() {
+    if !in_worker && !split && let Some(roster) = roster.as_ref() {
         heading = heading.child(open_team_button(s, roster, &c));
     }
     if matches!(s.page, Page::Project(_))
@@ -2585,9 +2589,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
         else { header.items_center() };
     let header_col = header_col.child(heading).children(
-        (worker_actions.is_some() || log_toggle.is_some()).then(|| row().w_full()
-            .pl(worker_status_slot + heading_gap).gap(6.).items_center()
-            .children(worker_actions).children(log_toggle)),
+        worker_actions.map(|actions| row().w_full()
+            .pl(worker_status_slot + heading_gap).child(actions)),
     );
     let header = header.child(header_col);
 
@@ -2711,7 +2714,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if s.history_error.is_none() {
         let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
             Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
-        } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
+        } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty()
+            && (!matches!(s.page, Page::Worker { .. }) || (!s.worker_log.pending()
+                && s.worker_log.segments.is_empty() && s.worker_log.error.is_none()))
+        {
             if s.older.is_some() {
                 Some(("worker-history-filtered", "No visible messages in this page. Load earlier to keep looking."))
             } else {
@@ -2724,8 +2730,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     let project_chat = matches!(s.page, Page::Project(_));
-    let mut entries = s.older_messages.iter().chain(&s.messages)
-        .take(if opening { 0 } else { usize::MAX }).enumerate().peekable();
+    let (worker_rows, activity_gaps) = if in_worker && !opening {
+        worker_activity::transcript(s)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut activity_gaps = activity_gaps.into_iter().peekable();
+    let worker_view = in_worker && !opening;
+    let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
+        .chain(worker_rows).enumerate().peekable();
     let outgoing = s.outbox.entries(&s.page);
     let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
         let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
@@ -2758,12 +2771,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
             rendered_entries += 1;
         }
+        if activity_gaps.peek().is_some_and(|(first, _)| first.worker_order() <= message.worker_order()) {
+            let (_, cursor) = activity_gaps.next().unwrap();
+            transcript = transcript.children(worker_activity::history_row(s, Some(cursor), column, &c));
+            previous_speaker = None;
+            rendered_entries += 1;
+        }
         let entry = entry_key(message, index);
         if in_worker && let Some(first) = &message.worker_activity {
             let run = message.thread_run();
             let mut activity = vec![first];
             while run.is_some() && entries.peek().is_some_and(|(_, next)| {
                 next.thread_run() == run && next.worker_activity.is_some()
+                    && !activity_gaps.peek().is_some_and(|(first, _)| first.worker_order() <= next.worker_order())
                     && !next.id.as_ref().is_some_and(|id| s.worker_page_seams.contains(id))
             }) {
                 activity.push(entries.next().unwrap().1.worker_activity.as_ref().unwrap());
@@ -2930,6 +2950,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
+    if worker_view {
+        transcript = transcript.children(worker_activity::history_row(s, None, column, &c));
+    }
     if in_worker && !opening && !latest_has_live_work && s.history_error.is_none()
         && let Some(status @ ("Starting" | "Working")) = s.worker_response_status()
     {
@@ -3010,10 +3033,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     stage = stage.children(activity.map(|card| {
         card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
     }));
-    if let Some(thread) = worker_log_thread.filter(|_| s.worker_log.open) {
-        stage = stage.child(worker_activity::log_panel(s, thread, (panel_width - 24.).clamp(180., 400.), &c)
-            .pin(None, Some(10.), Some(12.), Some(12.)).raise());
-    }
     // Keyed so it keeps its identity when the rail beside it mounts or unmounts, and moves
     // with it rather than cross-fading as a new pane.
     let mut body = col()
@@ -3329,10 +3348,6 @@ fn mini_chat_header(
     let close = small("mini-chat-close", "Hide mini chat", glyph(&icons::CLEAR, 11., c.secondary), |s| {
         s.work_area_state.mini_chat.open = false;
     });
-    let log = match &s.page {
-        Page::Worker { thread, .. } if !minimized => Some(worker_activity::log_toggle(s, thread, c)),
-        _ => None,
-    };
     row()
         .key("mini-chat-header")
         .w_full()
@@ -3370,7 +3385,6 @@ fn mini_chat_header(
                 })
                 .child(mark(s, project, 22., c)),
         )
-        .children(log)
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 

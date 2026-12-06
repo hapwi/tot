@@ -457,6 +457,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   status: OrchestrationV2TurnItemStatus,
   title: Schema.NullOr(Schema.String),
   workerProgress: Schema.optional(Schema.Literal(true)),
+  workerOrder: Schema.optional(NonNegativeInt),
   workerContext: Schema.optional(Schema.Struct({
     preview: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
     detail: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),

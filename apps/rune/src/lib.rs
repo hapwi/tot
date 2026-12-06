@@ -2102,7 +2102,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
         changed = true;
     }
+    let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
+        .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
+        .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
     if let Some(result) = s.worker_log.poll() {
+        if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
+        if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+            tx.keep_on_screen(row.as_str());
+            tx.keep_on_screen(reply_body_key(row));
+        }
         if let Err(error @ HistoryError::ThreadAccessLost) = result {
             s.clear_thread_history();
             s.history_error = Some(HistoryNotice::Failed(error.message()));
@@ -2391,7 +2399,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if history_retry_at.is_some_and(|at| now >= at) && !s.history_pending() {
         s.load();
     }
+    let activity_visible = matches!(s.page, Page::Worker { .. }) && s.window_actions.visible
+        && s.history_loaded && !s.worker_history_cached && s.transcript_opening.is_none()
+        && workspace_view::worker_transcript_shown(s) && s.history_error.is_none();
+    if activity_visible && !s.worker_log.initialized && !s.worker_log.pending()
+        && let Page::Worker { thread, .. } = &s.page {
+        s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        changed = true;
+    }
     if now >= s.next_read {
+        let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));
+        let refreshing_activity = s.worker_log.running || running;
+        if !s.away_from_latest && !s.worker_log.pending() {
+            s.worker_log.running = running;
+        }
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
@@ -2400,8 +2421,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if !s.history_pending() && !scoped_history_live {
             s.load();
         }
-        if s.worker_log.open && let Page::Worker { thread, .. } = &s.page {
-            s.worker_log.refresh(&s.host, thread, s.wake.clone());
+        if activity_visible && !s.away_from_latest && refreshing_activity
+            && s.worker_log.initialized && s.worker_log.error.is_none()
+            && let Page::Worker { thread, .. } = &s.page {
+            s.worker_log.load(&s.host, thread, None, s.wake.clone());
         }
         s.decisions.refresh_if_idle();
         s.activity.refresh_coordinator_if_idle(&s.host);

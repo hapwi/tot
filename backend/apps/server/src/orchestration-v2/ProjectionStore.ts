@@ -5454,8 +5454,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       readonly item: TimelineIndexItem;
       readonly synthetic?: OrchestrationV2TurnItem;
+      readonly localOrder?: number | undefined;
     };
-    type PositionedTimelineRow = TimelineIndexRow & { readonly position: number };
+    type PositionedTimelineRow = TimelineIndexRow & { readonly position: number; readonly workerOrder?: number | undefined };
     const workerConversationContext = (options: ProjectionTimelinePageOptions) =>
       options.view === "worker-progress" && options.recent && options.beforePosition === undefined &&
       options.itemId === undefined && (options.afterPosition ?? -1) < 0;
@@ -5475,6 +5476,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
         const rows = yield* sql<{
           turn_item_id: string;
+          ordinal: number;
           run_id: string | null;
           node_id: string | null;
           type: OrchestrationV2TurnItem["type"];
@@ -5484,7 +5486,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           tool_name: string | null;
           native_driver: ProviderDriverKind | null;
           native_id: string | null;
-        }>`SELECT turn_item_id, run_id, node_id, type,
+        }>`SELECT turn_item_id, ordinal, run_id, node_id, type,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
           CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id,
@@ -5510,7 +5512,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             nativeItemRef: { driver: row.native_driver, nativeId: row.native_id },
           }),
         }));
-        const local: Array<TimelineIndexRow> = items.map((item) => ({
+        const local: Array<TimelineIndexRow> = items.map((item, i) => ({
+          localOrder: rows[i]?.ordinal,
           sourceThreadId: threadId,
           sourceItemId: item.id,
           visibility: "local",
@@ -5612,6 +5615,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           : yield* decodeTurnItemPayload(payload));
         return {
           position: row.position, sourceThreadId: row.sourceThreadId,
+          ...(row.workerOrder === undefined ? {} : { workerOrder: row.workerOrder }),
           sourceItemId: row.sourceItemId, visibility: row.visibility, item,
         };
       }));
@@ -6067,6 +6071,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             const id = TurnItemId.make(raw.turn_item_id);
             const row = {
               position, sourceThreadId: threadId, sourceItemId: id, visibility: "local" as const,
+              ...(worker || workerMessages ? { workerOrder: raw.ordinal } : {}),
               item: {
                 id, threadId, type: raw.type, runId: null, nodeId: null,
                 ...(raw.created_by === null ? {} : { createdBy: raw.created_by }),
@@ -6112,7 +6117,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             }
             const workerMessages = options.view === "worker-messages";
             const index = yield* readTimelineIndex(threadId, new Set(), options.view === "worker-progress" || workerMessages);
-            const candidates = workerMessages ? index.visible.filter(isWorkerMessageCandidate) : index.visible;
+            const workerView = workerMessages || options.view === "worker-progress";
+            const forked = index.records.thread.forkedFrom?.type === "run";
+            // The message-only cursor counts candidates, not full timeline rows.
+            const ordered = workerView ? index.visible.map((row, position) => ({
+              ...row, workerOrder: forked ? position : row.localOrder,
+            })) : index.visible;
+            const candidates = workerMessages ? ordered.filter(isWorkerMessageCandidate) : ordered;
             const matching = candidates
               .map((row, position) => ({ ...row, position }))
               .filter((row) =>
@@ -7801,8 +7812,11 @@ return (service
         service.getThreadProjection(threadId).pipe(
           Effect.flatMap((projection) => {
             const workerMessages = options.view === "worker-messages";
-            const candidates = workerMessages ? projection.visibleTurnItems.filter(isWorkerMessageCandidate)
-              .map((row, position) => ({ ...row, position })) : projection.visibleTurnItems;
+            const ordered = workerMessages || options.view === "worker-progress"
+              ? projection.visibleTurnItems.map((row) => ({ ...row, workerOrder: row.position }))
+              : projection.visibleTurnItems;
+            const candidates = workerMessages ? ordered.filter(isWorkerMessageCandidate)
+              .map((row, position) => ({ ...row, position })) : ordered;
             const anchor = options.beforeItemId === undefined ? undefined :
               candidates.find((row) => row.sourceItemId === options.beforeItemId)?.position;
             if (options.beforeItemId !== undefined && anchor === undefined)

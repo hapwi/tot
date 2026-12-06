@@ -1131,11 +1131,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.equal(latest.totalItems, count);
           assert.isTrue(latest.hasMore);
           assert.equal(latest.earlierConversation?.item.type, "assistant_message");
+          const inline = yield* read(Number.MAX_SAFE_INTEGER);
+          assert.deepEqual(inline.items, latest.items);
+          assert.isUndefined(inline.earlierConversation);
           const earlier = yield* timed(`${label} earlier`, read(latest.items[0]?.position));
           assert.lengthOf(earlier.items, 50);
           assert.isTrue(earlier.items.some(({ item }) => item.type === "assistant_message"));
           assert.isBelow(earlier.items.at(-1)!.position, latest.items[0]!.position);
           assert.isTrue(earlier.items.some(({ sourceItemId }) => sourceItemId === latest.earlierConversation?.sourceItemId));
+          const messages = yield* store.getTimelinePage(threadId, {
+            view: "worker-messages", recent: true, limit: 8,
+          });
+          const mixedReply = earlier.items.find(({ sourceItemId }) => sourceItemId === messages.items.at(-1)?.sourceItemId);
+          assert.isDefined(mixedReply);
+          assert.equal(mixedReply?.workerOrder, messages.items.at(-1)?.workerOrder);
+          assert.notEqual(mixedReply?.position, messages.items.at(-1)?.position);
           if (baseline) reference = { latest, earlier };
           else assert.deepEqual({ latest, earlier }, reference);
           if (rune && loopback) yield* Effect.promise(() => loopback(rune, store, threadId, baseline));

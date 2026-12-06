@@ -911,6 +911,7 @@ function timelineItem(input: {
   const textTruncated = text !== null && text.length > end;
   return {
     position: input.row.position,
+    ...(input.workerProgress && input.row.workerOrder !== undefined ? { workerOrder: input.row.workerOrder } : {}),
     visibility: input.row.visibility,
     sourceThreadId: input.row.sourceThreadId,
     itemId: input.row.sourceItemId,

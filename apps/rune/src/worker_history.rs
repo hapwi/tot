@@ -128,50 +128,131 @@ impl<T: Send + 'static> ForegroundRead<T> {
     }
 }
 
+use crate::{
+    host::{HistoryCursor, HistoryError, HistoryPage, Host},
+    transcript::Message,
+};
+
+pub(crate) struct ActivitySegment {
+    pub rows: Vec<Message>,
+    pub older: Option<HistoryCursor>,
+}
+
 #[derive(Default)]
 pub(crate) struct WorkerLog {
-    pub open: bool,
-    pub page: Option<crate::host::HistoryPage>,
+    pub segments: Vec<ActivitySegment>,
     pub error: Option<String>,
-    pub previous: bool,
-    read: ForegroundRead<Result<crate::host::HistoryPage, crate::host::HistoryError>>,
+    // None is a tail read, Some is a gap immediately before a loaded segment.
+    pub before: Option<HistoryCursor>,
+    pub initialized: bool,
+    pub running: bool,
+    retained_rows: usize,
+    read: ForegroundRead<Result<HistoryPage, HistoryError>>,
 }
 
 impl WorkerLog {
     pub fn close(&mut self) {
         self.read.cancel();
-        self.open = false;
-        self.page = None;
+        self.segments.clear();
+        self.initialized = false;
+        self.running = false;
+        self.retained_rows = 0;
         self.error = None;
-        self.previous = false;
+        self.before = None;
     }
 
     pub fn pending(&self) -> bool { self.read.is_pending() }
 
-    pub fn refresh(&mut self, host: &crate::host::Host, thread: &str, wake: Option<Waker>) {
-        if self.open && !self.previous && !self.pending() {
-            self.load(host, thread, None, wake);
-        }
-    }
-
-    pub fn load(&mut self, host: &crate::host::Host, thread: &str, before: Option<crate::host::HistoryCursor>, wake: Option<Waker>) {
-        self.open = true;
-        self.previous = before.is_some();
+    pub fn load(&mut self, host: &Host, thread: &str, before: Option<HistoryCursor>, wake: Option<Waker>) {
+        if self.pending() { return; }
+        self.before = before.clone();
         self.error = None;
         let (host, thread) = (host.clone(), thread.to_owned());
         self.read.request_async(async move {
-            host.read_thread(&thread, false, before.as_ref(), None, None, false).await
+            // An explicit upper bound selects the same tail without asking the host
+            // to scan back for the old activity-only window's conversation excerpt.
+            let bound = before.unwrap_or(HistoryCursor::Thread((1 << 53) - 1));
+            host.read_thread(&thread, false, Some(&bound), None, None, false).await
         }, wake);
     }
 
-    pub fn poll(&mut self) -> Option<Result<(), crate::host::HistoryError>> {
-        use crate::host::HistoryError;
+    pub fn poll(&mut self) -> Option<Result<(), HistoryError>> {
         let result = self.read.take(|| Err(HistoryError::Other("Could not start the activity read.".into())))?;
+        self.initialized = true;
         Some(match result {
-            Ok(page) => { self.page = Some(page); Ok(()) }
+            Ok(page) => { self.insert(page); Ok(()) }
             Err(error @ HistoryError::ThreadAccessLost) => Err(error),
             Err(error) => { self.error = Some(error.message()); Ok(()) }
         })
+    }
+
+    fn insert(&mut self, page: HistoryPage) {
+        if page.messages.iter().any(|message| message.worker_order().is_none()) {
+            // These hosts do not provide a common ordering key for the two views.
+            self.error = Some("This Tot host can’t place activity in the transcript.".into());
+            return;
+        }
+        let mut segment = ActivitySegment { rows: page.messages, older: page.older };
+        let insertion = if let Some(cursor) = &self.before {
+            let Some(index) = self.segments.iter().position(|seg| seg.older.as_ref() == Some(cursor)) else { return };
+            // The response is directly adjacent to the loaded segment. Keep its
+            // mounted rows and move the gap to the new cursor.
+            let previous = self.segments.remove(index);
+            self.retained_rows += segment.rows.len();
+            segment.rows.extend(previous.rows);
+            index
+        } else {
+            self.segments.len()
+        };
+        let Some(first) = segment.rows.first().and_then(Message::worker_order) else {
+            if self.before.is_none() { self.segments.clear(); }
+            return;
+        };
+        // A refreshed tail can overlap one or several pages. Keep their prefix,
+        // and keep a real gap visible if a burst moved past the previous tail.
+        let mut at = insertion;
+        let mut prefix = Vec::new();
+        while at > 0 {
+            let prior = &self.segments[at - 1];
+            let overlaps = segment.older.is_none()
+                || prior.rows.last().and_then(Message::worker_order).is_some_and(|last| last >= first);
+            if !overlaps { break; }
+            at -= 1;
+            let prior = self.segments.remove(at);
+            if segment.older.is_some() {
+                let mut before = prior.rows;
+                before.retain(|row| row.worker_order().is_some_and(|order| order < first));
+                if !before.is_empty() {
+                    prefix = before;
+                    segment.older = prior.older;
+                    break;
+                }
+            }
+        }
+        prefix.append(&mut segment.rows);
+        segment.rows = prefix;
+        self.segments.insert(at, segment);
+        if self.before.is_none() {
+            self.trim_tail();
+        }
+    }
+
+    fn trim_tail(&mut self) {
+        // A running worker must not accumulate a log in memory. Only explicitly
+        // requested older rows increase the amount of history we keep mounted.
+        let count = self.segments.iter().map(|segment| segment.rows.len()).sum::<usize>();
+        let mut excess = count.saturating_sub(50 + self.retained_rows);
+        while excess > 0 {
+            let segment = &mut self.segments[0];
+            if excess >= segment.rows.len() {
+                excess -= self.segments.remove(0).rows.len();
+            } else {
+                let Some(position) = segment.rows[excess].worker_position() else { break };
+                segment.older = Some(HistoryCursor::Thread(position));
+                segment.rows.drain(..excess);
+                break;
+            }
+        }
     }
 }
 

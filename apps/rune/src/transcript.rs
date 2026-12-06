@@ -30,6 +30,7 @@ pub struct Message {
     #[serde(default)]
     pub merge_starts_run: bool,
     position: Option<u64>,
+    worker_order: Option<u64>,
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
@@ -182,6 +183,8 @@ impl WorkerActivity {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadItem {
+    worker_order: Option<u64>,
+    position: Option<u64>,
     #[serde(default)]
     streaming: bool,
     #[serde(rename = "type")]
@@ -279,7 +282,8 @@ impl ThreadItem {
             source_thread_id: self.source_thread_id,
             merged_pull_requests: if role == "notification" { self.merged_pull_requests } else { Vec::new() },
             merge_starts_run: role == "notification" && self.merge_starts_run,
-            position: None,
+            position: self.position,
+            worker_order: self.worker_order,
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
             id,
         })
@@ -362,6 +366,14 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
 }
 
 impl Message {
+    pub(crate) fn worker_order(&self) -> Option<(u64, &str)> {
+        Some((self.worker_order?, self.id.as_deref()?))
+    }
+
+    pub(crate) fn worker_position(&self) -> Option<u64> {
+        self.position
+    }
+
     pub(crate) fn thread_run(&self) -> Option<(&str, &str)> {
         Some((self.source_thread_id.as_deref()?, self.run_id.as_deref()?))
     }
