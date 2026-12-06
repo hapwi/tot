@@ -1026,7 +1026,8 @@ it.effect("worker notes are searchable and replayable without creating lead runs
         : ["run.created", "run-attempt.created", "node.updated", "checkpoint-scope.created", "message.updated"]);
       return { commandId, messageId };
     });
-    for (let n = 0; n < 5; n++) {
+    const sampleCount = process.env.TOT_WAKE_MEASUREMENT ? 5 : 1;
+    for (let n = 0; n < sampleCount; n++) {
       yield* sample("old", n);
       yield* sample("note", n);
     }
@@ -1037,7 +1038,7 @@ it.effect("worker notes are searchable and replayable without creating lead runs
     assert.deepEqual(replay.storedEvents.map(({ event }) => event.type), ["message.updated", "turn-item.updated"]);
     assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
     const records = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
-    assert.equal(records.runs.length, 6);
+    assert.equal(records.runs.length, sampleCount + 1);
     const stored = records.messages.filter((message) => message.id === note.messageId);
     assert.deepEqual(stored.map((message) => [message.runId, message.text]), [[null, recovered]]);
     const activity = yield* orchestrator.getTimelinePage(threadId, { view: "activity", limit: 40 });

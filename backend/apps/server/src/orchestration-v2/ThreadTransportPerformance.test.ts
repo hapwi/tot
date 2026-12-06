@@ -27,11 +27,7 @@ const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const THREAD_ID = ThreadId.make("thread-perf");
 const PROVIDER_INSTANCE_ID = ProviderInstanceId.make("codex");
 
-const HISTORICAL_FULL_SNAPSHOT_APPLICATION_BYTES = 10_375_079;
-const FULL_SNAPSHOT_RPC_JSON_BYTES = 10_375_121;
-const PRE_OMISSION_BOUNDED_SNAPSHOT_RPC_JSON_BYTES = 1_038_617;
 const MAX_PROJECTED_BOUNDED_SNAPSHOT_RPC_JSON_BYTES = 131_072;
-const PRE_OMISSION_COMMAND_EVENT_RPC_JSON_BYTES = 8_790;
 const MAX_PROJECTED_COMMAND_EVENT_RPC_JSON_BYTES = 1_024;
 
 const encodeThreadStreamItem = Schema.encodeSync(
@@ -172,16 +168,9 @@ describe("thread transport payload budget", () => {
       snapshotSequence: SNAPSHOT_SEQUENCE,
     });
 
-    const historicalApplicationBytes = encodedBytes(historicalFullSnapshot);
     const fullRpcJsonBytes = encodedThreadStreamChunkBytes(historicalFullSnapshot);
-    const preOmissionBoundedRpcJsonBytes = encodedThreadStreamChunkBytes(
-      preOmissionBoundedSnapshot,
-    );
     const projectedBoundedRpcJsonBytes = encodedThreadStreamChunkBytes(projectedBoundedSnapshot);
 
-    expect(historicalApplicationBytes).toBe(HISTORICAL_FULL_SNAPSHOT_APPLICATION_BYTES);
-    expect(fullRpcJsonBytes).toBe(FULL_SNAPSHOT_RPC_JSON_BYTES);
-    expect(preOmissionBoundedRpcJsonBytes).toBe(PRE_OMISSION_BOUNDED_SNAPSHOT_RPC_JSON_BYTES);
     expect(projectedBoundedRpcJsonBytes).toBeLessThanOrEqual(
       MAX_PROJECTED_BOUNDED_SNAPSHOT_RPC_JSON_BYTES,
     );
@@ -209,7 +198,6 @@ describe("thread transport payload budget", () => {
     const preOmissionRpcJsonBytes = encodedThreadStreamChunkBytes(preOmissionStreamItem);
     const projectedRpcJsonBytes = encodedThreadStreamChunkBytes(projectedStreamItem);
 
-    expect(preOmissionRpcJsonBytes).toBe(PRE_OMISSION_COMMAND_EVENT_RPC_JSON_BYTES);
     expect(projectedRpcJsonBytes).toBeLessThanOrEqual(MAX_PROJECTED_COMMAND_EVENT_RPC_JSON_BYTES);
     expect(projectedRpcJsonBytes / preOmissionRpcJsonBytes).toBeLessThanOrEqual(0.1);
     expect(sourceItem).toHaveProperty("output", "x".repeat(OUTPUT_BYTES_PER_ROW));

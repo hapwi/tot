@@ -530,6 +530,7 @@ test("an acknowledged command resolves once and a closed client refuses new work
 });
 
 test("reconnect retains the visible projection and resumes from the last accepted cursor", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
   t.after(() => store.close());
@@ -545,7 +546,8 @@ test("reconnect retains the visible projection and resumes from the last accepte
   await tick();
   assert.equal(store.getState().status, "disconnected");
   assert.equal(store.getState().projection, projection);
-  await new Promise((resolve) => setTimeout(resolve, 550));
+  t.mock.timers.tick(500);
+  await tick();
   assert.equal(sockets.length, 2);
   assert.equal((sockets[1].sent[0].payload as { afterSequence: number }).afterSequence, 42);
   sockets[1].receive({
