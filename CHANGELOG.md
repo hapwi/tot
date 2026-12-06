@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
 - Use the refresh icon in the Project changes popover and in Settings → Projects.
 
 ### Development and packaging
