@@ -1146,7 +1146,7 @@ it.effect("worker notes and progress are replayable without creating lead runs",
     yield* orchestrator.dispatch(second);
     yield* orchestrator.dispatch(first);
     const afterProgress = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
-    assert.lengthOf(afterProgress.runs, 6);
+    assert.lengthOf(afterProgress.runs, sampleCount + 1);
     const visible = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
     assert.deepEqual(visible.items.flatMap(({ item }) =>
       item.type === "user_message" && item.title === "Worker progress"
