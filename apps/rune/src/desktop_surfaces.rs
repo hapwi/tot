@@ -3270,6 +3270,15 @@ impl DesktopSurfacesState {
             return;
         }
         self.client_update_confirm_install = false;
+        if !staged.staged_payload.exists() {
+            self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                context: self_update::ErrorContext::Download,
+                message: "The verified update files are no longer available. Download the update again.".into(),
+                retained_offer: Some(offer),
+                retained_staged: None,
+            };
+            return;
+        }
         self.installing_offer = Some(offer.clone());
         if offer.returning_to_stable {
             let scope = self.stable_switch_scope();
