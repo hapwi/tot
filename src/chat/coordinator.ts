@@ -20,6 +20,7 @@ import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./pr
 import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
+import { projectEvidenceCommand, projectEvidenceTool, type CorrectionInput } from "../project-evidence.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -4520,7 +4521,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4531,6 +4532,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
+                  projectEvidenceTool,
                   ...(this.createGroup ? [groupTool] : []),
                   projectWorkerControlTool,
                   ...threadWatchTools,
@@ -4690,6 +4692,40 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (params.arguments ?? {}) as Record<string, unknown>,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (child && params.name === projectEvidenceTool.name) {
+          if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
+            throw new Error("Only an active project bot can use its project evidence.");
+          assertInvocation();
+          const args = params.arguments ?? {};
+          const projectId = childProjection.thread.projectId;
+          let user: CorrectionInput | undefined;
+          if (args.action === "record-correction") {
+            const { run } = this.personaCollaboration.owner(claims, childProjection);
+            const binding = projectBotBinding(this.store, session.environmentId, childProjection, run.id);
+            const input = childProjection.messages.find((message) => message.id === binding?.messageId);
+            if (binding && input?.role === "user" && input.createdBy === "user" &&
+                input.runId === run.id && !input.notification && !input.scheduledTaskId &&
+                !input.delegatedCompletion && !input.senderThreadId &&
+                this.store.get(`persona-request-kind:${childProjection.thread.id}:${input.id}`) === "user") {
+              const relayed = this.store.get(
+                `tot-handoff-sender:${session.environmentId}:${childProjection.thread.id}:${input.id}`);
+              let text = input.context?.totProjectContext ? input.text : undefined;
+              if (relayed || input.context?.totProjectHandoff) {
+                const original = this.store.get(`provider-input:${binding.originId}`);
+                const source = this.store.get(`work-source:${binding.originId}`);
+                text = relayed && original?.kind === "user" && original.sessionId === session.id &&
+                  source?.backend === "tot-t3" && source.epoch === session.epoch &&
+                  source.environmentId === session.environmentId && source.threadId === session.threadId
+                  ? this.work(binding.originId)?.request : undefined;
+              } else if (input.creationSource !== "server") text = input.text;
+              if (text) user = { id: binding.originId, text };
+            }
+          }
+          const value = projectEvidenceCommand(this.store, projectId, args, user);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (child && params.name === personaRoutineTool.name) {
           if (!registeredPersona() || !childProjection)
@@ -4869,6 +4905,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error(
             "Select the exact unfinished request with tot_requests focus before using other tools.",
           );
+        if (params.name === projectEvidenceTool.name) {
+          assertInvocation();
+          const args = params.arguments ?? {};
+          const input = invocationInput?.runId === run.id ? invocationInput : activeInput;
+          if (!input || input.runId !== run.id || this.store.get(`report-only:${input.workId}`))
+            throw new Error("No live Tot request owns this project evidence call.");
+          this.source({
+            workId: input.assignmentWorkId ?? input.workId,
+            sourceWorkId: input.workId,
+            coordinatorRunId: run.id,
+          }).assertCurrent();
+          const work = input.kind === "user" ? this.work(input.workId) : null;
+          const value = projectEvidenceCommand(this.store, String(args.projectId ?? ""), args,
+            work ? { id: work.id, text: work.request } : undefined);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
+        }
         if (
           params.name === requestTool.name ||
           params.name === projectWorkerControlTool.name ||

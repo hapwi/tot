@@ -88,6 +88,7 @@ import { withResolvedEffort } from "../shared/reasoning-effort.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
+import { projectEvidencePractice, workerProjectEvidence } from "../project-evidence.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
@@ -1206,7 +1207,10 @@ export class WorkerMcp {
         worker.connection()?.owner === "tot",
       );
       const memory = initialized ? "" : workerMemoryBrief(store, contract?.projectId, content);
-      if (memory) args.message = `${args.message}\n\n${memory}`;
+      if (!initialized && contract) {
+        args.message = [args.message, projectEvidencePractice, memory,
+          workerProjectEvidence(store, contract.projectId, contract.goal)].filter(Boolean).join("\n\n");
+      }
     }
     applySpecialist(store, name, args);
     const key = requestKey;

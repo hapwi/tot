@@ -2007,6 +2007,51 @@ test("project implementation and multi-result integration preserve native isolat
   assert.equal(shared.result.structuredContent.isolation, "shared");
 });
 
+test("Main and its project bot share scoped evidence with the worker, without counting a relay twice", async (t) => {
+  const f = signedWorkerFixture(t);
+  const { botId, store } = f;
+  const original = "Keep held follow-ups paused when their owner reports progress.";
+  store.put("work", { ...store.all("work", "id=?", "input")[0], request: original });
+  store.set("discovery", { projects: [{ id: "project", title: "Fixture" }, { id: "other", title: "Other" }] });
+  const bot = f.projections.get(botId)!;
+  bot.subagents.push({ id: "unrelated-worker", childThreadId: "sibling", origin: "app_owned", threadId: botId,
+    runId: "bot-run", status: "running", title: "Unrelated sibling sentinel" } as ChatSubagent);
+  bot.messages.push(nativeMessage("bot-original", {
+    threadId: botId, runId: "bot-run", role: "user", createdBy: "user", creationSource: "server",
+    text: "A model-written brief that does not contain the original correction.",
+  }));
+  store.set(`tot-handoff-sender:native:${botId}:bot-original`, true);
+  const tool = "tot_project_evidence";
+  const correction = {
+    action: "record-correction", feature: "follow-ups", key: "hold-on-progress",
+    lesson: "A worker progress report must not start held follow-ups.", evidence: original,
+  };
+  const mainRecord = await f.invoke(tool, { ...correction, projectId: "project" });
+  assert.equal(mainRecord.result.structuredContent?.saved, true, JSON.stringify(mainRecord.result));
+  const relayed = await f.call(tool, correction);
+  assert.deepEqual(relayed.result.structuredContent, { saved: false, key: "hold-on-progress", recurring: false });
+  const invented = await f.call(tool, { ...correction, evidence: bot.messages[0].text });
+  assert.equal(invented.result.isError, true);
+  const mapped = await f.call(tool, {
+    action: "map-feature", key: "follow-ups", title: "Held follow-ups", entry: "Chat → queued follow-ups",
+    transitions: ["Held → held on worker progress", "Held → runnable on explicit release"],
+    source: "src/chat/request-state.ts",
+  });
+  assert.equal(mapped.result.structuredContent?.saved, true, JSON.stringify(mapped.result));
+  assert.equal((await f.call(tool, { action: "recall", projectId: "other" })).result.isError, true);
+  const mainOther = await f.invoke(tool, { action: "recall", projectId: "other" });
+  assert.deepEqual(mainOther.result.structuredContent?.features, []);
+  const mainRecall = await f.invoke(tool, { action: "recall", projectId: "project", query: "follow-ups" });
+  assert.equal(mainRecall.result.structuredContent?.corrections[0].occurrences, 1);
+  const worker = await f.call("delegate_task", { role: "implementation", task: "Fix held follow-ups." });
+  const brief = worker.result.structuredContent?.task;
+  assert.match(brief, /Held → held on worker progress/);
+  assert.match(brief, /A worker progress report must not start held follow-ups/);
+  assert.doesNotMatch(brief, /model-written brief|Unrelated sibling sentinel/);
+  store.set("stop:input", { requestedAt: "2026-10-25" });
+  assert.equal((await f.call(tool, { action: "recall" })).result.isError, true);
+});
+
 test("project worker dispatch keeps the exact PR, verification, authority and holds without saved release notes", async (t) => {
   const f = signedWorkerFixture(t);
   t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
@@ -2537,6 +2582,14 @@ test("a project worker can classify an exact note without bypassing its request'
     id: "worker-provider", providerSessionId: "worker-session", providerInstanceId: "fixture-provider",
   } as ChatProjection["providerThreads"][number]);
   const claims = { threadId, runtimeProviderSessionId: "worker-session" };
+  const sibling = nativeThread("unrelated-sibling", {
+    projectId: "project", lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+  });
+  f.projections.set(sibling.id, nativeProjection({ thread: sibling }));
+  const beforeSibling = f.nativeCalls.length;
+  assert.match((await f.invoke("t3_thread_send", { threadId: sibling.id, message: "Unrelated progress" }, claims)).result.content[0].text,
+    /only to your owning project bot/);
+  assert.equal(f.nativeCalls.length, beforeSibling);
   const args = { threadId: f.botId, message: "I will use the isolated checkout.", projectUpdate: "coordination" };
   const send = () => f.invoke("t3_thread_send", args, claims);
   assert.ok(!(await send()).result.isError);
@@ -2585,7 +2638,10 @@ test("a later project-bot worker report can steer and stop only its owned, unhel
   }));
   const steer = () => f.call("t3_thread_send", { threadId: workerId, message: "Keep the verified local scope." });
   const stop = () => f.call("task_cancel", { taskId, reason: "Stop the active assignment." });
+  const beforeSteer = f.nativeCalls.filter((call) => call.name === "t3_thread_send").length;
   assert.ok(!(await steer()).result.isError);
+  const sends = f.nativeCalls.filter((call) => call.name === "t3_thread_send").slice(beforeSteer);
+  assert.deepEqual(sends.map((call) => (call.arguments as { threadId?: string }).threadId), [workerId]);
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
   assert.ok(!(await stop()).result.isError);
   assert.equal(f.nativeCalls.at(-1)?.name, "task_cancel");

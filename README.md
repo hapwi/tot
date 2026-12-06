@@ -63,7 +63,7 @@ Reviewing a change does not authorize a release. Keep it local, request a correc
 
 Return to a project and ask, "What still needs review, and why did we choose this approach?" Tot retains conversation history, project-scoped knowledge, decisions and accepted-work references in durable state. Relevant context can be retrieved when needed rather than relying on the model's current context window alone.
 
-Persistence does not mean perfect recall. Tot still needs the right project context and current evidence before acting.
+Persistence does not mean perfect recall. Tot still needs the right project context and current evidence before acting. See [project verification](docs/project-verification.md) for how Tot reuses feature state and corrections without treating them as live proof.
 
 ### Keep implementation attached to its owner
 

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { serviceFile, serviceName, supervisorDirectory } from "../host-service.ts";
 import { rememberedOwnerName } from "../personal-memory.ts";
+import { projectEvidencePractice } from "../project-evidence.ts";
 import { replyPreferences } from "./reply-preferences.ts";
 import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
@@ -118,6 +119,7 @@ Style. Text first, except weather cards. Other visuals only if useful or request
     else root.push(paragraph);
   }
   if (native) {
+    guides.workers += `\nProject evidence. Use tot_project_evidence for the exact project when a feature or recurring correction matters. Reuse the original owner and existing evidence on a follow-up. A repeat request is not always a new correction. ${projectEvidencePractice}`;
     guides.workers +=
       "\nPrivate delegation. Inherited delegation needs no catalog lookup; discover only missing explicit targets. Tot private execution uses delegate_task even on the same provider, not spawn_agent. Send [] or {} only when the user asked to clear settings. Bound briefs. For authorized host/SSH checks, use delegate_task mode async with a shell-capable child; no project needed. Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access. Children get native tools only and execute their own assigned work; they do not inherit your coordinator role. Never substitute worker_delegate_task.";
   }
