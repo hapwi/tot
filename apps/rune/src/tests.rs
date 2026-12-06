@@ -3336,6 +3336,8 @@ fn scoped_chat_events_apply_patches_before_coalescing_and_replace_rolled_back_ro
         r#"{"v":1,"sequence":9,"base":8,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"b","position":5,"text":"Second"}]}"#)).unwrap();
     send.send(concat!("event: thread-history-v1\ndata: ",
         r#"{"v":1,"sequence":12,"base":9,"drop":0,"keep":2,"items":[{"type":"assistant_message","itemId":"c","position":6,"text":"Third"}]}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":9,"page":{"items":[{"type":"assistant_message","itemId":"b","position":5,"text":"Stale duplicate"}]}}"#)).unwrap();
     pump(&mut rt, "dependent patches", |s| s.messages.len() == 3);
     assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["First", "Second", "Third"]);
     send.send(concat!("event: thread-history-v1\ndata: ",
@@ -5295,10 +5297,27 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
     assert_eq!(status(&rt, "Check the project."), 1, "send paints before any host response");
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
     settle(&mut rt);
-    let before = find(&rt, &key).unwrap();
     capture(&mut rt, "pending");
     assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
     assert!(find(&rt, &format!("{key}/delivery-status")).is_none());
+
+    let partial = |text, streaming| json!({
+        "type": "assistant_message", "itemId": "older-run-partial", "runId": "older-run",
+        "text": text, "streaming": streaming,
+    });
+    for (text, streaming) in [("Still checking…", true), ("Still checking files…", true), ("Finished checking files.", false)] {
+        pump(&mut rt, "previous history read", |s| !s.history_pending());
+        fixture.lock().unwrap().worker_history = vec![prior.clone(), partial(text, streaming)];
+        rt.state.load();
+        pump(&mut rt, "reply during the held POST", |s| s.messages.iter().any(|row| row.text == text));
+        settle(&mut rt);
+        assert_eq!(status(&rt, "Check the project."), 1);
+        assert!(find(&rt, &key).unwrap()[1] < find(&rt, "entry/older-run-partial").unwrap()[1],
+            "a later visible reply must not jump above the follow-up while its HTTP receipt is held");
+        if text == "Still checking files…" { capture(&mut rt, "concurrent"); }
+    }
+    assert!(rt.state.outbox.sending_message(&page, &id));
+    let before = find(&rt, &key).unwrap();
 
     release.send(()).unwrap();
     pump(&mut rt, "project POST accepted", |s| !s.outbox.sending_message(&page, &id));
@@ -5313,7 +5332,7 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
             "clientRequestId": id, "text": "Check the project.", "queueStatus": queue_status,
         });
         pump(&mut rt, "previous history read", |s| !s.history_pending());
-        fixture.lock().unwrap().worker_history = vec![prior.clone(), message];
+        fixture.lock().unwrap().worker_history = vec![prior.clone(), message, partial("Finished checking files.", false)];
         rt.state.load();
         pump(&mut rt, "exact project echo", |s| {
             !s.history_pending() && s.messages.iter().any(|message| {
@@ -5332,6 +5351,47 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
         assert_eq!(badge.and_then(|el| el.label), queue_status.map(|_| label.to_owned()));
     }
     assert_eq!(fixture.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
+fn project_refresh_inserts_a_late_echo_inside_paged_history_once() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.older_messages = vec![reply("older"), reply("first")];
+    s.messages = vec![reply("late-reply"), reply("newest")];
+    s.older = Some(HistoryCursor::Thread(5));
+    let page = || HistoryPage {
+        earlier_conversation: None, tracked_send: None, older: Some(HistoryCursor::Thread(6)),
+        messages: vec![reply("first"), reply("late-echo"), reply("late-reply"), reply("late-echo"), reply("newest")],
+    };
+    assert!(s.recent_loaded(page()));
+    assert!(!s.recent_loaded(page()));
+    assert_eq!(s.older, Some(HistoryCursor::Thread(5)));
+    assert_eq!(s.older_messages.iter().chain(&s.messages).map(|m| m.id.as_deref().unwrap()).collect::<Vec<_>>(),
+        ["older", "first", "late-echo", "late-reply", "newest"]);
+}
+
+#[test]
+fn project_reply_to_a_queued_prompt_and_steering_have_distinct_attribution() {
+    let message = |id: &str, kind: &str, run: &str, text: &str| {
+        serde_json::from_value::<transcript::ThreadItem>(json!({
+            "type": kind, "itemId": id, "messageId": id, "runId": run, "text": text
+        })).unwrap().present(true).unwrap()
+    };
+    for (run, expected) in [("queued", true), ("active", false)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.history_loaded = true;
+        s.messages = vec![
+            message("request", "user_message", "active", "Check the tests."),
+            message("follow-up", "user_message", run, "Summarize the logs."),
+            message("response", "assistant_message", "active", "The tests passed."),
+        ];
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert_eq!(find(&rt, "entry/response/earlier-request").is_some(), expected);
+        assert!(find(&rt, "entry/follow-up").unwrap()[1] < find(&rt, "entry/response").unwrap()[1]);
+    }
 }
 
 #[test]

@@ -7,6 +7,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let work_id: String?
     let run_id: String?
     let created_at: String
+    var position: Int? = nil
     struct Artifact: Codable, Equatable, Identifiable, Sendable {
         let id, title: String
         var itemId: String? = nil

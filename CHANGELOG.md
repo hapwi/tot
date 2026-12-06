@@ -11,6 +11,7 @@
 ### Desktop
 
 - Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
+- Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
 
 ### Development and packaging
 
@@ -19,6 +20,7 @@
 
 ### iPhone development build
 
+- Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.

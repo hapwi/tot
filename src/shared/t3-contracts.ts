@@ -647,6 +647,7 @@ export interface T3Tools {
     input: {
       recent?: boolean | null;
       beforePosition?: number | null;
+      beforeItemId?: string | null;
       afterPosition?: number | null;
       itemId?: string | null;
       limit?: number | null;

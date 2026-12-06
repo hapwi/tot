@@ -74,6 +74,11 @@ test("supported recent window is bounded; explicit older pages include position 
   });
   assert.equal(calls.at(-1)?.view, "project-conversation");
   await readThreadWindow(t3, "project-bot", {
+    beforePosition: 40, beforeItemId: "stable-first-visible-item", projectConversation: true,
+  });
+  assert.equal(calls.at(-1)?.beforeItemId, "stable-first-visible-item");
+  assert.equal(calls.at(-1)?.recent, true);
+  await readThreadWindow(t3, "project-bot", {
     itemId: "queued-file-message", projectConversation: true,
   });
   assert.equal(calls.at(-1)?.view, "project-conversation", "queued attachments use the same stable row");
