@@ -144,6 +144,14 @@ final class TotStore {
 
     init() {
         #if DEBUG
+        if ProcessInfo.processInfo.environment["TOT_UI_USAGE_LIMITS_FIXTURE"] == "1" {
+            let record = UsageLimitsFixtureHost.record
+            connection = record
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [UsageLimitsFixtureHost.self]
+            api = BackendClient(record: record, configuration: config)
+            return
+        }
         if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] == "1" {
             let record = AppearanceFixtureHost.record
             connection = record
@@ -1214,7 +1222,7 @@ final class TotStore {
                     }
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
                         self.connectionIssue = nil
-                        self.phase = "Connected"; self.limits?.load(); self.prepareConversationSocket()
+                        self.phase = "Connected"; self.prepareConversationSocket()
                     }
                     delay = 1
                 }

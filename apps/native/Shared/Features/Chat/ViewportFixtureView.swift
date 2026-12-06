@@ -234,6 +234,75 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+struct UsageLimitsFixtureView: View {
+    @State private var open = false
+
+    var body: some View {
+        Button("Open provider limits") { open = true }
+            .sheet(isPresented: $open) {
+                NavigationStack {
+                    UsageLimitsView().toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { open = false } }
+                    }
+                }
+            }
+    }
+}
+
+final class UsageLimitsFixtureHost: URLProtocol, @unchecked Sendable {
+    static let record = ConnectionRecord(endpoint: "https://usage.fixture.invalid",
+        instanceId: "00000000-0000-4000-8000-000000000045", origin: "https://usage.fixture.invalid",
+        deviceId: "usage-fixture", accessToken: "fixture", expiresAt: nil,
+        scopes: ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"])
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var reads = 0
+    private nonisolated(unsafe) static var refreshed = false
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "usage.fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let status: Int
+        let body: [String: Any]
+        switch (request.httpMethod, request.url?.path) {
+        case ("GET", "/api/usage/limits"):
+            status = 200
+            body = Self.lock.withLock {
+                Self.reads += 1
+                let now = Date.now
+                let checkedAt = now.ISO8601Format()
+                let codex: [String: Any] = ["id": "codex", "provider": "codex", "label": "Codex", "stale": true,
+                    "checkedAt": checkedAt, "windows": [["id": "weekly", "label": "Weekly", "usedPercent": 25]]]
+                let antigravity: [String: Any] = ["id": "antigravity-default", "provider": "antigravity", "label": "Antigravity",
+                    "plan": "Google account", "stale": false, "checkedAt": checkedAt, "windows": [
+                        ["id": "gemini-5h", "label": "Gemini · 5-hour", "usedPercent": 37,
+                         "resetsAt": now.addingTimeInterval(3600).ISO8601Format()],
+                        ["id": "3p-weekly", "label": "Claude & GPT (shared) · Weekly", "usedPercent": 100],
+                    ]]
+                if Self.reads > 1 && !Self.refreshed {
+                    return ["accounts": [antigravity, codex], "notices": [], "links": []]
+                }
+                let message = Self.refreshed ? "Gemini · 5-hour: Waiting for a post-reset reading." : "Limits not reported yet."
+                return ["accounts": [codex], "notices": [["driver": "antigravity", "subject": "Antigravity", "message": message]], "links": []]
+            }
+        case ("POST", "/api/usage/refresh"):
+            Self.lock.withLock { Self.refreshed = true }
+            status = 200
+            body = ["ok": true]
+        default:
+            status = 404
+            body = ["error": "Unexpected usage fixture request."]
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": Self.record.instanceId])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {
     static let record = ConnectionRecord(endpoint: "https://appearance.fixture.invalid",
         instanceId: "00000000-0000-4000-8000-000000000044", origin: "https://appearance.fixture.invalid",
