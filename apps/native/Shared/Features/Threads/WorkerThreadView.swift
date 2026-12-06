@@ -885,19 +885,6 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if channel.projectId != nil {
-                    Button { openTeam(channel) } label: {
-                        Label {
-                            Text("Project team")
-                        } icon: {
-                            TotIcon.inFlight.image(20).foregroundStyle(theme.foreground)
-                        }
-                        .labelStyle(.iconOnly)
-                    }
-                    .accessibilityIdentifier("tot.channel.team")
-                }
-            }
             if canWrite && !voice.active {
                 ToolbarItem(placement: .topBarTrailing) {
                     LiveVoiceButton(start: openVoice)
@@ -919,6 +906,9 @@ struct PhoneChannelView: View {
         .measureComposerViewport(dockViewport)
         .background { theme.background.ignoresSafeArea() }
         .modifier(ComposerDictationLifecycle(dictation: dictation))
+        .task(id: store.phoneTeamKey(for: channel)) {
+            if let key = store.phoneTeamKey(for: channel) { store.warmPhoneTeam(key) }
+        }
         .onDisappear { sendMotion.cancel() }
         .onAppear { if !sending { restoreAttempt() } }
         .onChange(of: scene) { _, phase in

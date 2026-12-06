@@ -3,17 +3,19 @@ import SwiftUI
 /// Native scrolling and navigation, with the same Rune palette and grouped layout in both drawers.
 struct ActivityDrawerContent<Content: View>: View {
     @Environment(\.conversationTheme) private var theme
+    var spacing: CGFloat = 12
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 12, content: content)
+            LazyVStack(spacing: spacing, content: content)
                 .frame(maxWidth: 560)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity)
         }
         .background(theme.activityPanel)
+        .accessibilityIdentifier("tot.activity-drawer.list")
     }
 }
 
@@ -93,7 +95,7 @@ struct ActivityDrawerRow<Content: View>: View {
 struct ProjectActivityView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.conversationTheme) private var theme
-    @State private var settledWorkers: [PersonaActivity.SettledWorker]?
+    @State private var settledExpanded = false
     @Environment(TotStore.self) private var store
     let group: ProjectActivity
     var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
@@ -119,8 +121,12 @@ struct ProjectActivityView: View {
             threads.map { $0.reference(title: $0.title ?? shown.project ?? "Project bot", environment: environment) }
         } ?? []
         let references = botReferences + shown.agents.map { reference($0, in: shown) } + extraWorkers
-        let history = settledWorkers?.filter { !tracked.contains($0.id) } ?? []
-        ActivityDrawerContent {
+        let teamKey = bot.flatMap { bot in
+            team ? shown.environmentId.map { TotStore.PhoneTeamKey(botId: bot.id, environment: $0) } : nil
+        }
+        let historyState = teamKey.flatMap { store.phoneTeamHistory(for: $0) }
+        let history = historyState?.workers?.filter { !tracked.contains($0.id) }
+        ActivityDrawerContent(spacing: team ? 0 : 12) {
             ActivityDrawerCard {
                 if let bot {
                     let header = ActivityProjectHeader(projectId: shown.projectId, title: bot.name,
@@ -176,7 +182,7 @@ struct ProjectActivityView: View {
                         ActivityDrawerRow { ProjectWorkerRow(worker) }
                     }.buttonStyle(.plain)
                 }
-            }
+            }.padding(.bottom, team ? 12 : 0)
             if let environment = shown.environmentId, !snoozed.isEmpty {
                 ActivityDrawerCard {
                     SnoozedWorkerHeading()
@@ -185,33 +191,41 @@ struct ProjectActivityView: View {
                             ActivityDrawerRow { ProjectWorkerRow(worker) }
                         }.buttonStyle(.plain)
                     }
-                }
+                }.padding(.bottom, team ? 12 : 0)
             }
-            if team, let environment = shown.environmentId, !history.isEmpty {
-                ActivityDrawerCard {
-                    DisclosureGroup("Settled \(history.count)") {
+            if let teamKey {
+                settledHeading(count: history?.count)
+                if settledExpanded {
+                    if let history, !history.isEmpty {
                         ForEach(history) { worker in
-                            NavigationLink(value: worker.reference(environment: environment, project: shown.project)) {
+                            NavigationLink(value: worker.reference(environment: teamKey.environment, project: shown.project)) {
                                 ActivityDrawerRow { ProjectWorkerRow(worker) }
-                            }.buttonStyle(.plain)
+                            }
+                            .buttonStyle(.plain)
+                            .background(theme.activityWell, in: UnevenRoundedRectangle(
+                                bottomLeadingRadius: worker.id == history.last?.id ? 13 : 0,
+                                bottomTrailingRadius: worker.id == history.last?.id ? 13 : 0))
+                            .accessibilityIdentifier("tot.team.worker." + worker.id)
                         }
-                    }.padding(.horizontal, 10).padding(.vertical, 8)
+                    } else if history != nil {
+                        Text("No settled workers").modifier(SettledEmptyRow())
+                    } else if store.phase != "Connected" {
+                        Text("Settled workers are unavailable while reconnecting").modifier(SettledEmptyRow())
+                    } else if case .unavailable = historyState {
+                        Button("Couldn’t load settled workers. Try again") { store.warmPhoneTeam(teamKey) }
+                            .buttonStyle(.plain).modifier(SettledEmptyRow())
+                    } else {
+                        ProgressView("Loading settled workers…").modifier(SettledEmptyRow())
+                    }
                 }
-            }
-            if team && shown.agents.isEmpty && retained.isEmpty && extraWorkers.isEmpty && snoozed.isEmpty && history.isEmpty {
-                Text("No project workers")
-                    .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             } else if current == nil && !team {
                 Text("No longer in flight. The threads are still available.")
                     .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             }
         }
         .navigationTitle(team ? "Project team" : group.project ?? "Project activity").inlineNavigationTitle()
-        .task(id: team ? bot?.id : nil) {
-            settledWorkers = nil
-            if team, let bot, let environment = shown.environmentId {
-                settledWorkers = await store.phoneSettledWorkers(botId: bot.id, environment: environment)
-            }
+        .task(id: store.phase == "Connected" ? teamKey : nil) {
+            if let teamKey { store.warmPhoneTeam(teamKey) }
         }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
@@ -222,11 +236,49 @@ struct ProjectActivityView: View {
         }
     }
 
+    private func settledHeading(count: Int?) -> some View {
+        Button {
+            settledExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text("Settled").font(.tot(.subheadline, weight: .semibold))
+                if let count {
+                    Text(count, format: .number).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                }
+                Spacer()
+                Image(systemName: settledExpanded ? "chevron.down" : "chevron.forward")
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background(theme.activityWell, in: UnevenRoundedRectangle(
+                topLeadingRadius: 13, bottomLeadingRadius: settledExpanded ? 0 : 13,
+                bottomTrailingRadius: settledExpanded ? 0 : 13, topTrailingRadius: 13))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count.map { "Settled \($0)" } ?? "Settled")
+        .accessibilityValue(settledExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("tot.team.settled")
+    }
+
     private func reference(_ agent: Agent, in group: ProjectActivity) -> WorkerReference {
         WorkerReference(threadId: agent.threadId, environmentId: agent.environmentId ?? group.environmentId,
                         title: agent.title, status: agent.status, driverKind: agent.driverKind, model: agent.model,
                         reasoningLabel: agent.reasoning?.label, projectTitle: agent.projectTitle ?? group.project,
                         expectsQuestion: agent.attention == "question")
+    }
+}
+
+private struct SettledEmptyRow: ViewModifier {
+    @Environment(\.conversationTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content.font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(theme.activityWell, in: UnevenRoundedRectangle(bottomLeadingRadius: 13, bottomTrailingRadius: 13))
     }
 }
 

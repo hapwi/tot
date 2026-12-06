@@ -29,6 +29,7 @@ final class BackendClient {
 
     let record: ConnectionRecord
     let projectFolders: ProjectFolders
+    let imageCacheID = UUID()
     private var projectIcons: [String: Data] = [:]
     private let settingsData = NSCache<NSString, NSData>()
     private var settingsReads: [String: (id: UUID, task: Task<Data, Error>)] = [:]

@@ -14,6 +14,7 @@
 ### iPhone development build
 
 - User-writable Main, project, and persona chats show verified agent sender names and icons (or "Unknown agent" when unverified) on the left while keeping only your messages on the right. Read-only worker threads keep agent-origin messages on the right with their verified sender headers and worker replies on the left.
+- Open In flight and Project Team from the card above the composer, even when no workers are running. Project Team shows Settled as it opens and keeps your place when you return from a worker. In flight updates automatically without pull-to-refresh.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
@@ -21,6 +22,7 @@
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
+- Screenshot previews can open while chat is still syncing and reuse the image already loaded in chat. Failed previews show an error and a Try again button.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
