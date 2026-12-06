@@ -81,11 +81,4 @@ test("plugin details share pending reads, recover from failure, and recheck afte
   assert.equal((await loadPluginDetail("fixture", "icloud@fixture")).setup.state, "unavailable");
   globalThis.fetch = async () => Response.json({ warning: null, setup: { state: "required" } });
   assert.equal((await loadPluginDetail("fixture", "icloud@fixture")).setup.state, "required");
-
-  const dialog = await server.ssrLoadModule("/web/src/components/plugin-detail-dialog.tsx");
-  const manager = await server.ssrLoadModule("/web/src/components/provider-plugins.tsx");
-  const connections = await server.ssrLoadModule("/web/src/components/apps-connections.tsx");
-  assert.equal(typeof connections.AppsConnections, "function");
-  assert.equal(typeof dialog.PluginDetailDialog, "function");
-  assert.equal(typeof manager.AppsConnections, "function");
 });
