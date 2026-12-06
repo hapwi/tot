@@ -410,7 +410,7 @@ test("GPT-Live answers the caller's name and small talk natively without waking 
   await until(() => h.chat.records.length === 1, "saved exchange");
   assert.deepEqual(h.chat.records.map(({ caller, tot }) => ({ caller, tot })),
     [{ caller: "What's my name?", tot: "You're Pete." }]);
-  await wait(250);
+  await until(() => h.chat.records.length >= 2, "second saved exchange");
   assert.equal(h.chat.records.length, 2, "Tot's answer is saved once its speech goes quiet");
   assert.deepEqual(h.chat.submits, [], "Main Tot never ran");
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0, "no second reply is inserted");

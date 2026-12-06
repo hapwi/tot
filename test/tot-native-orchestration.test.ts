@@ -2045,7 +2045,7 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
     assert.match(prompt, /reproducible bugs, failed tests and real blockers/);
     assert.match(prompt, /request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker/);
     assert.match(prompt, /Omit secrets and unverified causes/);
-    assert.match(prompt, /"report".*"coordination" for logistics the lead must act on, and "note" for record-only logistics or verified recovery/);
+    assert.match(prompt, /"report".*"coordination" for logistics the lead must act on, and "note" for (?:record|activity)-only logistics or verified recovery/);
     assert.match(prompt, /An unknown outcome still needs a report/);
     assert.equal(prompt.match(/Hapstack is ON/g)?.length, 1);
   }
