@@ -85,7 +85,7 @@ export function settledWorkerShell(
     settled,
     status: thread.status === "failed" && thread.lastErrorClass === "usage_limit" ? "usage-limit" : thread.status,
     model: thread.displayedRunModel ?? thread.modelSelection?.model ?? null,
-    driverKind: store?.get("discovery")?.providers.find((provider) =>
+    driverKind: store?.get("discovery")?.providers?.find((provider) =>
       provider.providerInstanceId === (thread.displayedRunProviderInstanceId ?? thread.providerInstanceId))?.driverKind,
   };
 }

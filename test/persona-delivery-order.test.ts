@@ -2124,13 +2124,21 @@ test("settled project history follows native events and never lists dismissed or
     { ...settled, id: "different-project", projectId: "shop" },
     { ...settled, id: "helper", lineage: { ...settled.lineage, parentThreadId: worker.id } },
   ] } });
-  assert.deepEqual(inventory(), [{ threadId: "saved", title: "Saved notes" }]);
+  assert.deepEqual(
+    inventory()?.map(({ threadId, title, model, status, settled }) => ({ threadId, title, model, status, settled })),
+    [
+      { threadId: "saved", title: "Saved notes", model: "fixture-model", status: "completed", settled: true },
+      { threadId: "layout", title: "Verify the layout", model: "fixture-model", status: "completed", settled: false },
+    ],
+  );
   assert.equal(f.threads.settledWorkers(bot, "different-host"), null);
   update({ ...worker, settledAt: "2026-12-04T22:00:00Z", settledOverride: "settled" });
   assert.deepEqual(inventory()?.map(({ threadId }) => threadId), ["layout", "saved"]);
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
   update({ ...worker, settledAt: null, settledOverride: "active" });
   emit({ kind: "thread.removed", location: "active", threadId: "saved" });
+  assert.deepEqual(inventory()?.map(({ threadId, settled }) => ({ threadId, settled })), [{ threadId: "layout", settled: false }]);
+  update({ ...worker, settledAt: null, settledOverride: "active", status: "running", activeRunId: "layout-rerun" });
   assert.deepEqual(inventory(), []);
   stream.resolve();
 });

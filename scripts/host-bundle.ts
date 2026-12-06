@@ -23,6 +23,7 @@ export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGui
 
 export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
+  "backend/apps/server/src/totProjectRecovery.ts",
   "backend/packages/contracts/src/projectWorkerUpdate.ts",
   "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
