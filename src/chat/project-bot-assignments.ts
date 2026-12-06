@@ -63,6 +63,18 @@ const assignmentId = (environmentId: string, workId: string, targetBotId: string
 const deliveryKey = (assignment: ProjectBotAssignment) =>
   `act-as-delivered:project-bot:${assignment.source.workId}:${assignment.target.botId}`;
 
+export function deliveredAssignmentSource(store: Store, target: {
+  environmentId: string; threadId: string; messageId: string; botId: string; projectId: string;
+}) {
+  const assignmentId = store.get<string>(`project-assignment-target:${target.messageId}`);
+  const assignment = assignmentId && store.get<ProjectBotAssignment>(key(assignmentId));
+  if (!assignment || assignment.environmentId !== target.environmentId ||
+      assignment.target.botId !== target.botId || assignment.target.projectId !== target.projectId) return;
+  const receipt = store.get<{ threadId: string; messageId: string }>(deliveryKey(assignment));
+  if (receipt?.threadId === target.threadId && receipt.messageId === target.messageId)
+    return assignment.source;
+}
+
 export function assignmentSourceStopped(store: Store, assignment: ProjectBotAssignment) {
   const { source } = assignment;
   return [source, ...(source.evidenceOrigins ?? []), ...(source.invocationWorkId

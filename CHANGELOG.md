@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Native chat
+
+- Agent messages show who sent them and use their existing avatar or project icon when Tot can verify the sender.
+
 ### Desktop
 
 - Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.

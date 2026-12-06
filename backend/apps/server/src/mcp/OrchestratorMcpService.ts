@@ -872,6 +872,16 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
+function recordedSender(message: OrchestrationV2ThreadProjection["messages"][number] | undefined) {
+  return message?.role === "user" && message.createdBy === "agent" ? message.senderThreadId : undefined;
+}
+
+function senderTitle(text: string | null) {
+  const first = text?.split(/[\r\n]/u, 1)[0]?.trim();
+  return first && !/^(?:Act as the |You are |#|<)/iu.test(first)
+    ? Array.from(first).slice(0, 120).join("") : undefined;
+}
+
 function timelineItem(input: {
   readonly workerProgress?: boolean;
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
@@ -880,6 +890,7 @@ function timelineItem(input: {
   readonly projectCoordination?: { readonly firstUserAt: number };
   readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  readonly senders: ReadonlyMap<ThreadId, { readonly senderThreadId: ThreadId; readonly senderThreadTitle?: string }>;
 }): OrchestratorMcpThreadTimelineItem {
   const offset = input.textOffset ?? 0;
   const end = offset + input.maxChars;
@@ -894,6 +905,7 @@ function timelineItem(input: {
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
   const item = input.row.item;
+  const senderId = item.type === "user_message" ? recordedSender(message) : undefined;
   const progress = input.workerProgress && workerProgressDescription(item);
   const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(item);
   const explicitProjectReply = item.type === "assistant_message" && input.projectCoordination &&
@@ -923,6 +935,7 @@ function timelineItem(input: {
     ...(message?.attachments.length ? { attachments: message.attachments } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
+    ...(senderId === undefined ? {} : input.senders.get(senderId)),
     type: input.row.item.type,
     status: progress ? progress.status : item.status,
     title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
@@ -2761,6 +2774,41 @@ const make = Effect.gen(function* () {
           { concurrency: 1 },
         );
         const messagesByThreadId = new Map(sourceMessages);
+        // Resolve only persisted message authors. A foreign project sender's identity is private.
+        // Main/persona roots carry no shell title across the boundary. The client must confirm
+        // the exact registered account identity before presenting a name.
+        const senderIds = parent === undefined || parent.thread.projectId === shell.projectId
+          ? [...new Set(sourceMessages.flatMap(([, messages]) => messages.flatMap((message) => {
+              const id = recordedSender(message);
+              return id === undefined ? [] : [id];
+            })))]
+          : [];
+        const senders = new Map<ThreadId, { senderThreadId: ThreadId; senderThreadTitle?: string }>();
+        yield* Effect.forEach(senderIds, (id) => Effect.gen(function* () {
+            const sender = yield* threadManagement.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
+            if (!sender || sender.deletedAt !== null) return;
+            if (/^tot-(?:chat|persona):/u.test(id)) {
+              if (parent === undefined || sender.projectId === shell.projectId)
+                senders.set(id, { senderThreadId: id });
+              return;
+            }
+            if (sender.projectId !== shell.projectId) return;
+            let title = /^tot-(?:project-bot|background):/u.test(id) ? undefined : senderTitle(sender.title);
+            const origin = sender.forkedFrom;
+            if (!title && /^Act as the /u.test(sender.title) &&
+                sender.lineage.relationshipToParent === "subagent" &&
+                sender.lineage.parentThreadId === shell.id && origin?.type === "node") {
+              const tasks = yield* loadTasks(shell.id, [origin.nodeId]).pipe(
+                Effect.map(({ subagents }) => subagents),
+                Effect.orElseSucceed(() => []),
+              );
+              const task = tasks.find((candidate) => candidate.origin === "app_owned" &&
+                candidate.id === origin.nodeId && candidate.threadId === shell.id && candidate.childThreadId === id);
+              const brief = task?.prompt?.replace(/^Act as the [\w-]+ sub-agent for this task\.\n\n/u, "") ?? null;
+              title = senderTitle(task?.title ?? brief);
+            }
+            senders.set(id, { senderThreadId: id, ...(title ? { senderThreadTitle: title } : {}) });
+        }), { concurrency: 4, discard: true });
         const returnedRunIds = new Set(
           page
             .filter((row) => row.sourceThreadId === target.thread.id)
@@ -2857,7 +2905,7 @@ const make = Effect.gen(function* () {
             .map(threadRun),
           ...(timeline.earlierConversation && {
             earlierConversation: timelineItem({
-              row: timeline.earlierConversation, workerProgress: true, maxChars, messagesByThreadId,
+              row: timeline.earlierConversation, workerProgress: true, maxChars, messagesByThreadId, senders,
             }),
           }),
           items: page.map((row) => {
@@ -2869,6 +2917,7 @@ const make = Effect.gen(function* () {
               ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,
+              senders,
               merge: mergesByItem.get(row.item.id),
               ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
             });

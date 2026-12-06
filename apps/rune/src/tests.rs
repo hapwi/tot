@@ -8,6 +8,9 @@ use std::{
     time::Instant,
 };
 
+#[path = "tests/sender_identity.rs"]
+mod sender_identity;
+
 fn catalog() -> Catalog {
     serde_json::from_value(json!({
         "projectBots":[{"id":"project","name":"Field Notes","threadId":"bot-thread","attention":"approval",
@@ -35,7 +38,7 @@ fn item(v: Value, project: bool) -> Option<(String, String)> {
         .unwrap()
         .present(project)?;
     let catalog = catalog();
-    let (who, body) = message.presentation(&catalog, "Field Notes")?;
+    let (who, body) = message.presentation(&catalog, "Field Notes", catalog.project_bots.first())?;
     Some((who.into(), body.into()))
 }
 
@@ -71,7 +74,7 @@ fn messages_respect_sender_and_keep_human_text() {
         "[T3 Code: the agent in T3 thread \"child\" sent this message, not the user.]\n\nReady";
     assert_eq!(
         item(from_server(relay), true),
-        Some(("Codex".into(), "Ready".into()))
+        Some(("You".into(), relay.into()))
     );
     let sample =
         json!({"type":"user_message","creationSource":"web","createdBy":"user","text":guidance});
@@ -81,12 +84,12 @@ fn messages_respect_sender_and_keep_human_text() {
     };
     let catalog = catalog();
     assert_eq!(
-        main("[[act-as:editor]]\n\nDone", "assistant").presentation(&catalog, "Tot"),
+        main("[[act-as:editor]]\n\nDone", "assistant").presentation(&catalog, "Tot", None),
         Some(("Editor", "Done"))
     );
     let quoted = "Example\n\n<tot-act-as>keep this";
     assert_eq!(
-        main(quoted, "user").presentation(&catalog, "Tot"),
+        main(quoted, "user").presentation(&catalog, "Tot", None),
         Some(("You", quoted))
     );
     assert_eq!(
@@ -94,7 +97,7 @@ fn messages_respect_sender_and_keep_human_text() {
             "Hello\n\n<tot-act-as>{\"invoke\":\"editor\"}</tot-act-as>",
             "user"
         )
-        .presentation(&catalog, "Tot"),
+        .presentation(&catalog, "Tot", None),
         Some(("You", "Hello"))
     );
 }
@@ -2788,7 +2791,7 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     settle(&mut rt);
     let [ex, _, ew, _] = find(&rt, "entry/h1").unwrap();
-    let [sx, _, sw, _] = find(&rt, "entry/h1/sender").expect("sender label kept");
+    let [sx, _, sw, _] = find(&rt, "entry/h1/sender-heading").expect("sender header kept");
     assert!(sx + sw >= ex + ew - 1. && sx > ex + ew / 2., "sender label is not trailing");
     let sender = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("entry/h1/sender")).unwrap();
     assert_eq!(sender.text.as_deref(), Some("Field Notes"));
