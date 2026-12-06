@@ -365,7 +365,9 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
             items.push(if i % 2 == 0 {
                 row(command(&format!("event-{i}"), i), i)
             } else {
-                row(message(&format!("reply-{i}"), i, &format!("New worker reply {i}")), i)
+                let mut item = row(message(&format!("reply-{i}"), i, &format!("New worker reply {i}")), i);
+                if i == 81 { item["type"] = json!("user_message"); }
+                item
             });
         }
         json!({"historyBefore":items[stage]["position"], "items":items[stage..]})
@@ -415,8 +417,10 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     let mut s = worker(&endpoint, false);
     s.history_loaded = true;
     s.catalog.project_bots[0].workers[0].run.status = "running".into();
+    s.catalog.ordered_chat_delivery = true;
+    s.wake = Some(Arc::new(|| {}));
     let readable = |stage| tail(stage)["items"].as_array().unwrap().iter()
-        .filter(|item| item["type"] == "assistant_message").cloned().collect::<Vec<_>>();
+        .filter(|item| item["type"] != "command_execution").cloned().collect::<Vec<_>>();
     s.messages = readable(0).into_iter().map(|item|
         serde_json::from_value::<crate::transcript::ThreadItem>(item).unwrap().present(false).unwrap()
     ).collect();
@@ -430,6 +434,8 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     press(&mut rt, GROUP);
     press(&mut rt, "worker-step/check");
     pump(&mut rt, "open command output", |s| s.worker_log.detail.as_ref().is_some_and(|d| d.content.is_some()));
+    rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 16.));
+    settle(&mut rt);
     let read_position = |rt: &Runtime<State>| {
         let visible = rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("worker-step-detail/check"))
@@ -439,6 +445,7 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     };
     let before = read_position(&rt);
     assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
+    assert!(rt.state.transcript_scroll.get().unwrap().offset > 1.);
     phase.store(1, SeqCst);
     rt.state.worker_log.next_refresh = 0.;
     pump(&mut rt, "incoming activity", |s| transcript(s).0.iter().any(|m| m.id.as_deref() == Some("event-80")));
@@ -448,9 +455,12 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
         rt.state.transcript_scroll.get().map(|p| p.offset));
     assert!((read_position(&rt) - before).abs() <= 1., "new activity moved the reading position");
 
-    rt.state.thread_updates = Some((rt.state.target(), crate::host::chat_updates::ChatUpdates::for_thread(
-        rt.state.host.clone(), Arc::new(|| {}), "child".into(), None, false, true
-    ).unwrap()));
+    press(&mut rt, "worker-activity-before/30/action");
+    pump(&mut rt, "earlier activity while the command is open", |s|
+        transcript(s).0.iter().any(|m| m.id.as_deref() == Some("old-command")));
+    settle(&mut rt);
+    let before = read_position(&rt);
+
     let send_messages = |stage| send.send(json!({"v":1, "sequence":stage,
         "page":{"items":readable(stage), "historyBefore":31 + stage}})).unwrap();
     phase.store(2, SeqCst);
@@ -460,10 +470,12 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     assert!((read_position(&rt) - before).abs() <= 1., "new message moved the reading position");
     assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Retained command output") && e.visible[3] > 0.));
+    eprintln!("incoming message: open command stayed visible at y={}", read_position(&rt));
 
     press(&mut rt, "jump-latest");
     settle(&mut rt);
     assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+    rt.update(|s, _| s.unread_visit = None);
     phase.store(3, SeqCst);
     rt.state.worker_log.next_refresh = 0.;
     pump(&mut rt, "activity at the bottom", |s| transcript(s).0.iter().any(|m| m.id.as_deref() == Some("event-82")));
@@ -474,7 +486,9 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     pump(&mut rt, "message at the bottom", |s| s.messages.iter().any(|m| m.id.as_deref() == Some("reply-83")));
     settle(&mut rt);
     assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+    assert!(find(&rt, "unread-divider").is_some());
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("New worker reply 83") && e.visible[3] > 0.));
+    eprintln!("follow latest: new activity and reply stayed at the bottom");
     drop(send);
     let _ = reqwest::blocking::get(format!("{endpoint}/stop"));
     server.join().unwrap();
