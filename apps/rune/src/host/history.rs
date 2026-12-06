@@ -74,6 +74,23 @@ struct ThreadWindow {
     history_before: Option<u64>,
 }
 
+impl HistoryPage {
+    pub(super) fn from_thread_event(data: &str, project: bool) -> serde_json::Result<Self> {
+        serde_json::from_str::<ThreadWindow>(data).map(|window| window.present(project))
+    }
+}
+
+impl ThreadWindow {
+    fn present(self, project: bool) -> HistoryPage {
+        HistoryPage {
+            tracked_send: self.tracked_send,
+            earlier_conversation: self.earlier_conversation.and_then(|item| item.present(project)),
+            messages: self.items.into_iter().filter_map(|item| item.present(project)).collect(),
+            older: self.history_before.filter(|p| *p > 0).map(HistoryCursor::Thread),
+        }
+    }
+}
+
 impl Host {
     #[cfg(test)]
     pub(crate) fn set_history_fixture_timeout(&mut self, timeout: std::time::Duration) {
@@ -142,19 +159,7 @@ impl Host {
                 self.validate_response(response)?.json()
                     .map_err(|_| "The host returned an unreadable response.".to_owned())?
             };
-            HistoryPage {
-                tracked_send: window.tracked_send,
-                earlier_conversation: window.earlier_conversation.and_then(|item| item.present(project)),
-                messages: window
-                    .items
-                    .into_iter()
-                    .filter_map(|i| i.present(project))
-                    .collect(),
-                older: window
-                    .history_before
-                    .filter(|p| *p > 0)
-                    .map(HistoryCursor::Thread),
-            }
+            window.present(project)
         } else {
             let request = self
                 .client

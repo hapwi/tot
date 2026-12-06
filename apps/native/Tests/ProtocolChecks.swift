@@ -5,7 +5,7 @@ private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let query = request.url?.query ?? ""
-        let supported = query == "threadId=project&environmentId=native&updates=1"
+        let supported = query == "threadId=project&environmentId=native&updates=1&content=recent"
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         precondition(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
         let response = HTTPURLResponse(url: request.url!, statusCode: supported ? 200 : 501,
@@ -13,7 +13,7 @@ private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
                 "Content-Type": supported ? "text/event-stream" : "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if supported {
-            client?.urlProtocol(self, didLoad: Data("event: thread-changed\ndata: threads\n\n".utf8))
+            client?.urlProtocol(self, didLoad: Data("event: thread-history\ndata: {\"items\":[{\"itemId\":\"reply\",\"position\":4}]}\n\n".utf8))
         }
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -82,7 +82,9 @@ struct ProtocolChecks {
         let start = ContinuousClock.now
         let live = api.threadRefreshes(query: "project&environmentId=native", working: { false })
         var signals = live.updates.makeAsyncIterator()
-        check(await signals.next() != nil)
+        if case .history(let page)? = await signals.next() {
+            check(page.items.first?.id == "reply" && page.items.first?.position == 4)
+        } else { check(false, "The authorized event carries the history window") }
         check(start.duration(to: .now) < .seconds(3), "Live updates must not wait on the idle poll")
         // EOF wakes a read and a reconnect opens a replacement subscription.
         check(await signals.next() != nil)

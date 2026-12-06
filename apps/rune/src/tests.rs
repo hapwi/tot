@@ -2798,14 +2798,17 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
-                let scoped = path == "/api/agent?threadId=bot-thread&updates=1";
+                let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1");
                 if path == "/api/events?chatUpdates=1" || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
                         let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                         for event in events {
-                            if write!(conn, "data: {event}\n\n").is_err() { break; }
+                            let sent = if event.starts_with("event: ") {
+                                write!(conn, "{event}\n\n")
+                            } else { write!(conn, "data: {event}\n\n") };
+                            if sent.is_err() { break; }
                         }
                     }
                     return;
@@ -3015,6 +3018,30 @@ fn scoped_chat_events_reconcile_project_rows_once_before_the_poll() {
     pump(&mut rt, "exact project notification", |s| s.messages.len() == 2);
     assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Accepted", "Reply"]);
     eprintln!("scoped Rune fixture commit to rendered history: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+}
+
+#[test]
+fn scoped_chat_events_apply_content_without_a_history_get() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let endpoint = serve_attachment_host(Arc::new(Mutex::new(AttachmentHost {
+        scoped_events: Some(receive),
+        ..Default::default()
+    })));
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.wake = Some(Arc::new(|| {}));
+    let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    send.send(concat!("event: thread-history\ndata: ",
+        r#"{"items":[{"type":"assistant_message","itemId":"live","messageId":"live","text":"Only on the authorized stream"}]}"#)).unwrap();
+    pump(&mut rt, "streamed content", |s| s.messages.len() == 1);
+    assert_eq!(rt.state.messages[0].text, "Only on the authorized stream");
+    assert!(!rt.state.history_pending());
 }
 
 #[test]

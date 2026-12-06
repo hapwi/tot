@@ -82,6 +82,9 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
   const feed = new ThreadUpdates(rpc);
   const sockets = new WebSocketServer({ noServer: true });
   const rows = new Map<string, { id: string; role: string }[]>();
+  const blocked = Promise.withResolvers<void>();
+  const loading = Promise.withResolvers<void>();
+  let stallPeer = false;
   const upstream = new Map<string, (event: ChatThreadEvent) => void>();
   const opens = new Map<string, number>();
   const mainPhone = new Set<ServerResponse>();
@@ -209,6 +212,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       } else if (!rows.has(threadId)) {
         res.writeHead(404).end();
       } else if (url.searchParams.has("updates")) {
+        const content = url.searchParams.get("content") === "recent";
         assert.equal(
           feed.open("fixture-env", threadId, {
             response: res,
@@ -216,10 +220,19 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
               pairing.active(
                 pairing.devices().find((device) => device.deviceId === access.device?.deviceId),
               ),
+            ...(content ? { content: { load: async () => {
+              if (stallPeer && access.device?.deviceId === "peer") {
+                loading.resolve();
+                await blocked.promise;
+              }
+              return readThreadWindow(t3 as never, threadId, { recent: true });
+            } } } : {}),
           }),
           true,
         );
-        pairing.stream(access.device, res);
+        pairing.stream(access.device, content
+          ? { end: () => res.destroy(), once: (event, callback) => res.once(event, callback) }
+          : res);
       } else {
         const after = url.searchParams.get("afterPosition");
         const before = url.searchParams.get("beforePosition");
@@ -329,7 +342,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       close: () => reader.cancel(),
     };
   }
-  const durations = { main: [] as number[], project: [] as number[], worker: [] as number[] };
+  const durations = { main: [] as number[], project: [] as number[], persona: [] as number[], worker: [] as number[] };
   const [ios, desktop, peer] = callers;
   const phoneMain = await subscribe(ios("/api/events?userMessages=1"));
   const desktopMain = await subscribe(desktop("/api/events?chatUpdates=1"));
@@ -370,19 +383,27 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       ).length,
       1,
     );
-  for (const threadId of ["project", "worker"] as const) {
+  const dirty = "event: thread-changed\ndata: threads";
+  const readDirect = (frame: string | null) => {
+    assert.ok(frame);
+    assert.match(frame, /^id: \d+\nevent: thread-history\ndata: /);
+    assert.doesNotMatch(frame, /never on SSE/);
+    const [line, , data] = frame.split("\n");
+    return { sequence: Number(line.slice(4)), ...JSON.parse(data.slice(6)) };
+  };
+  for (const threadId of ["project", "persona", "worker"] as const) {
     rows.set(threadId, []);
     const path = `/api/agent?threadId=${threadId}`;
     const [phone, other] = await Promise.all([
-      subscribe(ios(path + "&updates=1")),
+      subscribe(ios(path + "&updates=1&content=recent")),
       subscribe(desktop(path + "&updates=1")),
     ]);
-    const dirty = "event: thread-changed\ndata: threads";
-    assert.equal(await phone.next(), dirty);
+    let snapshot = readDirect(await phone.next());
+    assert.deepEqual(snapshot.items, []);
     assert.equal(await other.next(), dirty);
     assert.equal(opens.get(threadId), 1, "peers share the exact upstream subscription");
     const intake =
-      (threadId === "project" ? "/api/project-chat/message" : "/api/agent/native-control") +
+      (threadId === "worker" ? "/api/agent/native-control" : `/api/${threadId}-chat/message`) +
       "?threadId=" +
       threadId;
     assert.equal((await peer(intake, { id: "unauthorized" })).status, 403);
@@ -395,7 +416,12 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       assert.equal((await send(intake, { id })).status, 202);
       assert.equal((await send(intake, { id })).status, 202);
       assert.equal(messages.length, (index + 1) * 2);
-      assert.deepEqual(await Promise.all([phone.next(), other.next()]), [dirty, dirty]);
+      let next = readDirect(await phone.next());
+      if (next.items.at(-1)?.id === id) next = readDirect(await phone.next());
+      assert.ok(next.sequence > snapshot.sequence);
+      snapshot = next;
+      assert.equal(snapshot.items.at(-1)?.id, "reply-" + id);
+      assert.equal(await other.next(), dirty);
       const histories = await Promise.all(
         callers.map(async (caller) => (await caller(path + "&window=recent")).json()),
       );
@@ -404,6 +430,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
           history.items.map(({ id, role }: { id: string; role: string }) => ({ id, role })),
           messages,
         );
+      assert.deepEqual(snapshot.items, histories[0].items);
       durations[threadId].push(performance.now() - started);
     }
     await phone.close();
@@ -412,13 +439,8 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
     for (let index = 0; index < 55; index++)
       messages.push({ id: "offline-" + index, role: "user" });
     emit(threadId, messages.length);
-    const resumed = await subscribe(ios(path + "&updates=1"));
-    assert.equal(await resumed.next(), dirty);
-    assert.equal(
-      await other.next(),
-      dirty,
-      "the other device stayed live while the phone was away",
-    );
+    const resumed = await subscribe(ios(path + "&updates=1&content=recent"));
+    assert.equal(readDirect(await resumed.next()).items.at(-1)?.id, "offline-54");
     const forward = await (await ios(path + "&afterPosition=" + previous)).json();
     assert.equal(forward.hasMore, true);
     const tail = await (await ios(path + "&afterPosition=" + forward.nextPosition)).json();
@@ -433,21 +455,33 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       messages.map((row) => row.id),
     );
     for (const socket of sockets.clients) socket.terminate();
-    const buffered = await resumed.next();
-    if (buffered !== null) {
-      assert.equal(buffered, dirty, "the pending invalidation may follow the resume marker");
-      assert.equal(await resumed.next(), null);
-    }
-    assert.equal(await other.next(), null);
+    assert.equal(await resumed.next(), null);
+    while ((await other.next()) !== null) {}
     const replacement = await subscribe(desktop(path + "&updates=1"));
     assert.equal(await replacement.next(), dirty);
     assert.equal(opens.get(threadId), 2, "backend loss forces a fresh bounded subscription");
     await replacement.close();
   }
-  const revoked = await subscribe(peer("/api/agent?threadId=worker&updates=1"));
-  assert.match((await revoked.next())!, /thread-changed/);
+  const workerPath = "/api/agent?threadId=worker&updates=1&content=recent";
+  const revoked = await subscribe(peer(workerPath));
+  const healthy = await subscribe(ios(workerPath));
+  readDirect(await revoked.next());
+  readDirect(await healthy.next());
+  stallPeer = true;
+  const workerRows = rows.get("worker")!;
+  workerRows.push({ id: "never-delivered-to-revoked-peer", role: "assistant" });
+  emit("worker", workerRows.length);
+  await loading.promise;
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, workerRows.at(-1)?.id);
   pairing.revoke("peer");
-  assert.equal(await revoked.next(), null);
+  blocked.resolve();
+  await assert.rejects(revoked.next(), /terminated/);
+  workerRows.push({ id: "x".repeat(130 * 1024), role: "assistant" });
+  emit("worker", workerRows.length);
+  assert.equal(await healthy.next(), dirty, "oversized history falls back to the same authorized GET");
+  const fallbackPage = await (await ios("/api/agent?threadId=worker&window=recent")).json();
+  assert.equal(fallbackPage.items.at(-1)?.id, workerRows.at(-1)?.id);
+  await healthy.close();
   assert.equal((await peer("/api/agent?threadId=worker&updates=1")).status, 401);
   assert.equal((await ios("/api/agent?threadId=other-project&updates=1")).status, 404);
   await phoneMain.close();

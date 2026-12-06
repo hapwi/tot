@@ -149,7 +149,7 @@ import { Groups, type GroupActor, type GroupParticipant } from "./chat/groups.ts
 import { groupRuntime } from "./chat/group-runtime.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
-import { readThreadWindow } from "./thread-window.ts";
+import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
 import {
@@ -3578,6 +3578,79 @@ const server = createServer(async (req, res) => {
         // Persona roots live in the host's private chat project, outside the project picker.
         (nativeEnvironment !== undefined && projectId === chatProvider.session()?.projectId &&
           actAs.ownsThread(threadId));
+      const view = url.searchParams.get("view");
+      const deviceStillAuthorized = () => {
+        if (!access.device) return true;
+        const device = pairing.devices().find((item) => item.deviceId === access.device!.deviceId);
+        return pairing.active(device) && device.scopes.includes("read") &&
+          device.tokenHash === access.device.tokenHash;
+      };
+      const nativeStillCurrent = () =>
+        client.connection()?.owner === "tot" &&
+        client.connection()?.environmentId === nativeEnvironment &&
+        store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
+        deviceStillAuthorized() &&
+        !store.all("coordinators").some((coordinator) => coordinator.thread_id === threadId);
+      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
+      const workerProgressRequested = view === "worker-progress";
+      const projectConversation = nativeOwner?.projectBot === true &&
+        (view === "messages" || attachmentId !== null || workerProgressRequested);
+      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
+        attachmentId === null && itemId === null && !nativeOwner;
+      const read = (window: ThreadWindowOptions) => readThreadWindow(client, threadId, {
+        ...window, projectConversation, workerProgress,
+        messagesOnly: view === "messages" || workerProgressRequested,
+      }).catch((error: unknown) => {
+        if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
+        return null;
+      });
+      const present = async (data: Awaited<ReturnType<typeof readThreadWindow>>) => {
+        if (!workerProgress) delete data.earlierConversation;
+        if (nativeEnvironment) {
+          const threadOwner = actAs.threadOwner(threadId);
+          const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
+          const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
+          data.items = data.items.map((item) => {
+            const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
+            const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
+              ? intake.clientRequestId
+              : item.type === "user_message" && item.messageId
+                ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
+                : undefined;
+            const senderLabel = item.type === "user_message" && item.messageId && !item.senderThreadId
+              ? personaThreads.handoffSenderLabel(nativeEnvironment, threadId, item.messageId, botId)
+              : undefined;
+            const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
+              ? photoPreviewIds(store, clientRequestId)
+              : undefined;
+            return {
+              ...item,
+              ...(item.attachments?.length ? {
+                photos: item.attachments.map((file) => ({
+                  ...file, threadId, itemId: item.itemId,
+                  ...nativePhotoPreview(previews, file),
+                })),
+              } : {}),
+              ...(clientRequestId ? { clientRequestId } : {}),
+              ...(projectConversation && item.type === "user_message" && item.status === "pending"
+                ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
+                : {}),
+              ...(senderLabel ? { senderLabel } : {}),
+            };
+          });
+        }
+        if (workerProgressRequested && !workerProgress)
+          data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
+        if (client === t3) {
+          for (const item of data.items)
+            if (item.type === "assistant_message")
+              rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
+          if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+          data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+        } else data.artifacts = [];
+        return data;
+      };
       if (url.searchParams.get("updates") === "1") {
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
@@ -3585,15 +3658,23 @@ const server = createServer(async (req, res) => {
           threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
         });
         if (res.destroyed) return;
-        const authorized = () =>
-          client.connection()?.environmentId === nativeEnvironment &&
-          store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
-          (!access.device || pairing.active(pairing.devices().find((d) => d.deviceId === access.device!.deviceId))) &&
-          thread.threadId === threadId && canRead(thread.projectId);
+        const authorized = () => nativeStillCurrent() && thread.threadId === threadId && canRead(thread.projectId);
+        const direct = url.searchParams.get("content") === "recent";
         if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
-        if (!threadUpdates.open(nativeEnvironment, threadId, { response: res, authorized }))
+        if (!threadUpdates.open(nativeEnvironment, threadId, {
+          response: res, authorized,
+          ...(direct ? { content: { load: async () => {
+            const page = await read({ recent: true });
+            if (!page || res.destroyed || !authorized() ||
+                page.thread.threadId !== threadId || page.thread.projectId !== thread.projectId)
+              return null;
+            return present(page);
+          } } } : {}),
+        }))
           return json(res, 503, { error: "Live conversation updates are temporarily at capacity." });
-        pairing.stream(access.device, res);
+        pairing.stream(access.device, direct
+          ? { end: () => res.destroy(), once: (event, callback) => res.once(event, callback) }
+          : res);
         return;
       }
       const nonnegative = (key: string) => {
@@ -3601,12 +3682,6 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
-      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
-      const workerProgressRequested = url.searchParams.get("view") === "worker-progress";
-      const projectConversation = nativeOwner?.projectBot === true &&
-        (url.searchParams.get("view") === "messages" || attachmentId !== null || workerProgressRequested);
-      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
-        attachmentId === null && itemId === null && !nativeOwner;
       const window = url.searchParams.has("itemId")
         ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
         : url.searchParams.get("window") === "recent"
@@ -3616,33 +3691,29 @@ const server = createServer(async (req, res) => {
             : url.searchParams.has("afterPosition")
               ? { afterPosition: nonnegative("afterPosition") }
               : {};
-      const data = await readThreadWindow(client, threadId, {
-        ...window, projectConversation, workerProgress,
-        messagesOnly: url.searchParams.get("view") === "messages" || workerProgressRequested,
-      }).catch((error: unknown) => {
-        if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
-        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
-        return null;
-      });
+      const data = await read(window);
       if (data === false) return json(res, 404, { error: "This thread is no longer available." });
       if (!data)
         return json(res, 503, {
           code: "conversation-backend-unavailable",
           error: "Tot’s conversation backend is temporarily unavailable.",
         });
+      if (!deviceStillAuthorized() || (nativeEnvironment && !nativeStillCurrent()))
+        return json(res, 403, { error: "This conversation is no longer available." });
       if (data.thread.threadId !== threadId || !canRead(data.thread.projectId)) {
         if (data.thread.threadId === threadId && !client.catalog()) return json(res, 503, {
           code: "conversation-backend-unavailable", error: "Tot is reconnecting to the worker’s project catalog.",
         });
         return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
       }
-      if (!workerProgress) delete data.earlierConversation;
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
           ?.find((file) => file.id === attachmentId);
         if (!nativeEnvironment || !attachment)
           return json(res, 404, { error: "This attachment is not in the selected conversation message." });
         const { bytes, mimeType } = await chatProvider.rpc.readThreadAttachment(attachment, nativeEnvironment);
+        if (!nativeStillCurrent() || !canRead(data.thread.projectId))
+          return json(res, 403, { error: "This conversation is no longer available." });
         if (attachment.type === "file")
           return openPdf
             ? issuePdfPreview({ name: attachment.name, bytes }, attachment.mimeType)
@@ -3653,48 +3724,9 @@ const server = createServer(async (req, res) => {
         res.setHeader("x-content-type-options", "nosniff");
         return res.end(bytes);
       }
-      if (nativeEnvironment) {
-        const threadOwner = actAs.threadOwner(threadId);
-        const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
-        const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
-        data.items = data.items.map((item) => {
-          const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
-          const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
-            ? intake.clientRequestId
-            : item.type === "user_message" && item.messageId
-              ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
-              : undefined;
-          const senderLabel = item.type === "user_message" && item.messageId && !item.senderThreadId
-            ? personaThreads.handoffSenderLabel(nativeEnvironment, threadId, item.messageId, botId)
-            : undefined;
-          const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
-            ? photoPreviewIds(store, clientRequestId)
-            : undefined;
-          return {
-            ...item,
-            ...(item.attachments?.length ? {
-              photos: item.attachments.map((file) => ({
-                ...file, threadId, itemId: item.itemId,
-                ...nativePhotoPreview(previews, file),
-              })),
-            } : {}),
-            ...(clientRequestId ? { clientRequestId } : {}),
-            ...(projectConversation && item.type === "user_message" && item.status === "pending"
-              ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
-              : {}),
-            ...(senderLabel ? { senderLabel } : {}),
-          };
-        });
-      }
-      if (workerProgressRequested && !workerProgress)
-        data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
-      if (client === t3) {
-        for (const item of data.items)
-          if (item.type === "assistant_message")
-            rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-        if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
-        data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
-      } else data.artifacts = [];
+      await present(data);
+      if (!deviceStillAuthorized() || (nativeEnvironment && !nativeStillCurrent()) || !canRead(data.thread.projectId))
+        return json(res, 403, { error: "This conversation is no longer available." });
       const id = url.searchParams.get("trackMessageId");
       if (nativeEnvironment && id && /^[a-zA-Z0-9-]{16,80}$/.test(id)) {
         const trackedSend = personaThreads.trackedProjectSend(id, data);

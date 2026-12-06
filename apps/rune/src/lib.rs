@@ -375,6 +375,7 @@ impl State {
     fn clear_thread_history(&mut self) {
         self.history.cancel();
         self.worker_history.cancel();
+        self.thread_updates = None;
         self.messages.clear();
         self.recent.clear();
         self.forget_earlier();
@@ -1902,7 +1903,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.refresh_catalog();
     }
     let worker_page = s.worker_history.take(|| Err(HistoryError::Other("The conversation read could not start.".into())));
-    if let Some(result) = worker_page.or_else(|| s.history.take()) {
+    let fetched = worker_page.or_else(|| s.history.take());
+    let streamed = s.thread_updates.as_ref()
+        .filter(|(scope, _)| *scope == s.target() && workspace_view::conversation_shown(s))
+        .and_then(|(_, feed)| feed.history());
+    let streamed = if streamed.is_some() && (fetched.is_some() || s.history_pending()) {
+        s.reply_changed = true;
+        None
+    } else { streamed };
+    if let Some(result) = fetched.or_else(|| streamed.map(Ok)) {
         match result {
             Ok(page) => {
                 if s.history_retry.take().is_some()
@@ -2200,12 +2209,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if follow_chat && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
         && let Some(wake) = &s.wake {
         let scope = match &target {
-            History::Thread(thread) | History::OwnedWorker { thread, .. } => Some((thread, None)),
-            History::WorkerReference(thread, environment) => Some((thread, environment.clone())),
+            History::Thread(thread) => Some((thread, None, true)),
+            History::OwnedWorker { thread, .. } => Some((thread, None, false)),
+            History::WorkerReference(thread, environment) => Some((thread, environment.clone(), false)),
             _ => None,
         };
-        if let Some((thread, environment)) = scope
-            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment) {
+        if let Some((thread, environment, project)) = scope
+            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment, project) {
             s.thread_updates = Some((target, updates));
         }
     }

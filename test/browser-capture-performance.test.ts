@@ -66,6 +66,7 @@ function fixture(options: { rotatingPassword?: boolean; imageError?: Error } = {
     on: () => {},
     once: () => {},
     off: () => {},
+    url: () => "https://private.test/",
     viewportSize: () => ({ width: 1920, height: 1080 }),
     mainFrame: () => page,
     frames: () => [page],
@@ -275,7 +276,10 @@ test("legacy capture default and explicit image/save paths capture and retain ex
     assert.equal(f.calls.filter((call) => call.method === "Page.captureScreenshot").length, 1);
     assert.equal(f.calls.filter((call) => call.method === "Page.getLayoutMetrics").length, 1);
     assert.equal(snapshot.screenshot.data, png.toString("base64"));
-    assert.doesNotMatch(snapshot.accessibilityTree, /secret-value/);
+    if (request.input.imageOnly) {
+      assert.equal(snapshot.accessibilityTree, null);
+      assert.deepEqual(f.phases, [], "image-only saves do not read page text or the accessibility tree");
+    } else assert.doesNotMatch(snapshot.accessibilityTree, /secret-value/);
     const result = await run(format(snapshot, payload));
     const images = result.content.filter((item: any) => item.type === "image");
     assert.equal(images.length, payload.includeImage ? 1 : 0);
@@ -384,50 +388,30 @@ test("text-only server snapshots skip stream pause/resume; image defaults retain
   );
 });
 
-test("pointer reports skip unseen tabs; the desktop browser, visible streams and recordings show the cursor", async () => {
-  const delays: number[] = [];
+test("server pointer reports skip unseen and device-local tabs but reach viewers and recordings", async () => {
   const frames: any[] = [];
-  const desktop: any[] = [];
   const { pointerFor } = compile(
     between(browserSource, "  let pointerSequence = 0;", "\n  const recordAction ="),
     "pointerFor",
-    {
-      AGENT_CURSOR_MOVE_MS: 160,
-      AGENT_CURSOR_CLICK_LEAD_MS: 40,
-      constVoid: () => {},
-      sleepUntil: async (deadline: number) => {
-        delays.push(deadline);
-      },
-      desktopChannel: { pointer: (target: any, event: any) => ({ target, event }) },
-      runFork: (effect: any) => desktop.push(effect),
-    },
+    { constVoid: () => {} },
   );
   await pointerFor({ viewers: new Set() })({ x: 1, y: 2 }, "click");
-  assert.deepEqual(delays, []);
   await pointerFor({ viewers: new Set(), desktop: {}, threadId: "thread", tabId: "tab" })(
     { x: 1, y: 2 },
     "click",
   );
-  assert.equal(delays.length, 2);
-  assert.deepEqual(desktop, [
-    { target: { threadId: "thread", tabId: "tab" }, event: { phase: "move", x: 1, y: 2 } },
-    { target: { threadId: "thread", tabId: "tab" }, event: { phase: "click", x: 1, y: 2 } },
+  const report = pointerFor({ viewers: new Set([{ push: (event: any) => frames.push(event) }]) });
+  await report({ x: 1, y: 2 }, "move");
+  await report({ x: 1, y: 2 }, "click");
+  assert.deepEqual(frames, [
+    { _tag: "pointer", phase: "move", x: 1, y: 2, sequence: 1 },
+    { _tag: "pointer", phase: "click", x: 1, y: 2, sequence: 2 },
   ]);
-  await pointerFor({ viewers: new Set([{ push: (event: any) => frames.push(event) }]) })(
-    { x: 1, y: 2 },
-    "click",
-  );
-  assert.equal(delays.length, 4);
-  assert.deepEqual(
-    frames.map((frame) => frame.phase),
-    ["move", "click"],
-  );
   const recording: any[] = [];
   await pointerFor({
     viewers: new Set(),
     recording: { encoder: { evaluate: async (_fn: any, args: any) => recording.push(args) } },
   })({ x: 1, y: 2 }, "move");
-  assert.equal(delays.length, 5);
   assert.deepEqual(recording, [[1, 2, false]]);
 });
 
