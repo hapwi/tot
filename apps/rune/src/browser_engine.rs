@@ -409,8 +409,42 @@ fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
         .with_bounds(bounds(PARKED)).with_visible(false).with_focused(false)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ViewportBottom {
+    width: i32,
+    height: i32,
+    radius: i32,
+}
+
+#[cfg(target_os = "linux")]
+impl ViewportBottom {
+    pub(crate) fn new(width: i32, height: i32, scale: i32) -> Self {
+        Self { width, height, radius: (VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2) }
+    }
+
+    fn row_inset(&self, y: i32) -> i32 {
+        let dy = f64::from((y - (self.height - self.radius)).max(0)) + 0.5;
+        let radius = f64::from(self.radius);
+        (radius - (radius * radius - dy * dy).sqrt()).round() as i32
+    }
+
+    pub(crate) fn bands(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        let top = self.height - self.radius;
+        std::iter::once([0, 0, self.width, top]).chain((top..self.height).map(|y| {
+            let inset = self.row_inset(y);
+            [inset, y, self.width - 2 * inset, 1]
+        }))
+    }
+
+    pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
+        if !(0..self.height).contains(&y) { return false; }
+        let inset = if y < self.height - self.radius { 0 } else { self.row_inset(y) };
+        (inset..self.width - inset).contains(&x)
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
@@ -786,7 +820,7 @@ mod imp {
         })
     }
 
-    // The X11 child paints above Rune. Cut overlay holes out of its square viewport.
+    // The X11 child paints above Rune. Its bounding and input shapes leave room for Rune.
     fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: ViewportCuts) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
@@ -796,22 +830,31 @@ mod imp {
         let width = rect[2].clamp(1, i16::MAX.into());
         let height = rect[3].clamp(1, i16::MAX.into());
         let scale = view.scale_factor();
-        let mut bounds = x11_dl::xlib::XRectangle { x: 0, y: 0, width: width as u16, height: height as u16 };
+        let to_xrect = |[x, y, w, h]: [i32; 4]| x11_dl::xlib::XRectangle {
+            x: x as i16, y: y as i16, width: w as u16, height: h as u16,
+        };
+        let bottom = super::ViewportBottom::new(width, height, scale);
+        let mut rows = bottom.bands().map(to_xrect).collect::<Vec<_>>();
         // GDK does not apply widget shapes to wry's foreign X window. Set its
-        // bounding region on the owning GTK thread, in X11 physical pixels.
+        // regions on the owning GTK thread, in X11 physical pixels.
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
-            let mask = (fixes.XFixesCreateRegion)(dpy, &mut bounds, 1);
+            let visual = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let input = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let subtract = |mask, bands: &mut [x11_dl::xlib::XRectangle]| {
+                let cut = (fixes.XFixesCreateRegion)(dpy, bands.as_mut_ptr(), bands.len() as i32);
+                (fixes.XFixesSubtractRegion)(dpy, mask, mask, cut);
+                (fixes.XFixesDestroyRegion)(dpy, cut);
+            };
             for (hole, radius) in cuts.into_iter().zip(super::CUT_RADII) {
-                if let Some(hole) = hole {
-                    let mut inner = rounded_bands(hole, radius * scale);
-                    let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
-                    (fixes.XFixesSubtractRegion)(dpy, mask, mask, cut);
-                    (fixes.XFixesDestroyRegion)(dpy, cut);
-                }
+                let Some(hole) = hole else { continue };
+                subtract(visual, &mut rounded_bands(hole, radius * scale));
+                subtract(input, &mut [to_xrect(hole)]);
             }
-            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 0, 0, 0, mask);
-            (fixes.XFixesDestroyRegion)(dpy, mask);
+            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 2, 0, 0, input); // ShapeInput
+            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 0, 0, 0, visual); // ShapeBounding
+            (fixes.XFixesDestroyRegion)(dpy, input);
+            (fixes.XFixesDestroyRegion)(dpy, visual);
         }
     }
 
@@ -1446,8 +1489,8 @@ mod imp {
         }
     }
 
-    /// X routes keys by pointer position when the focus is an ancestor of the pointer window.
-    /// Give an embedded page its own focus, and only take back focus that it still owns.
+    /// X can route keys to WebKit under the pointer even after focus returns to its parent.
+    /// Select guest key events only while giving the page keyboard ownership.
     fn focus_embedded(view: &webkit2gtk::WebView, return_to: Option<XParent>, time: u32) {
         let Some(top) = view.toplevel() else { return };
         if matches!(top.widget_name().as_str(), "tot-floating-browser" | "tot-native-browser") { return; }
@@ -1462,11 +1505,16 @@ mod imp {
             let target = if let Some(parent) = return_to {
                 let (mut current, mut revert) = (0, 0);
                 (xlib.XGetInputFocus)(raw, &mut current, &mut revert);
-                if current != child { return; }
+                if current != child && current != parent.0 { return; }
                 parent.0
             } else { child };
-            // The compositor can unmap Rune while a GTK command is queued.
+            let gdk_window = window.upcast_ref::<gtk::gdk::Window>();
             x11.error_trap_push();
+            let events = gdk_window.events();
+            let keys = gtk::gdk::EventMask::KEY_PRESS_MASK | gtk::gdk::EventMask::KEY_RELEASE_MASK;
+            let next = if return_to.is_some() { events - keys } else { events | keys };
+            if next != events { gdk_window.set_events(next); }
+            // The compositor can unmap Rune while a GTK command is queued.
             (xlib.XSetInputFocus)(raw, target, x11_dl::xlib::RevertToParent, time.into());
             x11.error_trap_pop_ignored();
             (xlib.XFlush)(raw);

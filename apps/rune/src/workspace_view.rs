@@ -2199,12 +2199,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
         let edge = if work_shown { right + inset } else { -(pane_width + inset + 24.) };
-        let mut layer = panel_frame(page, &c);
-        if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible() {
-            let corners = [PANEL_RADIUS, PANEL_RADIUS, 0., 0.];
-            layer = layer.corners(corners).clip_corners(corners);
+        let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible() {
+            panel_face(page, &c, PANEL_RADIUS, false).shadow(1., 3., c.shadow)
+        } else {
+            panel_frame(page, &c)
         }
-        let layer = layer
             .pin(None, Some(0.), Some(edge), Some(0.)).w(pane_width)
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
