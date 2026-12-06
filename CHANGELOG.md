@@ -2,26 +2,6 @@
 
 ## Unreleased
 
-Candidate: 1.19.0
-
-### Action needed
-
-- If your Tot host still uses an older system service, choose **Set up this computer** to move it under the app and keep the same host data and device connections.
-
-### Chat and work
-
-- New messages reach open project, persona, and worker chats sooner, especially on slow connections.
-- Long desktop chats that open at the latest message can show the transcript sooner.
-
-### Desktop
-
-- On supported native Wayland sessions, the Work browser opens inside Tot. Touchscreen sessions and systems that cannot host the embedded view still use a separate window.
-- **Quit Tot** keeps hosting if work or a decision is pending. If the host app crashes, its services shut down with it.
-
-### Usage
-
-- Usage shows the remaining Antigravity quota and reported reset times for the default shared Google sign-in on hosts with a supported Antigravity CLI.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -83,6 +63,30 @@ Candidate: 1.19.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.19.0 - 2026-12-06
+
+### Action needed
+
+- If your Tot host still uses an older system service, choose **Set up this computer** to move it under the app and keep the same host data and device connections.
+
+### Chat and work
+
+- New messages reach open project, persona, and worker chats sooner, especially on slow connections.
+- Long desktop chats that open at the latest message can show the transcript sooner.
+
+### Desktop
+
+- On supported native Wayland sessions, the Work browser opens inside Tot. Touchscreen sessions and systems that cannot host the embedded view still use a separate window.
+- **Quit Tot** keeps hosting if work or a decision is pending. If the host app crashes, its services shut down with it.
+
+### Usage
+
+- Usage shows the remaining Antigravity quota and reported reset times for the default shared Google sign-in on hosts with a supported Antigravity CLI.
+
+<!--
+Verified private Stable release 470876674, source 8bcfcaa15cce1e13cd5e5c9e11bbc12e8e2f5c68, 12 assets.
+-->
 
 ## 1.18.0 - 2026-12-06
 
