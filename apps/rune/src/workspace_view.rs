@@ -1647,8 +1647,8 @@ impl<'a> TeamRoster<'a> {
     }
 }
 
-fn team_live_count(roster: &TeamRoster<'_>, compact: bool, c: &Colors) -> El {
-    let text = if compact { roster.running.to_string() } else { roster.running_label() };
+fn team_live_count(roster: &TeamRoster<'_>, c: &Colors) -> El {
+    let text = roster.running.to_string();
     row().h(19.).px(6.).gap(4.).items_center()
         .radius(5.).continuous_corners().fill(c.working_bg)
         .child(el().size(5., 5.).radius(3.).fill(c.working))
@@ -1668,7 +1668,7 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
         .child(glyph(&icons::IN_FLIGHT, 14., c.secondary).a11y_hidden())
         .child(label("Team", NAV, c.text).a11y_hidden());
     if roster.running > 0 {
-        contents = contents.child(team_live_count(roster, true, c).key("team-trigger-count").a11y_hidden());
+        contents = contents.child(team_live_count(roster, c).key("team-trigger-count").a11y_hidden());
     }
     row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
         .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
@@ -1721,9 +1721,6 @@ fn project_team(
     let mut header = panel_header(c)
         .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
         .child(label("Project team", TITLE, c.text).min_w(0.).shrink().max_lines(1));
-    if roster.running > 0 {
-        header = header.child(team_live_count(roster, false, c).key("team-running-count"));
-    }
     if dismiss {
         let size = if s.embedded { 44. } else { 28. };
         header = header.child(el().grow(1.)).child(
@@ -2318,12 +2315,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         _ => None,
     };
+    let worker_status_slot = 24.;
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
         let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
             project.is_some_and(|p| p.settled_workers().iter().any(|w| &w.thread_id == thread)));
         let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
-        activity::status_slot(&s.activity, status, 16., 24., &c)
+        activity::status_slot(&s.activity, status, 16., worker_status_slot, &c)
             .key("worker-header-status").role("status").label(status)
     });
     let worker_title = worker.map(Worker::task_title);
@@ -2435,11 +2433,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // Worker task titles may span several lines. Project identity stays on one line.
     let constrained = narrow || header_width < 560.;
+    let heading_gap = if narrow { 6. } else { 10. };
     let mut heading = row()
         .key("conversation-heading")
         .w_full()
         .min_h(30.)
-        .gap(if narrow { 6. } else { 10. });
+        .gap(heading_gap);
     heading = if in_worker && !s.embedded { heading.items_start() } else { heading.items_center() };
     if let Some(status) = worker_status() {
         heading = heading.child(status);
@@ -2539,9 +2538,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(el().grow(1.));
     }
     let compact_actions = header_width < 425.;
-    let mut worker_actions = in_worker.then(|| worker_header::actions(s, project, worker, compact_actions, &c)).flatten();
+    let mut worker_actions = in_worker
+        .then(|| worker_header::actions(s, project, worker, &c))
+        .flatten();
     if !compact_actions {
-        heading = heading.children(worker_actions.take());
+        heading = heading.children(worker_actions.take().map(El::self_center));
     }
     if !split && let Some(roster) = roster.as_ref() {
         heading = heading.child(open_team_button(s, roster, &c));
@@ -2570,7 +2571,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
         else { header.items_center() };
     let header_col = header_col.child(heading).children(
-        worker_actions.map(|actions| row().w_full().justify_end().child(actions)),
+        worker_actions.map(|actions| row().w_full().pl(worker_status_slot + heading_gap).child(actions)),
     );
     let header = header.child(header_col);
 
