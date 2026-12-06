@@ -190,9 +190,9 @@ final class ReviewBuildTests: XCTestCase {
             .firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
-        XCTAssertFalse(app.buttons["tot.channel.team"].exists)
         let team = app.buttons["tot.composer-activity"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars.buttons["tot.channel.team"].isHittable)
         let transcript = app.scrollViews["tot.channel.transcript"]
         XCTAssertTrue(transcript.waitForExistence(timeout: 8))
         let visibleContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
