@@ -88,6 +88,26 @@ struct NativeHostUpdates: View {
 
             updateControl
                 .frame(minHeight: 56)
+            if manage, connectionError == nil, let view, view.instanceId == store.api?.record.instanceId,
+               view.failedRequest != nil, let decision = view.blockingDecision {
+                VStack(spacing: 6) {
+                    Text(decision.label).font(.subheadline.weight(.semibold))
+                    Text("\(decision.projectTitle) · \(decision.threadTitle)")
+                        .font(.footnote).foregroundStyle(theme.mutedForeground)
+                    NavigationLink {
+                        WorkerThreadView(worker: decision.worker, decisionRequestID: decision.requestId)
+                    } label: {
+                        Text(decision.kind == "user_input" ? "Review question" : "Open conversation")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    if decision.kind != "user_input" {
+                        Text("If the decision isn’t shown on iPhone, review it on your hosting computer.")
+                            .font(.footnote).foregroundStyle(theme.mutedForeground)
+                    }
+                }
+                .multilineTextAlignment(.center)
+            }
         }
         .buttonBorderShape(.capsule)
         .padding(20)
@@ -342,8 +362,15 @@ struct NativeHostUpdates: View {
         guard let api = store.api else { return }
         let reading = revision
         do {
-            let next: UpdateView = try await api.setting("/api/host-app-update")
-            guard store.api === api, reading == revision, !Task.isCancelled else { return }
+            let status: UpdateView = try await api.setting("/api/host-app-update")
+            let next: UpdateView
+            if status.failedRequest != nil, api.record.fullControl {
+                next = (try? await api.get("/api/host-app-update?reviewDecision=1")) ?? status
+            } else {
+                next = status
+            }
+            guard store.api === api, next.instanceId == api.record.instanceId,
+                  reading == revision, !Task.isCancelled else { return }
             if view?.backendVersion != next.backendVersion || view?.appVersion != next.appVersion {
                 offered = nil
                 checked = false
@@ -499,11 +526,26 @@ private struct UpdateView: Codable, Equatable, Sendable {
         let detail: String?
         let progress: Double?
     }
+    struct Decision: Codable, Equatable, Sendable {
+        let environmentId, projectTitle, threadId, threadTitle, requestId, kind: String
+        var label: String {
+            switch kind {
+            case "user_input": "Pending question"
+            case "command", "file_change", "approval": "Pending approval"
+            default: "Pending provider decision"
+            }
+        }
+        var worker: WorkerReference {
+            WorkerReference(threadId: threadId, environmentId: environmentId, title: threadTitle,
+                            status: "waiting", projectTitle: projectTitle)
+        }
+    }
     let instanceId: String
     let backendVersion: String
     let appVersion: String?
     let available: Bool
     let request: Request?
+    let blockingDecision: Decision?
     var hostNotice: BackendClient.HostUpdateNotice {
         let tracked: BackendClient.HostUpdateNotice.Request?
         if let request, let phase = BackendClient.HostUpdateNotice.Request.Phase(rawValue: request.phase),

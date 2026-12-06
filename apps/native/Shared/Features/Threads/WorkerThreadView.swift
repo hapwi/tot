@@ -15,6 +15,7 @@ struct WorkerThreadView: View {
     private static let transcriptTopInset: CGFloat = 8
     let worker: WorkerReference
     var requestKey: String? = nil
+    var decisionRequestID: String? = nil
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
@@ -74,7 +75,9 @@ struct WorkerThreadView: View {
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
     private var requests: [DockedRequest] {
-        store.dockedRequests(for: worker, projectId: channel?.projectId)
+        let requests = store.dockedRequests(for: worker, projectId: channel?.projectId)
+        guard let decisionRequestID else { return requests }
+        return requests.filter { $0.request.requestId == decisionRequestID }
     }
     private var workerIsWorking: Bool {
         guard requests.isEmpty else { return false }
@@ -182,7 +185,7 @@ struct WorkerThreadView: View {
             if !Task.isCancelled { await read() }
         }
         .task(id: scenePhase) {
-            if scenePhase == .active, channel == nil, worker.expectsQuestion,
+            if scenePhase == .active, channel == nil, worker.expectsQuestion || decisionRequestID != nil,
                requests.isEmpty {
                 await checkWorkerQuestion()
             }

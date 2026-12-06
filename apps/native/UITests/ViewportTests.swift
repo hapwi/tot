@@ -685,6 +685,12 @@ final class ViewportTests: XCTestCase {
             sampleSteady(composer, at: composerY, "The composer moved")
         }
         capture("working-pill-steady")
+        XCTAssertFalse(pill.exists)
+        composer.tap()
+        composer.typeText("Start a new request")
+        app.buttons["tot.send"].tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 2), "Main shows Working before any host reply")
+        XCTAssertEqual(pill.label, "Working")
     }
 
     func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {
