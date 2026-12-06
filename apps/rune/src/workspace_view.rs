@@ -1203,7 +1203,7 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
         .hover_fill(c.hover)
 }
 
-fn message_row_id(message: &crate::transcript::Message) -> Option<&str> {
+pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&str> {
     if message.role == "user" && !message.is_handoff() {
         message.delivery_id.as_deref().or(message.id.as_deref())
     } else {
@@ -2715,8 +2715,38 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let project_chat = matches!(s.page, Page::Project(_));
     let mut entries = s.older_messages.iter().chain(&s.messages)
         .take(if opening { 0 } else { usize::MAX }).enumerate().peekable();
+    let outgoing = s.outbox.entries(&s.page);
+    let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
+        let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
+            .filter_map(|(index, message)| Some((message_row_id(message)?, index + 1))).collect();
+        let end = s.older_messages.len() + s.messages.len();
+        let mut previous = 0;
+        outgoing.iter().map(|entry| {
+            let slot = entry.anchor.as_ref().map_or(end, |anchor| {
+                let confirmed = anchor.confirmed.as_deref()
+                    .map_or(s.older_messages.len(), |id| rows.get(id).copied().unwrap_or(s.older_messages.len()));
+                confirmed.max(anchor.pending.as_deref().and_then(|id| rows.get(id).copied()).unwrap_or(0))
+            });
+            previous = previous.max(slot);
+            (previous, entry)
+        }).collect::<Vec<_>>()
+    };
+    let mut outgoing_slots = outgoing_slots.into_iter().peekable();
+    let mut first_failed_used = false;
+    let mut render_outgoing = |transcript: El, entry: &outbox::OutboxEntry| {
+        let primary_failed = entry.is_failed() && !first_failed_used;
+        first_failed_used |= primary_failed;
+        transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width))
+    };
     let mut latest_has_live_work = false;
     while let Some((index, message)) = entries.next() {
+        while outgoing_slots.peek().is_some_and(|(slot, _)| *slot <= index) {
+            transcript = render_outgoing(transcript, outgoing_slots.next().unwrap().1);
+            previous_speaker = None;
+            previous_project_reply = None;
+            merge_run = None;
+            rendered_entries += 1;
+        }
         let entry = entry_key(message, index);
         if in_worker && let Some(first) = &message.worker_activity {
             let run = message.thread_run();
@@ -2759,11 +2789,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
-        if main && mine {
+        if mine {
             latest_user_run = message.run_id.as_deref();
             user_runs.extend(latest_user_run);
         }
-        let reply_run = if main_assistant { message.run_id.as_deref() } else { None };
+        let reply_run = if message.role == "assistant" { message.run_id.as_deref() } else { None };
         let speaker_group = (sender_id, speaker, reply_run);
         let same_speaker_group = previous_speaker == Some(speaker_group);
         let earlier_request = sender_id.is_none() && !same_speaker_group
@@ -2845,8 +2875,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .key(format!("{entry}/earlier-request")).max_lines(1));
                     }
                     item = item.child(heading);
-                } else if speaker != assistant && !same_speaker_group {
-                    item = item.child(role_pill(speaker, &c));
+                } else {
+                    if speaker != assistant && !same_speaker_group {
+                        item = item.child(role_pill(speaker, &c));
+                    }
+                    if earlier_request {
+                        item = item.child(label("Earlier request", META, c.secondary)
+                            .key(format!("{entry}/earlier-request")).max_lines(1));
+                    }
                 }
                 if !body.is_empty() {
                     item = item.child(content.w_full());
@@ -2890,11 +2926,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
-    let mut first_failed_used = false;
-    for entry in s.outbox.entries(&s.page) {
-        let primary_failed = entry.is_failed() && !first_failed_used;
-        first_failed_used |= primary_failed;
-        transcript = transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width));
+    for (_, entry) in outgoing_slots {
+        transcript = render_outgoing(transcript, entry);
         rendered_entries += 1;
     }
 

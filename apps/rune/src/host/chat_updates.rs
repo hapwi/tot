@@ -86,8 +86,10 @@ fn replaces_history(previous: &[(u64, String)], current: &[(u64, String)]) -> bo
     let Some((end, _)) = previous.last() else { return false };
     let Some((first, _)) = current.first() else { return true };
     let Some((last, _)) = current.last() else { return true };
-    last < end || previous.iter().filter(|(position, _)| position >= first && position <= last)
-        .any(|row| current.binary_search_by_key(&row.0, |item| item.0).ok().is_none_or(|index| current[index] != *row))
+    if last < end { return true; }
+    let mut current_ids = current.iter().map(|(_, id)| id);
+    previous.iter().filter(|(position, _)| position >= first)
+        .any(|(_, id)| !current_ids.any(|candidate| candidate == id))
 }
 
 impl ChatUpdates {

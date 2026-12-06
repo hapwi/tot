@@ -148,6 +148,19 @@ extension ProtocolChecks {
                 createdBy: "agent", creationSource: "provider", runId: "run", position: nil, nextTextOffset: nil)
         }
         let reply = entry("reply", "assistant_message", "\(marker)\nThe build passed.")
+        let local = WorkerTranscript.Echo(id: "follow-up", text: "One more thing", photos: [], afterItem: original.id)
+        check(WorkerTranscript.insertEchoes([local], in: [.message(original), .message(reply)], items: [original, reply])
+            .map(\.id) == ["prompt", "follow-up", "reply"], "A later reply cannot jump above an unacknowledged project follow-up")
+        var delivered = entry("saved-follow-up", "user_message", local.text)
+        delivered.clientRequestId = local.id
+        delivered.timelineAt = "2026-11-01T10:00:02.000Z"
+        var firstPrompt = original
+        firstPrompt.timelineAt = "2026-11-01T10:00:01.000Z"
+        var laterReply = reply
+        laterReply.timelineAt = "2026-11-01T10:00:03.000Z"
+        let chronological = WorkerTranscript.rows([firstPrompt, laterReply, delivered], runs: [], activeRunId: nil, projectBot: true)
+        check(WorkerTranscript.insertEchoes([local], in: chronological, items: [firstPrompt, laterReply, delivered])
+            .map(\.id) == ["prompt", "saved-follow-up", "reply"], "Late project acknowledgment replaces the optimistic row at send time")
         let streaming = entry("streaming", "assistant_message", "\(marker) **Still checking.**", status: "streaming")
         let literal = entry("literal", "assistant_message", "The spelling is \(marker).")
         var coordination = entry("coordination", "assistant_message", "Internal logistics")
@@ -338,6 +351,17 @@ extension ProtocolChecks {
         // A reply cut short by the steer can become durable after the answer that replaced it.
         let late = ConversationInput(optimistic: [:], older: [], recent: [user, latest, first], replies: [], thread: [], activity: [:]).project().rows
         check(late == rows, "A late-durable reply cut short by a steer keeps its place above the steer")
+        let promoted = ConversationInput(optimistic: [:], older: [], recent: [user, latest, first], replies: [],
+                                         thread: [first, latest, user], activity: [:]).project().rows
+        check(promoted == rows, "A queued follow-up keeps its send position when its provider item is finally recorded")
+        let sameTime = user.created_at
+        let tiedUser = ChatMessage(id: "z-input", role: "user", text: "Follow-up", work_id: nil, run_id: nil,
+                                   created_at: sameTime, position: 20, photos: nil)
+        let tiedReply = ChatMessage(id: "a-output", role: "assistant", text: "Answer", work_id: nil, run_id: nil,
+                                    created_at: sameTime, position: 21, photos: nil)
+        let tied = ConversationInput(optimistic: [:], older: [tiedUser], recent: [tiedReply], replies: [],
+                                      thread: [], activity: [:]).project()
+        check(tied.messages.map(\.id) == [tiedUser.id, tiedReply.id], "Timestamp ties use durable history order, not message ID")
         let persona = ChatMessage(id: "tot-chat-message:native:act-as-reply:run", role: "assistant", text: "[[act-as:fantasy]]\n\nTeam review", work_id: nil, run_id: nil, created_at: "2026-11-02T05:04:57Z", photos: nil)
         check(persona.visibleText == "Team review", "Persona attribution must not leak its wire marker into the answer")
         let history = ConversationHistory.reconcile(previous: [first, user], recent: [latest], older: [], cursor: "before-first", recentCursor: "before-latest")

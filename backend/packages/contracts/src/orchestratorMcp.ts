@@ -380,6 +380,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   afterPosition: Schema.optional(NonNegativeInt),
   recent: Schema.optional(Schema.Boolean),
   beforePosition: Schema.optional(NonNegativeInt),
+  beforeItemId: Schema.optional(TurnItemId),
   limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(100))),
   runLimit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(50))),
   maxCharsPerItem: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(50_000))),
@@ -466,6 +467,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   streaming: Schema.optional(Schema.Boolean),
   projectActivityOnly: Schema.optional(Schema.Literal(true)),
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  timelineAt: Schema.optional(IsoDateTime),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
