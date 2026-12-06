@@ -32,7 +32,7 @@ async function fixture(t: test.TestContext) {
       restartSec: 0,
     }),
   );
-  return { supervisor, pidFile, args };
+  return { supervisor, pidFile, args, directory };
 }
 
 async function publishedPid(pidFile: string, signal: AbortSignal, previous?: number) {
@@ -89,9 +89,9 @@ test("a stop requested during startup waits and leaves no running unit or PID fi
 });
 
 test("the same unit ignores an unrelated PID and terminates a matching orphan", { timeout: 5000 }, async (t) => {
-  const { supervisor, pidFile, args } = await fixture(t);
+  const { supervisor, pidFile, args, directory } = await fixture(t);
   const ownedChild = async (marker: string) => {
-    const child = spawn(args[0], [...args.slice(1, -1), marker], { stdio: "ignore" });
+    const child = spawn(args[0], ["--no-warnings", ...args.slice(1, -1), marker], { stdio: "ignore" });
     const exited = once(child, "exit");
     t.after(async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -100,8 +100,8 @@ test("the same unit ignores an unrelated PID and terminates a matching orphan", 
     await once(child, "spawn");
     return { child, exited };
   };
-  const unrelated = await ownedChild(`${args.at(-1)}-different`);
-  const orphan = await ownedChild(args.at(-1)!);
+  const unrelated = await ownedChild(`${directory}-different`);
+  const orphan = await ownedChild(directory);
   await fs.writeFile(pidFile, String(unrelated.child.pid));
   await supervisor.start(unit);
   assert.equal(unrelated.child.kill(0), true);
@@ -109,7 +109,11 @@ test("the same unit ignores an unrelated PID and terminates a matching orphan", 
 
   await fs.writeFile(pidFile, String(orphan.child.pid));
   await supervisor.start(unit);
-  assert.deepEqual(await Promise.race([orphan.exited, setImmediate(null)]), [null, "SIGTERM"]);
+  const exit = await Promise.race([
+    orphan.exited,
+    setTimeout(1000, null, { ref: false, signal: t.signal }),
+  ]);
+  assert.deepEqual(exit, [null, "SIGTERM"]);
   const replacementPid = await publishedPid(pidFile, t.signal, orphan.child.pid);
   assert.equal(process.kill(replacementPid, 0), true);
   assert.equal(unrelated.child.kill(0), true);
