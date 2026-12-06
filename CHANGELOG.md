@@ -2,23 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.21.0
-
-### Native chat
-
-- Agent messages show who sent them and use their existing avatar or project icon when Tot can verify the sender.
-
 ### Desktop
 
-- Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.
-- The send button slides a short distance inside the composer. Long clipboard text attaches as a text file, while short pastes stay inline.
-- Main and project chats show bot activity separately from worker activity on solid inset cards. The bot appears first in its activity list while working.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
-
-### Project work
-
-- Tot can reuse project-specific feature maps and recurring corrections when it briefs workers. Reconciled checks keep the original command when the provider records it through a shell launcher.
-- Tot now tells workers when a quick fix only needs a small check, while keeping required checks and stronger verification for consequential changes.
 
 ### Development and packaging
 
@@ -82,6 +68,27 @@ Candidate: 1.21.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.21.0 - 2026-12-06
+
+### Native chat
+
+- Agent messages show who sent them and use their existing avatar or project icon when Tot can verify the sender.
+
+### Desktop
+
+- Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.
+- The send button slides a short distance inside the composer. Long clipboard text attaches as a text file, while short pastes stay inline.
+- Main and project chats show bot activity separately from worker activity on solid inset cards. The bot appears first in its activity list while working.
+
+### Project work
+
+- Tot can reuse project-specific feature maps and recurring corrections when it briefs workers. Reconciled checks keep the original command when the provider records it through a shell launcher.
+- Tot now tells workers when a quick fix only needs a small check, while keeping required checks and stronger verification for consequential changes.
+
+<!--
+Verified private Stable release 471043265, source 3834f155e45663e8a8d06dc16e1c3c89214a5f86, 12 assets.
+-->
 
 ## 1.20.1 - 2026-12-06
 
