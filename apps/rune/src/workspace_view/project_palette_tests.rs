@@ -38,6 +38,30 @@ fn focused(rt: &Runtime<State>, key: &str) -> bool {
 }
 
 #[test]
+fn workspace_navigation_keeps_conversations_without_groups() {
+    for width in [1280., 390.] {
+        let mut rt = runtime((width, 760.));
+        rt.update(|s, _| s.sidebar = true);
+        settle(&mut rt);
+        assert!(find(&rt, "open-groups").is_none());
+        press(&mut rt, "open-personas");
+        settle(&mut rt);
+        assert!(rt.state.show_personas);
+        rt.update(|s, _| s.sidebar = true);
+        settle(&mut rt);
+        press(&mut rt, "project/notes");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Project("notes".into()));
+        assert!(!rt.state.show_personas);
+        rt.update(|s, _| s.sidebar = true);
+        settle(&mut rt);
+        press(&mut rt, "main");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Main);
+    }
+}
+
+#[test]
 fn project_palette_is_centered_and_works_from_a_collapsed_desktop_or_narrow_sidebar() {
     for size @ (w, h) in [(1280., 800.), (390., 720.)] {
         let mut rt = runtime(size);

@@ -94,8 +94,6 @@ The [changelog](CHANGELOG.md) separates published versions, pending candidates a
 
 Tot can continue authorized work when results or prerequisites arrive. Stops, holds, pending questions, uncertain delivery, and action-specific approval gates remain binding. Reliable autonomous completion of arbitrary project goals is not established.
 
-Use [Groups](docs/shared-groups.md) in Rune to coordinate with people, project bots, and personas in a shared conversation. Mention the bots you want to reply.
-
 Settings → **Apps & connections** searches supported provider-native catalogs and manages installed user-profile packages. Available actions and native sign-in/trust requirements depend on the provider. Authentication stays in the provider. See the [compatibility and usage guide](docs/provider-plugins.md).
 
 Tot’s [shared skill library](docs/shared-skills.md) keeps the same pinned instructions, references and scripts available to Tot, personas, project bots and native workers across providers.

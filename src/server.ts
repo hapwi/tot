@@ -97,7 +97,7 @@ import { threadSender } from "./chat/thread-sender.ts";
 import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
-import { Connections, projectAuthorized } from "./connections.ts";
+import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
@@ -150,9 +150,7 @@ import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } fro
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
-import { isTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
-import { Groups, type GroupActor, type GroupParticipant } from "./chat/groups.ts";
-import { groupRuntime } from "./chat/group-runtime.ts";
+import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
@@ -513,36 +511,6 @@ nativeProvider.actAs = chatProvider.actAs = actAs;
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
-const groupHost = (): GroupParticipant => ({
-  id: "person:host", name: rememberedOwnerName(store) ?? "Host", kind: "person",
-});
-const groupDevice = (device: Parameters<Pairing["active"]>[0] & object): GroupParticipant => ({
-  id: `person:${device.deviceId}`, name: device.deviceLabel || device.label, kind: "person",
-});
-const groupPeople = () => [groupHost(), ...pairing.devices()
-  .filter((device) => pairing.active(device) && device.scopes.includes("read")).map(groupDevice)];
-const groups = new Groups(store, () => {
-  const environmentId = store.get("chat-t3-runtime")?.environmentId;
-  return [
-    ...groupPeople(),
-    { id: "tot:main", name: botName(store), kind: "tot", scope: "Main Tot" },
-    ...[...actAs.projectBots(), ...actAs.list()].flatMap((bot): GroupParticipant[] =>
-      bot.projectId && (!environmentId || !projectAuthorized(store, bot.projectId, environmentId)) ? [] : [{
-        id: bot.id,
-        name: bot.name,
-        kind: bot.projectBot ? "project" : "persona",
-        projectId: bot.projectId,
-        scope: bot.projectBot ? bot.name : bot.projectId
-          ? actAs.projectBots().find((project) => project.projectId === bot.projectId)?.name : undefined,
-      }]),
-  ];
-}, groupRuntime(chatProvider, actAs, personaThreads));
-chatProvider.createGroup = (id, text, args) => groups.createFromMain(id, text, args, (personId) =>
-  personId === "person:host" || pairing.devices().some((device) =>
-    `person:${device.deviceId}` === personId && pairing.active(device) &&
-    PAIRING_SCOPES.every((scope) => device.scopes.includes(scope))));
-
-
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
@@ -1058,33 +1026,6 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
-    if (url.pathname === "/api/groups") {
-      if (!hostControls && !access.device) return json(res, 403, { error: "Use an approved Tot device." });
-      const actor: GroupActor = {
-        person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-      };
-      if (req.method === "GET") {
-        const before = url.searchParams.get("before");
-        if (before !== null && (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before))))
-          return json(res, 400, { error: "Invalid group history cursor." });
-        return json(res, 200, groups.snapshot(
-          actor, url.searchParams.get("id") ?? undefined, before === null ? undefined : Number(before),
-        ));
-      }
-      if (req.method === "POST") {
-        const input = await body(req, 64 * 1024);
-        const current = access.device && pairing.devices().find((item) =>
-          item.deviceId === access.device!.deviceId);
-        if (access.device && (!pairing.active(current) || !current.scopes.includes("chat:write")))
-          return json(res, 403, { error: "This device no longer has chat access." });
-        const result = groups.command({
-          ...actor, manage: current ? PAIRING_SCOPES.every((scope) => current.scopes.includes(scope)) : hostControls,
-        }, input);
-        void groups.pump().catch(() => {});
-        return json(res, 200, result);
-      }
-      return json(res, 405, { error: "Use GET or POST." });
-    }
     if (url.pathname === "/api/workbench/simulator" || url.pathname === "/api/workbench/simulator/media") {
       const deviceId = access.device?.deviceId;
       const simulatorAccess = {
@@ -2788,9 +2729,6 @@ const server = createServer(async (req, res) => {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
         bindChatWindow(message.id, input, access);
-        groups.captureMainIntent({
-          person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-        }, message.id, message.text);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {
@@ -3070,9 +3008,9 @@ const server = createServer(async (req, res) => {
       return json(res, 200, workArea.read(url.searchParams.get("requestId")));
     if (url.pathname === "/api/workbench/actions")
       return json(res, 200, workArea.pending(req.headers["x-tot-client"], access));
-    if (isTotGroupThread(url.searchParams.get("threadId")) &&
+    if (isRetiredTotGroupThread(url.searchParams.get("threadId")) &&
         ["/api/workbench/thread", "/api/agent", "/api/worker-activity"].includes(url.pathname))
-      return json(res, 404, { error: "Open this conversation through Groups in Tot." });
+      return json(res, 404, { error: "This conversation is unavailable." });
     if (url.pathname === "/api/workbench/thread")
       return json(
         res,
@@ -4067,9 +4005,6 @@ const backendReady = (async () => {
 })();
 privateSettlement.start();
 keepIdleConnections(server);
-const groupDeliveryTimer = setInterval(() => void groups.pump().catch(() => {}), 2500);
-groupDeliveryTimer.unref();
-server.once("close", () => clearInterval(groupDeliveryTimer));
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   webhookRelays.online();
