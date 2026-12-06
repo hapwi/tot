@@ -182,7 +182,8 @@ function window(environment: string): string | null {
         text: stripReplyLink(item.text),
         work_id: user ? item.messageId : item.runId ? runs.get(item.runId)?.userMessageId : null,
         run_id: item.runId,
-        created_at: source?.createdAt ?? item.startedAt ?? item.updatedAt,
+        created_at: (user ? source?.createdAt ?? item.startedAt : item.startedAt ?? source?.createdAt)
+          ?? item.updatedAt,
         photos,
         streaming: item.type === "assistant_message" && item.streaming,
         personaSetup: flow?.contentId === item.id

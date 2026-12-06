@@ -500,13 +500,33 @@ impl State {
             self.messages = page.messages;
             return changed;
         }
+        if matches!(self.page, Page::Project(_)) {
+            let start = self.older_messages.iter().chain(&self.messages)
+                .position(|row| row.id.as_ref().is_some_and(|id| ids.contains(id)));
+            let Some(start) = start else {
+                self.forget_earlier();
+                self.messages = page.messages;
+                self.older = page.older;
+                return true;
+            };
+            let older_count = self.older_messages.len();
+            if start < older_count {
+                self.older_messages.truncate(start);
+                self.messages = page.messages;
+                return true;
+            }
+            let start = start - older_count;
+            if self.messages[start..] != page.messages {
+                self.messages.splice(start.., page.messages);
+                changed = true;
+            }
+            return changed;
+        }
         // Refreshes are frequent while a reply streams. Index this bounded update by ID,
         // not by repeatedly searching the entire retained tail for each incoming row.
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
-        let ordered_project_refresh = matches!(self.page, Page::Project(_))
-            && page.messages.iter().any(|message| !message.merged_pull_requests.is_empty());
-        let older_count = if self.page == Page::Main || ordered_project_refresh {
+        let older_count = if self.page == Page::Main {
             self.older_messages.len()
         } else {
             0
@@ -535,25 +555,8 @@ impl State {
                 self.messages[to - older_count] = message;
             }
         }
-        if ordered_project_refresh {
-            // Verification can arrive after its reply. Use the fresh window's retained rows
-            // as insertion anchors without replacing messages from earlier pages.
-            let mut before = older_count + self.messages.len();
-            for (message, retained) in messages.into_iter().zip(positions).rev() {
-                if let Some(index) = retained {
-                    before = index;
-                } else if let Some(message) = message {
-                    if before < older_count {
-                        self.older_messages.insert(before, message);
-                    } else {
-                        self.messages.insert(before - older_count, message);
-                    }
-                }
-            }
-        } else {
-            self.messages.extend(messages.into_iter().zip(positions).filter_map(|(message, retained)|
-                if retained.is_some() { None } else { message }));
-        }
+        self.messages.extend(messages.into_iter().zip(positions).filter_map(|(message, retained)|
+            if retained.is_some() { None } else { message }));
         if added && self.page == Page::Main && self.older_messages.iter().chain(&self.messages)
             .all(|message| message.chronology().is_some())
         {
@@ -1542,12 +1545,18 @@ impl State {
             || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
         self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
+        let anchor = outbox::TranscriptAnchor {
+            confirmed: self.messages.last().or(self.older_messages.last())
+                .and_then(workspace_view::message_row_id).map(str::to_owned),
+            pending: self.outbox.entries(&self.page).last().map(|entry| entry.id.clone()),
+        };
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
             text,
             files,
             self.reply_drafts.remove(&self.page),
+            (self.history_loaded || anchor.confirmed.is_some()).then_some(anchor),
             baseline,
             &self.host,
             self.wake.as_ref(),

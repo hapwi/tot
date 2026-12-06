@@ -22,6 +22,7 @@ struct WorkerThreadView: View {
     var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
+    var onLatestRow: ((String?) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
     private enum QuestionLookup: Equatable {
         case checking, noQuestion, unavailable
@@ -171,6 +172,7 @@ struct WorkerThreadView: View {
             if let ids { newReplies.observe(ids) }
         }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
+        .onChange(of: rows.last?.id, initial: true) { _, id in onLatestRow?(id) }
         .onChange(of: outgoing.last?.id) { _, id in
             if id != nil { following = true; position.scrollTo(edge: .bottom) }
         }
@@ -232,16 +234,15 @@ struct WorkerThreadView: View {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    let observed = outgoing.isEmpty ? [] : Set(items.lazy.filter(\.isUser).compactMap(\.clientRequestId))
-                    let tail = outgoing.filter { !observed.contains($0.id) }.map(WorkerTranscript.Row.outgoing)
-                    ForEach(Array(rows[start...]) + tail) { row in
+                    let visible = WorkerTranscript.insertEchoes(outgoing, in: Array(rows[start...]), items: items)
+                    ForEach(visible) { row in
                         transcriptRow(row)
                     }
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                             .padding(.bottom, rowSpacing)
                     }
-                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty && tail.isEmpty ? 0 : rowSpacing))
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (visible.isEmpty ? 0 : rowSpacing))
                         .accessibilityHidden(true)
                         .onScrollVisibilityChange(threshold: 0.5) { visible in
                             latestReadable = visible
@@ -744,6 +745,7 @@ struct PhoneChannelView: View {
     private var sending: Bool { sendingMessageId != nil }
     @AppStorage private var savedAttempt: Data
     @State private var outgoing: [WorkerTranscript.Echo] = []
+    @State private var latestTranscriptRow: String?
     @State private var error: String?
     @State private var dictation = ComposerDictation()
     @State private var composerFocused = false
@@ -793,7 +795,8 @@ struct PhoneChannelView: View {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
                                  sentMessageRevision: sentMessageRevision, sendingMessageId: sendingMessageId, outgoing: outgoing,
                                  sendMotion: sendMotion,
-                                 onObservedMessages: observeMessages)
+                                 onObservedMessages: observeMessages,
+                                 onLatestRow: { latestTranscriptRow = $0 })
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
@@ -1054,7 +1057,8 @@ struct PhoneChannelView: View {
         defer { sendingMessageId = nil }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
         outgoing.removeAll { $0.id == submission.id }
-        outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files))
+        outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files,
+                                              afterItem: latestTranscriptRow, afterPending: outgoing.last?.id))
         text = ""
         pendingFiles = []
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()

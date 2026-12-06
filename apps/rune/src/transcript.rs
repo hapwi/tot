@@ -214,7 +214,13 @@ pub struct ThreadItem {
 }
 
 impl ThreadItem {
+    pub fn stable_id(&self) -> Option<&str> {
+        self.item_id.as_ref().and_then(Value::as_str)
+            .or_else(|| self.id.as_ref().and_then(Value::as_str))
+    }
+
     pub fn present(self, project: bool) -> Option<Message> {
+        let id = self.stable_id().map(str::to_owned);
         let worker_activity = (!project).then(|| WorkerActivity::from_item(&self)).flatten();
         let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
@@ -275,10 +281,7 @@ impl ThreadItem {
             merge_starts_run: role == "notification" && self.merge_starts_run,
             position: None,
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
-            id: [&self.item_id, &self.id]
-                .into_iter()
-                .find_map(|v| v.as_ref().and_then(Value::as_str))
-                .map(Into::into),
+            id,
         })
     }
 }

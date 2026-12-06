@@ -191,16 +191,24 @@ struct ConversationInput: Sendable {
     func project() -> Projection {
         var items = optimistic
         for var message in older + recent + replies {
-            if message.role == "user", let previous = items[message.id] {
-                message.preserveUserContent(from: previous)
+            if let previous = items[message.id] {
+                if message.role == "user" { message.preserveUserContent(from: previous) }
+                if message.role == "assistant", previous.streaming == false, message.streaming == true {
+                    continue
+                }
+                message.position = message.position ?? previous.position
             }
             items[message.id] = message
         }
         for var message in thread {
             let saved = items[message.id]
             message.artifacts = saved?.artifacts
+            message.position = saved?.position
             message.reply_to_message_id = saved?.reply_to_message_id
             if let saved {
+                if message.role == "assistant", saved.streaming == false, message.streaming == true {
+                    continue
+                }
                 if message.role == "user" {
                     message.preserveUserContent(from: saved)
                 } else if let photos = saved.photos, !photos.isEmpty {
@@ -210,14 +218,12 @@ struct ConversationInput: Sendable {
             items[message.id] = message
         }
         var next = items.values.filter(\.hasContent).map { (at: NativeTimestampParser.parse($0.created_at) ?? .distantPast, message: $0) }
-            .sorted { ($0.at, $0.message.id) < ($1.at, $1.message.id) }.map(\.message)
-        // The live thread lists messages in its visible turn order, as desktop and T3 draw them. Timestamps
-        // can disagree with it: a follow-up queued before the reply item started is stamped only when the
-        // host records or promotes it. Known messages take that order within the slots they occupy, and the
-        // current window then supersedes it for the messages it still shows. History the window never showed,
-        // worker results and unconfirmed sends keep their chronological places.
-        Self.arrange(&next, by: known)
-        Self.arrange(&next, by: thread.map(\.id))
+            .sorted { ($0.at, $0.message.position ?? .max, $0.message.id) <
+                      ($1.at, $1.message.position ?? .max, $1.message.id) }.map(\.message)
+        // The provider's turn-start position for a queued user message is not its send position.
+        // Honor native reply order without moving replies across an already visible user message.
+        Self.arrangeReplies(&next, by: known)
+        Self.arrangeReplies(&next, by: thread.map(\.id))
         let evidence = Set(known).union(thread.map(\.id))
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
         let rows = ConversationRow.build(messages: next, activityStarts: activity,
@@ -225,11 +231,19 @@ struct ConversationInput: Sendable {
         return (next, rows, Array(order), ConversationRow.precedingSpeakers(rows))
     }
 
-    private static func arrange(_ messages: inout [ChatMessage], by order: [String]) {
+    private static func arrangeReplies(_ messages: inout [ChatMessage], by order: [String]) {
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let slots = messages.indices.filter { rank[messages[$0].id] != nil }
-        let placed = slots.map { messages[$0] }.sorted { rank[$0.id, default: 0] < rank[$1.id, default: 0] }
-        for (slot, message) in zip(slots, placed) { messages[slot] = message }
+        var slots: [Int] = []
+        func place() {
+            let placed = slots.map { messages[$0] }.sorted { rank[$0.id, default: 0] < rank[$1.id, default: 0] }
+            for (slot, message) in zip(slots, placed) { messages[slot] = message }
+            slots.removeAll(keepingCapacity: true)
+        }
+        for index in messages.indices {
+            if messages[index].role == "user" { place() }
+            else if rank[messages[index].id] != nil { slots.append(index) }
+        }
+        place()
     }
 }
 

@@ -13,7 +13,7 @@ The read-only T3 reference at `412e22335c` uses an environment-and-thread key fo
 
 ## What the worker reads now
 
-Rune asks for the latest eight authorized messages. **Load earlier** keeps a separate message cursor. **Activity** opens the existing safe work projection and pages it separately. The host reads command bodies only when it needs those summaries. It does not expose raw output or private reasoning in the activity panel. Unread lookback can still run for a known receipt, but a fresh worker page can render before that lookup finishes. Older hosts ignore the optional message-only query and retain their existing mix of messages and safe activity.
+Rune asks for the latest eight authorized messages. **Load earlier** keeps a separate message cursor. **Activity** opens the existing safe work projection and pages it separately. The host decodes command bodies only when it needs those summaries. It does not expose raw output or private reasoning in the activity panel. Forks and exceptional visibility can still require a canonical metadata scan. Unread lookback can still run for a known receipt, but a fresh worker page can render before that lookup finishes. Older hosts ignore the optional message-only query and retain their existing mix of messages and safe activity.
 
 Rune keeps two physical foreground slots and one queued request. A newer selection cancels obsolete thread HTTP futures and ignores obsolete results. A server that already started a projection may still finish it. Rune starts the owned worker's live subscription after the first window lands. The existing scoped snapshot, delta, reset, and authorization checks still apply. An activity page is discarded when the selected thread or its access changes. External worker references and other clients keep their existing read contracts.
 
@@ -36,7 +36,7 @@ Isolated click ranges overlap. The rapid-switch ranges do not. The loopback obse
 
 In a no-hold control with 3,000 items and a 90-item tail, five alternating pairs produced overlapping ranges. First click was 99.52 ms (93.00–130.28) versus 107.42 ms (105.11–120.04). The last rapid click was 66.48 ms (61.75–68.67) versus 73.87 ms (65.55–85.03). All ten control runs returned visible text and zero HTTP errors.
 
-One separate baseline run with 401 run records returned HTTP 200 in 89.37 ms, including 21.65 ms to load run metadata, but did not display text within the five-second fixture limit. That run is not a latency sample. The compact worker view still decodes run records for the existing exact thread status and counts, so the page measurements do not establish a ceiling for a thread with many runs.
+One separate baseline run with 401 run records returned HTTP 200 in 89.37 ms, including 21.65 ms to load run metadata, but did not display text within the five-second fixture limit. That run is not a latency sample. Five candidate runs with that workload all displayed text, at 131.19 ms median (128.66–149.10). Those runs are not a paired speedup. The compact worker view still decodes run records for the existing exact thread status and counts, so these measurements do not establish a latency ceiling for a thread with many runs.
 
 Run the ignored Rune fixture with the corresponding baseline and candidate test binaries, both built in the same Cargo profile. From `backend/apps/server`:
 

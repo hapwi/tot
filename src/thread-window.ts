@@ -7,6 +7,7 @@ export type ThreadWindowOptions = {
   workerMessages?: boolean;
   projectConversation?: boolean;
   beforePosition?: number;
+  beforeItemId?: string;
   afterPosition?: number;
 };
 import type { T3 } from "./t3.ts";
@@ -46,6 +47,8 @@ export async function readThreadWindow(
       ...(options.workerMessages ? { view: "worker-messages" } :
         options.workerProgress ? { view: "worker-progress" } : options.messagesOnly ? { view: "messages" } : {}),
       ...projectView,
+      ...(options.projectConversation && options.beforeItemId
+        ? { beforeItemId: options.beforeItemId } : {}),
       ...(options.beforePosition === undefined ? {} : { beforePosition: options.beforePosition }),
     });
     return { ...data, historyBefore: data.hasMore ? data.items[0]?.position ?? null : null };

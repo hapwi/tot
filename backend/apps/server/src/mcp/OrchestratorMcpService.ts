@@ -930,6 +930,9 @@ function timelineItem(input: {
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
     nextTextOffset: textTruncated ? end : null,
+    timelineAt: DateTime.formatIso(
+      (item.type === "user_message" ? message?.createdAt : undefined) ?? item.startedAt ?? item.updatedAt,
+    ),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
@@ -2695,6 +2698,9 @@ const make = Effect.gen(function* () {
           return yield* failure("invalid_request", "Choose a project bot conversation.");
         if (workerView && /^tot-(?:chat|project-bot|persona|background):/u.test(target.thread.id))
           return yield* failure("invalid_request", "Choose a worker thread for work details.");
+        if (input.beforeItemId !== undefined && (view !== "project-conversation" || !input.recent ||
+            input.itemId !== undefined || input.afterPosition !== undefined))
+          return yield* failure("invalid_request", "Choose the first item in the loaded project conversation.");
         const afterPosition = input.afterPosition ?? -1;
         const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
         const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
@@ -2703,6 +2709,7 @@ const make = Effect.gen(function* () {
             afterPosition,
             ...(input.recent ? { recent: true } : {}),
             ...(input.beforePosition === undefined ? {} : { beforePosition: input.beforePosition }),
+            ...(input.beforeItemId === undefined ? {} : { beforeItemId: input.beforeItemId }),
             limit,
             view,
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),

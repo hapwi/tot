@@ -33,5 +33,15 @@ test("an empty, shortened, or reindexed timeline gets a full reset instead of ad
     { v: 1, sequence: 3, page: newer });
   assert.deepEqual(JSON.parse(scopedHistoryFrame(undefined, 3, newer)), { v: 1, sequence: 3, page: newer });
   assert.equal(scopedHistoryPage({ items: [row(1), row(1)] }), null);
+  assert.equal(scopedHistoryPage({ items: [row(1), { ...row(1), position: 2 }] }), null);
   assert.equal(scopedHistoryPage({ items: [{ itemId: "raw-provider-event" }] }), null);
+});
+
+test("a late insertion shifts positions without invalidating loaded older history", () => {
+  const source = page([row(6), row(7), row(8)]);
+  const next = page([row(6), { ...row(7), itemId: "late-echo" },
+    { ...row(7), position: 8 }, { ...row(8), position: 9 }]);
+  const frame = JSON.parse(scopedHistoryFrame({ sequence: 2, page: source }, 3, next));
+  assert.equal(frame.reset, undefined);
+  assert.deepEqual(frame.page ?? { items: [...source.items.slice(frame.drop, frame.drop + frame.keep), ...frame.items] }, next);
 });

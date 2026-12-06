@@ -1426,14 +1426,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       const append = (
         run: typeof active, role: "user" | "assistant", second: number, ordinal?: number,
-        partial?: { text: string; status: "running" | "interrupted" },
+        partial?: { text: string; status: "running" | "interrupted" | "completed" }, persistedAt = second,
+        assistantId = "late-reply",
       ) =>
         Effect.gen(function* () {
-          const messageId = role === "user" ? run.userMessageId : MessageId.make("late-reply");
+          const messageId = role === "user" ? run.userMessageId : MessageId.make(assistantId);
           const message = {
             id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: partial?.text ?? String(messageId),
             attachments: [], streaming: partial?.status === "running",
-            createdAt: at(second), updatedAt: at(partial === undefined ? second : second + 1),
+            createdAt: at(persistedAt), updatedAt: at(Math.max(persistedAt, partial === undefined ? second : second + 1)),
             createdBy: role === "user" ? "user" as const : "agent" as const,
             creationSource: "server" as const,
           };
@@ -1448,7 +1449,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               ...message, messageId,
               id: TurnItemId.make(role === "user"
                 ? `turn-item:message:${encodeURIComponent(messageId)}`
-                : "project-conversation-assistant"),
+                : `project-conversation-assistant:${assistantId}`),
               type: role === "user" ? "user_message" : "assistant_message",
               inputIntent: role === "user" ? "turn_start" : undefined,
               providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
@@ -1477,7 +1478,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       yield* append(active, "assistant", 3, 101, { text: "late-", status: "running" });
       const partial = (yield* read()).items[1]!;
-      assert.equal(partial.sourceItemId, "project-conversation-assistant");
+      assert.equal(partial.sourceItemId, "project-conversation-assistant:late-reply");
       assert.equal(partial.item.type === "assistant_message" && partial.item.text, "late-");
       assert.equal(partial.item.type === "assistant_message" && partial.item.streaming, true);
       yield* append(active, "assistant", 3, 101, { text: "late-re", status: "interrupted" });
@@ -1486,11 +1487,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(interrupted.position, partial.position);
       assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.text, "late-re");
       assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.streaming, false);
+      yield* append(active, "assistant", 3, 101, { text: "late-reply", status: "completed" });
+      const finished = (yield* read()).items[1]!;
+      assert.equal(finished.sourceItemId, partial.sourceItemId);
+      assert.equal(finished.position, partial.position);
 
-      yield* append(active, "assistant", 3, 101);
+      yield* append(active, "assistant", 3, 101, undefined, 1);
       const reconnected = yield* read();
       assert.deepEqual(reconnected.items.map((row) => row.sourceItemId),
-        [echo.sourceItemId, "project-conversation-assistant"]);
+        [echo.sourceItemId, partial.sourceItemId]);
       assert.isTrue(reconnected.hasMore);
       assert.equal(reconnected.items[1]!.position, partial.position);
       assert.equal((yield* read(reconnected.items[0]!.position)).items.length, 1);
@@ -1506,11 +1511,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* append(queued, "user", 2, 200);
       const started = yield* read();
       assert.deepEqual(started.items.map((row) => row.sourceItemId),
-        [echo.sourceItemId, "project-conversation-assistant"]);
+        [echo.sourceItemId, partial.sourceItemId]);
       assert.equal(started.items[0]!.item.status, "completed");
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 20 });
       assert.isTrue(activity.items.findIndex((row) => row.sourceItemId === echo.sourceItemId) >
-        activity.items.findIndex((row) => row.sourceItemId === "project-conversation-assistant"));
+        activity.items.findIndex((row) => row.sourceItemId === partial.sourceItemId));
 
       const appendNotice = (kind: "delegated_task" | "system", second: number) =>
         Effect.gen(function* () {
@@ -1551,12 +1556,32 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const ids = withNotice.items.map((row) => row.sourceItemId);
       assert.include(ids, merge);
       assert.isBelow(ids.indexOf(merge), ids.indexOf(echo.sourceItemId));
-      assert.isBelow(ids.indexOf(echo.sourceItemId), ids.indexOf("project-conversation-assistant"));
+      assert.isBelow(ids.indexOf(echo.sourceItemId), ids.indexOf(partial.sourceItemId));
       assert.notInclude(ids, hidden);
       const retained = yield* store.getTimelinePage(threadId, {
         view: "project-conversation", itemId: merge, limit: 1,
       });
       assert.deepEqual(retained.items, withNotice.items.filter((row) => row.sourceItemId === merge));
+
+      const steer = { ...active, userMessageId: MessageId.make("zz-steer") };
+      yield* append(steer, "user", 5, 210);
+      yield* append(active, "assistant", 5, 211, { text: "Answer to steer", status: "running" }, 5, "aa-reply");
+      const sameClock = (yield* read()).items;
+      assert.deepEqual(sameClock.map((row) => row.sourceItemId), [
+        "turn-item:message:zz-steer", "project-conversation-assistant:aa-reply",
+      ]);
+      yield* append(active, "assistant", 5, 211, undefined, 5, "aa-reply");
+      assert.deepEqual((yield* read()).items.map((row) => row.sourceItemId),
+        sameClock.map((row) => row.sourceItemId));
+
+      const oldBoundary = withNotice.items.find((row) => row.sourceItemId === echo.sourceItemId)!;
+      yield* append(active, "assistant", 1, 102, undefined, 1, "recovered-before-boundary");
+      const older = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", recent: true, limit: 2,
+        beforePosition: oldBoundary.position, beforeItemId: oldBoundary.sourceItemId,
+      });
+      assert.equal(older.items.at(-1)?.sourceItemId, "project-conversation-assistant:recovered-before-boundary");
+      assert.notInclude(older.items.map((row) => row.sourceItemId), echo.sourceItemId);
     }),
   );
 
