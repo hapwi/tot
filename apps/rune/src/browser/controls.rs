@@ -63,6 +63,9 @@ impl Browser {
     }
     #[cfg(target_os = "linux")]
     fn password_target(&self) -> Option<(TabId, reqwest::Url)> {
+        if crate::gtk_host::selected() || super::capability() == super::Capability::NativeWindow {
+            return None;
+        }
         let tab = self.tab()?;
         let page = reqwest::Url::parse(&tab.url).ok()?;
         https_origin(&page)?;

@@ -440,6 +440,65 @@ mod imp {
     use webkit2gtk::WebViewExt;
     use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
+    #[derive(Clone)]
+    struct GtkOwner {
+        overlay: gtk::Overlay,
+        rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>,
+        presented: Rc<Cell<Option<crate::gtk_host::WebClip>>>,
+        slot: gtk::EventBox,
+        stack: gtk::Stack,
+        canvas: gtk::DrawingArea,
+        drawable: Rc<Cell<bool>>,
+    }
+
+    impl GtkOwner {
+        fn update_input_shape(&self) {
+            let input = match (self.rect.get(), self.presented.get()) {
+                (Some(current), Some(presented)) if self.drawable.get() => current.intersection(presented),
+                _ => gtk::cairo::Region::create(),
+            };
+            self.slot.input_shape_combine_region(Some(&input));
+        }
+    }
+
+    thread_local! { static OWNER: RefCell<Option<GtkOwner>> = const { RefCell::new(None) }; }
+
+    pub(crate) fn gtk_begin(overlay: gtk::Overlay, rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>, presented: Rc<Cell<Option<crate::gtk_host::WebClip>>>, slot: gtk::EventBox, stack: gtk::Stack, canvas: gtk::DrawingArea) {
+        let (tx, inbox) = channel();
+        let context = Box::leak(Box::new(wry::WebContext::new(Some(data_dir()))));
+        GTK.with_borrow_mut(|g| *g = Some(Gtk { inbox, context, current: None }));
+        OWNER.with_borrow_mut(|g| *g = Some(GtkOwner { overlay, rect, presented, slot, stack, canvas, drawable: Rc::new(Cell::new(false)) }));
+        *SENDER.lock().unwrap() = Some(tx);
+    }
+
+    pub(crate) fn gtk_input_shape() {
+        if let Some(owner) = OWNER.with_borrow(Clone::clone) {
+            owner.update_input_shape();
+        }
+    }
+
+    pub(crate) fn gtk_drawable(visible: bool) {
+        let owner = OWNER.with_borrow(|owner| owner.clone());
+        let Some(owner) = owner else { return; };
+        if owner.drawable.replace(visible) == visible { return; }
+        owner.update_input_shape();
+        if visible && owner.rect.get().is_some() {
+            owner.overlay.add_overlay(&owner.slot);
+            owner.slot.show();
+            owner.overlay.queue_resize();
+        } else if owner.slot.parent().is_some() {
+            owner.canvas.grab_focus();
+            owner.slot.hide();
+            owner.overlay.remove(&owner.slot);
+        }
+    }
+
+    pub(crate) fn gtk_end() {
+        GTK.with_borrow_mut(|g| { g.take(); });
+        OWNER.with_borrow_mut(|g| { g.take(); });
+        SENDER.lock().unwrap().take();
+    }
+
     enum Msg {
         Attach(Option<XParent>, Outbox),
         Run(Cmd),
@@ -467,12 +526,14 @@ mod imp {
     enum Container {
         Embedded(XParent),
         Native(gtk::Stack),
+        Hosted(GtkOwner),
     }
     impl Container {
         fn build(&self, builder: wry::WebViewBuilder<'_>) -> wry::Result<wry::WebView> {
             match self {
                 Self::Embedded(parent) => builder.build_as_child(parent),
                 Self::Native(stack) => builder.build_gtk(stack),
+                Self::Hosted(owner) => builder.build_gtk(&owner.stack),
             }
         }
     }
@@ -610,6 +671,11 @@ mod imp {
 
     impl Engine {
         pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
+            if OWNER.with_borrow(Option::is_some) {
+                let engine = Self { gtk: gtk_thread(false)?, out: out.clone() };
+                engine.post(Msg::Attach(None, out));
+                return Ok(engine);
+            }
             let window = parent.with_raw_handle(|raw| match raw.as_raw() {
                 RawWindowHandle::Xlib(x) => Ok(Some(XParent(x.window))),
                 RawWindowHandle::Xcb(x) => Ok(Some(XParent(x.window.get() as std::ffi::c_ulong))),
@@ -628,7 +694,11 @@ mod imp {
         /// state on this thread and leaves the queue for the GTK thread's first idle.
         fn post(&self, msg: Msg) {
             if self.gtk.send(msg).is_ok() {
-                gtk::glib::MainContext::default().invoke(drain);
+                if OWNER.with_borrow(Option::is_some) {
+                    gtk::glib::idle_add_local_once(drain);
+                } else {
+                    gtk::glib::MainContext::default().invoke(drain);
+                }
             } else {
                 self.out.post(Event::Stopped("The native WebKit browser couldn’t start.".into()));
             }
@@ -653,6 +723,8 @@ mod imp {
                     Msg::Attach(parent, out) => {
                         let (native, container) = if let Some(parent) = parent {
                             (None, Container::Embedded(parent))
+                        } else if let Some(owner) = OWNER.with_borrow(Clone::clone) {
+                            (None, Container::Hosted(owner))
                         } else {
                             let (window, container) = NativeWindow::new(out.clone());
                             (Some(window), container)
@@ -1029,9 +1101,9 @@ mod imp {
                 if let Some(v) = gtk_view(t, id) { actions::find(&v, &query, backwards); }
             }
             Cmd::Password { id, page, action } => {
-                if t.native.is_some() {
+                if t.native.is_some() || matches!(t.container, Container::Hosted(_)) {
                     return t.out.post(Event::Notice(
-                        "Password autofill needs an embedded Work tab. Native Wayland isn’t supported yet.".into(),
+                        "Password autofill isn’t supported on native Wayland yet.".into(),
                     ));
                 }
                 let Some(view) = gtk_view(t, id).filter(|_| t.shown == Some(id) && t.floating.is_none()) else { return; };
@@ -1087,6 +1159,10 @@ mod imp {
                     if active { t.out.post(Event::Notice("This page already has a native window.".into())); }
                     return;
                 }
+                if matches!(t.container, Container::Hosted(_)) {
+                    if active { t.out.post(Event::Notice("Floating pages aren’t supported on native Wayland yet.".into())); }
+                    return;
+                }
                 if active { float(t, id); }
                 else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
             }
@@ -1094,6 +1170,30 @@ mod imp {
                 let previous = t.shown;
                 t.shown = id;
                 if previous != id { t.password_epoch.set(t.password_epoch.get().wrapping_add(1)); }
+                if let Container::Hosted(owner) = &t.container {
+                    if let Some(view) = id.and_then(|id| gtk_view(t, id)) {
+                        let scale = owner.canvas.scale_factor().max(1);
+                        let clip = crate::gtk_host::WebClip::new(rect, cuts, scale);
+                        owner.rect.set(Some(clip));
+                        owner.update_input_shape();
+                        owner.stack.set_visible_child(&view);
+                        owner.stack.show();
+                        if owner.drawable.get() {
+                            if owner.slot.parent().is_none() { owner.overlay.add_overlay(&owner.slot); }
+                            owner.slot.show();
+                            owner.overlay.queue_resize();
+                        }
+                        owner.canvas.queue_draw();
+                    } else {
+                        if previous.is_some() { owner.canvas.grab_focus(); }
+                        owner.rect.set(None);
+                        owner.update_input_shape();
+                        owner.slot.hide();
+                        if owner.slot.parent().is_some() { owner.overlay.remove(&owner.slot); }
+                        owner.canvas.queue_draw();
+                    }
+                    return;
+                }
                 if let (Some(native), Container::Native(stack)) = (&t.native, &t.container) {
                     if let Some((id, view)) = id.and_then(|id| t.views.get(&id).map(|view| (id, view))) {
                         let web = view.webview();
@@ -1187,6 +1287,8 @@ mod imp {
                     && let Some(view) = t.shown.and_then(|id| gtk_view(t, id))
                 {
                     focus_embedded(&view, Some(parent), 0);
+                } else if let Container::Hosted(owner) = &t.container {
+                    owner.canvas.grab_focus();
                 } else if let Some(native) = &t.native {
                     native.address.grab_focus();
                     native.address.select_region(0, -1);
@@ -1799,3 +1901,6 @@ mod imp {
         pub(super) fn send(&self, _: Cmd) {}
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use imp::{gtk_begin, gtk_drawable, gtk_end, gtk_input_shape};

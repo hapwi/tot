@@ -82,7 +82,8 @@
 
 - Long chats that open at the latest message lay out fewer offscreen rows, so the first transcript can appear sooner.
 - **Quit Tot** keeps hosting while work or a decision is still pending. If the host app crashes, its services shut down instead of running independently.
-- The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. On native Wayland, the separate Tot Browser window fits narrower layouts.
+- On supported native Wayland sessions, the Work browser opens inside the Tot window. Tot keeps the separate browser window for touchscreen sessions and when the compositor or graphics driver cannot host the embedded view.
+- The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. The fallback browser window fits narrower layouts.
 - Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
 
 ### Developer tools
