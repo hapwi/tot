@@ -7,6 +7,7 @@ Candidate: 1.19.1
 ### Desktop
 
 - Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
+- On Linux, the Wayland Work browser skips idle redraws and an unused full-frame graphics copy. The browser has square lower edges, and web pages show through Mini Chat’s rounded corners.
 - Use the refresh icon in the Project changes popover and in Settings → Projects.
 - Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
 - Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.

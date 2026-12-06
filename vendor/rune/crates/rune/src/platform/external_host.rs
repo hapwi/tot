@@ -120,13 +120,28 @@ impl<S: 'static> ExternalHost<S> {
             .is_some_and(|deadline| deadline <= core.now_clock())
     }
 
-    pub fn refresh_appearance(&mut self) {
+    /// A due timer can poll a resting view without submitting a frame.
+    pub fn timer_needs_frame(&mut self) -> bool {
+        if !self.wake_due() {
+            return false;
+        }
+        let Some(stale) = self.runtime.resting_wake() else {
+            return true;
+        };
+        self.clipboard.flush_core(self.runtime.core_mut());
+        let needs_frame = stale || self.runtime.stale() || self.runtime.core().shell_request.is_some();
+        self.runtime.resting_wake_frame(needs_frame);
+        needs_frame
+    }
+
+    pub fn refresh_appearance(&mut self) -> bool {
         self.runtime
             .set_system_dark(crate::platform::preferences::resolved_linux_dark(
                 self.theme.as_deref(),
             ));
         self.runtime
             .set_system_reduced_motion(crate::platform::preferences::reduced_motion());
+        self.runtime.stale()
     }
 
     pub fn resize(&mut self, viewport: (f32, f32), scale: f32) {
