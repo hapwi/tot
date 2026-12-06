@@ -57,8 +57,9 @@ final class TotStore {
     private(set) var sending = false
     private(set) var lastOutgoingMessageId: String?
     private struct MainSend {
+        enum Receipt { case starting, waiting, unconfirmed }
         let id: String
-        var expectingStart: Bool
+        var receipt: Receipt
     }
     private var mainSend: MainSend?
     private(set) var deliveryMeasurement = ""
@@ -597,21 +598,27 @@ final class TotStore {
             default: return nil
             }
         }
-        if draft.outbox.contains(where: { $0.id == mainSend.id }) { return .unconfirmed }
-        return mainSend.expectingStart && !mainSendBlocked ? .working : nil
-    }
-
-    private func trackMainSend(_ id: String, expectingStart: Bool) {
-        mainSend = MainSend(id: id, expectingStart: expectingStart)
-        guard expectingStart else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(15))
-            self?.finishMainSendStart(id)
+        switch mainSend.receipt {
+        case .starting: return mainSendBlocked ? nil : .working
+        case .waiting: return nil
+        case .unconfirmed:
+            return !directInFlight.contains(mainSend.id) && draft.outbox.contains { $0.id == mainSend.id }
+                ? .unconfirmed : nil
         }
     }
 
-    private func finishMainSendStart(_ id: String) {
-        if mainSend?.id == id { mainSend?.expectingStart = false }
+    private func trackMainSend(_ id: String, expectingStart: Bool) {
+        mainSend = MainSend(id: id, receipt: expectingStart ? .starting : .waiting)
+        guard expectingStart else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard let self, self.mainSend?.id == id, self.mainSend?.receipt == .starting else { return }
+            self.mainSend?.receipt = .waiting
+        }
+    }
+
+    private func markMainSendUnconfirmed(_ id: String) {
+        if mainSend?.id == id { mainSend?.receipt = .unconfirmed }
     }
 
     func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
@@ -1789,7 +1796,7 @@ final class TotStore {
                 if threadWindow == nil { scheduleRefresh() }
             } catch {
                 guard self.api === api, self.draft === editor else { return }
-                finishMainSendStart(message.id)
+                markMainSendUnconfirmed(message.id)
                 startingTurns.remove(message.id)
                 followUps.removeValue(forKey: message.id)
                 persist(immediately: true)
@@ -1878,7 +1885,7 @@ final class TotStore {
             scheduleRefresh()
         } catch {
             guard current() else { return }
-            finishMainSendStart(message.id)
+            markMainSendUnconfirmed(message.id)
             if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
             startingTurns.remove(message.id)
             outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)
