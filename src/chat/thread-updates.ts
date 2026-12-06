@@ -11,7 +11,7 @@ type Subscription = {
   abort: AbortController;
   sequence: number;
   ready: boolean;
-  timer?: ReturnType<typeof setTimeout>;
+  cooldown?: { timer: ReturnType<typeof setTimeout>; dirty: boolean };
 };
 
 // The RPC's cursor orders dirty signals. The reader's history cursor, not the stream,
@@ -72,9 +72,22 @@ export class ThreadUpdates {
   private closeSubscription(key: string, current: Subscription) {
     if (this.subscriptions.get(key) !== current) return;
     this.subscriptions.delete(key);
-    clearTimeout(current.timer);
+    clearTimeout(current.cooldown?.timer);
     current.abort.abort();
     for (const reader of current.readers) reader.response.end();
+  }
+
+  private notify(current: Subscription) {
+    const cooldown = {
+      dirty: false,
+      timer: setTimeout(() => {
+        current.cooldown = undefined;
+        if (cooldown.dirty) this.notify(current);
+      }, interval),
+    };
+    cooldown.timer.unref();
+    current.cooldown = cooldown;
+    for (const reader of current.readers) this.write(reader, changed);
   }
 
   private follow(key: string, threadId: string, current: Subscription) {
@@ -105,12 +118,9 @@ export class ThreadUpdates {
               for (const reader of current.readers) this.write(reader, changed);
               return;
             }
-            if (!current.ready || current.timer) return;
-            current.timer = setTimeout(() => {
-              current.timer = undefined;
-              for (const reader of current.readers) this.write(reader, changed);
-            }, interval);
-            current.timer.unref();
+            if (!current.ready) return;
+            if (current.cooldown) current.cooldown.dirty = true;
+            else this.notify(current);
           },
         },
       )

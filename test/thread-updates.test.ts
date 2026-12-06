@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +15,64 @@ import { Pairing } from "../src/pairing.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import { Store } from "../src/store.ts";
 import { readThreadWindow } from "../src/thread-window.ts";
+
+test("thread updates wake idle readers immediately and coalesce the rest of a burst", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const frames: string[] = [];
+  const response = Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    writeHead() {},
+    write(frame: string) {
+      frames.push(frame);
+    },
+    end() {
+      this.emit("close");
+    },
+  });
+  let emit!: (frame: ChatThreadEvent) => void;
+  const feed = new ThreadUpdates({
+    request: (_method, _payload, options) => {
+      emit = options?.onItem as typeof emit;
+      return new Promise<never>((_, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));
+      });
+    },
+  });
+  t.after(() => feed.close());
+  assert.equal(
+    feed.open("fixture", "worker", {
+      response: response as unknown as ServerResponse,
+      authorized: () => true,
+    }),
+    true,
+  );
+  emit({
+    kind: "snapshot",
+    snapshotSequence: 1,
+    projection: { thread: { id: "worker" } },
+  } as ChatThreadEvent);
+  assert.equal(frames.length, 1);
+
+  const event = (sequence: number) =>
+    emit({ kind: "event", sequence, event: { type: "message.updated", payload: {} } });
+  event(2);
+  assert.equal(frames.length, 2, "the first change does not wait for the coalescing interval");
+  event(3);
+  event(4);
+  t.mock.timers.tick(149);
+  assert.equal(frames.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(frames.length, 3, "the most recent changes get a trailing notification");
+  event(4);
+  t.mock.timers.tick(150);
+  assert.equal(frames.length, 3, "duplicates and a quiet interval do not wake readers");
+  event(5);
+  assert.equal(frames.length, 4, "the next isolated update is immediate too");
+  event(6);
+  feed.close();
+  t.mock.timers.tick(150);
+  assert.equal(frames.length, 4, "closing the feed cancels the trailing notification");
+});
 
 test("paired peers reconcile accepted messages and replies over real HTTP streams", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-thread-updates-"));
