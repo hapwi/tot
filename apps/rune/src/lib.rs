@@ -857,6 +857,7 @@ impl State {
             && self.older_messages.iter().chain(&self.messages).enumerate()
                 .any(|(index, message)| workspace_view::entry_key(message, index) == *key)
         {
+            self.transcript_row.replace(Some((key.clone(), *y)));
             tx.scroll_key_to(key, *y);
         } else {
             tx.scroll_to_y("transcript", position.offset);

@@ -52,17 +52,27 @@ impl RuntimeCore {
             }
         }
         for (i, f, at, scrolled) in &calls {
-            let viewport_path = &self.tree.nodes[*i].path;
+            let viewport = &self.tree.nodes[*i];
             let prev_ctx = SCROLL_WATCH_STATE.replace((*scrolled, instant, now));
             f(*at, &|list, prefix| {
-                let (_, v) = self.commit.virtuals.iter().find(|(path, v)| {
-                    !v.horizontal && &v.scroll_path == viewport_path
+                if let Some((_, v)) = self.commit.virtuals.iter().find(|(path, v)| {
+                    !v.horizontal && v.scroll_path == viewport.path
                         && self.tree.index_of_path(path).is_some_and(|i| self.tree.nodes[i].key.as_deref() == Some(list))
-                })?;
-                let offset = at.offset[1] - v.top;
-                let (key, y) = v.first_visible(offset, |key| key.starts_with(prefix))?;
-                let y = y - offset;
-                (y < at.viewport[1]).then_some((key, y))
+                }) {
+                    let offset = at.offset[1] - v.top;
+                    let (key, y) = v.first_visible(offset, |key| key.starts_with(prefix))?;
+                    let y = y - offset;
+                    return (y < at.viewport[1]).then_some((key, y));
+                }
+                let top = viewport.target[1] + at.offset[1];
+                self.tree.nodes.iter().enumerate().skip(*i + 1)
+                    .take_while(|(_, n)| n.parent.is_some_and(|parent| parent >= *i))
+                    .find_map(|(j, n)| {
+                        let key = n.key.as_ref().filter(|key| key.starts_with(prefix))?;
+                        let y = n.target[1] - top;
+                        (n.parent == Some(*i) && n.local.h > 0. && n.target[3] > top
+                            && y < at.viewport[1] && !self.subtree_exiting(j)).then(|| (key.clone(), y))
+                    })
             });
             SCROLL_WATCH_STATE.set(prev_ctx);
         }

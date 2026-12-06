@@ -2604,7 +2604,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         previous.reached_end_by_hand && (previous.end - end).abs() < 1.));
             let moved_by_hand = by_hand || previous.is_some_and(|scroll| scroll.moved_by_hand);
             transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, moved_by_hand, reached_end_by_hand }));
-            transcript_row.replace(row);
+            // An intermediate layout can clamp a restored position before Mini Chat mounts.
+            if row.is_some() || by_hand {
+                transcript_row.replace(row);
+            }
         })
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
