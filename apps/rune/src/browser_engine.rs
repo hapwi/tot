@@ -104,8 +104,9 @@ fn site_matches(host: &str, record: &str) -> bool {
 
 /// Ordered masks for mini chat, browser menu, composer, voice and app chrome popovers.
 pub(crate) type ViewportCuts = [Option<[i32; 4]>; 5];
+pub(crate) const MINI_CHAT_RADIUS: i32 = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const CUT_RADII: [i32; 5] = [16, 11, 12, 12, 11];
+const CUT_RADII: [i32; 5] = [MINI_CHAT_RADIUS, 11, 12, 12, 11];
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
@@ -408,7 +409,7 @@ fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
         .with_bounds(bounds(PARKED)).with_visible(false).with_focused(false)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -785,8 +786,7 @@ mod imp {
         })
     }
 
-    // The X11 child paints above the Rune panel. Shape its own window so the panel
-    // is visible around the corners and pointer hits there fall through as well.
+    // The X11 child paints above Rune. Cut overlay holes out of its square viewport.
     fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: ViewportCuts) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
@@ -796,17 +796,12 @@ mod imp {
         let width = rect[2].clamp(1, i16::MAX.into());
         let height = rect[3].clamp(1, i16::MAX.into());
         let scale = view.scale_factor();
-        let radius = (super::VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2);
-        let mut rows = rounded_bands([0, 0, width, height], radius);
-        // The toolbar shares the top edge. Only the panel's bottom corners are exposed.
-        if radius > 0 {
-            rows.push(x11_dl::xlib::XRectangle { x: 0, y: 0, width: width as u16, height: radius as u16 });
-        }
+        let mut bounds = x11_dl::xlib::XRectangle { x: 0, y: 0, width: width as u16, height: height as u16 };
         // GDK does not apply widget shapes to wry's foreign X window. Set its
         // bounding region on the owning GTK thread, in X11 physical pixels.
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
-            let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let mask = (fixes.XFixesCreateRegion)(dpy, &mut bounds, 1);
             for (hole, radius) in cuts.into_iter().zip(super::CUT_RADII) {
                 if let Some(hole) = hole {
                     let mut inner = rounded_bands(hole, radius * scale);

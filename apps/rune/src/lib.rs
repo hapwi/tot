@@ -2359,9 +2359,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.outbox.any_in_flight(),
         s.catalog_loaded,
     );
-    let orb_wake = s
-        .orb
-        .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
+    let orb_motion = s.surfaces.motion_enabled();
+    #[cfg(target_os = "linux")]
+    // A decorative animation otherwise keeps submitting whole frames over a static page.
+    let orb_motion = orb_motion
+        && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
+    let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
     if let Some(d) = s.groups.wake_delay(now) { next_wake = next_wake.min(d); }
     if let Some(opening) = &s.transcript_opening && s.transcript_shown() {

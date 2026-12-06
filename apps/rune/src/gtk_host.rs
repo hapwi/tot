@@ -16,7 +16,7 @@ use gtk::{
 use rune::raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
-use rune::render::{Gpu, Offscreen, Renderer};
+use rune::render::{Gpu, Renderer};
 use rune::wgpu;
 use rune::{
     GesturePhase, Ime, Key, KeyEvent, MagnifyEvent, Mods, PointerButton, RotateEvent, TouchPhase,
@@ -160,13 +160,14 @@ struct GpuPane {
     native: Native,
     gpu: Gpu,
     renderer: Renderer,
-    target: Option<Offscreen>,
+    target: Option<wgpu::TextureView>,
     config: wgpu::SurfaceConfiguration,
     placement: Option<(i32, i32, i32)>,
     submitted: VecDeque<(u64, Option<WebClip>)>,
     current_clip: Option<WebClip>,
     generation: u64,
     last_presented: u64,
+    retry_draw: bool,
     fault: Option<GraphicsFault>,
 }
 
@@ -217,6 +218,7 @@ impl GpuPane {
             current_clip: None,
             generation: 0,
             last_presented: 0,
+            retry_draw: true,
             fault: None,
         })
     }
@@ -265,6 +267,7 @@ impl GpuPane {
         if self.gpu.is_lost() || self.fault.is_some() {
             return;
         }
+        self.retry_draw = true;
         let a = widget.allocation();
         let scale = widget.scale_factor().max(1);
         let (width, height) = (
@@ -280,17 +283,22 @@ impl GpuPane {
         if !self
             .target
             .as_ref()
-            .is_some_and(|t| (t.width, t.height) == (width, height))
+            .is_some_and(|t| (t.texture().width(), t.texture().height()) == (width, height))
         {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.gpu.device, &self.config);
-            self.target = Some(Offscreen::with_format(
-                &self.gpu.device,
-                width,
-                height,
-                self.config.format.remove_srgb_suffix(),
-            ));
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Wayland Rune composition"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.config.format.remove_srgb_suffix(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            self.target = Some(texture.create_view(&Default::default()));
             #[cfg(debug_assertions)]
             println!("gpu-size={width}x{height} scale={scale}");
         }
@@ -316,7 +324,7 @@ impl GpuPane {
         };
         let target = self.target.as_ref().unwrap();
         self.renderer
-            .render_runtime_to_offscreen(&self.gpu.device, &self.gpu.queue, target, rt);
+            .render_runtime_to_texture(&self.gpu.device, &self.gpu.queue, target, rt);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let surface_view = frame.texture.create_view(&Default::default());
         {
@@ -336,22 +344,13 @@ impl GpuPane {
         let bounds = gtk::cairo::RectangleInt::new(0, 0, width as i32, height as i32);
         let rune_visible = gtk::cairo::Region::create_rectangle(&bounds);
         if let Some(clip) = clip {
-            let web_rects = clip.input();
-            for i in 0..web_rects.num_rectangles() {
-                let r = web_rects.rectangle(i);
-                rune_visible
-                    .subtract_rectangle(&gtk::cairo::RectangleInt::new(
-                        (clip.rect[0] + r.x()) * scale,
-                        (clip.rect[1] + r.y()) * scale,
-                        r.width() * scale,
-                        r.height() * scale,
-                    ))
-                    .expect("subtract web viewport");
-            }
+            let web = clip.visual(scale);
+            web.translate(clip.rect[0] * scale, clip.rect[1] * scale);
+            rune_visible.subtract(&web).expect("subtract web viewport");
         }
         for i in 0..rune_visible.num_rectangles() {
             let r = rune_visible.rectangle(i);
-            let mut src = target.view.texture().as_image_copy();
+            let mut src = target.texture().as_image_copy();
             let mut dst = frame.texture.as_image_copy();
             let origin = wgpu::Origin3d {
                 x: r.x() as u32,
@@ -385,6 +384,7 @@ impl GpuPane {
             }
         }
         self.gpu.queue.present(frame);
+        self.retry_draw = false;
     }
 }
 
@@ -436,6 +436,32 @@ impl WebClip {
                 .expect("subtract Rune occluder");
         }
         allowed
+    }
+
+    fn visual(self, scale: i32) -> gtk::cairo::Region {
+        use gtk::cairo::{RectangleInt, Region};
+        let [_, _, w, h] = self.rect.map(|v| v * scale);
+        let visible = Region::create_rectangle(&RectangleInt::new(0, 0, w, h));
+        for (i, cut) in self.cuts.into_iter().enumerate() {
+            let Some([x, y, w, h]) = cut.map(|r| r.map(|v| v * scale)) else { continue };
+            let radius = if i == 0 {
+                (crate::browser_engine::MINI_CHAT_RADIUS * scale).min(w / 2).min(h / 2)
+            } else {
+                0
+            };
+            let subtract = |x, y, w, h| {
+                visible.subtract_rectangle(&RectangleInt::new(x, y, w, h))
+                    .expect("subtract visual Rune occluder");
+            };
+            subtract(x, y + radius, w, h - 2 * radius);
+            for row in 0..radius {
+                let dy = f64::from(radius - row) - 0.5;
+                let inset = (f64::from(radius) - (f64::from(radius * radius) - dy * dy).sqrt()).round() as i32;
+                subtract(x + inset, y + row, w - 2 * inset, 1);
+                subtract(x + inset, y + h - row - 1, w - 2 * inset, 1);
+            }
+        }
+        visible
     }
 }
 
@@ -559,11 +585,22 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
         stack,
         canvas.clone(),
     );
-    let dirty = Arc::new(AtomicBool::new(true));
+    let dirty = Arc::new(AtomicBool::new(false));
     let wake = {
         let dirty = dirty.clone();
+        let canvas = glib::SendWeakRef::from(canvas.downgrade());
         Arc::new(move || {
-            dirty.store(true, Ordering::Release);
+            if !dirty.swap(true, Ordering::AcqRel) {
+                let canvas = canvas.clone();
+                let dirty = dirty.clone();
+                glib::idle_add_once(move || {
+                    if dirty.load(Ordering::Acquire)
+                        && let Some(canvas) = canvas.upgrade().filter(|canvas| canvas.is_mapped())
+                    {
+                        canvas.queue_draw();
+                    }
+                });
+            }
         })
     };
     let accessibility = HostAccessibility::default();
@@ -642,8 +679,10 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
         let im = im.clone();
         let ime_active = ime_active.clone();
         let live = Rc::downgrade(&pane);
+        let dirty = dirty.clone();
         let cursor = Cell::new(None);
         canvas.connect_draw(move |widget, _| {
+            dirty.swap(false, Ordering::AcqRel);
             let mut pane = pane.borrow_mut();
             let Pane {
                 host,
@@ -1001,11 +1040,10 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
             }
             socket_id = plug_id;
         }
-        let woke = dirty.swap(false, Ordering::AcqRel);
         if let Some(window) = wake_window.upgrade() {
             if window.is_mapped() {
                 let mut pane = hidden_pane.borrow_mut();
-                pane.host.refresh_appearance();
+                let stale = pane.host.refresh_appearance();
                 let fault = pane.gpu.as_ref().and_then(|gpu| {
                     let _ = gpu.gpu.device.poll(wgpu::PollType::Poll);
                     if gpu.gpu.is_lost() {
@@ -1038,13 +1076,24 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
                 if pane.gpu.is_none() {
                     pane.acquire(&window, &status);
                 }
-                canvas.queue_draw();
+                // A watchdog still retries discarded frames and lost drawables. Idle checks
+                // must not submit a full frame when the UI and browser clip are unchanged.
+                if stale
+                    || dirty.load(Ordering::Acquire)
+                    || !input.borrow().is_empty()
+                    || pane.gpu.as_ref().is_some_and(|gpu| {
+                        gpu.retry_draw || gpu.generation != gpu.last_presented
+                    })
+                    || pane.host.timer_needs_frame()
+                {
+                    canvas.queue_draw();
+                }
             } else {
                 let mut pane = hidden_pane.borrow_mut();
                 let now = Instant::now();
                 let dt = now.duration_since(pane.last_frame).as_secs_f64();
                 pane.last_frame = now;
-                if !woke && !pane.host.wake_due() {
+                if !dirty.swap(false, Ordering::AcqRel) && !pane.host.wake_due() {
                     return glib::ControlFlow::Continue;
                 }
                 let (actions, _) = pane.host.frame(dt);
@@ -1309,6 +1358,21 @@ unsafe extern "C" fn route_touch(
 #[cfg(test)]
 mod tests {
     use super::{WebClip, guest_exposed};
+
+    #[test]
+    fn hosted_mini_chat_corners_show_the_page_without_releasing_input() {
+        for scale in [1, 2] {
+            let rect = [0, 0, 200, 100].map(|v| v * scale);
+            let mini = [20, 20, 50, 50].map(|v| v * scale);
+            let menu = [100, 20, 50, 50].map(|v| v * scale);
+            let clip = WebClip::new(rect, [Some(mini), Some(menu), None, None, None], scale);
+            let visual = clip.visual(scale);
+            assert!(visual.contains_point(20 * scale, 20 * scale));
+            assert!(!visual.contains_point(40 * scale, 21 * scale));
+            assert!(!visual.contains_point(100 * scale, 20 * scale));
+            assert!(!clip.input().contains_point(20, 20));
+        }
+    }
 
     #[test]
     fn hosted_guest_requires_both_current_and_presented_exposure() {

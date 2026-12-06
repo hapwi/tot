@@ -127,22 +127,26 @@ fn status_glyph(status: &str, size: f32, c: &Colors) -> El {
 }
 
 /// The shared panel colour and beveled edge, independent of its height above the workspace.
-fn panel_face(node: El, c: &Colors, radius: f32) -> El {
-    node.fill(c.panel)
+fn panel_face(node: El, c: &Colors, radius: f32, continuous: bool) -> El {
+    let face = node.fill(c.panel)
         .radius(radius)
-        .continuous_corners()
         .clip_rounded(radius)
-        .border_gradient(1., c.edge_top, c.edge)
+        .border_gradient(1., c.edge_top, c.edge);
+    if continuous { face.continuous_corners() } else { face }
 }
 
 fn surface(node: El, c: &Colors, radius: f32) -> El {
-    panel_face(node, c, radius).shadow(1., 3., c.shadow)
+    panel_face(node, c, radius, true).shadow(1., 3., c.shadow)
 }
 
 /// A broader cast shadow and a close contact shadow lift an overlay without a lighter fill.
 fn floating_surface(node: El, c: &Colors, radius: f32) -> El {
+    floating_surface_with_curve(node, c, radius, true)
+}
+
+fn floating_surface_with_curve(node: El, c: &Colors, radius: f32, continuous: bool) -> El {
     let (ambient, contact) = if c.dark { (0.52, 0.56) } else { (0.18, 0.14) };
-    panel_face(node, c, radius)
+    panel_face(node, c, radius, continuous)
         .shadow(10., 30., Color::BLACK.alpha(ambient))
         .shadow(2., 8., Color::BLACK.alpha(contact))
 }
@@ -2196,7 +2200,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
         let edge = if work_shown { right + inset } else { -(pane_width + inset + 24.) };
-        let layer = panel_frame(page, &c)
+        let mut layer = panel_frame(page, &c);
+        if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible() {
+            let corners = [PANEL_RADIUS, PANEL_RADIUS, 0., 0.];
+            layer = layer.corners(corners).clip_corners(corners);
+        }
+        let layer = layer
             .pin(None, Some(0.), Some(edge), Some(0.)).w(pane_width)
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
@@ -3179,12 +3188,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some([x, y, w, h]) = pip {
         // A sized slot bottom-aligns the card and lets the compact composer take its natural
         // height, including draft attachments, without changing the saved expanded position.
-        let mut chat = floating_surface(col()
+        // Match the circular aperture in the GTK host's GPU layer.
+        #[cfg(target_os = "linux")]
+        let continuous = !(crate::gtk_host::selected() && s.work_area_state.is_browser_visible());
+        #[cfg(not(target_os = "linux"))]
+        let continuous = true;
+        let mut chat = floating_surface_with_curve(col()
             .key("mini-chat")
             .role("region")
             .label("Mini chat")
             .w_full()
-            .max_h(h), &c, 16.)
+            .max_h(h), &c, crate::browser_engine::MINI_CHAT_RADIUS as f32, continuous)
             .on_background_press(|_: &mut State| {})
             // A native page paints above Rune; it makes room for this frame (see `Browser::occlude`).
             .on_layout(|s: &mut State, rect| {

@@ -146,30 +146,45 @@ impl super::Renderer {
         target: &Offscreen,
         rt: &mut crate::Runtime<S>,
     ) {
-        self.render_runtime_core_to_offscreen(device, queue, target, rt.core_mut());
+        self.render_runtime_core_to_texture(device, queue, &target.view, Some(target), rt.core_mut());
     }
 
-    fn render_runtime_core_to_offscreen(
+    /// Draw into a GPU composition target. Only explicitly requested frame captures read pixels back.
+    pub fn render_runtime_to_texture<S: 'static>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        target: &Offscreen,
+        view: &wgpu::TextureView,
+        rt: &mut crate::Runtime<S>,
+    ) {
+        self.render_runtime_core_to_texture(device, queue, view, None, rt.core_mut());
+    }
+
+    fn render_runtime_core_to_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        readback_target: Option<&Offscreen>,
         rt: &mut crate::runtime::RuntimeCore,
     ) {
-        let size = (target.width, target.height);
+        let target = view.texture();
+        let size = (target.width(), target.height());
         self.upload_images(device, queue, &mut rt.images);
         self.prepare_surfaces(device, queue, &rt.surfaces, size);
         self.set_fade_stops(rt.fade_stops());
         self.set_element_shaders(rt.element_shaders());
         self.prepare_ui(device, queue, &mut rt.text.atlas, &rt.instances, size);
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.draw(&mut encoder, &target.view, rt.clear_color());
-        target.copy(&mut encoder);
+        self.draw(&mut encoder, view, rt.clear_color());
+        if let Some(readback_target) = readback_target {
+            readback_target.copy(&mut encoder);
+        }
         let captures = rt.take_frame_captures();
         let capture_batch = crate::frame::capture::encode_gpu_captures(
             device,
             &mut encoder,
-            target.texture(),
+            target,
             true,
             self.format(),
             size,
