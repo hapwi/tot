@@ -541,24 +541,6 @@ pub fn merge_blocked(pr: &PullRequestDetail) -> bool {
     pr.summary.status == "draft" || pr.mergeable == "conflicting" || pr.merge_methods.is_empty()
 }
 
-/// Splits a multi-file unified diff into one patch per file, keyed by its `b/` path.
-pub fn split_patch(patch: &str) -> Vec<(String, String)> {
-    let mut parts: Vec<(String, String)> = Vec::new();
-    for line in patch.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            let header = line.trim_end();
-            let path = header
-                .rsplit_once(" b/")
-                .map(|(_, path)| path.to_owned())
-                .unwrap_or_else(|| header.to_owned());
-            parts.push((path, String::new()));
-        }
-        if let Some((_, text)) = parts.last_mut() {
-            text.push_str(line);
-        }
-    }
-    parts
-}
 /// `GET /api/workbench/live-pages`: dev servers that project terminals report.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

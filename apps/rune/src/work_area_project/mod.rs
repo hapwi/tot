@@ -5,3 +5,4 @@ mod artifact;
 mod avatars;
 pub(crate) mod code;
 pub(crate) mod document;
+mod patch;

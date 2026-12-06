@@ -3700,12 +3700,14 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
+      const beforeItemId = projectConversation ? url.searchParams.get("beforeItemId") : null;
+      if (beforeItemId && beforeItemId.length > 1000) throw new Error("Invalid history boundary.");
       const window = url.searchParams.has("itemId")
         ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
         : url.searchParams.get("window") === "recent"
           ? { recent: true }
           : url.searchParams.has("beforePosition")
-            ? { beforePosition: nonnegative("beforePosition") }
+            ? { beforePosition: nonnegative("beforePosition"), beforeItemId: beforeItemId ?? undefined }
             : url.searchParams.has("afterPosition")
               ? { afterPosition: nonnegative("afterPosition") }
               : {};

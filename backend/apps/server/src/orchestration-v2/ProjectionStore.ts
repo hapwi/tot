@@ -385,6 +385,7 @@ export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
 export interface ProjectionTimelinePageOptions {
   readonly recent?: boolean;
   readonly beforePosition?: number;
+  readonly beforeItemId?: TurnItemId;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
   readonly view?: "messages" | "activity" | "project-conversation" | "worker-progress";
@@ -5831,26 +5832,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const [messages, turnItems] = yield* Effect.all([
           sql<{
             message_id: string;
-            created_at: string;
             run_id: string | null;
+            run_ordinal: number | null;
             run_status: OrchestrationV2Run["status"] | null;
+            created_at: string;
+            insertion: number;
             queued_input: number;
             reply_text: string | null;
             has_attachments: number | null;
             streaming: number | null;
           }>`
             WITH message_sources AS (
-              SELECT message_id, run_id, role, created_at, payload_json, 0 AS partial
+              SELECT message_id, run_id, role, created_at, rowid AS insertion, payload_json, 0 AS partial
               FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}
               UNION ALL
               SELECT json_extract(i.payload_json, '$.messageId'), i.run_id, 'assistant',
                 COALESCE(json_extract(i.payload_json, '$.startedAt'), json_extract(i.payload_json, '$.updatedAt')),
-                i.payload_json, 1
+                i.rowid, i.payload_json, 1
               FROM orchestration_v2_projection_turn_items i
               WHERE i.thread_id = ${threadId} AND i.type = 'assistant_message'
                 AND json_valid(i.payload_json)
-                AND (json_extract(i.payload_json, '$.streaming') = 1
-                  OR i.status IN ('failed', 'interrupted', 'cancelled'))
                 AND length(trim(json_extract(i.payload_json, '$.text'))) > 0
                 AND NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_messages stored
@@ -5858,7 +5859,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     AND stored.message_id = json_extract(i.payload_json, '$.messageId')
                 )
             ), project_messages AS (
-              SELECT m.message_id, m.run_id, m.role, m.created_at, m.payload_json, r.status AS run_status,
+              SELECT m.message_id, m.run_id, m.role, m.created_at, m.insertion, m.payload_json,
+                r.ordinal AS run_ordinal, r.status AS run_status,
                 m.partial,
                 CASE WHEN m.role = 'assistant'
                   AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
@@ -5880,7 +5882,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND json_extract(m.payload_json, '$.creationSource') IS 'server'
                   AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
             )
-            SELECT m.message_id, m.created_at, m.run_id, m.run_status,
+            SELECT m.message_id, m.run_id, m.run_ordinal, m.run_status, m.created_at, m.insertion,
               CASE WHEN m.run_status = 'queued' AND m.role = 'user'
                 AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
               CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
@@ -5895,9 +5897,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
                   AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
               )
-            ORDER BY m.created_at, m.message_id`,
-          sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type,
+            ORDER BY m.created_at, m.insertion`,
+          sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string;
+            ordinal: number; assistant_started_at: string | null }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type, ordinal,
+              CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.startedAt') END AS assistant_started_at,
               CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId}
@@ -5909,17 +5913,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ))
             ORDER BY ordinal, turn_item_id`,
         ]);
-        const itemsByMessage = new Map(turnItems.flatMap((item, index) =>
-          item.type === "notification" ? [] : [[item.message_id, { ...item, index }] as const]));
-        const position = (id: string) => itemsByMessage.get(id)?.index ?? Number.MAX_SAFE_INTEGER;
+        const itemsByMessage = new Map<string, (typeof turnItems)[number]>();
+        for (const item of turnItems)
+          if (item.type !== "notification" && !itemsByMessage.has(item.message_id))
+            itemsByMessage.set(item.message_id, item);
         const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
           .map((item) => item.turn_item_id));
         const index: { message_id: string; id: TurnItemId }[] = [];
         let previous: { runId: string | null; text: string } | undefined;
-        const ordered = messages.toSorted((a, b) => a.created_at.localeCompare(b.created_at) ||
-          position(a.message_id) - position(b.message_id) || a.message_id.localeCompare(b.message_id));
-        for (const message of ordered) {
+        const ordered = messages.map((message) => {
           const item = itemsByMessage.get(message.message_id);
+          // A provider's persisted final message can carry a different timestamp from its first item.
+          return { message, item, at: item?.assistant_started_at ?? message.created_at };
+        }).sort((a, b) => a.at.localeCompare(b.at) ||
+          (a.message.run_ordinal ?? 0) - (b.message.run_ordinal ?? 0) ||
+          (a.item?.ordinal ?? 0) - (b.item?.ordinal ?? 0) ||
+          a.message.insertion - b.message.insertion);
+        const seen = new Set<string>();
+        for (const { message, item } of ordered) {
+          if (seen.has(message.message_id)) continue;
+          seen.add(message.message_id);
           if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
             const text = stripProjectUpdatePrefix(message.reply_text ?? "", Boolean(message.streaming)).trim();
             if (text && !message.has_attachments && previous && previous.runId === message.run_id &&
@@ -5934,11 +5947,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           previous = undefined;
           index.push({ message_id: message.message_id, id });
         }
+        const anchor = options.beforeItemId === undefined ? undefined :
+          index.findIndex((row) => row.id === options.beforeItemId);
+        if (anchor === -1) return yield* new ProjectionStoreReadError({ threadId });
+        const before = anchor ?? options.beforePosition;
         const matching = index.map((row, position) => ({ ...row, position }))
           .filter((row) => options.itemId !== undefined
             ? row.id === options.itemId
             : row.position > (options.afterPosition ?? -1) &&
-              (options.beforePosition === undefined || row.position < options.beforePosition));
+              (before === undefined || row.position < before));
         const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
         const sources = yield* encodeTimelineSources(page.map((row) => ({ threadId, id: row.id })));
         const itemPayloads = yield* readTimelinePayloads(sources);
@@ -7755,11 +7772,16 @@ return (service
         ),
       getTimelinePage: (threadId, options) =>
         service.getThreadProjection(threadId).pipe(
-          Effect.map((projection) => {
+          Effect.flatMap((projection) => {
+            const anchor = options.beforeItemId === undefined ? undefined :
+              projection.visibleTurnItems.find((row) => row.sourceItemId === options.beforeItemId)?.position;
+            if (options.beforeItemId !== undefined && anchor === undefined)
+              return Effect.fail(new ProjectionStoreReadError({ threadId }));
+            const before = anchor ?? options.beforePosition;
             const matching = projection.visibleTurnItems.filter((row) =>
               options.itemId === undefined
                 ? row.position > (options.afterPosition ?? -1) &&
-                    (options.beforePosition === undefined || row.position < options.beforePosition) &&
+                    (before === undefined || row.position < before) &&
                   (options.view === "worker-progress"
                     ? isWorkerProgressItem(row)
                     : options.view === "activity" ||
@@ -7767,11 +7789,11 @@ return (service
                 : row.sourceItemId === options.itemId &&
                   (options.view !== "worker-progress" || isWorkerProgressItem(row)),
             );
-            return {
+            return Effect.succeed({
               items: options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit),
               totalItems: projection.visibleTurnItems.length,
               hasMore: matching.length > options.limit,
-            };
+            });
           }),
         ),
       getThreadSnapshotWindow: (threadId, options) =>

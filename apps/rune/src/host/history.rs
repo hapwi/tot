@@ -6,6 +6,7 @@ use serde::Deserialize;
 pub enum HistoryCursor {
     Main(String),
     Thread(u64),
+    Project { position: u64, item_id: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,11 +83,18 @@ impl HistoryPage {
 
 impl ThreadWindow {
     fn present(self, project: bool) -> HistoryPage {
+        let older = self.history_before.filter(|p| *p > 0).map(|position| {
+            if project && let Some(item_id) = self.items.first().and_then(ThreadItem::stable_id) {
+                HistoryCursor::Project { position, item_id: item_id.to_owned() }
+            } else {
+                HistoryCursor::Thread(position)
+            }
+        });
         HistoryPage {
             tracked_send: self.tracked_send,
             earlier_conversation: self.earlier_conversation.and_then(|item| item.present(project)),
             messages: self.items.into_iter().filter_map(|item| item.present(project)).collect(),
-            older: self.history_before.filter(|p| *p > 0).map(HistoryCursor::Thread),
+            older,
         }
     }
 }
@@ -132,6 +140,9 @@ impl Host {
                 None => request.query(&[("window", "recent")]),
                 Some(HistoryCursor::Thread(position)) => {
                     request.query(&[("beforePosition", position)])
+                }
+                Some(HistoryCursor::Project { position, item_id }) if project => {
+                    request.query(&[("beforePosition", position)]).query(&[("beforeItemId", item_id)])
                 }
                 _ => return Err(HistoryError::Other("This history cursor belongs to Tot chat.".into())),
             }.header("accept", "application/json")).map_err(|error| {

@@ -4,8 +4,9 @@
 
 use super::models::{
     Brief, LivePage, PULL_REQUEST_PAGE, PatchResponse, PullRequestAction, PullRequestDetail,
-    PullRequestFilter, PullRequestList, split_patch,
+    PullRequestFilter, PullRequestList,
 };
+use super::patch::PatchSet;
 pub(crate) use super::artifact::ProjectArtifact;
 use super::avatars::PullAvatars;
 use crate::{
@@ -103,10 +104,12 @@ pub struct PullRequestState {
     /// The changed file open full height, or the file list.
     pub file: Option<String>,
     /// Per-file patches for `head_sha`, split from GitHub's unified diff.
-    pub patches: Option<(String, Vec<(String, String)>)>,
+    patches: Option<(String, PatchSet)>,
     pub patch_loading: bool,
     pub patch_error: Option<String>,
     pub wrap_diff: bool,
+    pub(super) diff_view: DiffView,
+    pub(super) diff_page: usize,
     pub comment: TextEdit,
     /// The action in flight (`comment`, `merge`, …); every action waits for it.
     pub busy: Option<&'static str>,
@@ -117,6 +120,14 @@ pub struct PullRequestState {
     /// The merge waits for a second, explicit confirmation naming its method.
     pub confirming_merge: bool,
     pub choosing_method: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DiffView {
+    #[default]
+    Review,
+    RawFile,
+    RawPr,
 }
 
 impl PullRequestState {
@@ -133,6 +144,8 @@ impl PullRequestState {
             patch_loading: false,
             patch_error: None,
             wrap_diff: true,
+            diff_view: DiffView::Review,
+            diff_page: 0,
             comment: TextEdit::new(""),
             busy: None,
             action_error: None,
@@ -143,18 +156,14 @@ impl PullRequestState {
         }
     }
 
-    /// The selected file's patch, when GitHub sent one for the head on screen.
-    pub fn patch_for(&self, path: &str) -> Option<&str> {
-        let detail = self.detail.as_ref()?;
+    pub(super) fn current_patches(&self) -> Option<&PatchSet> {
         let (head, patches) = self.patches.as_ref()?;
-        (head == &detail.head_sha)
-            .then(|| {
-                patches
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, t)| t.as_str())
-            })
-            .flatten()
+        (head == &self.detail.as_ref()?.head_sha).then_some(patches)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn patch_for(&self, path: &str) -> Option<&str> {
+        self.current_patches()?.file(path).map(|patch| patch.raw())
     }
 }
 
@@ -181,7 +190,7 @@ struct DetailJobs {
     pulls: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
     pulls_search: Latest<(String, Result<PullRequestList, WorkAreaReadError>)>,
     pull: Latest<(u64, Result<PullRequestDetail, WorkAreaReadError>)>,
-    patch: Latest<(u64, String, Result<PatchResponse, String>)>,
+    patch: Latest<(u64, String, Result<PatchSet, String>)>,
     action: Latest<(u64, &'static str, Result<PullRequestDetail, String>)>,
 }
 
@@ -354,6 +363,19 @@ impl WorkAreaState {
     pub fn toggle_pull_diff_wrap(&mut self, tab_id: u64) {
         if let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) {
             pull.wrap_diff = !pull.wrap_diff;
+        }
+    }
+
+    pub(super) fn set_pull_diff_view(&mut self, tab_id: u64, view: DiffView) {
+        if let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) {
+            pull.diff_view = view;
+            pull.diff_page = 0;
+        }
+    }
+
+    pub(super) fn set_pull_diff_page(&mut self, tab_id: u64, page: usize) {
+        if let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) {
+            pull.diff_page = page;
         }
     }
 
@@ -547,7 +569,11 @@ impl WorkAreaState {
         let Some(pull) = extra.pull.as_mut() else {
             return;
         };
-        pull.file = path;
+        if pull.file != path {
+            pull.diff_view = DiffView::Review;
+            pull.diff_page = 0;
+            pull.file = path;
+        }
         let Some(head) = pull.detail.as_ref().map(|d| d.head_sha.clone()) else {
             return;
         };
@@ -562,14 +588,14 @@ impl WorkAreaState {
             .jobs
             .patch
             .request((number, head, project_id), move |(n, head, pid)| {
-                let result = client.get_value(
+                let result = client.get_value::<PatchResponse>(
                     "/api/workbench/github/pull-request/diff",
                     &[
                         ("projectId", &pid),
                         ("number", &pr_number(n)),
                         ("head", &head),
                     ],
-                );
+                ).map(|response| PatchSet::new(response.patch));
                 (n, head, result)
             });
     }
@@ -771,7 +797,7 @@ impl WorkAreaState {
                 {
                     match result {
                         Ok(response) => {
-                            pull.patches = Some((head, split_patch(&response.patch)));
+                            pull.patches = Some((head, response));
                             pull.patch_error = None;
                         }
                         Err(error) => pull.patch_error = Some(error),
@@ -841,6 +867,8 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool
     if head_changed {
         pull.confirming_merge = false;
         pull.patch_error = None;
+        pull.diff_view = DiffView::Review;
+        pull.diff_page = 0;
     }
     if pull.file.as_ref().is_some_and(|path| !detail.files.iter().any(|file| &file.path == path)) {
         pull.file = None;
