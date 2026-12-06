@@ -14,6 +14,7 @@ import type {
 import {
   latestRootProviderFailure,
   latestUnheldRun,
+  runRanAfter,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -622,6 +623,52 @@ export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, Projec
 ) {}
 
 export const ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION = 2;
+
+const isNonCompactionInput = (message: OrchestrationV2ConversationMessage) =>
+  message.role === "user" &&
+  (message.text.trim().toLowerCase() !== "/compact" || message.attachments.length > 0);
+
+function turnStartMessageIds(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  handoffs: OrchestrationV2ThreadProjection["contextHandoffs"],
+  run: OrchestrationV2Run,
+): ReadonlyArray<MessageId> {
+  const ids = new Set([run.userMessageId]);
+  // Historical compaction inputs only affect deferred handoffs and delivery of restart notes.
+  const handoffRuns = new Set(
+    handoffs
+      .filter((handoff) =>
+        handoff.status === "ready" &&
+        handoff.toProviderThreadId === run.providerThreadId &&
+        handoff.delivery === undefined,
+      )
+      .map((handoff) => handoff.targetRunId),
+  );
+  let firstNote: OrchestrationV2Run | undefined;
+  if (run.providerThreadId !== null && run.restartContinuationOfRunId === undefined) {
+    for (const source of runs) {
+      if (source.providerThreadId === run.providerThreadId &&
+          (source.restartCancelledBackgroundWork?.length ?? 0) > 0 &&
+          runRanAfter(run, source) &&
+          (firstNote === undefined || runRanAfter(firstNote, source))) {
+        firstNote = source;
+      }
+    }
+  }
+  for (const source of runs) {
+    if (
+      (source.status === "completed" && handoffRuns.has(source.id)) ||
+      (source.providerThreadId === run.providerThreadId &&
+        source.status !== "rolled_back" &&
+        source.activeAttemptId !== null &&
+          firstNote !== undefined &&
+          runRanAfter(source, firstNote))
+    ) {
+      ids.add(source.userMessageId);
+    }
+  }
+  return [...ids];
+}
 
 function needsRecovery(
   projection: OrchestrationV2ThreadProjection,
@@ -4349,15 +4396,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               WHERE bindings.thread_id = ${threadId}
               ORDER BY sessions.updated_at ASC, sessions.provider_session_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeProviderSessionPayload, threadId)));
-            const messages = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_messages
-              WHERE thread_id = ${threadId} AND (
-                message_id IN (SELECT json_extract(payload_json, '$.userMessageId') FROM orchestration_v2_projection_runs
-                  WHERE thread_id = ${threadId} AND run_id = ${runId})
-                OR (role = 'user' AND lower(trim(json_extract(payload_json, '$.text'), ${javascriptTrimWhitespace})) = '/compact')
-              ) ORDER BY created_at ASC, message_id ASC
+            const run = runs.find((candidate) => candidate.id === runId);
+            const messages = run === undefined ? [] : yield* sql<PayloadRow>`
+              SELECT message.payload_json FROM json_each(${encodeIdList(turnStartMessageIds(runs, contextHandoffs, run))}) AS input
+              CROSS JOIN orchestration_v2_projection_messages AS message
+              WHERE message.message_id = input.value AND message.thread_id = ${threadId} AND (
+                message.message_id = ${run.userMessageId}
+                OR (message.role = 'user' AND lower(trim(json_extract(message.payload_json, '$.text'), ${javascriptTrimWhitespace})) = '/compact')
+              ) ORDER BY message.created_at ASC, message.message_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeMessagePayload, threadId)));
-            const conversation = yield* sql<{ present: number }>`
+            const hasSelectedConversation = messages.some(isNonCompactionInput);
+            const conversation = hasSelectedConversation ? [] : yield* sql<{ present: number }>`
               SELECT EXISTS(
                 SELECT 1 FROM orchestration_v2_projection_messages
                 WHERE thread_id = ${threadId} AND role = 'user'
@@ -4366,7 +4415,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ) AS present
             `;
             return {
-              hasConversation: conversation[0]?.present === 1,
+              hasConversation: hasSelectedConversation || conversation[0]?.present === 1,
               thread,
               runs,
               attempts,
@@ -7590,16 +7639,20 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
         }),
       getTurnStartContext: (threadId, runId) =>
         service.getThreadProjection(threadId).pipe(
-          Effect.map((projection) => ({
-            ...projection,
-            hasConversation: projection.messages.some(
-              (message) =>
-                message.role === "user" &&
-                (message.text.trim().toLowerCase() !== "/compact" ||
-                  message.attachments.length > 0),
-            ),
-            turnItems: projection.turnItems.filter((item) => item.runId === runId),
-          })),
+          Effect.map((projection) => {
+            const run = projection.runs.find((candidate) => candidate.id === runId);
+            const ids = new Set(run === undefined ? [] : turnStartMessageIds(
+              projection.runs, projection.contextHandoffs, run,
+            ));
+            return {
+              ...projection,
+              messages: projection.messages.filter((message) => ids.has(message.id) &&
+                (message.id === run?.userMessageId ||
+                  (message.role === "user" && message.text.trim().toLowerCase() === "/compact"))),
+              hasConversation: projection.messages.some(isNonCompactionInput),
+              turnItems: projection.turnItems.filter((item) => item.runId === runId),
+            };
+          }),
         ),
       getUnacknowledgedTotOutcomes: (scope, since) =>
         service.getThreadRecords(scope.threadId, ["messages"], {

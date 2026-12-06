@@ -1674,7 +1674,10 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "load-earlier").is_some_and(|r| r[1] >= y && r[1] < y + 60.), "not at the top");
-    let before = find(&rt, "entry/m10").unwrap()[1];
+    let reply_y = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|el| el.text.as_deref() == Some("Reply m10") && !el.exiting && el.visible[3] > 1.)
+        .unwrap().rect[1] - find(rt, "transcript").unwrap()[1];
+    let before = reply_y(&rt);
     rt.state.earlier.request((), |_| {
         Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
     });
@@ -1686,8 +1689,8 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "entry/m0").is_some() && find(&rt, "load-earlier").is_none());
-    let after = find(&rt, "entry/m10").unwrap()[1];
-    assert!((after - before).abs() <= 2., "first message moved from {before} to {after}");
+    let after = reply_y(&rt);
+    assert!((after - before).abs() <= 2., "first reply text moved from {before} to {after}");
     // The recent window slides forward; the shown conversation stays continuous.
     rt.state.recent_loaded(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();
@@ -2907,7 +2910,8 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
-                let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1");
+                let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
+                    || path.starts_with("/api/agent?threadId=child&updates=1");
                 if path == "/api/events?chatUpdates=1" || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
@@ -3314,6 +3318,52 @@ fn warm_project_send_uses_its_scoped_echo_without_reloading_history() {
         fixture.lock().unwrap().project_history_reads == 1
     });
     assert_eq!(fixture.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
+fn warm_scoped_replies_do_not_wait_for_periodic_history_reads() {
+    use std::sync::{Arc, Mutex, mpsc};
+    for page in [Page::Project("project".into()), Page::Worker {
+        project: "project".into(), thread: "child".into(),
+    }] {
+        let (send, scoped_events) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost { scoped_events: Some(scoped_events), ..Default::default() }));
+        let (release, hold) = mpsc::channel();
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.page = page.clone();
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        s.history_loaded = true;
+        s.wake = Some(Arc::new(|| {}));
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        send.send(concat!("event: thread-history-v1\ndata: ",
+            r#"{"v":1,"sequence":1,"page":{"items":[{"type":"user_message","itemId":"input","messageId":"input","position":1,"text":"A staged reply"}]}}"#)).unwrap();
+        pump(&mut rt, "initial scoped window", |s| s.messages.len() == 1);
+        fixture.lock().unwrap().stall_history = Some(hold);
+        rt.state.next_read = 0.;
+        rt.frame(1. / 60.);
+        for (frame, text, streaming) in [
+            (concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":2,"base":1,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"staged","messageId":"staged","position":2,"text":"First text","streaming":true}]}"#),
+                "First text", true),
+            (concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":3,"base":2,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"staged","messageId":"staged","position":2,"text":"Final text","streaming":false}]}"#),
+                "Final text", false),
+        ] {
+            let emitted = Instant::now();
+            send.send(frame).unwrap();
+            pump(&mut rt, text, |s| s.messages.iter().any(|m| m.text == text && m.streaming == streaming));
+            assert!(find(&rt, "entry/staged").is_some());
+            assert_eq!(rt.state.messages.iter().map(|m| m.id.as_deref()).collect::<Vec<_>>(),
+                [Some("input"), Some("staged")]);
+            eprintln!("{page:?} {text} event to layout {:.1} ms", emitted.elapsed().as_secs_f64() * 1000.);
+        }
+        assert!(fixture.lock().unwrap().stall_history.is_some(), "no competing HTTP history read");
+        drop(release);
+    }
 }
 
 #[test]

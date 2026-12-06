@@ -171,6 +171,10 @@ impl TranscriptScroll {
     fn at_end(self) -> bool { self.offset + 1. >= self.end }
 }
 
+fn reply_body_key(row: &str) -> String {
+    format!("result/{row}/")
+}
+
 struct State {
     local_startup: Option<local_startup::Startup>,
     host_quit: Option<host_quit::HostQuit>,
@@ -341,10 +345,13 @@ impl State {
     fn history_pending(&self) -> bool {
         self.history.is_pending() || self.worker_history.is_pending()
     }
-    fn project_history_live(&self) -> bool {
-        matches!(self.page, Page::Project(_)) && self.thread_updates.as_ref().is_some_and(|(scope, feed)| {
+    fn scoped_history_live(&self) -> bool {
+        self.thread_updates.as_ref().is_some_and(|(scope, feed)| {
             *scope == self.target() && feed.content_live()
         })
+    }
+    fn project_history_live(&self) -> bool {
+        matches!(self.page, Page::Project(_)) && self.scoped_history_live()
     }
 
     fn history_tracking(&self) -> Option<&str> {
@@ -544,16 +551,21 @@ impl State {
         }
         changed
     }
-    /// An earlier page goes above the shown history, keeping the first shown row in place.
+    /// An earlier page goes above the shown history without moving the reader's reply.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
-        if let Some(first) = self.older_messages.first().or(self.messages.first()) {
-            if self.transcript_opening.is_none() {
-                tx.keep_on_screen(workspace_view::entry_key(first, 0));
-            }
+        if self.transcript_opening.is_none()
+            && self.transcript_scroll.get().is_some_and(|scroll| !scroll.at_end())
+            && let Some((row, _)) = self.transcript_row.borrow().as_ref()
+        {
+            tx.keep_on_screen(row.as_str());
+            // Hold the body itself so a regrouped sender heading cannot move the text.
+            tx.keep_on_screen(reply_body_key(row));
+        }
+        if let Some(first) = self.older_messages.first().or(self.messages.first())
+            && first.worker_activity.is_some() && let Some(id) = &first.id
+        {
             // An earlier group from the same run must not steal the mounted group's key.
-            if first.worker_activity.is_some() && let Some(id) = &first.id {
-                self.worker_page_seams.insert(id.clone());
-            }
+            self.worker_page_seams.insert(id.clone());
         }
         let mut shown: HashSet<_> = self
             .older_messages
@@ -2291,6 +2303,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
+    let scoped_history_live = s.history_loaded && s.scoped_history_live();
     if let Some(updates) = &s.chat_updates {
         if !main_visible {
             updates.take(MAIN);
@@ -2315,7 +2328,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             // A sidebar/catalog read must not delay a message in the open thread.
             let scoped = s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(THREADS));
             let global_threads = updates.take(THREADS);
-            scoped || (global_threads && !s.project_history_live())
+            scoped || (global_threads && !scoped_history_live)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && s.flight_activity_shown() { in_flight::refresh(s); }
@@ -2342,7 +2355,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
-        if !s.history_pending() {
+        // The scoped feed checks access on heartbeats and signals gaps. A competing
+        // history read can suppress new text until that slower read finishes.
+        if !s.history_pending() && !scoped_history_live {
             s.load();
         }
         s.decisions.refresh_if_idle();
@@ -2362,7 +2377,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             .is_some_and(|message| message.streaming);
     let worker_running = matches!(s.worker_response_status(), Some("Starting" | "Working"));
     let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s)
-        && ((!s.project_history_live() && (waiting_for_reply || thread_reply_streaming)) || worker_running);
+        && !scoped_history_live && (waiting_for_reply || thread_reply_streaming || worker_running);
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history_pending() {
         s.load();
