@@ -18,6 +18,8 @@ struct TotApp: App {
                     ReconnectionFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
                     ViewportFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_VOICE_CAPTIONS_FIXTURE"] == "1" {
+                    LiveVoiceFixtureScreen()
                 } else { RootView() }
                 #else
                 RootView()

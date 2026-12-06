@@ -11,7 +11,9 @@ import UIKit
 @MainActor @Observable
 final class LiveVoice {
     enum Phase: String {
-        case connecting, listening, hearing, waiting, thinking, needsInput = "needs-input", speaking, snoozed, announcing, closing
+        case connecting, listening, hearing, waiting, thinking, needsInput = "needs-input", speaking, snoozed, announcing, closing, summarizing
+
+        var ending: Bool { self == .closing || self == .summarizing }
 
         func label(muted: Bool) -> String {
             switch self {
@@ -25,13 +27,15 @@ final class LiveVoice {
             case .snoozed: "Snoozed · Mic off"
             case .announcing: "Reading update · Mic off"
             case .closing: "Ending…"
+            case .summarizing: "Summarizing…"
             }
         }
     }
 
-    struct Caption: Equatable {
+    struct Caption: Equatable, Identifiable {
         let fromTot: Bool
         let text: String
+        var id: Bool { fromTot }
     }
 
     struct Turn: Decodable, Equatable, Identifiable {
@@ -43,11 +47,12 @@ final class LiveVoice {
     private(set) var transcript: [Turn] = []
     private(set) var active = false
     private(set) var phase = Phase.connecting
-    private(set) var caption: Caption?
+    private(set) var captions: [Caption] = []
     private(set) var notice: String?
     private(set) var muted = false
     private(set) var resultReady = false
     private(set) var retryReplyAvailable = false
+    private(set) var summaryStartedAt: Date?
     var isSnoozed: Bool { phase == .snoozed || phase == .announcing }
     /// Why the last call ended on its own, until dismissed or another call starts.
     var endedReason: String?
@@ -74,11 +79,12 @@ final class LiveVoice {
         active = true
         phase = .connecting
         retryReplyAvailable = false
-        caption = nil
+        captions = []
         transcript = []
         notice = nil
         muted = false
         resultReady = false
+        summaryStartedAt = nil
         endedReason = nil
         playedConnectionTone = false
         observeAudioSession()
@@ -118,7 +124,7 @@ final class LiveVoice {
                 }
             } catch {
                 guard let self, self.call == id else { return }
-                self.stop(reason: self.phase == .closing ? nil : Self.reason(for: error))
+                self.stop(reason: self.phase.ending ? nil : Self.reason(for: error))
             }
         }
     }
@@ -128,7 +134,7 @@ final class LiveVoice {
     }
 
     func toggleMute() {
-        guard active, phase != .closing, !isSnoozed else { return }
+        guard active, !phase.ending, !isSnoozed else { return }
         muted.toggle()
         audio?.setMuted(muted)
     }
@@ -139,13 +145,13 @@ final class LiveVoice {
     }
 
     func retryReply() {
-        guard active, phase != .closing, retryReplyAvailable else { return }
+        guard active, !phase.ending, retryReplyAvailable else { return }
         send(["type": "retry-reply"])
     }
 
     /// Ends the call after the host finishes any request the caller had just spoken.
     func end() {
-        guard active, phase != .closing else { return }
+        guard active, !phase.ending else { return }
         guard connected else { return stop(reason: nil) }
         phase = .closing
         stopAudio()
@@ -169,11 +175,11 @@ final class LiveVoice {
     private func handle(_ message: URLSessionWebSocketTask.Message, socket: URLSessionWebSocketTask, id: UUID) async {
         switch message {
         case .data(let pcm):
-            guard phase != .closing else { return }
+            guard !phase.ending else { return }
             if audio == nil && isSnoozed {
                 // Create a playback-only audio session only when a result actually speaks.
                 let playback = try? await LiveVoiceAudio.open(capturesMicrophone: false)
-                guard call == id, phase != .closing else { playback?.stop(); return }
+                guard call == id, !phase.ending else { playback?.stop(); return }
                 audio = playback
                 if audio == nil { notice = "Couldn’t play the update. It’s available in this call." }
             }
@@ -187,35 +193,40 @@ final class LiveVoice {
                     audio?.connect { frame in socket.send(.data(frame)) { _ in } }
                     send(["type": "snooze-capable", "announce": true])
                 }
-                guard phase != .closing else { return }
+                guard !phase.ending else { return }
                 if let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
                     phase = next
-                    if !playedConnectionTone && next != .connecting && next != .closing && next != .snoozed {
+                    if !playedConnectionTone && next != .connecting && !next.ending && next != .snoozed {
                         playedConnectionTone = true
                         connectionFeedback()
                     }
                 }
-                let words = (event["caption"] as? [String: Any]).flatMap { $0["text"] as? String } ?? ""
-                let nextCaption: Caption? = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
-                    : Caption(fromTot: (event["caption"] as? [String: Any])?["speaker"] as? String == "tot", text: words)
-                if caption != nextCaption { caption = nextCaption }
+                let rows = (event["captions"] as? [[String: Any]]) ?? (event["caption"] as? [String: Any]).map { [$0] } ?? []
+                var next: [Caption] = []
+                for row in rows.prefix(2) {
+                    guard let speaker = row["speaker"] as? String, speaker == "you" || speaker == "tot",
+                          let words = row["text"] as? String, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    let fromTot = speaker == "tot"
+                    if !next.contains(where: { $0.fromTot == fromTot }) { next.append(Caption(fromTot: fromTot, text: words)) }
+                }
+                if captions != next { captions = next }
                 notice = event["notice"] as? String
                 resultReady = event["ready"] as? Bool == true
                 retryReplyAvailable = event["retryReply"] as? Bool == true
                 if phase == .snoozed { stopAudio() }
             case "mic":
-                guard phase != .closing, let on = event["on"] as? Bool else { return }
+                guard !phase.ending, let on = event["on"] as? Bool else { return }
                 if on {
                     guard audio?.capturesMicrophone != true else { return }
                     stopAudio()
                     do {
                         let capture = try await LiveVoiceAudio.open()
-                        guard call == id, phase != .closing else { capture.stop(); return }
+                        guard call == id, !phase.ending else { capture.stop(); return }
                         capture.setMuted(muted)
                         capture.connect { frame in socket.send(.data(frame)) { _ in } }
                         audio = capture
                     } catch {
-                        if call == id, phase != .closing { interrupted(Self.reason(for: error)) }
+                        if call == id, !phase.ending { interrupted(Self.reason(for: error)) }
                     }
                 } else {
                     stopAudio()
@@ -224,6 +235,8 @@ final class LiveVoice {
                 upsertTranscript(event["turns"])
             case "flush":
                 audio?.flush()
+            case "summarizing":
+                beginSummary()
             case "ended":
                 stop(reason: event["reason"] as? String)
             default:
@@ -232,6 +245,14 @@ final class LiveVoice {
         @unknown default:
             break
         }
+    }
+
+    private func beginSummary() {
+        phase = .summarizing
+        summaryStartedAt = .now
+        captions = []
+        notice = nil
+        stopAudio()
     }
 
     private func upsertTranscript(_ raw: Any?) {
@@ -265,7 +286,7 @@ final class LiveVoice {
         tap.prepare()
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(85))
-            guard let self, self.call == callID, self.active, self.phase != .closing else { return }
+            guard let self, self.call == callID, self.active, !self.phase.ending else { return }
             tap.impactOccurred()
         }
     }
@@ -286,7 +307,7 @@ final class LiveVoice {
         urlSession = nil
         connected = false
         active = false
-        caption = nil
+        captions = []
         transcript = []
         notice = nil
         endedReason = reason
@@ -341,8 +362,11 @@ final class LiveVoice {
         active = true
         connected = true
         phase = .speaking
-        caption = Caption(fromTot: true, text: "Two pull requests merged. The release notes are ready.")
+        captions = [Caption(fromTot: false, text: "I have one more question about the location request. Wait, I'm still asking about the Phoenix forecast."),
+                    Caption(fromTot: true, text: "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main.")]
     }
+
+    func showFixtureSummary() { beginSummary() }
     #endif
 }
 #endif

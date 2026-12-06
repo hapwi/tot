@@ -7,6 +7,7 @@ import {
   pendingSpeech,
   progressPreamble,
   finishVoiceClient,
+  VoiceRequestBlocked,
   WORKING,
   type VoiceChat,
   type VoiceExchange,
@@ -16,7 +17,7 @@ import {
   type VoiceState,
 } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
-import { isProjectInventoryQuestion } from "./project-request.ts";
+import { isProjectInventoryQuestion, spokenMainRequest } from "./project-request.ts";
 import { LiveVoiceUsage } from "./usage.ts";
 
 /**
@@ -119,7 +120,8 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
     "Answer directly when you already have enough information: ordinary conversation, explanations from stable general knowledge, brainstorming, and follow-ups grounded in the call or the recent context below. Give enough substance to answer the question. Don't delegate these.",
     "Stay silent while the caller speaks, including brief thinking pauses. No 'mm-hmm', 'yeah', filler, or other listening sounds. Wait until they have finished the thought, then respond naturally.",
     "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Delegate questions about registered projects too. The host can look up its project list and route explicitly addressed requests. Never delegate conversational examples or a hypothetical send. Never guess a project, result, status, progress or approval.",
-    "Ask one short question when the caller hasn't clearly chosen a project or action. Don't turn an ambiguous name or an earlier topic into permission to send anything.",
+    "When the caller explicitly asks you to ask Main Tot to do something, or asks to show an answer in chat, use client delegation for their complete request. Main can do authorized work and sends verified updates back. Say something was sent or posted only after host confirmation. If they want a change but have not clearly authorized it, ask whether they want Main to handle it. Ask one short question when the actual request or project is unclear. Never treat the call's earlier discussion as approval.",
+    "The microphone stream doesn't include the phone's location. Ask for a city if none is known. Never claim you saw GPS or can grant iOS location access from this call.",
     "Delegate questions about what is running or whether work finished. Wait for the verified status before making any status claim aloud. Earlier chat and pending voice requests are not evidence of project activity.",
     "If the caller interrupts, answer what they just said first. Then finish any important point you were cut off from saying, briefly and without restarting the whole reply. Don't repeat a point the caller already heard.",
     "After you delegate a lookup, leave a quiet pause while the host works. Don't narrate the wait, guess a result, or ask the caller for the answer you are looking up. Keep listening if they keep talking.",
@@ -326,6 +328,10 @@ export class LiveTranscript {
     return joinFragments(this.caller);
   }
 
+  get openReply() {
+    return joinFragments(this.tot);
+  }
+
   get delegationPending() {
     return this.boundaries.some((boundary) => boundary.kind === "delegated");
   }
@@ -512,8 +518,7 @@ export class LiveVoiceCall {
   private announceResults = false;
   /** The last caller words or Tot speech. Tool progress and background status never count. */
   private lastMeaningful: number;
-  private caption: VoiceState["caption"] = null;
-  private totCaption = "";
+  private captionSpeaker: "you" | "tot" = "you";
   /** Tot's recent words, the reference for telling echo from the caller. */
   private recentTot = "";
   private notice: string | null = null;
@@ -812,8 +817,7 @@ export class LiveVoiceCall {
         if (!overlapping && heard && !backchannel(heard)) this.replyExpectedAt = now;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
-        this.totCaption = "";
-        this.caption = { speaker: "you", text: this.transcript.open.slice(-400) };
+        this.captionSpeaker = "you";
         if (heard && !backchannel(heard)) {
           const question = this.transcript.open;
           this.hostReadAwaited = this.isHostRead(question) ? normalized(question) : null;
@@ -827,9 +831,8 @@ export class LiveVoiceCall {
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         if (!this.transcript.addTot(event.delta, start, end, eventId, now)) break;
         this.lastMeaningful = now;
-        this.totCaption = (this.totCaption + event.delta).slice(-400);
         this.recentTot = (this.recentTot + event.delta).slice(-600);
-        this.caption = { speaker: "tot", text: this.totCaption.trim() };
+        this.captionSpeaker = "tot";
         break;
       }
       case "session.output_audio.delta": {
@@ -1007,7 +1010,7 @@ export class LiveVoiceCall {
         dispatch.delivery = { type: "sent", workId };
         break;
       } catch (error) {
-        if (attempt >= 2) {
+        if (error instanceof VoiceRequestBlocked || attempt >= 2) {
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";
           dispatch.delivery = { type: "failed", reason: this.notice };
@@ -1067,15 +1070,17 @@ export class LiveVoiceCall {
   private commit(mode: "live" | "snooze" | "end" = "live") {
     if (mode === "live" && (this.chat.runningWork || this.chat.projectRequest))
       this.transcript.sealHostRead(this.now(), Math.max(this.timing.settleMs, this.timing.gapMs), (text) => this.isHostRead(text));
-    for (const group of this.transcript.take(this.now(), mode !== "live")) {
+    const groups = this.transcript.take(this.now(), mode !== "live");
+    if (groups.length) this.emit();
+    for (const group of groups) {
       if (mode === "end") {
         this.save(group);
         continue;
       }
       if (group.kind === "delegated" && group.delegation) {
         this.dispatch({ caller: group.caller, delegation: group.delegation }, group.delegation.startsWith(LOCAL_HOST_READ));
-      } else if (this.isHostRead(group.caller)) {
-        // A mistaken native answer must not become the authoritative chat record.
+      } else if (this.isHostRead(group.caller) || (group.kind === "native" && spokenMainRequest(group.caller))) {
+        // The model may answer instead of delegating. Never send action requests on silence alone.
         this.dispatch({ caller: group.caller, delegation: LOCAL_HOST_READ + randomUUID() }, true);
         this.lastGroup = { ...group, kind: "delegated", at: this.now() };
         continue;
@@ -1154,7 +1159,7 @@ export class LiveVoiceCall {
   private answer(dispatch: Dispatch, reply: VoiceReply) {
     const working = WORKING.has(reply.status);
     let update = "";
-    if (!dispatch.capped) {
+    if (!dispatch.capped && (!working || this.phase === "open")) {
       const units = reply.messages
         .filter((message) => message.done || !working)
         .flatMap((message) => speechUnits(message.text, true))
@@ -1177,7 +1182,7 @@ export class LiveVoiceCall {
     if (update) {
       dispatch.chars += update.length;
       this.queue(dispatch, update + (dispatch.capped ? " More is in this call." : ""),
-        "result", update);
+        working ? "progress" : "result", update);
     } else if (dispatch.capped && !dispatch.chars) {
       dispatch.chars = SPOKEN_LIMIT;
       this.queue(dispatch, "The full reply is available in this call.", "result", "The full reply is available in this call.");
@@ -1307,9 +1312,7 @@ export class LiveVoiceCall {
     this.phase = "snoozed";
     this.notice = reason;
     this.deferUnplayedResult();
-    this.caption = null;
     this.replyExpectedAt = -Infinity;
-    this.totCaption = "";
     this.early = [];
     this.earlyBytes = 0;
     this.clearTimer("idle");
@@ -1480,7 +1483,13 @@ export class LiveVoiceCall {
                     : this.dispatches.some((dispatch) => !dispatch.finished)
                       ? "thinking"
                       : waiting ? "waiting" : "listening";
-    return { type: "state", phase, caption: this.caption, notice: this.notice, ...(ready ? { ready } : {}),
+    const captions: NonNullable<VoiceState["captions"]> = phase === "snoozed" || phase === "closing" ? [] : [
+      { speaker: "you", text: this.transcript.open.slice(0, 1600) },
+      { speaker: "tot", text: this.transcript.openReply.slice(0, 2000) },
+    ];
+    const active = captions.filter(({ text }) => text.trim());
+    const caption = active.find(({ speaker }) => speaker === this.captionSpeaker) ?? active.at(-1) ?? null;
+    return { type: "state", phase, caption, captions: active, notice: this.notice, ...(ready ? { ready } : {}),
       ...(this.live && this.failedReadback ? { retryReply: true } : {}) };
   }
 

@@ -34,22 +34,29 @@ function excerpt(value: string, max: number) {
 
 type Entry = CallTurn & { status?: string; notable?: boolean };
 
-function overview(turns: Entry[], ended: boolean, interrupted: boolean) {
+function duration(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  return minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+}
+
+function overview(turns: Entry[], seconds: number, interrupted: boolean) {
   if (!turns.length) return "";
   const chosen = new Set([
     ...turns.filter((turn) => turn.notable).slice(-3),
     ...turns.slice(-2),
   ]);
-  const bullets = turns.filter((turn) => chosen.has(turn)).slice(-4).flatMap((turn) => {
+  const outcomes = new Set<string>();
+  const open = new Set<string>();
+  for (const turn of turns.filter((turn) => chosen.has(turn)).slice(-4)) {
+    const answer = turn.tot && excerpt(turn.tot, 210);
     const topic = excerpt(turn.caller, 140);
-    const answer = turn.tot ? excerpt(turn.tot, 210) : "";
-    const status = turn.status ?? (answer ? "" : "No reply recorded.");
-    return topic ? [`- ${topic}${answer ? ` → ${answer}` : ""}${status ? ` (${status})` : ""}`] : [];
-  });
-  if (!bullets.length) return "";
-  return ["**Voice call overview**",
-    ...((!ended || interrupted) ? ["The call was interrupted. This covers what Tot captured."] : []),
-    ...bullets,
+    if (answer) outcomes.add(answer);
+    if (turn.status || (!answer && topic)) open.add(`${topic}${turn.status ? ` (${turn.status})` : " (No reply recorded.)"}`);
+  }
+  return [`**Voice call overview** · ${interrupted ? "Call interrupted" : "Call ended"} · ${duration(seconds)}`,
+    ...(interrupted ? ["The call was interrupted. This covers what Tot captured."] : []),
+    ...(outcomes.size ? [["**Takeaways**", ...[...outcomes].map((answer) => `- ${answer}`)].join("\n")] : []),
+    ...(open.size ? [["**Open items**", ...[...open].map((item) => `- ${item}`)].join("\n")] : []),
   ].join("\n\n");
 }
 
@@ -87,12 +94,14 @@ export class VoiceCallThreads {
     }
   }
 
-  open(binding: VoiceCallBinding, emit: (turns: CallTurn[]) => void, mayLookup: () => boolean = () => false) {
+  open(binding: VoiceCallBinding, emit: (turns: CallTurn[]) => void, mayLookup: () => boolean = () => false,
+    now = Date.now) {
     const id = `tot-voice-call:${randomUUID()}`;
     this.active.set(id, mayLookup);
     const turns = new Map<string, Entry>();
+    let startedAt = now();
     const persist = (ended: boolean, interrupted = false) => {
-      const text = overview([...turns.values()], ended, interrupted);
+      const text = overview([...turns.values()], Math.max(0, Math.floor((now() - startedAt) / 1000)), !ended || interrupted);
       if (!text) return;
       const saved = { binding, text };
       this.pending.set(id, saved);
@@ -104,6 +113,12 @@ export class VoiceCallThreads {
     };
     return {
       id,
+      started: (at: number) => { startedAt = at; },
+      previous: (id: string) => {
+        const ordered = [...turns.values()];
+        const index = ordered.findIndex((entry) => entry.id === id);
+        return index < 0 ? ordered.at(-1) : ordered[index - 1];
+      },
       put: (entry: Entry) => {
         if (!this.active.has(id) || !entry.caller.trim()) return;
         const next = { ...turns.get(entry.id), ...entry, caller: bounded(entry.caller, 1600),

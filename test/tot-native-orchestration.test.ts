@@ -1120,7 +1120,6 @@ test("explicit Live Voice sends use the registered project bot without starting 
   const acceptedAt = performance.now();
   assert.deepEqual(saved, [], "the project request is never recorded in Main");
   assert.deepEqual(commands.map(({ threadId, text }) => [threadId, text]), [[botThreadId, text]]);
-  assert.match(String(commands[0]?.context?.totProjectContext), /use Tot’s built-in delegate_task/);
   assert.ok(f.store.get(`project-conversation:${commands[0]!.messageId}`));
   const accepted = voice.reply("explicit-voice-request")!;
   const messageId = commands[0]!.messageId;
@@ -1250,6 +1249,47 @@ test("Live Voice dispatches a lookup only inside its own thread and reports the 
   assert.match(facts[0]!, /interrupted.*total is 42/s);
   f.store.set("chat-session:session", { ...f.session, threadId: "tot-project-bot:fixture" });
   assert.equal(voiceFixture(f.chat), null);
+});
+
+test("an explicit voice handoff uses Main's intake without moving the call history", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    return { sequence: commands.length };
+  });
+  const voice = voiceFixture(f.chat)!;
+  const messageId = "voice-fixture-main-handoff";
+  const text = "Could you ask Main Tot to check whether iOS supports location access?";
+  await voice.record!({ id: "caller-only", caller: "Phoenix is the city for this forecast." });
+  await voice.submit(text, messageId);
+  await voice.submit(text, messageId);
+  const sends = commands.filter((command) => command.type === "message.dispatch");
+  assert.deepEqual(sends.map(({ messageId, threadId, text }) => ({ messageId, threadId, text })),
+    [{ messageId, threadId: f.session.threadId, text }]);
+  assert.equal(sends[0]?.dispatchMode?.type, "queue_after_active");
+  assert.equal(f.store.all("messages", "role='user'").some((message) => message.text.includes("Phoenix")), false);
+  await assert.rejects(voice.submit("Ask Main to do something else.", messageId), /different/i);
+  f.store.set(`chat-automation:${f.session.id}`, { at: new Date().toISOString(), paused: true });
+  await assert.rejects(voice.submit("Ask Main to review again.", "voice-fixture-paused"), /Tot is stopped/);
+  assert.equal(commands.length, 1, "the stopped guard admits no new send");
+  f.store.delete(`chat-automation:${f.session.id}`);
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    throw new Error("Fixture lost the Main delivery receipt");
+  });
+  await voice.record!({ id: "reference-topic", caller: "The iOS permission prompt is the topic." });
+  const lostId = "voice-fixture-lost-main-receipt";
+  const lostText = "Send that to Main.";
+  await voice.submit(lostText, lostId);
+  await voice.submit(lostText, lostId);
+  const lostSends = commands.filter((command) => command.type === "message.dispatch" && command.messageId === lostId);
+  assert.equal(lostSends.length, 1);
+  assert.match(lostSends[0]!.text, /context only.*\n"The iOS permission prompt is the topic\."/s);
+  assert.doesNotMatch(lostSends[0]!.text, /Phoenix/);
+  assert.equal(voice.reply(lostId)?.status, "recovering");
+  assert.match(voice.reply(lostId)?.messages[0]?.text ?? "", /hasn’t confirmed delivery.*won’t send/);
 });
 
 test("the native voice lookup credential allows inventory, not mutation, and stops on revocation", async (t) => {

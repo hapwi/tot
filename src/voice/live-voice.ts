@@ -110,6 +110,7 @@ export type VoiceState = {
   type: "state";
   phase: VoicePhase;
   caption: { speaker: "you" | "tot"; text: string } | null;
+  captions?: NonNullable<VoiceState["caption"]>[];
   notice: string | null;
   /** Snoozed with a verified result waiting to be heard. */
   ready?: boolean;
@@ -120,6 +121,7 @@ export type VoiceState = {
  * answer by speaking, which sends the answer as the next chat message.
  */
 export type VoicePending = { kind: "question" | "permission"; prompt: string; voice: boolean };
+export class VoiceRequestBlocked extends Error {}
 /**
  * A project bot handoff accepted for this exact turn. `result` is the bot's final reply once it is
  * posted to the chat, and null while the bot works.
@@ -182,6 +184,7 @@ export function finishVoiceClient(
   };
   if (!overview) return complete("none");
   // Audio has stopped already. Give the passive fact a chance to land before Main is shown.
+  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "summarizing" }));
   timer = setTimeout(() => complete("queued"), 2_000);
   timer.unref();
   void overview.then(complete, () => complete("queued"));
@@ -637,7 +640,7 @@ export class VoiceCall {
         turn.delivery = { type: "sent", workId };
         break;
       } catch (error) {
-        if (attempt >= 2) {
+        if (error instanceof VoiceRequestBlocked || attempt >= 2) {
           // Chat intake errors are written for people, such as a pending approval to answer first.
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";

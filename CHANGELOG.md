@@ -4,6 +4,8 @@
 
 ### Chat
 
+- On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a short summary with the duration when it ends.
+- Live Voice shows each speaker’s captions separately, so Tot’s reply no longer replaces the caller’s words while they are both speaking.
 - Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
 
 ### Desktop
