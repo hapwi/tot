@@ -10,7 +10,6 @@ import { Textarea } from "@/components/ui/textarea";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const ALL_DAYS = WEEKDAYS.map((_, index) => index);
-/** Mirrors ROUTINE_EVENTS in src/routine-events.ts, which is server-only. */
 const EVENTS = [
   ["ci-failed", "CI failed"],
   ["review-changed", "Review changed"],
@@ -366,14 +365,16 @@ export function RoutineEditor({
           <div className="grid gap-4 sm:grid-cols-2">
             <label className={FIELD}>
               <span className={LABEL}>When</span>
-              <ChoicePicker
+              {schedule.event === "github-push" || schedule.event === "github-issues" ? (
+                <span>{schedule.event === "github-push" ? "GitHub push" : "GitHub issues"}</span>
+              ) : <ChoicePicker
                 label="When"
                 value={schedule.event}
                 options={EVENTS.map(([value, label]) => ({ value, label }))}
                 onChange={(event) =>
                   setSchedule({ ...schedule, event: event as (typeof EVENTS)[number][0] })
                 }
-              />
+              />}
             </label>
             <label className={FIELD}>
               <span className={LABEL}>Maximum runs per day</span>
@@ -389,7 +390,7 @@ export function RoutineEditor({
               />
             </label>
             <label className={FIELD}>
-              <span className={LABEL}>Repository (optional)</span>
+              <span className={LABEL}>Repository{schedule.event.startsWith("github-") ? "" : " (optional)"}</span>
               <Input
                 maxLength={200}
                 placeholder="owner/name"
@@ -402,8 +403,8 @@ export function RoutineEditor({
                 }}
               />
             </label>
-            <label className={FIELD}>
-              <span className={LABEL}>Branch (optional)</span>
+            {schedule.event !== "github-issues" && <label className={FIELD}>
+              <span className={LABEL}>Branch{schedule.event === "github-push" ? "" : " (optional)"}</span>
               <Input
                 maxLength={200}
                 placeholder="main"
@@ -413,7 +414,16 @@ export function RoutineEditor({
                   setSchedule(event.target.value ? { ...rest, branch: event.target.value } : rest);
                 }}
               />
-            </label>
+            </label>}
+          </div>
+        )}
+        {schedule.type === "file_watch" && (
+          <div className={FIELD}>
+            <span className={LABEL}>Watched project files</span>
+            <ul className="break-all text-sm">
+              {schedule.paths.map((path) => <li key={path}>{path}</li>)}
+            </ul>
+            <p className="text-xs text-muted-foreground">Ask Tot to change the paths or check interval.</p>
           </div>
         )}
         {schedule.type === "provider_reset" && (
