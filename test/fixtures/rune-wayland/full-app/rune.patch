@@ -1,0 +1,190 @@
+--- a/crates/rune/src/lib.rs
++++ b/crates/rune/src/lib.rs
+@@ -54,0 +55,2 @@
++#[cfg(target_os = "linux")]
++pub use platform::external_host;
+--- a/crates/rune/src/platform.rs
++++ b/crates/rune/src/platform.rs
+@@ -16,0 +17,2 @@
++#[cfg(target_os = "linux")]
++pub mod external_host;
+--- /dev/null
++++ b/crates/rune/src/platform/external_host.rs
+@@ -0,0 +1,107 @@
++use std::sync::Arc;
++
++use crate::app::{Activation, App, Shared, WindowRequest};
++use crate::{Env, Runtime, Waker, WindowHandle};
++
++#[must_use]
++pub enum HostAction {
++    Present,
++    Show,
++    Hide,
++    Close,
++    Minimize,
++    Quit,
++}
++
++pub struct ExternalHost<S: 'static> {
++    runtime: Runtime<S>,
++    shared: Arc<Shared<S>>,
++    handle: WindowHandle,
++    ready: Option<crate::app::OnWindow>,
++    released: Option<crate::app::OnWindow>,
++    accessibility: Option<crate::a11y::Adapter>,
++    announced: bool,
++}
++
++impl<S: 'static> ExternalHost<S> {
++    pub fn new(mut app: App<S>, viewport: (f32, f32), scale: f32, wake: Waker) -> Self {
++        let created = app.on_window.take();
++        let ready = app.on_ready.take();
++        let released = app.on_window_released.take();
++        let (spec, state, shared, config) = app.into_parts(None);
++        let runtime = crate::tooling::runtime_for_configured(&spec, state, viewport, Env::new(false, scale), wake.clone(), Some(config));
++        let handle = WindowHandle::new("main");
++        handle.set_non_winit_scale(Some(f64::from(scale)));
++        shared.connect(wake.clone());
++        let mut host = Self {
++            runtime, shared, handle, ready, released, accessibility: crate::a11y::Adapter::windowless(wake),
++            announced: true,
++        };
++        if let Some(mut created) = created { created(&host.handle); }
++        host.visible(true);
++        host
++    }
++
++    pub fn runtime(&mut self) -> &mut Runtime<S> { &mut self.runtime }
++
++    pub fn resize(&mut self, viewport: (f32, f32), scale: f32) {
++        self.handle.set_non_winit_scale(Some(f64::from(scale)));
++        self.runtime.set_viewport(viewport, scale);
++    }
++
++    pub fn focus(&mut self, focused: bool) {
++        self.runtime.window_focus(focused);
++        if let Some(adapter) = &mut self.accessibility { adapter.focus(focused); }
++    }
++
++    pub fn visible(&mut self, visible: bool) {
++        self.runtime.set_live_visible(visible);
++        self.shared.set_visible(visible);
++    }
++
++    pub fn presented(&mut self) {
++        self.handle.set_ready(true);
++        if let Some(mut callback) = self.ready.take() { callback(&self.handle); }
++    }
++
++    pub fn frame(&mut self, dt: f64) -> Vec<HostAction> {
++        let r = self.shared.drain_window(&mut self.runtime, |_| {});
++        if r.woken { self.runtime.invalidate(); }
++        if let Some(adapter) = &mut self.accessibility {
++            adapter.receive_core(self.runtime.core_mut(), "Tot");
++        }
++        self.runtime.frame(dt);
++        if let Some(adapter) = &mut self.accessibility {
++            adapter.sync_core(self.runtime.core_mut());
++        }
++        if r.quit.is_some() { return vec![HostAction::Quit]; }
++        let mut actions = Vec::new();
++        match r.window {
++            Some(WindowRequest::Open(_)) => actions.push(HostAction::Present),
++            Some(WindowRequest::Show) => actions.push(HostAction::Show),
++            Some(WindowRequest::Hide) => actions.push(HostAction::Hide),
++            Some(WindowRequest::Close) => actions.push(HostAction::Close),
++            None => {}
++        }
++        match r.activation {
++            Some(Activation::Focus) => actions.push(HostAction::Present),
++            Some(Activation::Minimize) => actions.push(HostAction::Minimize),
++            None => {}
++        }
++        actions
++    }
++
++    pub fn release(&mut self) {
++        if self.announced {
++            self.announced = false;
++            self.visible(false);
++            self.handle.set_ready(false);
++            self.accessibility = None;
++            if let Some(released) = &mut self.released { released(&self.handle); }
++        }
++    }
++}
++
++impl<S: 'static> Drop for ExternalHost<S> {
++    fn drop(&mut self) { self.release(); }
++}
+--- a/vendor/accesskit_unix/src/atspi/bus.rs
++++ b/vendor/accesskit_unix/src/atspi/bus.rs
+@@ -28 +28 @@
+-    zvariant::{Str, Value},
++    zvariant::{ObjectPath, Str, Value},
+@@ -29,0 +30,29 @@
++
++struct GtkPlug(Arc<OnceLock<ObjectRefOwned>>);
++
++#[zbus::interface(name = "org.a11y.atspi.Socket")]
++impl GtkPlug {
++    async fn embedded(
++        &self,
++        parent: String,
++        #[zbus(header)] header: zbus::message::Header<'_>,
++        #[zbus(connection)] conn: &Connection,
++    ) -> zbus::fdo::Result<()> {
++        use zbus::fdo::{DBusProxy, Error};
++
++        let sender = header
++            .sender()
++            .ok_or_else(|| Error::AccessDenied("missing GTK socket sender".into()))?;
++        let pid = DBusProxy::new(conn)
++            .await?
++            .get_connection_unix_process_id(sender.clone().into())
++            .await?;
++        if pid != std::process::id() {
++            return Err(Error::AccessDenied("GTK socket must be owned by this process".into()));
++        }
++        let path = ObjectPath::try_from(parent).map_err(|e| Error::InvalidArgs(e.to_string()))?;
++        self.0
++            .set(atspi::ObjectRef::new_owned(sender.to_owned(), path))
++            .map_err(|_| Error::AccessDenied("GTK socket is already bound".into()))
++    }
++}
+@@ -86,5 +115,8 @@
+-            let desktop = self
+-                .socket_proxy
+-                .embed(&(self.unique_name().as_str(), ObjectId::Root.path().into()))
+-                .await?;
+-            let _ = self.desktop.set(desktop);
++            let gtk_socket = std::env::var_os("RUNE_GTK_ATSPI_EMBEDDED_FIXTURE");
++            if gtk_socket.is_none() {
++                let desktop = self.socket_proxy
++                    .embed(&(self.unique_name().as_str(), ObjectId::Root.path().into())).await?;
++                let _ = self.desktop.set(desktop);
++            } else {
++                self.conn.object_server().at(path.clone(), GtkPlug(self.desktop.clone())).await?;
++            }
+@@ -99,0 +132 @@
++                        gtk_socket.is_some(),
+@@ -114,0 +148,4 @@
++            if let Some(handoff) = gtk_socket {
++                let id = format!("{}:{}", self.unique_name().as_str(), ObjectId::Root.path());
++                std::fs::write(handoff, id).map_err(|e| zbus::Error::Failure(e.to_string()))?;
++            }
+--- a/vendor/accesskit_unix/src/atspi/interfaces/accessible.rs
++++ b/vendor/accesskit_unix/src/atspi/interfaces/accessible.rs
+@@ -149,0 +150 @@
++    gtk_embedded: bool,
+@@ -156,0 +158 @@
++        gtk_embedded: bool,
+@@ -161,0 +164 @@
++            gtk_embedded,
+@@ -170 +173 @@
+-        self.root.name().map_err(map_root_error)
++        if self.gtk_embedded { Ok("Rune controls".into()) } else { self.root.name().map_err(map_root_error) }
+@@ -232 +235 @@
+-        self.root.role()
++        if self.gtk_embedded { Role::Panel } else { self.root.role() }

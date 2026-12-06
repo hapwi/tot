@@ -1,0 +1,559 @@
+--- a/apps/rune/Cargo.toml
++++ b/apps/rune/Cargo.toml
+@@ -14,2 +14,2 @@
+-rune = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740", default-features = false, features = ["markdown"] }
++rune = { path = "../../../rune-src/crates/rune" }
++rune-kit = { path = "../../../rune-src/crates/rune-kit", default-features = false, features = ["markdown"] }
+@@ -63 +63 @@
+-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
++accesskit_unix = { path = "../../../rune-src/vendor/accesskit_unix" }
+--- a/apps/rune/Cargo.lock
++++ b/apps/rune/Cargo.lock
+@@ -81 +80,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -3991 +3989,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4065 +4062,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4084 +4080,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4098 +4093,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4126 +4120,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4135 +4128,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4153 +4145,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4166 +4157,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4201 +4191,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4206 +4195,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4225 +4213,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4234 +4221,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4243 +4229,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+@@ -4271 +4256,0 @@
+-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
+--- a/apps/rune/src/lib.rs
++++ b/apps/rune/src/lib.rs
+@@ -0,0 +1,2 @@
++#[cfg(target_os = "linux")]
++mod gtk_host;
+@@ -2718,0 +2721,4 @@
++    #[cfg(target_os = "linux")]
++    if !hosting_here && std::env::var_os("TOT_RUNE_GTK_LIFECYCLE_FIXTURE").is_some() {
++        return gtk_host::run(app);
++    }
+--- a/apps/rune/src/browser.rs
++++ b/apps/rune/src/browser.rs
+@@ -79,0 +80,5 @@
++    #[cfg(target_os = "linux")]
++    if std::env::var_os("TOT_RUNE_GTK_LIFECYCLE_FIXTURE").is_some() {
++        return Capability::Embedded;
++    }
++
+--- a/apps/rune/src/browser_engine.rs
++++ b/apps/rune/src/browser_engine.rs
+@@ -442,0 +443,19 @@
++    #[derive(Clone)]
++    struct GtkOwner { overlay: gtk::Overlay, rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>, slot: gtk::EventBox, stack: gtk::Stack, canvas: gtk::DrawingArea }
++
++    thread_local! { static OWNER: RefCell<Option<GtkOwner>> = const { RefCell::new(None) }; }
++
++    pub(crate) fn gtk_begin(overlay: gtk::Overlay, rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>, slot: gtk::EventBox, stack: gtk::Stack, canvas: gtk::DrawingArea) {
++        let (tx, inbox) = channel();
++        let context = Box::leak(Box::new(wry::WebContext::new(Some(data_dir()))));
++        GTK.with_borrow_mut(|g| *g = Some(Gtk { inbox, context, current: None }));
++        OWNER.with_borrow_mut(|g| *g = Some(GtkOwner { overlay, rect, slot, stack, canvas }));
++        *SENDER.lock().unwrap() = Some(tx);
++    }
++
++    pub(crate) fn gtk_end() {
++        GTK.with_borrow_mut(|g| { g.take(); });
++        OWNER.with_borrow_mut(|g| { g.take(); });
++        SENDER.lock().unwrap().take();
++    }
++
+@@ -469,0 +489 @@
++        Hosted(GtkOwner),
+@@ -475,0 +496 @@
++                Self::Hosted(owner) => builder.build_gtk(&owner.stack),
+@@ -612,0 +634,5 @@
++            if OWNER.with_borrow(Option::is_some) {
++                let engine = Self { gtk: gtk_thread(false)?, out: out.clone() };
++                engine.post(Msg::Attach(None, out));
++                return Ok(engine);
++            }
+@@ -631 +657,5 @@
+-                gtk::glib::MainContext::default().invoke(drain);
++                if OWNER.with_borrow(Option::is_some) {
++                    gtk::glib::idle_add_local_once(drain);
++                } else {
++                    gtk::glib::MainContext::default().invoke(drain);
++                }
+@@ -655,0 +686,2 @@
++                        } else if let Some(owner) = OWNER.with_borrow(Clone::clone) {
++                            (None, Container::Hosted(owner))
+@@ -1096,0 +1129,20 @@
++                if let Container::Hosted(owner) = &t.container {
++                    if let Some(view) = id.and_then(|id| gtk_view(t, id)) {
++                        let scale = owner.canvas.scale_factor().max(1);
++                        let clip = crate::gtk_host::WebClip::new(rect, cuts, scale);
++                        owner.rect.set(Some(clip));
++                        owner.stack.set_visible_child(&view);
++                        owner.stack.show();
++                        if owner.slot.parent().is_none() { owner.overlay.add_overlay(&owner.slot); }
++                        owner.slot.show();
++                        owner.overlay.queue_resize();
++                        owner.canvas.queue_draw();
++                    } else {
++                        if previous.is_some() { owner.canvas.grab_focus(); }
++                        owner.rect.set(None);
++                        owner.slot.hide();
++                        if owner.slot.parent().is_some() { owner.overlay.remove(&owner.slot); }
++                        owner.canvas.queue_draw();
++                    }
++                    return;
++                }
+@@ -1189,0 +1242,2 @@
++                } else if let Container::Hosted(owner) = &t.container {
++                    owner.canvas.grab_focus();
+@@ -1801,0 +1856,3 @@
++
++#[cfg(target_os = "linux")]
++pub(crate) use imp::{gtk_begin, gtk_end};
+--- /dev/null
++++ b/apps/rune/src/gtk_host.rs
+@@ -0,0 +1,426 @@
++use std::{cell::{Cell, RefCell}, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
++
++use gtk::{OverlaySignals, gdk, glib, glib::translate::from_glib_none, prelude::*};
++use rune::{external_host::{ExternalHost, HostAction}, Key, KeyEvent, Mods};
++use rune::render::{Gpu, Offscreen, Renderer};
++use rune::wgpu;
++use rune::raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
++use std::{ffi::c_void, ptr::NonNull};
++
++unsafe extern "C" {
++    fn rune_canvas_new() -> *mut gtk::ffi::GtkDrawingArea;
++    fn rune_canvas_link(canvas: *mut gtk::ffi::GtkDrawingArea, plug: *const std::ffi::c_char);
++}
++
++enum Input {
++    Down(f32, f32),
++    Up(f32, f32),
++    Move(f32, f32),
++    Focus(bool),
++    Cancel,
++    Key(KeyEvent),
++}
++
++unsafe extern "C" {
++    fn pane_new(top: *mut c_void) -> *mut c_void;
++    fn pane_destroy(pane: *mut c_void);
++    fn pane_size(pane: *mut c_void, x: i32, y: i32, scale: i32);
++    fn pane_display(pane: *mut c_void) -> *mut c_void;
++    fn pane_surface(pane: *mut c_void) -> *mut c_void;
++}
++
++struct Native(NonNull<c_void>);
++impl Drop for Native {
++    fn drop(&mut self) {
++        unsafe {
++            pane_destroy(self.0.as_ptr());
++        }
++    }
++}
++struct GpuPane {
++    surface: wgpu::Surface<'static>,
++    native: Native,
++    gpu: Gpu,
++    renderer: Renderer,
++    target: Option<Offscreen>,
++    config: wgpu::SurfaceConfiguration,
++    placement: Option<(i32, i32, i32)>,
++}
++impl GpuPane {
++    fn new(window: &gtk::Window) -> Result<Self, Box<dyn std::error::Error>> {
++        let top = window.window().ok_or("GTK toplevel has no GdkWindow")?;
++        let native = Native(
++            NonNull::new(unsafe { pane_new(top.as_ptr().cast()) }).ok_or("no GTK child surface")?,
++        );
++        let display =
++            NonNull::new(unsafe { pane_display(native.0.as_ptr()) }).ok_or("no wl_display")?;
++        let handle =
++            NonNull::new(unsafe { pane_surface(native.0.as_ptr()) }).ok_or("no wl_surface")?;
++        let instance = Gpu::instance();
++        // The GTK window owns the display. GpuPane drops the swapchain before its child surface.
++        let surface = unsafe {
++            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
++                raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
++                    display,
++                ))),
++                raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(handle)),
++            })?
++        };
++        let gpu = Gpu::try_new(instance, Some(&surface))?;
++        let caps = surface.get_capabilities(&gpu.adapter);
++        if !caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
++            return Err("the swapchain does not support COPY_DST".into());
++        }
++        let mut config = surface
++            .get_default_config(&gpu.adapter, 1, 1)
++            .ok_or("unsupported GPU surface")?;
++        eprintln!("gpu-alpha-modes={:?}", caps.alpha_modes);
++        config.alpha_mode = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
++            .into_iter().find(|mode| caps.alpha_modes.contains(mode)).ok_or("transparent Wayland swapchain unavailable")?;
++        config.usage |= wgpu::TextureUsages::COPY_DST;
++        let format = config.format.remove_srgb_suffix();
++        let renderer = Renderer::try_new(&gpu.device, format)?;
++        println!(
++            "gpu-backend={:?} format={:?}",
++            gpu.adapter.get_info().backend,
++            format
++        );
++        Ok(Self {
++            surface,
++            native,
++            gpu,
++            renderer,
++            target: None,
++            config,
++            placement: None,
++        })
++    }
++
++    fn draw(&mut self, rt: &mut rune::Runtime<crate::State>, widget: &gtk::DrawingArea, clip: Option<WebClip>) {
++        let a = widget.allocation();
++        let scale = widget.scale_factor().max(1);
++        let (width, height) = (
++            (a.width().max(1) * scale) as u32,
++            (a.height().max(1) * scale) as u32,
++        );
++        if self.placement != Some((a.x(), a.y(), scale)) {
++            unsafe {
++                pane_size(self.native.0.as_ptr(), a.x(), a.y(), scale);
++            }
++            self.placement = Some((a.x(), a.y(), scale));
++        }
++        if !self
++            .target
++            .as_ref()
++            .is_some_and(|t| (t.width, t.height) == (width, height))
++        {
++            self.config.width = width;
++            self.config.height = height;
++            self.surface.configure(&self.gpu.device, &self.config);
++            self.target = Some(Offscreen::with_format(
++                &self.gpu.device,
++                width,
++                height,
++                self.config.format.remove_srgb_suffix(),
++            ));
++            println!("gpu-size={width}x{height} scale={scale}");
++        }
++        let frame = match self.surface.get_current_texture() {
++            wgpu::CurrentSurfaceTexture::Success(frame)
++            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
++            result => {
++                eprintln!("gpu-frame unavailable: {result:?}");
++                return;
++            }
++        };
++        let target = self.target.as_ref().unwrap();
++        self.renderer
++            .render_runtime_to_offscreen(&self.gpu.device, &self.gpu.queue, target, rt);
++        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
++        let surface_view = frame.texture.create_view(&Default::default());
++        {
++            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                    view: &surface_view, depth_slice: None, resolve_target: None,
++                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
++                })],
++                ..Default::default()
++            });
++        }
++        let bounds = gtk::cairo::RectangleInt::new(0, 0, width as i32, height as i32);
++        let rune_visible = gtk::cairo::Region::create_rectangle(&bounds);
++        if let Some(clip) = clip {
++            let web_rects = clip.input();
++            for i in 0..web_rects.num_rectangles() {
++                let r = web_rects.rectangle(i);
++                rune_visible.subtract_rectangle(&gtk::cairo::RectangleInt::new(
++                    (clip.rect[0] + r.x()) * scale, (clip.rect[1] + r.y()) * scale, r.width() * scale, r.height() * scale
++                )).expect("subtract web viewport");
++            }
++        }
++        for i in 0..rune_visible.num_rectangles() {
++            let r = rune_visible.rectangle(i);
++            let mut src = target.view.texture().as_image_copy();
++            let mut dst = frame.texture.as_image_copy();
++            let origin = wgpu::Origin3d { x: r.x() as u32, y: r.y() as u32, z: 0 };
++            src.origin = origin;
++            dst.origin = origin;
++            encoder.copy_texture_to_texture(src, dst, wgpu::Extent3d {
++                width: r.width() as u32, height: r.height() as u32, depth_or_array_layers: 1,
++            });
++        }
++        self.gpu.queue.submit([encoder.finish()]);
++        self.gpu.queue.present(frame);
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct WebClip {
++    pub rect: [i32; 4],
++    cuts: [Option<[i32; 4]>; 5],
++}
++
++impl WebClip {
++    pub fn new(rect: [i32; 4], cuts: [Option<[i32; 4]>; 5], scale: i32) -> Self {
++        let rect = rect.map(|v| v.div_euclid(scale));
++        let cuts = cuts.map(|c| c.map(|[x, y, w, h]| {
++            let left = x.div_euclid(scale);
++            let top = y.div_euclid(scale);
++            let right = (x + w + scale - 1).div_euclid(scale);
++            let bottom = (y + h + scale - 1).div_euclid(scale);
++            [left, top, right - left, bottom - top]
++        }));
++        Self { rect, cuts }
++    }
++
++    pub fn input(self) -> gtk::cairo::Region {
++        let [_, _, w, h] = self.rect;
++        let allowed = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, w, h));
++        for [x, y, w, h] in self.cuts.into_iter().flatten() {
++            allowed.subtract_rectangle(&gtk::cairo::RectangleInt::new(x, y, w, h)).expect("subtract Rune occluder");
++        }
++        allowed
++    }
++}
++
++struct Pane {
++    host: ExternalHost<crate::State>,
++    gpu: Option<GpuPane>,
++    last_frame: Instant,
++}
++
++pub(crate) fn run(app: rune::App<crate::State>) -> Result<(), String> {
++    gtk::init().map_err(|e| e.to_string())?;
++    gtk::glib::set_application_name("Tot GTK lifecycle fixture");
++    let window = gtk::Window::new(gtk::WindowType::Toplevel);
++    window.set_title("Tot");
++    window.set_default_size(960, 680);
++    let overlay = gtk::Overlay::new();
++    let canvas: gtk::DrawingArea = unsafe { from_glib_none(rune_canvas_new()) };
++    let stack = gtk::Stack::new();
++    let web_slot = gtk::EventBox::new();
++    web_slot.add(&stack);
++    web_slot.set_no_show_all(true);
++    overlay.add(&canvas);
++    let rect: Rc<Cell<Option<WebClip>>> = Rc::new(Cell::new(None));
++    let position = rect.clone();
++    overlay.connect_get_child_position(move |_, _| {
++        let [x, y, w, h] = position.get()?.rect;
++        Some(gdk::Rectangle::new(x, y, w, h))
++    });
++    window.add(&overlay);
++
++    canvas.set_can_focus(true);
++    canvas.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK |
++        gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::FOCUS_CHANGE_MASK);
++    crate::browser_engine::gtk_begin(overlay.clone(), rect.clone(), web_slot, stack, canvas.clone());
++    let dirty = Arc::new(AtomicBool::new(true));
++    let wake = {
++        let dirty = dirty.clone();
++        Arc::new(move || { dirty.store(true, Ordering::Release); })
++    };
++    let host = ExternalHost::new(app, (960., 680.), 1., wake);
++    let input = Rc::new(RefCell::new(Vec::new()));
++    let pane = Rc::new(RefCell::new(Pane { host, gpu: None, last_frame: Instant::now() }));
++
++    {
++        let pane = pane.clone();
++        let weak = window.downgrade();
++        let input = input.clone();
++        let clip = rect.clone();
++        canvas.connect_draw(move |widget, _| {
++            let mut pane = pane.borrow_mut();
++            let Pane {host, gpu, last_frame} = &mut *pane;
++            for event in std::mem::take(&mut *input.borrow_mut()) {
++                match event {
++                    Input::Down(x, y) => host.runtime().pointer_down(x, y),
++                    Input::Up(x, y) => host.runtime().pointer_up(x, y),
++                    Input::Move(x, y) => host.runtime().pointer_move(x, y),
++                    Input::Focus(focused) => host.focus(focused),
++                    Input::Cancel => host.runtime().cancel_pointer(),
++                    Input::Key(key) => host.runtime().key(key),
++                }
++            }
++            let a = widget.allocation();
++            let scale = widget.scale_factor().max(1);
++            host.resize((a.width() as f32, a.height() as f32), scale as f32);
++            let now = Instant::now();
++            let actions = host.frame(now.duration_since(*last_frame).as_secs_f64());
++            *last_frame = now;
++            if let Some(gpu) = gpu { gpu.draw(host.runtime(), widget, clip.get()); }
++            host.presented();
++
++            if !actions.is_empty() {
++                let weak = weak.clone();
++                glib::idle_add_local_once(move || {
++                    if let Some(w) = weak.upgrade() {
++                        for action in actions {
++                            match action {
++                                HostAction::Present => w.present(),
++                                HostAction::Show => w.show(),
++                                HostAction::Hide => w.hide(),
++                                HostAction::Minimize => w.iconify(),
++                                HostAction::Close | HostAction::Quit => w.close(),
++                            }
++                        }
++                    }
++                });
++            }
++            glib::Propagation::Stop
++        });
++    }
++    {
++        let input = input.clone();
++        canvas.connect_button_press_event(move |widget, event| {
++            widget.grab_focus();
++            let (x, y) = event.position();
++            input.borrow_mut().push(Input::Down(x as f32, y as f32));
++            widget.queue_draw();
++            glib::Propagation::Stop
++        });
++    }
++    {
++        let input = input.clone();
++        canvas.connect_button_release_event(move |widget, event| {
++            let (x, y) = event.position();
++            input.borrow_mut().push(Input::Up(x as f32, y as f32));
++            widget.queue_draw();
++            glib::Propagation::Stop
++        });
++    }
++    {
++        let input = input.clone();
++        canvas.connect_motion_notify_event(move |widget, event| {
++            let (x, y) = event.position();
++            input.borrow_mut().push(Input::Move(x as f32, y as f32));
++            widget.queue_draw();
++            glib::Propagation::Proceed
++        });
++    }
++    {
++        let input = input.clone();
++        canvas.connect_has_focus_notify(move |widget| {
++            input.borrow_mut().push(Input::Focus(widget.has_focus()));
++            widget.queue_draw();
++        });
++    }
++    {
++        let input = input.clone();
++        canvas.connect_key_press_event(move |widget, event| {
++            let k = event.keyval();
++            let state = event.state();
++            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
++            let mods = Mods { cmd: ctrl, ctrl, shift: state.contains(gdk::ModifierType::SHIFT_MASK),
++                alt: state.contains(gdk::ModifierType::MOD1_MASK), logo: state.contains(gdk::ModifierType::SUPER_MASK) };
++            let key = match k {
++                gdk::keys::constants::Return => Key::Enter,
++                gdk::keys::constants::Tab => Key::Tab,
++                gdk::keys::constants::BackSpace => Key::Backspace,
++                gdk::keys::constants::Escape => Key::Escape,
++                _ => {
++                    let Some(c) = k.to_unicode().filter(|c| !c.is_control()) else { return glib::Propagation::Proceed; };
++                    if ctrl && !mods.alt { Key::Command(c.to_ascii_lowercase()) } else { Key::Text(c.to_string()) }
++                }
++            };
++            input.borrow_mut().push(Input::Key(KeyEvent { key, mods }));
++            widget.queue_draw();
++            glib::Propagation::Stop
++        });
++    }
++    let capture = gtk::GestureMultiPress::new(&window);
++    capture.set_button(0);
++    capture.set_propagation_phase(gtk::PropagationPhase::Capture);
++    let claimed = Rc::new(Cell::new(0));
++    {
++        let claimed = claimed.clone();
++        let clip = rect.clone();
++        let input = input.clone();
++        let canvas = canvas.clone();
++        capture.connect_pressed(move |gesture, _, x, y| {
++            let Some(clip) = clip.get() else { return; };
++            let [cx, cy, cw, ch] = clip.rect;
++            let (i, j) = (x.floor() as i32 - cx, y.floor() as i32 - cy);
++            if i < 0 || j < 0 || i >= cw || j >= ch || clip.input().contains_point(i, j) { return; }
++            if !gesture.set_state(gtk::EventSequenceState::Claimed) { return; }
++            let button = gesture.current_button();
++            claimed.set(button);
++            eprintln!("captured-rune-point={x},{y} button={button}");
++            if button == 1 {
++                canvas.grab_focus();
++                let mut input = input.borrow_mut();
++                input.push(Input::Move(x as f32, y as f32));
++                input.push(Input::Down(x as f32, y as f32));
++                canvas.queue_draw();
++            }
++        });
++    }
++    {
++        let claimed = claimed.clone();
++        let input = input.clone();
++        let canvas = canvas.clone();
++        capture.connect_released(move |_, _, x, y| {
++            if claimed.replace(0) == 1 {
++                input.borrow_mut().push(Input::Up(x as f32, y as f32));
++                canvas.queue_draw();
++            }
++        });
++    }
++    {
++        let input = input.clone();
++        capture.connect_cancel(move |_, _| {
++            if claimed.replace(0) == 1 { input.borrow_mut().push(Input::Cancel); }
++        });
++    }
++    {
++        let pane = pane.clone();
++        window.connect_delete_event(move |_, _| {
++            pane.borrow_mut().host.release();
++            pane.borrow_mut().gpu = None;
++            crate::browser_engine::gtk_end();
++            glib::Propagation::Proceed
++        });
++    }
++    window.connect_destroy(|_| gtk::main_quit());
++    window.show_all();
++    let gpupane = GpuPane::new(&window).map_err(|e| e.to_string())?;
++    pane.borrow_mut().gpu = Some(gpupane);
++    let weak = canvas.downgrade();
++    let socket_file = std::env::var_os("RUNE_GTK_ATSPI_EMBEDDED_FIXTURE");
++    let mut socket_linked = false;
++    let wake_tick = glib::timeout_add_local(Duration::from_millis(70), move || {
++        let Some(canvas) = weak.upgrade() else { return glib::ControlFlow::Break; };
++        if !socket_linked && let Some(file) = &socket_file
++            && let Ok(plug) = std::fs::read_to_string(file)
++            && let Ok(plug) = std::ffi::CString::new(plug)
++        {
++            unsafe { rune_canvas_link(canvas.as_ptr(), plug.as_ptr()); }
++            socket_linked = true;
++        }
++        dirty.swap(false, Ordering::AcqRel);
++        canvas.queue_draw();
++        glib::ControlFlow::Continue
++    });
++    gtk::main();
++    wake_tick.remove();
++    Ok(())
++}
