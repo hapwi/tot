@@ -17,6 +17,7 @@
 - Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
 - Loading earlier messages in desktop chat keeps the reply you were reading in place.
 - Worker threads show recent messages first. Open Activity to load work details when you need them.
+- The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
 
