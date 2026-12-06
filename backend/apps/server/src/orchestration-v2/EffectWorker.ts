@@ -695,18 +695,19 @@ export const layerWithOptions = (
           const cancellation = outbox
             .awaitCancellation(effect.id)
             .pipe(Effect.as("cancelled" as const));
+          const claimedAt = DateTime.toEpochMillis(yield* DateTime.now);
+          const eligibleAt = Math.max(
+            DateTime.toEpochMillis(DateTime.makeUnsafe(effect.createdAt)),
+            DateTime.toEpochMillis(DateTime.makeUnsafe(effect.availableAt)),
+          );
+          const queueWaitMs = Math.max(0, claimedAt - eligibleAt);
           const cancelledBeforeExecution = yield* Effect.gen(function* () {
-            const claimedAt = DateTime.toEpochMillis(yield* DateTime.now);
-            const eligibleAt = Math.max(
-              DateTime.toEpochMillis(DateTime.makeUnsafe(effect.createdAt)),
-              DateTime.toEpochMillis(DateTime.makeUnsafe(effect.availableAt)),
-            );
             yield* Metric.update(
               Metric.withAttributes(
                 orchestrationEffectQueueWait,
                 metricAttributes({ effect_type: effect.request.type }),
               ),
-              Duration.millis(Math.max(0, claimedAt - eligibleAt)),
+              Duration.millis(queueWaitMs),
             );
             // Cancellation can commit after the durable claim but before the
             // process-local Deferred is registered. Re-read the authoritative row
@@ -720,9 +721,13 @@ export const layerWithOptions = (
           }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (cancelledBeforeExecution) return true;
 
-          const execution = executor
-            .execute(effect, { willRetry: effect.attemptCount < maxAttempts })
-            .pipe(Effect.as("executed" as const));
+          const execute = executor.execute(effect, { willRetry: effect.attemptCount < maxAttempts });
+          const execution = (effect.request.type === "provider-turn.start"
+            ? execute.pipe(Effect.withSpan("orchestrationV2.effect.providerTurnStart", {
+                attributes: { threadId: effect.threadId, runId: effect.request.runId,
+                  attempt: effect.attemptCount, queueWaitMs },
+              }))
+            : execute).pipe(Effect.as("executed" as const));
           const exit = yield* Effect.exit(Effect.raceFirst(execution, cancellation)).pipe(
             Effect.ensuring(outbox.clearCancellation(effect.id)),
           );

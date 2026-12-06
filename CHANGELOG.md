@@ -5,6 +5,7 @@
 ### Chat
 
 - Replies start sooner in long conversations. Open project and worker chats on desktop show new text without waiting for a background history refresh.
+- Queued follow-ups in long conversations no longer need to reload old messages before they can start on the same model.
 - Project chats show routine worker progress without starting another reply. Decisions, blockers, and results still reach the project lead.
 - Tot follows up on concrete pending work and looks up earlier reports when they matter, instead of rechecking finished replies.
 - Live Voice saves the exact greeting, audio check, or name answer in Main without asking Tot to answer it again.
@@ -15,6 +16,7 @@
 - Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
 - Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
 - Loading earlier messages in desktop chat keeps the reply you were reading in place.
+- Worker threads show recent messages first. Open Activity to load work details when you need them.
 
 ### Development and packaging
 

@@ -3167,6 +3167,7 @@ fn scoped_chat_events_apply_content_without_a_history_get() {
 fn native_chat_presents_partial_replies_before_the_final_frame() {
     use std::sync::{Arc, Mutex, mpsc};
     let latency = std::env::var("TOT_NATIVE_FIXTURE_REPLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let offscreen_dir = std::env::var_os("TOT_NATIVE_FIXTURE_PAINT_DIR").map(std::path::PathBuf::from);
     for project in [false, true] {
         let (send, events) = mpsc::channel();
         let mut fixture = AttachmentHost { reply_delay: Duration::from_millis(latency), ..Default::default() };
@@ -3183,6 +3184,14 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
         let page = s.page.clone();
         let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
         rt.poll = Some(poll);
+        let mut paint = offscreen_dir.as_ref().filter(|_| !project).map(|dir| {
+            for font in APP_FONTS { rt.add_font(*font); }
+            rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1100, 734);
+            (dir, gpu, renderer, target)
+        });
         settle(&mut rt);
         if project {
             send.send("event: thread-history-v1\ndata: {\"v\":1,\"sequence\":19,\"page\":{\"items\":[]}}").unwrap();
@@ -3233,6 +3242,13 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
             assert!(find(&rt, "entry/stream-reply").is_some());
             assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
             eprintln!("{page:?} reply {index} event-to-layout={:.2}ms", sent.elapsed().as_secs_f64() * 1000.);
+            if let Some((dir, gpu, renderer, target)) = &mut paint {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                let pixels = target.read(&gpu.device);
+                eprintln!("Main reply {index} event-to-offscreen-paint={:.2}ms send-to-offscreen-paint={:.2}ms",
+                    sent.elapsed().as_secs_f64() * 1000., click.elapsed().as_secs_f64() * 1000.);
+                rune::render::write_png(&dir.join(format!("main-reply-{index}.png")), 1100, 734, &pixels).unwrap();
+            }
         }
         if project {
             assert_eq!(host.lock().unwrap().project_history_reads, reads_before_streaming);
@@ -5764,6 +5780,84 @@ fn worker_history_loopback_navigation() {
         rune::App::new(spec).init(move || s)
             .args(["--snap", &path, "--size", "1100x734", "--theme", "dark", "--settle"].map(String::from))
             .try_run().unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn worker_first_readable_text_fixture() {
+    let endpoint = std::env::var("TOT_WORKER_HISTORY_FIXTURE_URL").unwrap();
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(json!({"projectBots":[{
+        "id":"project", "name":"Fixture project", "threadId":"bot-thread", "workers":[
+            {"threadId":"child", "title":"Long worker", "status":"running"},
+            {"threadId":"slow-a", "title":"Slow A", "status":"running"},
+            {"threadId":"slow-b", "title":"Slow B", "status":"running"},
+            {"threadId":"rapid", "title":"Rapid final worker", "status":"running"}
+        ]
+    }]})).unwrap();
+    s.page = Page::Project("project".into());
+    s.show_team = true;
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let readable = |rt: &Runtime<State>| rt.elements().iter().any(|node| {
+        node.text.as_deref().is_some_and(|text| text.starts_with("Visible fixture message"))
+            && node.visible[2] > 0. && node.visible[3] > 0.
+            && node.opacity * node.layer_opacity > 0.95 && !node.exiting
+    });
+    let open = |rt: &mut Runtime<State>, id: &str| {
+        assert!(!readable(rt), "{id} already shows fixture text");
+        let start = Instant::now();
+        press(rt, &format!("team/{id}"));
+        while !readable(rt) {
+            assert!(start.elapsed() < Duration::from_secs(5), "No visible text for {id}");
+            rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
+            rt.frame(1. / 60.);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(rt.state.history_error.is_none());
+        eprintln!("readable {id} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
+    };
+    open(&mut rt, "child");
+    for id in ["slow-a", "slow-b"] {
+        press(&mut rt, &format!("team/{id}"));
+        thread::sleep(Duration::from_millis(30));
+    }
+    open(&mut rt, "rapid");
+    if find(&rt, "worker-log-toggle").is_some() {
+        assert!(rt.state.messages.iter().all(|message| message.worker_activity.is_none()));
+        assert!(rt.state.worker_log.page.is_none());
+        assert!(find(&rt, "worker-log-panel").is_none());
+        let latest = rt.state.messages.last().unwrap().id.clone().unwrap();
+        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        press(&mut rt, "worker-log-toggle");
+        pump(&mut rt, "worker activity", |s| s.worker_log.page.is_some());
+        assert!(find(&rt, "worker-log-panel").is_some());
+        assert!(rt.state.worker_log.page.as_ref().unwrap().messages.iter().any(|message| message.worker_activity.is_some()));
+        settle(&mut rt);
+        let [x, y, w, h] = find(&rt, "worker-log-earlier").unwrap();
+        let hit = rt.element_at_with(x + w / 2., y + h / 2., rune::Pick::new().interactive(true));
+        assert_eq!(hit.as_ref().and_then(|hit| hit.key()), Some("worker-log-earlier"), "activity control at {:?}: {hit:?}", [x, y, w, h]);
+        press(&mut rt, "worker-log-earlier");
+        assert!(rt.state.worker_log.previous, "Earlier activity did not handle the click");
+        pump(&mut rt, "earlier activity", |s| !s.worker_log.pending());
+        assert!(rt.state.worker_log.error.is_none());
+        assert!(find(&rt, "worker-log-latest").is_some());
+        settle(&mut rt);
+        press(&mut rt, "worker-log-toggle");
+        assert!(!rt.state.worker_log.open, "Activity did not close");
+        settle(&mut rt);
+        assert!(find(&rt, "worker-log-panel").is_none());
+        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        if rt.state.older_messages.is_empty() {
+            press(&mut rt, "load-earlier");
+            pump(&mut rt, "earlier messages", |s| !s.older_messages.is_empty());
+        }
+        assert!(rt.state.older_messages.iter().all(|message| message.worker_activity.is_none()));
     }
 }
 

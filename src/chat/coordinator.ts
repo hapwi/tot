@@ -787,6 +787,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const context = this.store.get(`chat-draft-context:${work.id}`);
       // T3 resolves a completed-target race into a new turn under its thread lock.
       // A new user message with no steer target uses the native serialized queue.
+      harnessLatency("intake_to_dispatch", Date.now() - Date.parse(work.created_at));
       const receipt = await this.command({
         type: "message.dispatch",
         commandId,
@@ -1797,6 +1798,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.saveSession({ ...session, activeInputId: id, state: "sending" });
         this.update(work.id, { status: "sending", error: null });
       });
+      if (!eventBatch)
+        harnessLatency("intake_to_dispatch", Date.now() - Date.parse(work.created_at));
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
       if (current?.phase === "dispatching")

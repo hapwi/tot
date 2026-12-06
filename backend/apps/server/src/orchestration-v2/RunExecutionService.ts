@@ -1423,6 +1423,9 @@ export const layer: Layer.Layer<
               ))
             : input.session.startTurn(turnInput);
           yield* Effect.andThen(shouldStart, startTurn).pipe(
+            Effect.withSpan("orchestrationV2.providerTurnStart.submit", {
+              attributes: { runId: input.run.id },
+            }),
             Effect.tap(() => input.acknowledgeContext ?? Effect.void),
             Effect.catchCause((cause) =>
               Effect.logError("orchestration V2 provider turn start failed", {

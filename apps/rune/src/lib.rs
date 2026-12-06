@@ -278,6 +278,7 @@ struct State {
     refresh: worker_history::ForegroundRead<Result<Catalog, String>>,
     history: Latest<Result<HistoryPage, HistoryError>>,
     worker_history: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
+    worker_log: worker_history::WorkerLog,
     worker_history_cached: bool,
     wake: Option<rune::Waker>,
     next_read: f64,
@@ -373,21 +374,28 @@ impl State {
             target @ (History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
                     if matches!(target, History::Thread(_)) { self.history.cancel(); }
-                    let (thread, project, environment) = match target {
-                        History::Main => (None, false, None),
-                        History::Thread(thread) => (Some(thread), true, None),
-                        History::OwnedWorker { thread, .. } => (Some(thread), false, None),
-                        History::WorkerReference(thread, environment) => (Some(thread), false, environment),
+                    let (thread, project, environment, messages_first) = match target {
+                        History::Main => (None, false, None, false),
+                        History::Thread(thread) => (Some(thread), true, None, false),
+                        History::OwnedWorker { thread, .. } => (Some(thread), false, None, true),
+                        History::WorkerReference(thread, environment) => (Some(thread), false, environment, false),
                         _ => unreachable!(),
                     };
-                    self.worker_history.request(move || {
-                        host.history_with_receipt(thread.as_deref(), project, None, environment.as_deref(), tracking.as_deref())
-                    }, self.wake.clone());
+                    if let Some(thread) = thread {
+                        self.worker_history.request_async(async move {
+                            host.read_thread(&thread, project, None, environment.as_deref(), tracking.as_deref(), messages_first).await
+                        }, self.wake.clone());
+                    } else {
+                        self.worker_history.request(move || {
+                            host.history_with_receipt(None, false, None, None, tracking.as_deref())
+                        }, self.wake.clone());
+                    }
                 }
             }
             target => {
                 self.history.cancel();
                 self.worker_history.cancel();
+                self.worker_log.close();
                 self.messages.clear();
                 self.forget_earlier();
                 self.history_error = (target == History::Unavailable)
@@ -405,6 +413,7 @@ impl State {
     fn clear_thread_history(&mut self) {
         self.history.cancel();
         self.worker_history.cancel();
+        self.worker_log.close();
         self.thread_updates = None;
         self.messages.clear();
         self.recent.clear();
@@ -420,14 +429,18 @@ impl State {
             return;
         };
         let host = self.host.clone();
-        let (thread, project, environment) = match self.target() {
-            History::Main => (None, false, None),
-            History::Thread(thread) => (Some(thread), true, None),
-            History::OwnedWorker { thread, .. } => (Some(thread), false, None),
-            History::WorkerReference(thread, environment) => (Some(thread), false, environment),
+        let (thread, project, environment, messages_first) = match self.target() {
+            History::Main => (None, false, None, false),
+            History::Thread(thread) => (Some(thread), true, None, false),
+            History::OwnedWorker { thread, .. } => (Some(thread), false, None, true),
+            History::WorkerReference(thread, environment) => (Some(thread), false, environment, false),
             _ => return,
         };
         self.earlier.request(cursor, move |cursor| {
+            if messages_first && let Some(thread) = thread.as_deref() {
+                return worker_history::history_runtime().ok_or_else(|| "Could not start the history reader.".to_owned())?
+                    .block_on(host.read_thread(thread, false, Some(&cursor), None, None, true));
+            }
             host.history_with_receipt(thread.as_deref(), project, Some(&cursor), environment.as_deref(), None)
         });
     }
@@ -592,7 +605,8 @@ impl State {
     // Project timelines contain tool events as well as chat. Fill the first screenful of
     // conversation in the background, without delaying the first response from the host.
     fn prefetch_history(&mut self) {
-        if self.transcript_opening.is_none()
+        if !matches!(self.page, Page::Worker { .. })
+            && self.transcript_opening.is_none()
             && self.history_prefetch_remaining > 0
             && self.older.is_some()
             && self.messages.len() + self.older_messages.len() < 14
@@ -906,9 +920,12 @@ impl State {
                 });
             if needs_live_catalog || needs_worker_history
                 || matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
-                if opening.cached_project && !opening.previewed
+                let fresh_worker = matches!(self.page, Page::Worker { .. })
+                    && self.history_loaded && !self.worker_history_cached;
+                if !opening.previewed
                     && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
-                    && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after)) {
+                    && (fresh_worker || opening.cached_project
+                        && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after))) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
                     let position = opening.position.clone();
@@ -1022,6 +1039,7 @@ impl State {
                     self.history_retry = None;
                     self.worker_history_cached = false;
                     self.worker_history.cancel();
+                    self.worker_log.close();
                     self.history.cancel();
                     self.messages.clear();
                     self.media.history_changed();
@@ -1327,6 +1345,7 @@ impl State {
         self.expanded_messages.clear();
         self.forget_earlier();
         self.worker_history.cancel();
+        self.worker_log.close();
         self.page = page;
         self.media.history_changed();
         let target = self.target();
@@ -1985,6 +2004,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.reply_changed |= fetched.take().is_some() || s.history_pending() || page.is_none();
             s.history.cancel();
             s.worker_history.cancel();
+            s.worker_log.close();
             let target = s.target();
             s.recent.retain(|slot| slot.target != target);
             s.forget_earlier();
@@ -2080,6 +2100,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         unread_inputs_changed = true;
+        changed = true;
+    }
+    if let Some(result) = s.worker_log.poll() {
+        if let Err(error @ HistoryError::ThreadAccessLost) = result {
+            s.clear_thread_history();
+            s.history_error = Some(HistoryNotice::Failed(error.message()));
+            tx.instant();
+        }
         changed = true;
     }
     if let Some((owner, mark)) = s.loading_mark.take() {
@@ -2298,16 +2326,19 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || s.thread_updates.as_ref().is_some_and(|(scope, _)| scope != &target) {
         s.thread_updates = None;
     }
-    if follow_chat && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
+    let worker_first_window_visible = !matches!(target, History::OwnedWorker { .. })
+        || (s.history_loaded && !s.worker_history_cached
+            && s.transcript_opening.as_ref().is_none_or(|opening| opening.previewed));
+    if follow_chat && worker_first_window_visible && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
         && let Some(wake) = &s.wake {
         let scope = match &target {
-            History::Thread(thread) => Some((thread, None, true)),
-            History::OwnedWorker { thread, .. } => Some((thread, None, false)),
-            History::WorkerReference(thread, environment) => Some((thread, environment.clone(), false)),
+            History::Thread(thread) => Some((thread, None, true, false)),
+            History::OwnedWorker { thread, .. } => Some((thread, None, false, true)),
+            History::WorkerReference(thread, environment) => Some((thread, environment.clone(), false, false)),
             _ => None,
         };
-        if let Some((thread, environment, project)) = scope
-            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment, project) {
+        if let Some((thread, environment, project, messages_first)) = scope
+            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment, project, messages_first) {
             s.thread_updates = Some((target, updates));
         }
     }
@@ -2368,6 +2399,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // history read can suppress new text until that slower read finishes.
         if !s.history_pending() && !scoped_history_live {
             s.load();
+        }
+        if s.worker_log.open && let Page::Worker { thread, .. } = &s.page {
+            s.worker_log.refresh(&s.host, thread, s.wake.clone());
         }
         s.decisions.refresh_if_idle();
         s.activity.refresh_coordinator_if_idle(&s.host);
@@ -2722,6 +2756,7 @@ impl State {
             wake: None,
             history: Latest::default(),
             worker_history: Default::default(),
+            worker_log: Default::default(),
             worker_history_cached: false,
             next_read: 5.,
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),

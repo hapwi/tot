@@ -1,6 +1,67 @@
 use super::{Colors, LABEL, META, State, glyph, icons, label};
 use crate::transcript::WorkerActivity;
-use rune::{Cursor, El, col, el, row};
+use rune::{Cursor, El, ScrollSpec, col, el, row};
+
+pub(super) fn log_toggle(s: &State, thread: &str, c: &Colors) -> El {
+    let open = s.worker_log.open;
+    let thread = thread.to_owned();
+    let action = if open { "Hide activity" } else { "Show activity" };
+    super::recessed(row().key("worker-log-toggle")
+        .min_h(if s.embedded { 44. } else { 28. }).self_center()
+        .role("button").label(action).expanded(open).cursor(Cursor::Pointer)
+        .focusable(true).press_on_return()
+        .on_press(move |s: &mut State| {
+            if s.worker_log.open { s.worker_log.close(); }
+            else { s.worker_log.load(&s.host, &thread, None, s.wake.clone()); }
+        })
+        .child(label("Activity", LABEL, c.secondary)), c)
+}
+
+pub(super) fn log_panel(s: &State, thread: &str, width: f32, c: &Colors) -> El {
+    let log = &s.worker_log;
+    let pending = log.pending();
+    let page = log.page.as_ref();
+    let mut list = col().key("worker-log-list").w_full().grow(1.).shrink().min_h(0.)
+        .gap(10.).py(8.).scroll(ScrollSpec { stick_bottom: false });
+    let mut actions = row().gap(8.).items_center();
+    for (title, key, cursor) in [
+        ("Latest activity", "worker-log-latest", log.previous.then_some(None)),
+        ("Earlier activity", "worker-log-earlier", page.and_then(|page| page.older.clone()).map(Some)),
+    ] {
+        if let Some(cursor) = cursor {
+            let thread = thread.to_owned();
+            actions = actions.child(super::recessed(row().key(key).min_h(28.).role("button").label(title)
+                .cursor(Cursor::Pointer).focusable(true).press_on_return()
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.worker_log.load(&s.host, &thread, cursor.clone(), s.wake.clone());
+                    tx.scroll_to_instant("worker-log-list", 0., 0.);
+                }).child(label(title, META, c.secondary)), c));
+        }
+    }
+    if let Some(error) = &log.error {
+        list = list.child(label(error, META, c.secondary).role("status").wrap());
+    } else if pending && page.is_none() {
+        list = list.child(label("Loading activity…", META, c.secondary).role("status"));
+    }
+    if let Some(page) = page {
+        let mut has_steps = false;
+        for slice in page.messages.chunk_by(|a, b| a.worker_activity.is_some()
+            && b.worker_activity.is_some() && a.thread_run().is_some() && a.thread_run() == b.thread_run()) {
+            let steps = slice.iter().filter_map(|row| row.worker_activity.as_ref()).collect::<Vec<_>>();
+            if let Some(first) = steps.first() {
+                has_steps = true;
+                list = list.child(group(s, &format!("worker-log/{}", first.id), &steps, width - 24., c));
+            }
+        }
+        if !has_steps {
+            list = list.child(label("No activity in this page.", META, c.secondary).role("status"));
+        }
+    }
+    col().key("worker-log-panel").instant_changes().role("region").label("Worker activity")
+        .w(width).px(12.).py(12.).gap(8.).radius(12.).fill(c.composer)
+        .border_gradient(1., c.edge_top, c.edge).shadow(2., 12., c.shadow)
+        .child(label("Work activity", LABEL, c.text)).child(actions).child(list)
+}
 
 pub(super) fn group(
     s: &State,
