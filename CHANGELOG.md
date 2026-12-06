@@ -2,35 +2,14 @@
 
 ## Unreleased
 
-Candidate: 1.20.0
-
 ### Desktop
 
 - Messages in Main and project chats fade into the composer instead of cutting off above the worker activity card.
-- Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
-- Mini Chat keeps your reading position when you hide or minimize it and reopen it.
-- Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
-- Tot chat keeps the same messages in view when you switch to another conversation and back.
-- Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
-- Pending work cards in Project Team keep the worker and model without the extra Starting label and dot.
-- The Linux Work browser has rounded bottom corners again.
-- On X11, typing after attaching a browser screenshot goes to chat even if the pointer is still over the page.
 
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
-
-### Chat and work
-
-- Long local and project chats load earlier messages faster. Worker catch-up reads skip unrelated history, and Main restores published replies without loading a full conversation projection.
-- Main Tot waits for its own project controls when starting a Codex session. If the connection fails, it reports the connection error instead of answering without those controls.
-- Project bots can carry your original approval into the next step on the same worker after it reports completion.
-- Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
-- You can rename a routine even when its project is unavailable.
-- Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
-- Claude replies start appearing before each block finishes. On desktop, Main chat updates more often during replies.
-- Project routines can watch specific local files without running a bot until their contents or presence change. Signed GitHub webhooks can trigger project routines for matching pushes and issues.
 
 ### iPhone development build
 
@@ -88,6 +67,34 @@ Candidate: 1.20.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.20.0 - 2026-12-06
+
+### Chat and work
+
+- Long local and project chats load earlier messages faster. Worker catch-up reads skip unrelated history, and Main restores published replies without loading a full conversation projection.
+- Main Tot waits for its own project controls when starting a Codex session. If the connection fails, it reports the connection error instead of answering without those controls.
+- Project bots can carry your original approval into the next step on the same worker after it reports completion.
+- Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
+- You can rename a routine even when its project is unavailable.
+- Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
+- Claude replies start appearing before each block finishes. On desktop, Main chat updates more often during replies.
+- Project routines can watch specific local files without running a bot until their contents or presence change. Signed GitHub webhooks can trigger project routines for matching pushes and issues.
+
+### Desktop
+
+- Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
+- Mini Chat keeps your reading position when you hide or minimize it and reopen it.
+- Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
+- Tot chat keeps the same messages in view when you switch to another conversation and back.
+- Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
+- Pending work cards in Project Team keep the worker and model without the extra Starting label and dot.
+- The Linux Work browser has rounded bottom corners again.
+- On X11, typing after attaching a browser screenshot goes to chat even if the pointer is still over the page.
+
+<!--
+Verified private Stable release 470958341, source 550e9532eaf92888f76e38a18881746b158e321e, 12 assets.
+-->
 
 ## 1.19.1 - 2026-12-06
 
