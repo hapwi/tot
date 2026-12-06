@@ -92,6 +92,7 @@ export const make = Effect.gen(function* () {
           ON projects.project_id = threads.project_id
         WHERE threads.deleted_at IS NULL
           AND threads.archived_at IS NULL
+          AND threads.thread_id NOT GLOB 'tot-group:*'
           AND projects.deleted_at IS NULL
           AND messages.streaming = 0
           AND messages.role IN ('user', 'assistant')

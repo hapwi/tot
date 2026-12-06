@@ -223,6 +223,21 @@ it("requires operate permission for tool updates even alongside a read-only chec
 });
 
 describe("RPC scope middleware", () => {
+  it.effect("requires Groups access for isolated group reply projections", () =>
+    Effect.gen(function* () {
+      const method = ORCHESTRATION_V2_WS_METHODS.getThreadProjection;
+      const group = WsRpcGroup.omit(...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ));
+      const client = yield* RpcTest.makeClient(group).pipe(Effect.provide(Layer.mergeAll(
+        group.toLayerHandler(method, () => Effect.die("Browser accessed an internal group reply")),
+        RpcAuthorization.layer([AuthOrchestrationReadScope], true),
+      )));
+      const rejected = yield* client[method]({ threadId: ThreadId.make("tot-group:fixture") }).pipe(Effect.flip);
+      expect(rejected).toMatchObject({ message: "Open this conversation through Groups in Tot." });
+    }),
+  );
+
   it.effect.each([
     { scopes: [AuthOrchestrationReadScope], allowed: false },
     { scopes: [AuthOrchestrationOperateScope], allowed: true },

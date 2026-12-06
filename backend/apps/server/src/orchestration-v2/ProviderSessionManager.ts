@@ -1,3 +1,4 @@
+import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { retiredProjectSession } from "@t3tools/shared/retiredProjectSession";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -45,6 +46,7 @@ import {
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { isTotGroupWorkspace } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -460,7 +462,7 @@ export const layerWithOptions = (
         runtimeProviderSessionId: ProviderSessionId,
         workspace?: string | null,
       ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        (options.configureMcp === false || isTotGroupThread(threadId))
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -2159,10 +2161,12 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
+              const group = isTotGroupThread(input.threadId);
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
-                if (!attached && !existing.supportsMultipleProviderThreads) {
+                const isolated = group || Array.from(existing.attachedThreadIds).some(isTotGroupThread);
+                if (!attached && (isolated || !existing.supportsMultipleProviderThreads)) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
                     providerSessionId: input.providerSessionId,
@@ -2189,6 +2193,14 @@ export const layerWithOptions = (
                     }),
                 ),
               );
+              if (group &&
+                  (!isTotGroupWorkspace(input.runtimePolicy.cwd) ||
+                    (adapter.driver !== "codex" && adapter.driver !== "claudeAgent")))
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: "Group replies need an isolated workspace and supported provider.",
+                });
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,

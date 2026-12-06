@@ -667,7 +667,7 @@ export class PersonaThreads {
   }
 
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
-  private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
+  personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
     if (persona.projectBot) {
       const saved = this.projectModel(persona.id);
       if (saved) {

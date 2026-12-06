@@ -1,3 +1,5 @@
+import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
+
 const creationMethods = new Set([
   "orchestration.launchThread",
   "orchestration.sendToThread",
@@ -35,6 +37,10 @@ const preservedThreadCommands = new Set([
 
 /** Policy for the Tot browser surface; regular T3 workers keep their own API. */
 export function persistentConversationError(method: string, payload: unknown): string | null {
+  if (typeof payload === "object" && payload !== null &&
+      Object.entries(payload).some(([key, value]) =>
+        /threadId$/i.test(key) && typeof value === "string" && isTotGroupThread(value)))
+    return "Open this conversation through Groups in Tot.";
   const reason = "Tot keeps one persistent conversation. Manage project work through Tot.";
   if (creationMethods.has(method)) return reason;
   if (method !== "orchestration.dispatchCommand") return null;
