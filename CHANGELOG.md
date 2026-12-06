@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.20.0
+
 ### Desktop
 
 - Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
