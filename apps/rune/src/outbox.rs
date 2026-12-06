@@ -302,10 +302,10 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         outcomes
     }
 
-    pub fn confirm_project_receipt(&mut self, page: &P, id: &str) -> bool {
+    pub fn confirm_receipt(&mut self, page: &P, id: &str) -> bool {
         let Some(entry) = self.pages.get_mut(page).and_then(|queue| {
             queue.entries.iter_mut().find(|entry| {
-                entry.id == id && matches!(entry.target, DeliveryTarget::Project(_))
+                entry.id == id && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_))
             })
         }) else { return false; };
         if entry.status == EntryStatus::Confirmed { return false; }
@@ -329,7 +329,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 match result {
                     Ok(()) => entry.status = EntryStatus::Confirmed,
                     Err(_) if entry.status == EntryStatus::Confirmed
-                        && matches!(entry.target, DeliveryTarget::Project(_)) => {}
+                        && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_)) => {}
                     Err(error) => entry.status = EntryStatus::Failed(error),
                 }
             }
