@@ -7,6 +7,7 @@
 - Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
 - Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
+- Pending work cards in Project Team keep the worker and model without the extra Starting label and dot.
 
 ### Development and packaging
 
@@ -19,6 +20,7 @@
 - Project bots can carry your original approval into the next step on the same worker after it reports completion.
 - Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
 - You can rename a routine even when its project is unavailable.
+- Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
 
 ### iPhone development build
 

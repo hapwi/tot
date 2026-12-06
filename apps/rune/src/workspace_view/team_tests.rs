@@ -808,6 +808,7 @@ fn team_inset_fixture() -> super::State {
                 {"threadId":"build", "title":"Check desktop update channels", "status":"running", "activeRunId":"run-a", "timing":{"startMs":26000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
                 {"threadId":"review", "title":"Review the merged pull request display", "status":"running", "activeRunId":"run-b", "timing":{"startMs":615000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
                 {"threadId":"paused", "title":"Redesign Rune settings", "status":"running", "paused":true},
+                {"threadId":"starting", "title":"Make message sending feel immediate", "status":"starting", "activeRunId":"run-c", "driverKind":"codex", "model":"GPT-6.1 Sol"},
                 {"threadId":"queued", "title":"Verify the dictation controls", "status":"queued"},
                 {"threadId":"done", "title":"Show held work in In flight", "status":"completed"}
             ]
@@ -824,6 +825,26 @@ fn team_inset_fixture() -> super::State {
         {"role":"assistant", "text":"The next update is taking shape. I’m checking the desktop update channels and the pull request display in parallel."}
     ])).unwrap();
     s
+}
+
+#[test]
+fn team_starting_worker_keeps_identity_without_a_visual_status() {
+    for (size, split) in [((1271., 768.), true), ((390., 740.), false)] {
+        let mut s = team_inset_fixture();
+        s.show_team = true;
+        s.work_area = split;
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let card = find(&rt, "team/starting").unwrap();
+        let elements = rt.elements();
+        let within_card = |text| elements.iter().any(|e| !e.exiting
+            && e.rect[1] >= card[1] && e.rect[1] + e.rect[3] <= card[1] + card[3]
+            && e.text.as_deref() == Some(text));
+        assert!(within_card("Make message sending feel immediate"));
+        assert!(within_card("6.1 Sol"));
+        assert!(!within_card("Starting"));
+        assert!(find(&rt, "team-stop/starting").is_some());
+    }
 }
 
 #[test]

@@ -1231,16 +1231,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         occurredAt: at(2),
         payload: queued,
       });
-      const append = (run: typeof active, role: "user" | "assistant", second: number, ordinal?: number) =>
+      const append = (
+        run: typeof active, role: "user" | "assistant", second: number, ordinal?: number,
+        partial?: { text: string; status: "running" | "interrupted" },
+      ) =>
         Effect.gen(function* () {
           const messageId = role === "user" ? run.userMessageId : MessageId.make("late-reply");
           const message = {
-            id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: String(messageId),
-            attachments: [], streaming: false, createdAt: at(second), updatedAt: at(second),
+            id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: partial?.text ?? String(messageId),
+            attachments: [], streaming: partial?.status === "running",
+            createdAt: at(second), updatedAt: at(partial === undefined ? second : second + 1),
             createdBy: role === "user" ? "user" as const : "agent" as const,
             creationSource: "server" as const,
           };
-          yield* store.apply({
+          if (partial === undefined) yield* store.apply({
             id: EventId.make(`message:${messageId}`), type: "message.updated",
             threadId, runId: run.id, occurredAt: at(second), payload: message,
           });
@@ -1255,7 +1259,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               type: role === "user" ? "user_message" : "assistant_message",
               inputIntent: role === "user" ? "turn_start" : undefined,
               providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
-              ordinal, startedAt: at(second), completedAt: at(second), status: "completed", title: null,
+              ordinal, startedAt: at(second), completedAt: message.streaming ? null : message.updatedAt,
+              status: partial?.status ?? "completed", title: null,
               delivery: role === "assistant" ? "final" : undefined,
             } as OrchestrationV2TurnItem,
           });
@@ -1277,11 +1282,24 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(echo.item.type === "user_message" && echo.item.messageId, queued.userMessageId);
       assert.equal(echo.item.status, "pending");
 
+      yield* append(active, "assistant", 3, 101, { text: "late-", status: "running" });
+      const partial = (yield* read()).items[1]!;
+      assert.equal(partial.sourceItemId, "project-conversation-assistant");
+      assert.equal(partial.item.type === "assistant_message" && partial.item.text, "late-");
+      assert.equal(partial.item.type === "assistant_message" && partial.item.streaming, true);
+      yield* append(active, "assistant", 3, 101, { text: "late-re", status: "interrupted" });
+      const interrupted = (yield* read()).items[1]!;
+      assert.equal(interrupted.sourceItemId, partial.sourceItemId);
+      assert.equal(interrupted.position, partial.position);
+      assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.text, "late-re");
+      assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.streaming, false);
+
       yield* append(active, "assistant", 3, 101);
       const reconnected = yield* read();
       assert.deepEqual(reconnected.items.map((row) => row.sourceItemId),
         [echo.sourceItemId, "project-conversation-assistant"]);
       assert.isTrue(reconnected.hasMore);
+      assert.equal(reconnected.items[1]!.position, partial.position);
       assert.equal((yield* read(reconnected.items[0]!.position)).items.length, 1);
 
       yield* store.apply({
@@ -1370,7 +1388,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       const append = (
         record: ReturnType<typeof run>, id: string, second: number, text: string,
-        options: { user?: true; handoff?: true; notification?: Notice; streaming?: boolean } = {},
+        options: { user?: true; handoff?: true; notification?: Notice; streaming?: boolean; itemOnly?: true } = {},
       ) => Effect.gen(function* () {
         const messageId = MessageId.make(id);
         const itemId = TurnItemId.make(`turn-item:message:${encodeURIComponent(id)}`);
@@ -1384,7 +1402,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             totProjectHandoff: { userEvidence: "Keep the test data." } } } : {}),
           ...(options.notification ? { notification: options.notification } : {}),
         } as const;
-        yield* store.apply({
+        if (!options.itemOnly) yield* store.apply({
           id: EventId.make(`event:message:${id}:${second}`), type: "message.updated",
           threadId, runId: record.id, occurredAt: at(second), payload: message,
         });
@@ -1420,6 +1438,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const historic = yield* append(history, "historic", 6, PROJECT_UPDATE_PREFIX + historicText);
       const note = "Keep the owner in the same checkout. The merge slot is next.";
       const internalNote = yield* append(internalOnly, internalOnly.userMessageId, 7, note, { notification: notice(note, "coordination") });
+      const privatePartial = yield* append(internalOnly, "private-partial", 8, "Internal draft",
+        { streaming: true, itemOnly: true });
       const internalOnlyReply = yield* append(internalOnly, "internal-only-reply", 8, "I recorded the isolated checkout.");
       yield* append(internal, internal.userMessageId, 7, note, { notification: notice(note, "coordination") });
       const internalReply = yield* append(internal, "internal-reply", 8, "The branch owner will keep the merge slot.");
@@ -1473,10 +1493,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual([...older.items, ...tail.items], project.items);
       const exact = yield* store.getTimelinePage(threadId, { view: "project-conversation", itemId: internalReply, limit: 1 });
       assert.deepEqual(exact.items, []);
+      const privateRead = yield* store.getTimelinePage(threadId, { view: "project-conversation", itemId: privatePartial, limit: 1 });
+      assert.deepEqual(privateRead.items, []);
 
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 40 });
       assert.includeMembers(activity.items.map((row) => row.sourceItemId),
-        [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done, brief, handoffReply]);
+        [internalNote, privatePartial, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done, brief, handoffReply]);
       const queued = yield* store.getRunMessage(threadId, queuedHandoff.id);
       assert.equal(queued?.text, "Internal queued brief.");
       const storedNote = activity.items.find((row) => row.sourceItemId === internalNote)?.item;
