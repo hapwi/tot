@@ -132,10 +132,16 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
     if let Some(error) = &menu.error {
         list = list.child(label(error, META, c.secondary).wrap().padding(8.).role("alert"));
     }
+    let refreshing = menu.read.is_pending();
+    let refresh_label = "Refresh project changes";
     let header = row().w_full().items_center().gap(8.).pl(8.)
         .child(label("Project changes", LABEL, c.text).grow(1.))
-        .child(control("Refresh project changes", c).key("changes-refresh")
-            .disabled(menu.read.is_pending()).child(label("Refresh", META, c.secondary))
+        .child(control(refresh_label, c).key("changes-refresh")
+            .w(32.).justify_center().help(refresh_label).disabled(refreshing)
+            .focus_ring(1., 0., c.secondary)
+            .cursor(if refreshing { Cursor::Default } else { Cursor::Pointer })
+            .child(icon(&crate::hugeicons::REFRESH, 16.)
+                .color(if refreshing { c.muted } else { c.secondary }))
             .on_press(|s: &mut State| s.changes_menu.refresh(&s.host, s.wake.as_ref())));
     let card_w = (width - 16.).clamp(1., 320.);
     let left = (anchor_end - card_w).clamp(8., (width - card_w - 8.).max(8.));
@@ -159,9 +165,89 @@ mod tests {
     use super::*;
     use crate::tests::{find, press, settle, state};
     use crate::work_area::{ProjectSubView, WorkTabKind};
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Runtime};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn project_refresh_icons_keep_their_tooltips_and_keyboard_actions() {
+        use crate::desktop_surfaces::{DesktopSurface, SettingsTab};
+
+        for (width, dark) in [(960., true), (390., false)] {
+            for (key, title, surface, path) in [
+                ("changes-refresh", "Refresh project changes", "changes-menu", "/api/workbench/changed-projects"),
+                ("projects-refresh", "Refresh projects", "settings-scroll", "/api/projects"),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let host = format!("http://{}", listener.local_addr().unwrap());
+                let mut state = state(&host, false);
+                if key == "changes-refresh" {
+                    state.changes_menu.open = true;
+                    state.changes_menu.data = Some(serde_json::from_str(
+                        r#"{"items":[{"projectId":"notes","title":"Notes","additions":4,"deletions":2,"truncated":false}]}"#,
+                    ).unwrap());
+                } else {
+                    state.surfaces.active = Some(DesktopSurface::Settings);
+                    state.surfaces.settings_tab = SettingsTab::Projects;
+                }
+                let mut rt = Runtime::new(state, super::super::view, (width, 640.), Env::new(dark, 1.));
+                settle(&mut rt);
+
+                let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
+                assert_eq!((button.role, button.label.as_deref(), button.help.as_deref()), ("button", Some(title), Some(title)));
+                assert_eq!(button.rect, button.visible);
+                assert!(button.rect[2] >= 30. && button.rect[3] >= 30.);
+                assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Refresh")));
+                let [x, y, w, h] = button.rect;
+                rt.pointer_move(x + w / 2., y + h / 2.);
+                rt.frame(0.);
+                assert_eq!(rt.cursor(), Cursor::Pointer);
+
+                let capture = |rt: &mut Runtime<State>, frame| {
+                    if let Some(dir) = std::env::var_os("TOT_RUNE_REFRESH_EVIDENCE_DIR") {
+                        let (w, h, rgba) = rt.capture_subtree_pixels(surface).unwrap().to_rgba().unwrap();
+                        let png = rune::FramePixels { width: w, height: h, scale: 1., rgba: rgba.into() };
+                        std::fs::write(std::path::PathBuf::from(dir).join(format!("{key}-{width}-{frame}.png")), png.to_png().unwrap()).unwrap();
+                    }
+                };
+                capture(&mut rt, "ready");
+                let focused = |rt: &Runtime<State>| rt.elements().iter().any(|el| el.focus_visible && el.key.as_deref() == Some(key));
+                for _ in 0..64 {
+                    if focused(&rt) { break; }
+                    rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+                    rt.frame(0.);
+                }
+                assert!(focused(&rt), "{key} must be reachable by Tab at width {width}");
+                capture(&mut rt, "focus");
+                rt.key(KeyEvent {
+                    key: Key::Text(" ".into()),
+                    mods: Default::default(),
+                });
+                settle(&mut rt);
+                assert!(rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+                    node.label() == Some(title) && node.is_disabled()
+                }), "{key} must be disabled until its request finishes");
+                assert_eq!(find(&rt, key).unwrap(), button.rect);
+                capture(&mut rt, "pending");
+
+                listener.set_nonblocking(true).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                        Err(err) => panic!("{key} did not send a refresh request: {err}"),
+                    }
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn changes_menu_reads_the_inventory_and_opens_the_chosen_project_diff() {

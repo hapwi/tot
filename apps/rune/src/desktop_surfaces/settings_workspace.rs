@@ -4,11 +4,11 @@ use super::DesktopSurfacesState;
 use super::models::HapstackKind;
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, danger_button,
-    external_url_button, input_field, neutral_focus, primary_button, secondary_button, segment,
+    external_url_button, input_field, inset_control, neutral_focus, primary_button, secondary_button, segment,
     segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
-use rune::{Cursor, El, col, el, row, text_input};
+use rune::{Cursor, El, col, el, icon, row, text_input};
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -23,6 +23,7 @@ pub fn settings_projects_body<S: 'static>(
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
     let busy = s.projects_load.is_pending() || s.mutation.is_pending();
+    let refresh_label = "Refresh projects";
 
     if !can_manage {
         body = body.child(super::ui::permission_note(
@@ -39,8 +40,14 @@ pub fn settings_projects_body<S: 'static>(
                 let state = write(root);
                 state.group_members = state.group_members.is_none().then(Default::default);
             }))
-        .child(secondary_button("projects-refresh".into(), "Refresh", false, busy, c,
-            move |root: &mut S| write(root).request_projects_load())));
+        .child(inset_control(
+            el().key("projects-refresh").size(34., 34.).center().radius(7.).continuous_corners(),
+            false, busy, c,
+        )
+            .role("button").label(refresh_label).help(refresh_label).focusable(true).disabled(busy)
+            .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+            .child(icon(&crate::hugeicons::REFRESH, 16.).color(if busy { c.muted } else { c.text }))
+            .on_press(move |root: &mut S| write(root).request_projects_load())));
     if let Some(dir) = &s.project_folders {
         let mut picker = col().w_full().padding(12.).gap(8.)
             .child(txt(&format!("Choose a folder on {}", dir.machine), LABEL, c.text))
