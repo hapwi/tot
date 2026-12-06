@@ -69,3 +69,18 @@ Unshaped startup separated in this fixture. The other ranges overlap. The unshap
 T3 Tot Checker at `5768558065` can restore an environment- and thread-scoped projection, then resume over its existing socket. That is a source comparison. The Rune measurements exclude launching the packaged app and host, a real backend, GPU presentation, and Mac or iPhone latency. They do not establish T3 parity.
 
 Run `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib empty_cache_open_stage_timings -- --ignored --nocapture` on both source revisions. Compare the printed `usableMs` and `loadingVisibleMs` for each condition.
+
+## First project switch while history is already loading
+
+Rune discarded an in-flight prefetch when the user selected that project. The request continued on its worker, but Rune ignored its reply and waited for a second read. Now a fresh read that has started can finish for the selected project. A read still queued in the background, one that is stale, or a visit that needs to check a send receipt still takes the foreground path. The eight-second deadline bounds the wait for unread placement. It does not establish that a pending history read lost its connection.
+
+The Linux offscreen fixture clicked after the first request reached a loopback host. It gave the prefetch half of the simulated response time as a head start. The short fixture returned eight replies in 360 ms. The long fixture returned the latest 50 replies and an earlier-page cursor in 700 ms. Each side ran six times, alternating, on a shared host. The test checked the requested project's latest row, loaded row count, cursor, and bottom position. Baseline `088091704` and the fix both used debug builds.
+
+| Click to first usable frame | Baseline median (range) | Fixed median (range) |
+| --- | ---: | ---: |
+| Short project | 579 ms (486–649) | 289 ms (243–315) |
+| Long project | 1,393 ms (1,052–1,548) | 729 ms (676–893) |
+
+Each baseline switch issued two history requests and each fixed switch issued one. The long case received the history that painted in 713 ms before and 356 ms after. The backend delay is simulated. These figures do not measure SQLite or device-network latency, requests with no prefetch, or GPU presentation. Warm revisits still show the cached page while a fresh read runs. The focused fixtures also check that an elapsed deadline alone does not show reconnect, an actual 503 does, and revoked access clears cached history.
+
+Run `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib first_switch_prefetch_timings -- --ignored --nocapture --test-threads=1` for the timing fixture.
