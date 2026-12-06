@@ -159,7 +159,11 @@ The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubu
 
 Tot embeds the Work browser when its desktop window runs on X11 or XWayland. By default Tot uses X11 if the launch environment provides a reachable `DISPLAY`, even in a Wayland session. On native Wayland, WebKitGTK needs a GTK container and cannot attach to Tot's Rune window. The Work tab then controls a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
 
+Click a page in the embedded browser to give it keyboard focus. Moving the pointer away does not give focus back to Tot. Click a Tot control or press **Ctrl+E** to leave the Work area.
+
 To require the embedded mode on your next launch, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. This requires that the launcher inherit a working `DISPLAY`. The override fails explicitly if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to require native Wayland instead.
+
+See [Linux browser embedding](linux-browser-embedding.md) for the platform limits and native test procedure.
 
 If an X post or another site cannot play video in Tot on Linux, run
 `tot-desktop --check-browser-media`, or pass the same flag directly to the AppImage.

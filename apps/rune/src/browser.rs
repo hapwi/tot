@@ -858,9 +858,18 @@ impl Browser {
 
     pub(crate) fn composer_focused(&mut self) {
         self.composer_focused_at = Some(Instant::now());
+        #[cfg(target_os = "linux")]
+        self.return_embedded_keyboard();
         #[cfg(target_os = "macos")]
         if let Some(engine) = &self.engine {
             engine.return_keyboard_to_composer();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn return_embedded_keyboard(&self) {
+        if self.shown.is_some() && capability() == Capability::Embedded {
+            self.send(Cmd::FocusParent);
         }
     }
 
@@ -878,7 +887,7 @@ impl Browser {
     /// Applies a shortcut; `tx` focuses the address field.
     pub(crate) fn shortcut(&mut self, s: Shortcut, tx: &mut Tx) {
         if self.tab().is_some_and(|t| t.artifact.is_some())
-            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
+            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
             return;
         }
         match s {
@@ -908,10 +917,11 @@ impl Browser {
                     self.attach_annotation();
                 }
             }
-            Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ExpandWorkArea => {
+            Shortcut::MiniChat | Shortcut::ProjectPalette | Shortcut::ToggleWorkArea | Shortcut::ExpandWorkArea => {
                 self.send(Cmd::FocusParent);
                 let (key, shift) = match s {
                     Shortcut::ProjectPalette => ('k', false),
+                    Shortcut::ToggleWorkArea => ('e', false),
                     Shortcut::ExpandWorkArea => ('b', true),
                     _ => ('m', false),
                 };
@@ -1236,7 +1246,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             viewport = viewport.center().child(text("Loading page…").font(NOTE).color(c.muted).role("status"));
         } else if capability() == Capability::NativeWindow {
             viewport = viewport.center().padding(16.).child(
-                text("On native Wayland, this page is open in a separate Tot Browser window.")
+                text("Page open in Tot Browser.")
                     .font(NOTE).color(c.secondary).wrap());
         }
         let body = match (width, height) {
