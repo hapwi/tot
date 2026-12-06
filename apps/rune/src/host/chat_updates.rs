@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
     io::{BufRead, BufReader, Read},
-    sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering}},
     time::Duration,
 };
 
@@ -15,6 +15,7 @@ pub(crate) const ACTIVITY: u8 = 8;
 #[derive(Default)]
 struct Pending {
     flags: AtomicU8,
+    content_live: AtomicBool,
     history: Mutex<(Option<HistoryPage>, bool)>,
 }
 
@@ -161,6 +162,7 @@ impl ChatUpdates {
                             latest.0 = Some(page);
                             latest.1 |= reset;
                             drop(latest);
+                            pending.content_live.store(true, Ordering::Release);
                             retry = 1;
                             wake();
                             continue;
@@ -177,6 +179,7 @@ impl ChatUpdates {
                         if line == "data: threads" {
                             compact = ScopedHistory::default();
                             pending.history.lock().unwrap().0 = None;
+                            pending.content_live.store(false, Ordering::Release);
                         }
                         retry = 1;
                         if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
@@ -184,6 +187,7 @@ impl ChatUpdates {
                 }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
                     pending.history.lock().unwrap().0 = None;
+                    pending.content_live.store(false, Ordering::Release);
                     if pending.flags.fetch_or(THREADS, Ordering::AcqRel) & THREADS == 0 { wake(); }
                 }
                 if owner.strong_count() == 0 { break; }
@@ -198,6 +202,7 @@ impl ChatUpdates {
         self.0.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
     }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
+    pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
     pub(crate) fn pending(&self) -> bool {
         self.0.flags.load(Ordering::Acquire) != 0
     }

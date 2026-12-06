@@ -10,6 +10,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  NonNegativeInt,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -30,8 +31,10 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scheduler from "effect/Scheduler";
@@ -41,6 +44,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import { LIVE_STREAM_MAX_ITEMS, LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -51,6 +55,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -92,6 +97,71 @@ const modelSelection = {
   instanceId: providerInstanceId,
   model: "gpt-5.4",
 } satisfies ModelSelection;
+
+it.effect("reads send preflight and project records without waiting on the SQLite writer", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tot-send-reader-" });
+    const database = SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite"));
+    const stores = Layer.mergeAll(
+      EventStore.layer, ProjectionStore.layer, CommandReceiptStore.layer,
+    ).pipe(Layer.provideMerge(database));
+    const persistence = EventSink.layer.pipe(Layer.provideMerge(stores));
+    const fixture = LegacyV1ThreadImporter.layer.pipe(Layer.provideMerge(persistence));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+      const threadId = ThreadId.make("tot-project-bot:send-reader");
+      const commandId = CommandId.make("send-reader");
+      const now = yield* DateTime.now;
+      const thread = makeThread(threadId, now);
+      yield* projections.apply(threadCreatedEvent({ id: "event:send-reader", thread, now }));
+      const receipt = {
+        commandId, threadId, commandType: "message.dispatch", acceptedAt: now,
+        resultSequence: NonNegativeInt.make(1),
+        status: "accepted" as const, error: null,
+      };
+      yield* receipts.insertIfAbsent(receipt);
+
+      const held = yield* Deferred.make<void>();
+      let released = false;
+      const writer = yield* sql.withTransaction(
+        Deferred.succeed(held, undefined).pipe(
+          Effect.andThen(Effect.promise(() => new Promise<void>((resolve) => {
+            setTimeout(() => { released = true; resolve(); }, 600);
+          }))),
+        ),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(held);
+      const before = performance.now();
+      const reads = yield* Effect.all([
+        receipts.getByCommandId(commandId),
+        importer.ensureTranscript(threadId),
+        projections.getThreadRecords(threadId, ["messages"]),
+      ], { concurrency: "unbounded" });
+      const elapsed = performance.now() - before;
+      const finishedBeforeWriter = !released;
+      yield* Fiber.join(writer);
+      if (process.env.TOT_SEND_READER_TIMING) {
+        console.info(`send preflight and project reads: ${elapsed.toFixed(1)} ms`);
+      }
+      assert.deepEqual(reads[0], Option.some(receipt));
+      assert.deepEqual(reads[1], { importedThreadCount: 0, importedMessageCount: 0 });
+      assert.equal(reads[2].thread.id, threadId);
+      assert.isTrue(finishedBeforeWriter, `read-only send checks took ${elapsed.toFixed(1)} ms behind a held writer`);
+
+      const nestedReceipt = { ...receipt, commandId: CommandId.make("send-reader-uncommitted") };
+      yield* sql.withTransaction(Effect.gen(function* () {
+        yield* receipts.insertIfAbsent(nestedReceipt);
+        assert.deepEqual(yield* receipts.getByCommandId(nestedReceipt.commandId), Option.some(nestedReceipt));
+      }));
+    }).pipe(Effect.provide(fixture));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 function makeThread(threadId: ThreadId, now: DateTime.Utc): OrchestrationV2AppThread {
   return {

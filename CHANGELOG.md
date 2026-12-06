@@ -18,6 +18,8 @@
 ### Chat and work
 
 - Tot retries when worker status stops loading and shows when that status is unavailable. This does not pause or restart workers.
+- Project chat shows your message immediately without a delivery caption under it. Queued and held messages have a small status icon, and unconfirmed sends still offer Retry and Edit.
+- Open project chats avoid repeat history reads while their live feed is current. Read-only send checks no longer wait on the SQLite writer when a reader is available.
 
 ### iPhone development build
 
