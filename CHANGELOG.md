@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Chat
+
+- Project chats show routine worker progress without starting another reply. Decisions, blockers, and results still reach the project lead.
+- Tot follows up on concrete pending work and looks up earlier reports when they matter, instead of rechecking finished replies.
+- Live Voice saves the exact greeting, audio check, or name answer in Main without asking Tot to answer it again.
+
 ### Desktop
 
 - Messages in Main and project chats fade into the composer instead of cutting off above the worker activity card.

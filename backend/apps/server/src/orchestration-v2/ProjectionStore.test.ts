@@ -6955,3 +6955,42 @@ for (const [name, layer] of [["sqlite", layerTest], ["memory", ProjectionStore.l
     }).pipe(Effect.provide(layer)),
   );
 }
+
+it.effect("Main outcome receipts survive a fresh projection service and preserve unseen deliveries", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("outcome-receipts", ThreadId.make("tot-chat:outcomes"));
+    const scope = { threadId, providerThreadId: ProviderThreadId.make("provider:main"), nativeThreadId: "native-main" };
+    const now = yield* DateTime.now;
+    const cutoff = DateTime.add(now, { days: -3 });
+    const add = (id: string, fields: Partial<import("@t3tools/contracts").OrchestrationV2ConversationMessage> = {}) =>
+      store.apply({
+        id: EventId.make(`event:${id}`), type: "message.updated", threadId, occurredAt: now,
+        payload: {
+          id: MessageId.make(id), threadId, runId: null, nodeId: null, role: "assistant",
+          createdBy: "agent", creationSource: "server", text: id, attachments: [],
+          streaming: false, createdAt: now, updatedAt: now, ...fields,
+        },
+      });
+    yield* add("old", { createdAt: DateTime.add(cutoff, { hours: -1 }) });
+    yield* add("act-as-progress:only");
+    yield* add("spoof", { creationSource: "web" });
+    yield* add("voice", { context: { version: 1, records: [], totVoice: true } });
+    yield* add("first");
+    yield* add("second");
+    const read = (from: typeof store, target = scope) =>
+      from.getUnacknowledgedTotOutcomes(target, cutoff).pipe(Effect.map((rows) => rows.map(({ id }) => id)));
+    assert.deepEqual(yield* read(store), ["second", "first"]);
+    // Preparation did not acknowledge either row.
+    assert.deepEqual(yield* read(store), ["second", "first"]);
+    yield* store.acknowledgeTotOutcomes(scope, [MessageId.make("second")]);
+    yield* store.acknowledgeTotOutcomes(scope, [MessageId.make("second")]);
+    yield* add("third");
+    yield* Effect.gen(function* () {
+      const restarted = yield* ProjectionStore.ProjectionStoreV2;
+      assert.notEqual(restarted, store);
+      assert.deepEqual(yield* read(restarted), ["third", "first"]);
+      assert.deepEqual(yield* read(restarted, { ...scope, nativeThreadId: "new-native" }), ["third", "second", "first"]);
+    }).pipe(Effect.provide(Layer.fresh(ProjectionStore.layer)));
+  }).pipe(Effect.provide(layerTest)),
+);

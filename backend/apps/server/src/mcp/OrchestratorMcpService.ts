@@ -2938,12 +2938,13 @@ const make = Effect.gen(function* () {
             });
         }
         const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
-        if (report?.update === "note" && workerTaskId !== undefined && parent) {
+        if ((report?.update === "note" || report?.update === "progress") && workerTaskId !== undefined && parent) {
           yield* threadManagement.dispatch({
             type: "project.worker-note.record",
             commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
             threadId: input.threadId, senderThreadId: parent.thread.id, taskId: workerTaskId,
             messageId, text: report.text,
+            ...(report.update === "progress" ? { display: true as const } : {}),
           }).pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
           return {
             threadId: input.threadId, messageId, runId: null, taskId: workerTaskId,

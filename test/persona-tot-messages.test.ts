@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import {
-  looksUnfinished,
   personaTotReplyTarget,
   PersonaTotMessages,
 } from "../src/chat/persona-tot-messages.ts";
@@ -30,6 +29,7 @@ function fixture(t: test.TestContext) {
     work: { id: string };
     events: { kind: string; text: string; summary: string }[];
   }[] = [];
+  const run = { id: "run-1", userMessageId: "user-1" };
   const chat = {
     store,
     session: () => session,
@@ -44,7 +44,7 @@ function fixture(t: test.TestContext) {
     personaCollaboration: {
       owner: () => ({
         persona: { id: "nfl-odds", name: "NFL Odds Analyst" },
-        run: { id: "run-1" },
+        run,
       }),
     },
     dispatch: async (work: { id: string }, events: never[]) => {
@@ -55,66 +55,8 @@ function fixture(t: test.TestContext) {
   const projection = { thread: { id: "persona-thread" } } as never;
   const call = (args: Record<string, unknown>) => messages.call({}, args, projection, () => {});
   t.after(() => messages.close());
-  return { store, chat, messages, call, dispatched, continuations };
+  return { store, chat, run, projection, messages, call, dispatched, continuations };
 }
-
-test("replies that stop at a plan, promise, offer or unbuilt work are recognized; results are not", () => {
-  // Real endings from the NFL Odds Analyst thread that needed the user to push.
-  assert.ok(
-    looksUnfinished(
-      "Not yet. I'll update the standing instructions and put a simulation workflow in place.",
-    ),
-  );
-  assert.ok(
-    looksUnfinished(
-      "**The simulator itself is not built or tested yet**, and no simulation was run for the picks.",
-    ),
-  );
-  assert.ok(looksUnfinished("I'd build a play-by-play Monte Carlo model. Want me to start?"));
-  assert.ok(looksUnfinished("Yes, I can build and run game simulations using play-by-play data."));
-  assert.ok(looksUnfinished("I haven't written a simulation script or built a program yet."));
-  assert.equal(
-    looksUnfinished(
-      "**My pick is Chargers +4.5 for 1u.** Baltimore wins a close game.\n\n**Record:** 0–0–0 settled.",
-    ),
-    false,
-  );
-  assert.equal(looksUnfinished("Built `sim.py` and ran 10,000 games: Chargers cover 54%."), false);
-  assert.equal(looksUnfinished("```ts\n// I'll refactor later\n```\nDone: all tests pass."), false);
-  assert.equal(looksUnfinished(""), false);
-});
-
-test("unfinished persona actions trigger follow-through even when accompanied by a result card", () => {
-  assert.ok(
-    looksUnfinished(
-      'I\'m keeping the Black claim pending. We also need a tight end, and I still need to fix the roster-space conflict between that claim and the Strange-for-Marks claim so we have a workable path to getting both.\n\n```tot-result\n{"type":"facts","title":"Week 11 running back need"}\n```',
-    ),
-  );
-  assert.ok(looksUnfinished("The roster is checked. I also need to verify the waiver conflict."));
-  assert.ok(
-    looksUnfinished("I submitted both claims, but I did not fix the conflict between them."),
-  );
-  assert.equal(looksUnfinished("Nothing is unfinished."), false);
-  assert.equal(looksUnfinished("No part is incomplete. The tests passed."), false);
-  assert.equal(looksUnfinished("Nothing is still unfinished. The tests passed."), false);
-  assert.ok(looksUnfinished("The draft PR is open. Issuing refunds in the admin portal is still unfinished. The focused tests passed."));
-  assert.ok(looksUnfinished("I said I was checking the issue, then left it unresolved."));
-  assert.ok(looksUnfinished("I reviewed three of the five repositories. Two remain."));
-  assert.ok(looksUnfinished("The list covers the posts. His own site still needs review."));
-  assert.ok(looksUnfinished("The requested update only covers desktop. Mobile is outstanding."));
-  assert.equal(
-    looksUnfinished(
-      "The claim is pending with Sleeper. It processes on Wednesday; no action is available until then.",
-    ),
-    false,
-  );
-  assert.equal(
-    looksUnfinished(
-      "Resolved the roster-space conflict and submitted both claims. Sleeper confirms both are pending.",
-    ),
-    false,
-  );
-});
 
 test("a persona message to Tot is durable, idempotent, capped per run and delivered as a notification", async (t) => {
   const f = fixture(t);
@@ -147,70 +89,39 @@ test("a persona message to Tot is durable, idempotent, capped per run and delive
   assert.match(f.dispatched[1].events[0].text, /Which league\?/);
 });
 
-test("follow-through checks fire for unfinished replies, at most twice per user request", (t) => {
+test("a continuation can wake for a distinct pending action after restart, but not repeat the same one", async (t) => {
   const f = fixture(t);
-  const base = {
-    personaId: "nfl-odds",
-    personaName: "NFL Odds Analyst",
-    threadId: "persona-thread",
-  };
-  assert.equal(
-    f.messages.followThrough({
-      ...base,
-      runId: "r0",
-      reply: "Picks saved. Record 0–0.",
-      userRequest: true,
-    }),
-    false,
-  );
-  const unfinished = "Not yet. I'll put a simulation workflow in place.";
-  assert.equal(
-    f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }),
-    true,
-  );
-  assert.equal(
-    f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }),
-    false,
-  );
-  // Tot's nudges continue the chain; a third unfinished reply is left with the user.
-  assert.equal(
-    f.messages.followThrough({ ...base, runId: "r2", reply: unfinished, userRequest: false }),
-    true,
-  );
-  assert.equal(
-    f.messages.followThrough({ ...base, runId: "r3", reply: unfinished, userRequest: false }),
-    false,
-  );
-  // A new user request starts a new chain.
-  assert.equal(
-    f.messages.followThrough({ ...base, runId: "r4", reply: unfinished, userRequest: true }),
-    true,
-  );
+  const first = { kind: "unfinished", message: "Desktop verified. Phone is next.", nextAction: "Verify phone reconnect." };
+  const initial = (await f.call(first)).structuredContent as { id: string };
+  assert.equal(((await f.call(first)).structuredContent as { id: string }).id, initial.id);
+  f.messages.close();
+  const restarted = new PersonaTotMessages(f.chat as never);
+  t.after(() => restarted.close());
+  assert.equal(restarted.deliverNext(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(restarted.deliverNext(), false);
+  assert.match(f.dispatched[0].events[0].text, /Pending action.*Verify phone reconnect/);
 
-  assert.equal(f.messages.deliverNext(), true);
-  const event = f.dispatched[0].events[0];
-  assert.equal(event.summary, "NFL Odds Analyst follow-through");
-  assert.match(event.text, /Persona follow-through check/);
-  assert.match(
-    event.text,
-    /If a decision is required, surface it once; if everything is complete, stay quiet/,
-  );
+  Object.assign(f.run, { id: "run-2", userMessageId: "continued" });
+  f.store.set("persona-request-kind:persona-thread:continued", "continuation");
+  f.store.set("persona-continuation-parent:persona-thread:continued", initial.id);
+  const call = (args: Record<string, unknown>) => restarted.call({}, args, f.projection, () => {});
+  await assert.rejects(call({ ...first, nextAction: "VERIFY  phone reconnect" }), /already received/);
+  await assert.rejects(call({ kind: "unfinished", message: "More work someday." }), /concrete nextAction/);
+  const next = { kind: "unfinished", message: "Reconnect verified. It revealed a missing badge.", nextAction: "Verify the missing badge." };
+  await call(next);
+  await call(next);
+  assert.equal(restarted.deliverNext(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(restarted.deliverNext(), false);
+  assert.equal(f.dispatched.length, 2);
+  assert.match(f.dispatched[1].events[0].text, /Pending action.*Verify the missing badge/);
 });
 
 test("explicit unfinished work prompts one exact-thread continuation without new authority", async (t) => {
   const f = fixture(t);
   await f.call({ kind: "unfinished", message: "Desktop verified. Run the requested phone check." });
-  assert.equal(
-    f.messages.followThrough({
-      personaId: "nfl-odds",
-      personaName: "NFL Odds Analyst",
-      threadId: "persona-thread",
-      runId: "run-1",
-      reply: "Phone verification is outstanding.",
-      userRequest: true,
-    }),
-    false,
-  );
+  await assert.rejects(f.call({ kind: "unfinished", message: "A duplicate unfinished notice." }), /already has/);
   assert.equal(f.messages.deliverNext(), true);
   const id = f.dispatched[0].work.id;
   const target = { action: "send", id: "nfl-odds", threadId: "persona-thread" };
@@ -227,54 +138,16 @@ test("explicit unfinished work prompts one exact-thread continuation without new
   assert.throws(() => personaTotReplyTarget(f.store, id, target), /original, unstopped thread/);
 });
 
-test("project bot checks retain the exact request and limit retries independently", (t) => {
-  const f = fixture(t);
-  const base = {
-    personaId: "nfl-odds",
-    personaName: "Calendar",
-    threadId: "tot-project-bot:calendar",
-    sourceWorkId: "phone-message",
-    reply: "The iPhone result remains unverified.",
-  };
-  const requestText = "Verify the iPhone reconnect and attach a screenshot.";
-  assert.equal(f.messages.followThrough({
-    ...base, runId: "phone", userRequest: true, requestText,
-  }), true);
-  assert.equal(f.messages.followThrough({
-    ...base, runId: "phone-retry", userRequest: false,
-  }), true);
-  assert.equal(f.messages.followThrough({
-    ...base, runId: "desktop", userRequest: true, sourceWorkId: "desktop-message",
-  }), true);
-  assert.equal(f.messages.followThrough({
-    ...base, runId: "phone-third", userRequest: false,
-  }), false);
-
-  assert.equal(f.messages.deliverNext(), true);
-  assert.match(f.dispatched[0].events[0].text, /Verify the iPhone reconnect and attach a screenshot/);
-  const repair = personaTotReplyTarget(f.store, f.dispatched[0].work.id, {
-    action: "send",
-    id: base.personaId,
-    threadId: base.threadId,
-  });
-  assert.equal(repair?.sourceWorkId, base.sourceWorkId);
-});
-
 test("messages from a removed persona thread are not delivered", async (t) => {
   const f = fixture(t);
-  f.messages.followThrough({
-    personaId: "deleted",
-    personaName: "Gone",
-    threadId: "old-thread",
-    runId: "r1",
-    reply: "I'll do it next.",
-    userRequest: true,
-  });
+  await f.messages.call({}, { kind: "unfinished", message: "Verify the phone." }, {
+    thread: { id: "old-thread" },
+  } as never, () => {});
   assert.equal(f.messages.deliverNext(), false);
   assert.equal(f.dispatched.length, 0);
 });
 
-test("a persona reply that stops at a plan leaves Tot a follow-through check; routines do not", async (t) => {
+test("ordinary persona replies and routines are delivered without a wording-based wake", async (t) => {
   const { ActAs } = await import("../src/act-as.ts");
   const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const { T3ChatClient } = await import("../src/chat/t3-client.ts");
@@ -283,11 +156,13 @@ test("a persona reply that stops at a plan leaves Tot a follow-through check; ro
     actAs = new ActAs(directory, store);
   actAs.save({ id: "nfl-odds", name: "NFL Odds Analyst", instructions: "Pick games." });
   const checks: Record<string, unknown>[] = [];
+  const replies: string[] = [];
   let reply = "Not yet. I'll put a simulation workflow in place.";
   const projection = () => {
     const pending = (store.get<{ messageId: string }[]>("act-as-pending:nfl-odds") ?? [])[0];
     const id = pending?.messageId ?? "none";
     return {
+      thread: { id: "persona-thread", projectId: "scratch" },
       runs: [{ id: `run-${id}`, status: "completed", userMessageId: id }],
       messages: [
         { id, role: "user", runId: `run-${id}` },
@@ -311,7 +186,7 @@ test("a persona reply that stops at a plan leaves Tot a follow-through check; ro
     nativeMcp: { bindPersonaBrowser() {} },
     rpc: { request: async () => projection() },
     command: async () => {},
-    recordFact: async () => ({}),
+    recordFact: async ({ text }: { text: string }) => { replies.push(text); return {}; },
     personaTot: { followThrough: (input: Record<string, unknown>) => checks.push(input) },
   };
   t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
@@ -326,14 +201,12 @@ test("a persona reply that stops at a plan leaves Tot a follow-through check; ro
 
   await threads.send("nfl-odds", "can you run simulations?", "user-message");
   await check();
-  assert.equal(checks.length, 1);
-  assert.equal(checks[0].personaId, "nfl-odds");
-  assert.equal(checks[0].userRequest, true);
-  assert.equal(checks[0].reply, reply);
+  assert.equal(checks.length, 0);
+  assert.match(replies[0], /put a simulation workflow in place/);
 
   // A scheduled routine occurrence is the persona's own job; it is not nudged.
   reply = "I'll post tomorrow's picks in the morning.";
   await threads.send("nfl-odds", "Daily picks", undefined, undefined, [], { jobKey: "routine-1" });
   await check();
-  assert.equal(checks.length, 1);
+  assert.equal(checks.length, 0);
 });

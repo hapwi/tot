@@ -3958,6 +3958,20 @@ describe("orchestrator MCP toolkit", () => {
               projectActivityOnly: true, text: noteArgs.message, runId: null, createdBy: "agent",
             }]);
             expect((yield* readNote("project-conversation")).items).toEqual([]);
+            const progressArgs = {
+              ...noteArgs, message: "The isolated checkout is ready for the tests.",
+              projectUpdate: "progress", clientRequestId: "record-fixture-owner-progress",
+            };
+            const progressCall = yield* invokeAs(ownerScope, "t3_thread_send", progressArgs);
+            const progress = yield* decodeThreadSendResult(progressCall.structuredContent).pipe(Effect.orDie);
+            expect(progress).toMatchObject({ status: "recorded", runId: null, taskId: originalOwner.taskId });
+            expect((yield* invokeAs(ownerScope, "t3_thread_send", progressArgs)).structuredContent)
+              .toEqual(progressCall.structuredContent);
+            const afterProgress = yield* orchestrator.getThreadProjection(projectBot);
+            expect(afterProgress.runs).toHaveLength(beforeNote);
+            expect(afterProgress.messages.filter((message) => message.id === progress.messageId)).toMatchObject([
+              { senderThreadId: owner.thread.id, text: progressArgs.message, notification: { projectUpdate: "progress" } },
+            ]);
             expect(declaredFailure(yield* invokeAs(botScope, "t3_thread_send", {
               ...noteArgs, threadId: owner.thread.id,
             }))?.code).toBe("invalid_request");

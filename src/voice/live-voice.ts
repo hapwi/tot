@@ -141,8 +141,7 @@ export type VoiceLatency = {
 };
 /** The Tot Chat operations a call needs. `submit` must be idempotent for a repeated ID. */
 export type VoiceChat = {
-  /** `cue` is the short reply the call already spoke for this turn, if any. */
-  submit(text: string, id: string, cue?: string): Promise<{ id: string }>;
+  submit(text: string, id: string): Promise<{ id: string }>;
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
@@ -157,7 +156,7 @@ export type VoiceChat = {
    * Saves one caller bubble, and Tot's own spoken answer when there is one, to the same chat
    * without starting a Main Tot run. Must be idempotent for a repeated ID.
    */
-  record?(exchange: { id: string; caller: string; tot?: string }): Promise<void>;
+  record?(exchange: { id: string; caller: string; tot?: string; cue?: true }): Promise<void>;
 };
 /** A running call of either engine. */
 export type VoiceSession = { end(reason: string | null): void };
@@ -578,13 +577,22 @@ export class VoiceCall {
   }
 
   private async deliver(turn: Turn) {
-    const status = directWorkStatus(this.chat, turn.text);
-    if (status) {
-      const answer = await status;
-      try {
-        await this.chat.record?.({ id: turn.id, caller: turn.text, tot: answer });
-      } catch {
-        this.notice = "This work update couldn’t be saved to the chat.";
+    const cue = turn.cue;
+    const status = cue ? null : directWorkStatus(this.chat, turn.text);
+    if (cue || status) {
+      const answer = cue ?? await status!;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (!this.chat.record) throw new Error("Tot chat is unavailable.");
+          await this.chat.record({ id: turn.id, caller: turn.text, tot: answer, ...(cue ? { cue: true } : {}) });
+          break;
+        } catch {
+          if (attempt >= 2) {
+            this.notice = "This voice reply couldn’t be saved to the chat.";
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
+        }
       }
       turn.cue = answer;
       turn.delivery = { type: "answered" };
@@ -593,7 +601,7 @@ export class VoiceCall {
     }
     for (let attempt = 0; ; attempt++) {
       try {
-        const { id: workId } = await this.chat.submit(turn.text, turn.id, turn.cue ?? undefined);
+        const { id: workId } = await this.chat.submit(turn.text, turn.id);
         turn.delivery = { type: "sent", workId };
         break;
       } catch (error) {

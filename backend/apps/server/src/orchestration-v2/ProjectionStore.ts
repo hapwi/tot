@@ -402,6 +402,12 @@ export interface ShellSnapshotOptions {
   readonly unsettledOnly?: boolean;
 }
 
+type TotOutcomeScope = {
+  readonly threadId: ThreadId;
+  readonly providerThreadId: ProviderThreadId;
+  readonly nativeThreadId: string;
+};
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -504,6 +510,14 @@ export interface ProjectionStoreV2Shape {
     > & { readonly hasConversation: boolean },
     ProjectionStoreV2Error
   >;
+  readonly getUnacknowledgedTotOutcomes: (
+    scope: TotOutcomeScope,
+    since: DateTime.Utc,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>, ProjectionStoreV2Error>;
+  readonly acknowledgeTotOutcomes: (
+    scope: TotOutcomeScope,
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -4378,6 +4392,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
         );
 
+    const getUnacknowledgedTotOutcomes: ProjectionStoreV2Shape["getUnacknowledgedTotOutcomes"] =
+      ({ threadId, providerThreadId, nativeThreadId }, since) =>
+        Effect.gen(function* () {
+          const rows = yield* sql<PayloadRow>`
+            SELECT message.payload_json FROM orchestration_v2_projection_messages message
+            WHERE message.thread_id = ${threadId} AND message.run_id IS NULL
+              AND message.role = 'assistant' AND message.streaming = 0
+              AND message.created_at >= ${DateTime.formatIso(since)}
+              AND message.message_id NOT GLOB 'act-as-progress:*'
+              AND json_extract(message.payload_json, '$.creationSource') = 'server'
+              AND json_extract(message.payload_json, '$.createdBy') = 'agent'
+              AND json_extract(message.payload_json, '$.context.totVoice') IS NOT 1
+              AND length(trim(json_extract(message.payload_json, '$.text'))) > 0
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_tot_outcome_receipts receipt
+                WHERE receipt.thread_id = ${threadId} AND receipt.provider_thread_id = ${providerThreadId}
+                  AND receipt.native_thread_id = ${nativeThreadId} AND receipt.message_id = message.message_id)
+            ORDER BY message.created_at DESC, message.message_id DESC LIMIT 24
+          `;
+          return yield* decodeRows(decodeMessagePayload, threadId)(rows);
+        }).pipe(Effect.mapError(controlReadError(threadId)));
+
+    const acknowledgeTotOutcomes: ProjectionStoreV2Shape["acknowledgeTotOutcomes"] =
+      ({ threadId, providerThreadId, nativeThreadId }, messageIds) =>
+        sql`
+          INSERT OR IGNORE INTO orchestration_v2_tot_outcome_receipts
+            (thread_id, provider_thread_id, native_thread_id, message_id)
+          SELECT ${threadId}, ${providerThreadId}, ${nativeThreadId}, value
+          FROM json_each(${JSON.stringify(messageIds)})
+        `.pipe(Effect.asVoid, Effect.mapError(controlReadError(threadId)));
+
     const getTurnStartHistory: ProjectionStoreV2Shape["getTurnStartHistory"] = (threadId, runIds) =>
       Effect.gen(function* () {
         const rows = yield* sql<PayloadRow>`
@@ -5738,6 +5782,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const [messages, turnItems] = yield* Effect.all([
           sql<{
             message_id: string;
+            created_at: string;
             run_id: string | null;
             run_status: OrchestrationV2Run["status"] | null;
             queued_input: number;
@@ -5786,7 +5831,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND json_extract(m.payload_json, '$.creationSource') IS 'server'
                   AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
             )
-            SELECT m.message_id, m.run_id, m.run_status,
+            SELECT m.message_id, m.created_at, m.run_id, m.run_status,
               CASE WHEN m.run_status = 'queued' AND m.role = 'user'
                 AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
               CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
@@ -5815,13 +5860,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ))
             ORDER BY ordinal, turn_item_id`,
         ]);
-        const itemsByMessage = new Map(turnItems.filter((item) => item.type !== "notification")
-          .map((item) => [item.message_id, item]));
+        const itemsByMessage = new Map(turnItems.flatMap((item, index) =>
+          item.type === "notification" ? [] : [[item.message_id, { ...item, index }] as const]));
+        const position = (id: string) => itemsByMessage.get(id)?.index ?? Number.MAX_SAFE_INTEGER;
         const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
           .map((item) => item.turn_item_id));
         const index: { message_id: string; id: TurnItemId }[] = [];
         let previous: { runId: string | null; text: string } | undefined;
-        for (const message of messages) {
+        const ordered = messages.toSorted((a, b) => a.created_at.localeCompare(b.created_at) ||
+          position(a.message_id) - position(b.message_id) || a.message_id.localeCompare(b.message_id));
+        for (const message of ordered) {
           const item = itemsByMessage.get(message.message_id);
           if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
             const text = stripProjectUpdatePrefix(message.reply_text ?? "", Boolean(message.streaming)).trim();
@@ -6891,6 +6939,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadProjection,
       getTurnStartContext,
       getTurnStartHistory,
+      getUnacknowledgedTotOutcomes,
+      acknowledgeTotOutcomes,
       getRuntimeRecoveryProjection,
       getRunningTurnContext,
       getThreadProviderContext,
@@ -6929,6 +6979,9 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
     const replayState = yield* Ref.make(makeProjectionReplayState());
+    const outcomeReceipts = new Set<string>();
+    const outcomeKey = (scope: TotOutcomeScope, id: MessageId) =>
+      JSON.stringify([scope.threadId, scope.providerThreadId, scope.nativeThreadId, id]);
     const nativeAttempts = new Map<ThreadId, Map<RunId, Map<TurnItemId, { observation: NativeAttemptReceipts["items"][number]; ordinal: number }>>>();
     const sequence = yield* Ref.make(0);
 
@@ -7548,6 +7601,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             turnItems: projection.turnItems.filter((item) => item.runId === runId),
           })),
         ),
+      getUnacknowledgedTotOutcomes: (scope, since) =>
+        service.getThreadRecords(scope.threadId, ["messages"], {
+          messageRoles: ["assistant"], messageRunIds: [null],
+        }).pipe(Effect.map(({ messages }) => messages.filter((message) =>
+          message.creationSource === "server" && message.createdBy === "agent" && !message.streaming &&
+          message.context?.totVoice !== true && !message.id.startsWith("act-as-progress:") && message.text.trim() &&
+          DateTime.toEpochMillis(message.createdAt) >= DateTime.toEpochMillis(since) &&
+          !outcomeReceipts.has(outcomeKey(scope, message.id)),
+        ).slice(-24))),
+      acknowledgeTotOutcomes: (scope, ids) =>
+        Effect.sync(() => { for (const id of ids) outcomeReceipts.add(outcomeKey(scope, id)); }),
       getTurnStartHistory: (threadId, runIds) =>
         { const selectedRunIds = runIds === undefined ? undefined : new Set(runIds);
 return (service

@@ -3481,7 +3481,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   private mirrorAddressedInput(message: PublicChatMessage, session: ChatProviderSession) {
     if (message.threadId !== session.threadId || message.runId || message.streaming ||
         message.role !== "user" || message.createdBy !== "user" || message.creationSource !== "server" ||
-        !message.text.endsWith("</tot-act-as>")) return false;
+        !(message.text.endsWith("</tot-act-as>") || message.context?.totVoice === true)) return false;
     // Keep the original outbox ID and the host timestamp so the prompt precedes its replies.
     this.store.statement(
       "INSERT OR IGNORE INTO messages (id,project_id,role,text,work_id,created_at) VALUES (?,'__workspace__','user',?,NULL,?)",
@@ -4509,7 +4509,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, decision, blocker or unfinished step you cannot resolve in an existing worker. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
+                          "Send Tot a decision, blocker or concrete unfinished step you cannot resolve in an existing worker. For unfinished, give the existing evidence and set nextAction to the authorized step. On a continuation, report only newly identified work after real progress. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]

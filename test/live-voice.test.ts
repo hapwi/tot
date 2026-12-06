@@ -125,7 +125,8 @@ test("input turns release transcripts in commit order exactly once", () => {
 
 class FakeChat {
   submits: string[][] = [];
-  cues: (string | undefined)[] = [];
+  records: { id: string; caller: string; tot?: string; cue?: true }[] = [];
+  recordFailures = 0;
   recentCalls = 0;
   anchor: { caller: string; tot?: string }[] = [];
   failures = 0;
@@ -135,9 +136,12 @@ class FakeChat {
   }
   private replies = new Map<string, VoiceReply>();
   private listeners = new Set<() => void>();
-  async submit(text: string, id: string, cue?: string) {
+  async record(exchange: typeof this.records[number]) {
+    this.records.push(exchange);
+    if (this.recordFailures-- > 0) throw new Error("Lost record receipt");
+  }
+  async submit(text: string, id: string) {
     this.submits.push([text, id]);
-    this.cues.push(cue);
     if (this.failures-- > 0) throw new Error("Tot Chat is reconnecting.");
     return { id: `work-${id}` };
   }
@@ -390,8 +394,7 @@ test("Tot answers a greeting once, then uses the call context and exact bot name
   send({ type: "response.created", response: { id: "greeting-voice" } });
   send({ type: "response.output_audio.delta", response_id: "greeting-voice", delta });
   await inbox.until(() => inbox.items.find(({ binary }) => binary), "greeting audio");
-  const [, greetingId] = await inbox.until(() => h.chat.submits[0], "durable greeting");
-  h.chat.set(greetingId!, { status: "completed", messages: [{ text: "Nice to meet you!", done: true }] });
+  assert.equal((await inbox.until(() => h.chat.records[0], "durable greeting")).tot, "I’m here.");
   send({ type: "response.done", response: { id: "greeting-voice", status: "completed" } });
   start("request");
   const requestTranscript = {
@@ -401,7 +404,7 @@ test("Tot answers a greeting once, then uses the call context and exact bot name
   };
   send(requestTranscript);
   send(requestTranscript);
-  const [text, id] = await inbox.until(() => h.chat.submits[1], "ordered request");
+  const [text, id] = await inbox.until(() => h.chat.submits[0], "ordered request");
   assert.equal(text, "Ask Field Notes to check the build.");
   h.chat.set(id!, { status: "completed", messages: [{ text: "I sent that to Field Notes. Field Notes accepted it.", done: true }] });
   const recap = await upstream.inbox.until(() => calls()[1], "named handoff");
@@ -422,7 +425,7 @@ test("Tot answers a greeting once, then uses the call context and exact bot name
   assert.equal(inbox.items.filter(({ binary }) => binary).length, 2, "no stale audio reached the client");
   send({ type: "response.done", response: { id: "request-voice", status: "completed" } });
   assert.equal(calls().length, 2, "one greeting, one grounded handoff, no duplicate reply");
-  assert.equal(h.chat.submits.length, 2);
+  assert.equal(h.chat.submits.length, 1);
 });
 
 test("a fresh call stays quiet until the caller speaks, then picks up the last exchange for a follow-up", async (t) => {
@@ -443,7 +446,7 @@ test("a fresh call stays quiet until the caller speaks, then picks up the last e
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "follow-up", transcript: "What happened with that?" });
   const [text, id] = await inbox.until(() => h.chat.submits[0], "follow-up");
   assert.equal(text, "What happened with that?", "Main Tot resolves the follow-up in its own session");
-  assert.equal(h.chat.cues[0], undefined);
+  assert.equal(h.chat.records.length, 0);
   h.chat.set(id!, { status: "completed", messages: [{ text: "I heard you asking for the version. Production is on 0.36.0 at commit 7c146ad.", done: true }] });
   const recap = await upstream.inbox.event("response.create");
   assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
@@ -460,16 +463,19 @@ test("a greeting uses the caller's saved name and tells the chat what was alread
   const h = await harness({ identity: { assistant: "Rune", caller: "Hap" } });
   t.after(h.close);
   const { inbox, upstream, send } = await h.open();
+  h.chat.recordFailures = 1;
   send({ type: "input_audio_buffer.committed", item_id: "hi" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "hi", transcript: "Hey Rune." });
   const cue = await upstream.inbox.event("response.create");
   assert.equal(cue.response.input[0].content[0].text, "Hey Hap, I’m here.");
-  await inbox.until(() => h.chat.submits[0], "greeting");
-  assert.deepEqual(h.chat.cues, ["Hey Hap, I’m here."]);
+  await inbox.until(() => h.chat.records[0], "greeting");
+  assert.equal(h.chat.records[0].tot, "Hey Hap, I’m here.");
+  assert.equal(h.chat.submits.length, 0);
   send({ type: "input_audio_buffer.committed", item_id: "real" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "real", transcript: "Hey, check the build." });
-  await inbox.until(() => h.chat.submits[1], "request");
-  assert.equal(h.chat.cues[1], undefined, "a real request is not answered by a cue");
+  await inbox.until(() => h.chat.submits[0], "request");
+  assert.equal(h.chat.submits[0][0], "Hey, check the build.");
+  assert.deepEqual(h.chat.records, [h.chat.records[0], h.chat.records[0]]);
 });
 
 test("Tot acknowledges a slow request at most once and can hear another turn while the work runs", async (t) => {
@@ -615,7 +621,7 @@ test("a weather card finished while the run waits is spoken at once without fill
   clock = 1_350;
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "weather", transcript: "What's the weather in Phoenix?" });
   const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
-  assert.equal(h.chat.cues[0], undefined, "a lookup goes to Main Tot");
+  assert.equal(h.chat.records.length, 0, "a lookup goes to Main Tot");
   h.chat.set(id!, { status: "running", messages: [{ text: "Let me check.", done: true }] });
   await settle();
   assert.equal(speeches(upstream).length, 0, "a bare preamble is not read aloud");
@@ -664,15 +670,15 @@ test("the caller's name is answered at once from the saved preferred name, once"
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "name", transcript: "What's my name?" });
   const cue = await upstream.inbox.event("response.create");
   assert.equal(spokenText(cue), "You’re Pete.");
-  const [text, id] = await inbox.until(() => h.chat.submits[0], "durable name turn");
-  assert.equal(text, "What's my name?");
-  assert.deepEqual(h.chat.cues, ["You’re Pete."], "the chat records the same answer");
+  const saved = await inbox.until(() => h.chat.records[0], "durable name turn");
+  assert.equal(saved.caller, "What's my name?");
+  assert.equal(saved.tot, "You’re Pete.");
+  assert.equal(h.chat.submits.length, 0);
   clock = 1_000;
   send({ type: "response.created", response: { id: "r1" } });
   send({ type: "response.output_audio.delta", response_id: "r1", delta: Buffer.alloc(960, 1).toString("base64") });
   await inbox.until(() => inbox.items.find(({ binary }) => binary), "cue audio");
   send({ type: "response.done", response: { id: "r1", status: "completed" } });
-  h.chat.set(id!, { status: "completed", messages: [{ text: "You’re Pete.", done: true }] });
   await settle();
   assert.equal(speeches(upstream).length, 1, "the chat's matching reply is not read back");
   assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /I’m checking|in the chat/);
