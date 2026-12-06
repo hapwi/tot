@@ -46,7 +46,12 @@ export function updatePauseRuns(
       thread.archivedAt ||
       thread.deletedAt ||
       thread.settledOverride === "settled" ||
-      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
+      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now())
+    )
+      throw new HostUpdateBusyError(
+        "Waiting for an active thread to reach its hold before updating.",
+      );
+    if (
       projection.runtimeRequests.some(
         (request) =>
           request.status === "pending" &&
@@ -55,7 +60,7 @@ export function updatePauseRuns(
       )
     )
       throw new HostUpdateBusyError(
-        "Waiting for an active thread's hold or provider decision before updating.",
+        "Waiting for a pending provider decision in an active thread before updating.",
       );
     for (const work of store.all("work")) {
       const source = store.get(`work-source:${work.id}`);

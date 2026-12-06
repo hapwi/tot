@@ -110,6 +110,14 @@ test("controlled updates retain exact native runs and preserve disabled continua
     false,
   );
   f.config.settings.projectSettingsOverrides = {};
+  f.projection.thread.settledOverride = "settled";
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /thread to reach its hold/);
+  const run = f.projection.runs[0];
+  run.status = "interrupted";
+  assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), []);
+  assert.equal(f.projection.thread.settledOverride, "settled");
+  run.status = "running";
+  f.projection.thread.settledOverride = null;
   f.store.set("stop:request", { completed: false } as never);
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /held work/);
   f.store.set("stop:request", null);
@@ -118,8 +126,16 @@ test("controlled updates retain exact native runs and preserve disabled continua
     kind: "approval",
     responseCapability: { type: "response" },
   } as never);
-  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /provider decision/);
-  f.projection.runtimeRequests = [];
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /pending provider decision/);
+  assert.equal(f.projection.runtimeRequests[0].status, "pending");
+  f.projection.runtimeRequests = [{
+    status: "pending",
+    kind: "user_input",
+    responseCapability: { type: "message" },
+  } as never];
+  assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), [
+    { threadId: "thread", runId: "cut" },
+  ]);
   f.projection.providerThreads[0].nativeThreadRef = null;
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
 });

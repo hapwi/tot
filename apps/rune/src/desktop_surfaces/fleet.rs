@@ -1885,10 +1885,10 @@ impl DesktopSurfacesState {
 
         self.confirm_client_update_install();
 
-        // If `confirm_client_update_install` failed synchronously (e.g. start_update_helper Err),
+        // If confirmation failed before restart (for example, the stage was lost),
         // reflect it immediately and remove the saved run file so it won't fire on a future launch.
         if let ClientUpdatePhase::Error {
-            context: ErrorContext::Install,
+            context: ErrorContext::Download | ErrorContext::Install,
             message,
             ..
         } = &self.client_update_phase

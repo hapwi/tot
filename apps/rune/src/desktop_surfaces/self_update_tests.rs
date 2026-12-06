@@ -1474,7 +1474,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
         ]),
     };
 
-    let run_settings_update = |env: &ClientUpdateEnvironment| -> StagedUpdate {
+    let run_settings_update = |env: &ClientUpdateEnvironment, lose_stage: bool| -> StagedUpdate {
         let client = DesktopClient::new(&host_origin, "inst-42", "", None, None).unwrap();
         let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
         let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, env.clone());
@@ -1499,13 +1499,25 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
                 ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Error { .. }
             )
         });
-        let staged = match &rt.state.surfaces.client_update_phase {
-            ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
-            other => panic!("expected Ready, got {other:?}"),
-        };
+        if lose_stage {
+            let ClientUpdatePhase::Ready { staged, .. } = &rt.state.surfaces.client_update_phase else {
+                panic!("expected a verified AppImage before simulating a missing stage");
+            };
+            fs::remove_dir_all(&staged.stage_dir).unwrap();
+            click_key(&mut rt, "client-updates-install");
+            rt.update(|s, _| s.surfaces.confirm_client_update_install());
+            rt.frame(1. / 60.);
+            assert!(has_key(&rt, "client-updates-retry-download"));
+            assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
+            click_key(&mut rt, "client-updates-retry-download");
+            pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
+        }
         click_key(&mut rt, "client-updates-install");
         assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
-        staged
+        match &rt.state.surfaces.client_update_phase {
+            ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
+            other => panic!("expected Ready, got {other:?}"),
+        }
     };
     let apply = |staged: &StagedUpdate| {
         assert_eq!(staged.staged_payload.parent().unwrap().parent().unwrap(), install_dir);
@@ -1515,7 +1527,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
     };
 
     // A. Failed update: the new image verifies but cannot start, so the old image is restored.
-    let staged = run_settings_update(&env);
+    let staged = run_settings_update(&env, false);
     assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha, "staging must not touch the install");
     apply(&staged);
     let outcome = wait_for_outcome(&work_dir, &install_dir, "failed");
@@ -1544,7 +1556,16 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
 
     // C. Successful update from Settings -> Updates.
     *assets.lock().unwrap() = appimage_release(&fx.good, "0.81.0");
-    let staged = run_settings_update(&env);
+    let staged = run_settings_update(&env, true);
+    // The host controller can prepare its own update while Settings has
+    // verified files waiting for the user's install confirmation.
+    let host_stage = stage_client_update(&client, &env, "0.81.0", &DownloadProgressTracker::default()).unwrap();
+    assert_ne!(staged.stage_dir, host_stage.stage_dir);
+    assert_eq!(
+        sha256_file(&staged.staged_payload).expect("host preparation removed the verified Settings AppImage"),
+        sha256_file(&host_stage.staged_payload).unwrap(),
+    );
+    fs::remove_dir_all(&host_stage.stage_dir).unwrap();
     let _ = fs::remove_file(&marker);
     apply(&staged);
     assert_eq!(wait_for_outcome(&work_dir, &install_dir, "ok").trim(), "ok 0.81.0");
@@ -1970,7 +1991,8 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
 
 fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
     let stage_dir = scratch.join(format!("stage-{version}"));
-    let _ = fs::create_dir_all(&stage_dir);
+    let staged_payload = stage_dir.join("Tot-linux-x64");
+    fs::create_dir_all(&staged_payload).unwrap();
     ClientUpdatePhase::Ready {
         offer: ClientUpdateOffer {
             version: version.into(),
@@ -1983,8 +2005,8 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
             version: version.into(),
             snapshot_commit: None,
             stable_return: None,
-            stage_dir: stage_dir.clone(),
-            staged_payload: stage_dir.join("Tot-linux-x64"),
+            stage_dir,
+            staged_payload,
             payload_is_dir: true,
             verified_summary: "test".into(),
         },
