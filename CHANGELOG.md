@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.22.0
+
 ### Chat
 
 - Thread switching, live streaming updates, worker thread opening, and message dispatch are substantially faster on long conversations and busy projects by caching project-conversation indexes with tail-only streaming refreshes, bounding per-read and per-dispatch run queries, using minimal live-update subscription snapshots, and configuring WAL durability and indexes across host and backend SQLite stores.
