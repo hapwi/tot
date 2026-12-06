@@ -114,7 +114,10 @@ struct ThreadsView: View {
                     }
                 }
                 ForEach(projects) { project in
-                    projectGroup(project, environment: environment, agentsById: agentsById)
+                    if project.isWorking || project.needsInput ||
+                        project.workers.contains(where: { $0.isInFlight && $0.snooze == nil }) {
+                        projectGroup(project, environment: environment, agentsById: agentsById)
+                    }
                 }
             }
             if !extraAgents.isEmpty || !extraWorkers.isEmpty || !children.isEmpty {
@@ -130,6 +133,18 @@ struct ThreadsView: View {
                             flightRow(child.title, status: "Working")
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .padding(.horizontal, 10)
+                        }
+                    }
+                }
+            }
+            if let environment, projects.contains(where: { $0.workers.contains { $0.snooze != nil } }) {
+                ActivityDrawerCard {
+                    SnoozedWorkerHeading()
+                    ForEach(projects) { project in
+                        ForEach(project.workers.filter { $0.snooze != nil }) { worker in
+                            workerLink(worker.reference(environment: environment, project: project.name)) {
+                                ProjectWorkerRow(worker)
+                            }
                         }
                     }
                 }
@@ -185,7 +200,7 @@ struct ThreadsView: View {
 
     private func projectGroup(_ project: PersonaActivity, environment: String, agentsById: [String: [Agent]]) -> some View {
         let channel = store.phoneChannel(forProjectBot: project.id)
-        let activeWorkers = project.workers.filter(\.isInFlight)
+        let activeWorkers = project.workers.filter { $0.isInFlight && $0.snooze == nil }
         let otherThreads = project.visibleThreads.filter { $0.id != project.mainProjectThreadId && isActive($0) }
         let mainThread = project.mainProjectThread
         let count = activeWorkers.count + otherThreads.count

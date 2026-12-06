@@ -105,16 +105,32 @@ struct Assignment {
     thread_id: Option<String>,
     run: Option<Run>,
 }
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledWorker {
     pub thread_id: String,
     pub title: String,
+    pub status: Option<String>,
+    pub model: Option<String>,
+    pub driver_kind: Option<String>,
+    pub settled: Option<bool>,
 }
 
 impl SettledWorker {
     pub fn task_title(&self) -> String {
         task_name(&self.title).unwrap_or_else(|| "Untitled task".into())
+    }
+    pub fn status_label(&self) -> &str {
+        match self.status.as_deref() {
+            Some("completed") => "Finished",
+            Some("failed") => "Failed",
+            Some("usage-limit") => "Usage limit",
+            Some("interrupted") => "Interrupted",
+            Some("cancelled") => "Cancelled",
+            Some("rolled_back") => "Rolled back",
+            Some("idle") => "Idle",
+            _ => "Settled",
+        }
     }
 }
 
@@ -137,12 +153,22 @@ pub struct Run {
     pub attention: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    pub snooze: Option<WorkerSnooze>,
     pub driver_kind: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     pub reasoning_label: Option<String>,
     #[serde(default)]
     pub active_subagent_count: Option<usize>,
+}
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerSnooze {
+    pub kind: String,
+    pub until: Option<String>,
+    pub reset_at: Option<String>,
+    #[serde(default)]
+    pub auto_resume: bool,
 }
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +310,7 @@ impl Run {
             "waiting" => Some("Waiting"),
             "pending" | "queued" => Some("Queued"),
             "preparing" | "starting" => Some("Starting"),
+            _ if self.snooze.is_some() => Some("Snoozed"),
             _ => None,
         }
     }

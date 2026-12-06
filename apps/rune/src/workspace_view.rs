@@ -759,10 +759,10 @@ fn rail_mark(icon: El) -> El {
 }
 
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
-/// its row may read as selected. In flight, the Work area and Settings or Usage each take the
+/// its row may read as selected. The Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.in_flight && !s.show_personas && !s.groups.open && !s.surfaces.is_open()
+    !s.show_personas && !s.groups.open && !s.surfaces.is_open()
 }
 
 pub(crate) fn conversation_shown(s: &State) -> bool {
@@ -832,78 +832,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         home
     });
 
-    let mut task_count = 0usize;
-    let mut any_attention = false;
-    let mut any_working = false;
-    for p in &s.catalog.project_bots {
-        if s.decisions.reconcile_channel_activity(p).is_some_and(Colors::needs_attention) {
-            any_attention = true;
-        }
-        if p.working {
-            any_working = true;
-        }
-        for w in &p.workers {
-            if let Some(st) = s.decisions.reconcile_run_activity(&w.thread_id, &w.run) {
-                task_count += 1;
-                if Colors::needs_attention(st) {
-                    any_attention = true;
-                } else if st == "Working" {
-                    any_working = true;
-                }
-            }
-        }
-    }
-
-    for status in s.catalog.personas.iter().filter_map(Persona::status) {
-        task_count += 1;
-        any_attention |= Colors::needs_attention(status);
-        any_working |= status == "Working";
-    }
-
-    let flight_icon_color = if any_attention {
-        c.waiting
-    } else if any_working {
-        c.working
-    } else if s.in_flight {
-        c.text
-    } else {
-        c.secondary
-    };
-    let mut flight = row()
-        .w_full()
-        .min_h(row_h)
-        .px(8.)
-        .pl(RAIL_ROW_PAD)
-        .gap(10.)
-        .items_center()
-        .radius(8.)
-        .continuous_corners()
-        .hover_fill(if s.in_flight { c.active } else { c.hover })
-        .key("open-flight")
-        .role("button")
-        .label("Open work in flight")
-        .focusable(true)
-        .on_press(|s: &mut State| {
-            crate::in_flight::enter(s);
-        })
-        .child(
-            rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
-        )
-        .child(
-            label(
-                "In flight",
-                if s.in_flight { NAV } else { NAV_ITEM },
-                if s.in_flight { c.text } else { c.secondary },
-            )
-            .grow(1.),
-        );
-    if task_count > 0 {
-        flight = flight.child(count_badge(task_count, any_attention, c));
-    }
-    if s.in_flight && !s.surfaces.is_open() {
-        flight = rail_selected(flight, c);
-    }
-    primary = primary.child(flight);
     if !s.embedded {
         let open = s.work_area;
         let owns_pane = open && (narrow || !s.work_area_state.bench.split());
@@ -1364,8 +1292,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .child(body)), c)
 }
 
-fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
-    let inspector = s.show_flight_inspector;
+fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     let unfinished = s.attention.items(&s.catalog);
     let mut needs_you = 0usize;
     let mut paused = 0usize;
@@ -1376,6 +1303,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
                 Some(st) if Colors::needs_attention(st) => needs_you += 1,
                 Some("Working") => {},
                 Some("Paused") => paused += 1,
+                Some("Snoozed") => {},
                 Some(_) => queued += 1,
                 None => {}
             }
@@ -1411,26 +1339,15 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         summary = summary.child(label(&quiet_parts.join(" · "), META, c.muted));
     }
 
-    // Header text lines up with the project rows: the list's side padding, the group's
-    // 4pt inset and the rows' 8pt padding, inside the same 720pt column.
-    let side = if narrow { 6. } else { 24. };
-    let mut heading = row()
-        .key("flight-heading")
-        .w_full()
-        .max_w(720.)
-        .min_h(48.)
-        .px(12.)
-        .pl(if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. })
-        .gap(8.)
-        .items_center();
-    let has_attention = unfinished.is_some_and(|items| !items.is_empty());
-    if inspector || has_attention {
-        heading = heading.child(label("In flight", TITLE, c.text)).child(el().grow(1.));
-    }
-    heading = heading.child(summary);
-    if inspector {
-        heading = heading.child(
-            well(row().key("close-flight-inspector").h(if narrow { 44. } else { 30. })
+    let side = if narrow { 12. } else { 18. };
+    let header = row().key("flight-heading").w_full().min_h(56.)
+        .px(side + 12.).gap(8.).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(label("In flight", TITLE, c.text))
+        .child(el().grow(1.))
+        .child(summary)
+        .child(
+            well(row().key("close-flight-inspector").h(if narrow { 44. } else { 32. })
                 .px(10.).items_center(), c, 8.)
                 .hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer)
@@ -1442,36 +1359,11 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
                 .on_press_tx(close_flight_inspector)
                 .child(label("Done", LABEL, c.text)),
         );
-    }
 
-    let mut top = col()
-        .w_full()
-        .px(side)
-        .min_h(if docked { SIDEBAR_DOCK_HEIGHT } else { 0. })
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
-    if s.embedded && !inspector {
-        top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
-    }
-    let has_summary = needs_you > 0 || (!narrow && !quiet_parts.is_empty());
-    let header = if inspector || has_attention || has_summary { Some(top.child(heading)) }
-        else if s.embedded || docked { Some(top) } else { None };
-
-    let mut list = col()
-        .key("flight-list")
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .w_full()
-        .px(side)
-        .pt(if narrow { 8. } else { 14. })
-        .pb(24.)
-        .gap(12.)
-        .items_center()
-        .clip_fade_linear(0., 6., 0., 12.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
+    let mut list = col().key("flight-list").grow(1.).shrink().min_h(0.).w_full()
+        .px(side).pt(side).gap(12.).items_center()
+        .clip_fade_linear(0., 6., 0., 0.)
+        .scroll(ScrollSpec { stick_bottom: false });
 
     let main_working = activity::main_bot_is_working(s);
     if main_working {
@@ -1524,10 +1416,17 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             groups += 1;
         }
     }
+    let mut snoozed = Vec::new();
     for p in &s.catalog.project_bots {
         let bot_status = activity::project_bot_status(s, p);
         let active: Vec<_> = TeamRoster::new(s, p).workers.into_iter()
             .filter_map(|(worker, status)| Some((worker, status?)))
+            .filter(|(worker, status)| {
+                if *status == "Snoozed" {
+                    snoozed.push((p, *worker));
+                    false
+                } else { true }
+            })
             .collect();
         if active.is_empty() && bot_status.is_none() {
             continue;
@@ -1585,6 +1484,17 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         list = list.child(group);
         groups += 1;
     }
+    if !snoozed.is_empty() {
+        let mut section = well(col().key("flight-snoozed"), c, 12.)
+            .w_full().max_w(720.).padding(4.).gap(2.)
+            .child(row().w_full().px(8.).pt(8.).pb(4.).child(label("Snoozed", SECTION, c.secondary)));
+        for (project, worker) in snoozed {
+            section = section.child(worker_button(s, project, worker, "Snoozed", c, narrow)
+                .child(snooze_detail(s, worker, Some(&project.name), c)));
+        }
+        list = list.child(section);
+        groups += 1;
+    }
 
     if s.catalog_error.is_none() && s.catalog.activity_workers_current != Some(false)
         && let Some(workers) = &s.catalog.activity_workers {
@@ -1625,33 +1535,28 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title));
     }
 
-    let page = col()
-        .key("flight-page")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .h_full()
-        .items_center()
-        .children(header)
-        .child(list);
-    if inspector { page } else { panel_frame(page, c) }
+    col().grow(1.).shrink().min_w(0.).h_full()
+        .child(header)
+        .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
     s.show_flight_inspector = false;
-    let target = if activity::composer_activity(s).has_workers() { "composer-activity" } else { "message" };
+    let target = if activity::composer_activity(s).has_workers() || main_flight_wait_label(s).is_some() {
+        "composer-activity"
+    } else { "message" };
     tx.focus_when_shown(target, tx.by_keys());
 }
 
 fn flight_inspector(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], narrow: bool) -> El {
     let [top, right, bottom, left] = safe;
     let margin = if narrow { 12. } else { 24. };
-    let w = (size.0 - left - right - margin * 2.).clamp(0., 560.);
-    let h = (size.1 - top - bottom - margin * 2.).clamp(0., 300.);
+    let w = (size.0 - left - right - margin * 2.).clamp(0., 640.);
+    let h = (size.1 - top - bottom - margin * 2.).clamp(0., 560.);
     let dialog = floating_surface(
         col().key("flight-inspector").role("dialog").label("In flight")
             .size(w, h).modal_tx(true, close_flight_inspector)
-            .child(flight_view(s, c, narrow, false)),
+            .child(flight_content(s, c, narrow || w < 520.)),
         c, 14.,
     );
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -1682,6 +1587,34 @@ struct TeamRoster<'a> {
     workers: Vec<(&'a Worker, Option<&'static str>)>,
     running: usize,
     current: bool,
+}
+
+fn snooze_detail(s: &State, worker: &Worker, project: Option<&str>, c: &Colors) -> El {
+    let detail = worker.run.snooze.as_ref().map_or_else(String::new, |snooze| {
+        let parse = crate::work_area_project::models::parse_timestamp;
+        let format_date = |seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok()
+            .map(|date| format!("{} {} at {:02}:{:02} UTC", date.month(), date.day(), date.hour(), date.minute()));
+        let until = snooze.until.as_deref().and_then(parse);
+        if snooze.kind == "manual" {
+            return until.and_then(format_date).map_or_else(|| "Snoozed".into(), |date| format!("Until {date}"));
+        }
+        let Some(reset) = snooze.reset_at.as_deref().and_then(parse) else {
+            return "Provider limit · reset unknown".into();
+        };
+        if snooze.auto_resume {
+            let retry = until.map_or(reset, |until| until.max(reset));
+            let host_seconds = s.catalog.server_time_ms
+                .saturating_add(s.catalog_received.elapsed().as_millis() as u64) / 1000;
+            return if u64::try_from(retry).unwrap_or(0) <= host_seconds { "Provider limit · retry pending".into() }
+                else { format_date(retry).map_or_else(|| "Provider limit · retry pending".into(),
+                    |date| format!("Provider limit · retry scheduled for {date}")) };
+        }
+        format_date(reset).map_or_else(|| "Provider limit · no automatic retry".into(),
+            |date| format!("Provider limit · reset {date}, no automatic retry"))
+    });
+    let text_value = project.map_or_else(|| detail.clone(), |name| format!("{name} · {detail}"));
+    label(&text_value, META, c.muted).key(format!("snooze-detail/{}", worker.thread_id))
+        .w_full().wrap()
 }
 
 impl<'a> TeamRoster<'a> {
@@ -1861,18 +1794,17 @@ fn project_team(
     }
     let worker_busy = s.worker_action.is_pending();
     let groups = [
-        (Some(true), None),
-        (Some(false), Some("Pending work")),
-        (None, Some("Recent work")),
+        "Working",
+        "Snoozed",
     ];
-    for (working, title) in groups {
+    for title in groups {
         let workers = roster.workers.iter().copied()
-            .filter(|(_, state)| state.map(|state| state == "Working") == working);
+            .filter(|(_, state)| (*state == Some("Snoozed")) == (title == "Snoozed"));
         let mut workers = workers.peekable();
         if workers.peek().is_none() {
             continue;
         }
-        list = list.child(if let Some(title) = title { section(title) } else { el().h(8.) });
+        list = list.child(section(title));
         let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
         for (worker, active_state) in workers {
             let page = Page::Worker {
@@ -1935,7 +1867,7 @@ fn project_team(
                                 .child(glyph(&icons::CLEAR, 11., c.secondary)),
                         );
                 } else {
-                    if active
+                    if active && state != "Snoozed"
                         && let Some(run_id) = worker
                             .run
                             .active_run_id
@@ -1987,7 +1919,7 @@ fn project_team(
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else if working == Some(true) { c.card } else { c.well_hover })
+                .hover_fill(if selected { c.active } else if state == "Working" { c.card } else { c.well_hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
@@ -1996,9 +1928,12 @@ fn project_team(
                     s.open(page.clone());
                 })
                 .child(heading).child(team_worker_footer(s, worker, state, active, c));
+            if state == "Snoozed" {
+                item = item.child(snooze_detail(s, worker, None, c));
+            }
             if selected {
                 item = selected_fill(item, c);
-            } else if working == Some(true) {
+            } else if state == "Working" {
                 item = item.fill(c.panel).border(1., c.edge_soft);
             } else {
                 item = item.border(1., rune::Color { r: 0., g: 0., b: 0., a: 0. });
@@ -2309,7 +2244,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None, dock);
     }
     let work_beside = s.work_area && (bench_split || mini);
-    if s.surfaces.is_open() || s.in_flight || s.show_personas || s.groups.open {
+    if s.surfaces.is_open() || s.show_personas || s.groups.open {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
         let mut panel_dock = dock;
@@ -2325,8 +2260,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let pane = if pane_docked && settings && settings_dock.is_none() { pane.pt(SIDEBAR_DOCK_HEIGHT) } else { pane };
             panel_frame(pane.key("desktop-surface"), &c)
         } else if s.groups.open { groups::pane(s, &c, narrow || left_width < 540., pane_docked) }
-        else if s.show_personas { persona_directory(s, &c, narrow, pane_docked) }
-        else { flight_view(s, &c, narrow, pane_docked) };
+        else { persona_directory(s, &c, narrow, pane_docked) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space());
@@ -3447,9 +3381,28 @@ fn mini_chat_header(
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 
+fn main_flight_wait_label(s: &State) -> Option<String> {
+    if s.page != Page::Main { return None; }
+    let states = s.catalog.project_bots.iter().flat_map(|p| &p.workers)
+        .filter_map(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run));
+    let (snoozed, pending) = states.fold((0, false), |(n, pending), status| {
+        (n + usize::from(status == "Snoozed"), pending || status != "Working")
+    });
+    if snoozed > 0 {
+        return Some(format!("{snoozed} {} snoozed", if snoozed == 1 { "worker" } else { "workers" }));
+    }
+    (pending || s.decisions.live_decision_count() > 0 ||
+        s.attention.items(&s.catalog).is_some_and(|items| !items.is_empty()) ||
+        s.catalog.personas.iter().any(|persona| persona.status().is_some()) ||
+        s.catalog.project_bots.iter().any(|project| activity::project_bot_status(s, project).is_some()))
+        .then(|| "Work in flight".into())
+}
+
 fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> Option<El> {
     let activity = activity::composer_activity(s);
-    let worker_label = activity.worker_label();
+    let waiting = (!activity.has_workers()).then(|| main_flight_wait_label(s)).flatten();
+    let can_open = activity.has_workers() || waiting.is_some();
+    let worker_label = waiting.or_else(|| activity.worker_label());
     let reply = activity.reply_label();
     if worker_label.is_none() && reply.is_none() { return None; }
     let surface = |key: &'static str| well(row().key(key).h(ACTIVITY_CARD_HEIGHT)
@@ -3485,7 +3438,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     }
     card = card.child(text.a11y_hidden());
 
-    match (activity.has_workers(), &s.page) {
+    match (can_open, &s.page) {
         (true, Page::Main | Page::Project(_)) => {
             let project = matches!(s.page, Page::Project(_));
             let action = if project { "Open project team" } else { "Inspect work in flight" };

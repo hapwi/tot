@@ -247,7 +247,6 @@ struct State {
     show_team: bool,
     expanded_settled: HashSet<String>,
     can_operate: bool,
-    in_flight: bool,
     show_flight_inspector: bool,
     show_personas: bool,
     groups: groups::Groups,
@@ -1234,7 +1233,6 @@ impl State {
         self.pins.close_menu();
         self.sidebar = false;
         self.show_team = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
         self.groups.open = false;
@@ -1804,7 +1802,6 @@ impl State {
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
         self.groups.open = false;
@@ -1901,8 +1898,6 @@ impl State {
             self.groups.back();
         } else if self.show_personas {
             self.show_personas = false;
-        } else if self.in_flight {
-            self.in_flight = false;
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
@@ -1943,7 +1938,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && !s.groups.open && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas && !s.groups.open && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
         return true;
@@ -2847,7 +2842,6 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
-            in_flight: false,
             show_flight_inspector: false,
             show_personas: false,
             groups: Default::default(),
