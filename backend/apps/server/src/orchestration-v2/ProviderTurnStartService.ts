@@ -218,7 +218,9 @@ export const layer: Layer.Layer<
       readonly willRetry?: boolean;
     }) {
       const { runId } = input;
-      const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId).pipe(
+        Effect.withSpan("orchestrationV2.providerTurnStart.readContext"),
+      );
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -548,7 +550,7 @@ export const layer: Layer.Layer<
                 initialProviderItemIdentityVersion:
                   providerThread.nativeMetadata.itemIdentityVersion,
               }),
-        }),
+        }).pipe(Effect.withSpan("orchestrationV2.providerTurnStart.openSession")),
       );
       const settleStartFailure = (failed: {
         readonly signal: string;
@@ -775,7 +777,7 @@ export const layer: Layer.Layer<
           ],
         });
         return replacement;
-      });
+      }).pipe(Effect.withSpan("orchestrationV2.providerTurnStart.loadThread"));
       if (loadedProviderThread === undefined) return;
       if (!(yield* isCurrentAttemptInStatus("starting"))) {
         return;
