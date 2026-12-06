@@ -33,6 +33,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/imageDimensions.ts",
   "backend/packages/shared/src/idleThreadDeletion.ts",
   "backend/packages/shared/src/projectWorkerQuestion.ts",
+  "backend/packages/shared/src/totGroupThread.ts",
 ];
 
 /** The exact tracked source inventory copied into every released host. */
