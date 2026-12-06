@@ -578,7 +578,7 @@ fn subagent_indicator(text_value: &str, thread_id: &str, c: &Colors) -> El {
 /// The footer keeps the title clear of the model and clock, even on a narrow card.
 fn worker_footer(s: &State, worker: &Worker, status: &str, role: Option<&str>, c: &Colors) -> El {
     worker_footer_with_status(
-        s, worker, role, activity::status_slot(&s.activity, status, 13., 14., c), elapsed_text(s, worker), c,
+        s, worker, role, Some(activity::status_slot(&s.activity, status, 13., 14., c)), elapsed_text(s, worker), c,
     )
 }
 
@@ -586,24 +586,26 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
     if !active {
         return worker_footer(s, worker, status, None, c);
     }
-    let lead = if status == "Working" {
-        activity::working_glyph(&s.activity, 12., 16., status)
+    let lead = if status == "Starting" {
+        None
+    } else if status == "Working" {
+        Some(activity::working_glyph(&s.activity, 12., 16., status)
             .key(format!("team-working/{}", worker.thread_id))
-            .a11y_hidden()
+            .a11y_hidden())
     } else {
-        row().gap(5.).items_center().shrink().min_w(0.)
+        Some(row().gap(5.).items_center().shrink().min_w(0.)
             .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
-            .child(label(status, BADGE, c.secondary).shrink().min_w(0.).max_lines(1))
+            .child(label(status, BADGE, c.secondary).shrink().min_w(0.).max_lines(1)))
     };
     let elapsed = elapsed_text(s, worker).filter(|text| text != status);
     worker_footer_with_status(s, worker, None, lead, elapsed, c)
 }
 
 fn worker_footer_with_status(
-    s: &State, worker: &Worker, role: Option<&str>, status: El, elapsed: Option<String>, c: &Colors,
+    s: &State, worker: &Worker, role: Option<&str>, status: Option<El>, elapsed: Option<String>, c: &Colors,
 ) -> El {
     let mut footer = row().w_full().items_center().gap(6.)
-        .child(status)
+        .children(status)
         .child(agent_line(s, worker, c));
     if let Some(role) = role { footer = footer.child(role_pill(role, c)); }
     if let Some(subagents) = subagent_text(worker) {

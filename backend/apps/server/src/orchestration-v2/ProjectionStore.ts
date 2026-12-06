@@ -4368,6 +4368,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }),
         )
         .pipe(
+          NodeSqliteClient.readOnly,
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause)
               ? cause
@@ -5591,6 +5592,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     // This view follows when messages became visible, not the order of provider runs.
     // A queued input has a durable message but does not get a provider item until it starts.
+    // A reply can have the inverse shape until the provider saves its final message.
     const readProjectConversation = (
       threadId: ThreadId,
       options: ProjectionTimelinePageOptions,
@@ -5606,20 +5608,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             has_attachments: number | null;
             streaming: number | null;
           }>`
-            WITH project_messages AS (
+            WITH message_sources AS (
+              SELECT message_id, run_id, role, created_at, payload_json, 0 AS partial
+              FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}
+              UNION ALL
+              SELECT json_extract(i.payload_json, '$.messageId'), i.run_id, 'assistant',
+                COALESCE(json_extract(i.payload_json, '$.startedAt'), json_extract(i.payload_json, '$.updatedAt')),
+                i.payload_json, 1
+              FROM orchestration_v2_projection_turn_items i
+              WHERE i.thread_id = ${threadId} AND i.type = 'assistant_message'
+                AND (json_extract(i.payload_json, '$.streaming') = 1
+                  OR i.status IN ('failed', 'interrupted', 'cancelled'))
+                AND length(trim(json_extract(i.payload_json, '$.text'))) > 0
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages stored
+                  WHERE stored.thread_id = i.thread_id
+                    AND stored.message_id = json_extract(i.payload_json, '$.messageId')
+                )
+            ), project_messages AS (
               SELECT m.message_id, m.run_id, m.role, m.created_at, m.payload_json, r.status AS run_status,
+                m.partial,
                 CASE WHEN m.role = 'assistant'
                   AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
                   AND json_extract(origin.payload_json, '$.creationSource') = 'server'
                   AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
                   AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
                   THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
-              FROM orchestration_v2_projection_messages m
+              FROM message_sources m
               LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-              LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = m.thread_id
+              LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = ${threadId}
                 AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
                 AND m.role = 'assistant'
-              WHERE m.thread_id = ${threadId} AND (r.status IS NULL OR r.status <> 'rolled_back')
+              WHERE (r.status IS NULL OR r.status <> 'rolled_back')
                 AND NOT (m.role = 'user'
                   AND json_extract(m.payload_json, '$.creationSource') IS 'server'
                   AND json_type(m.payload_json, '$.context.totProjectHandoff') IS 'object')
@@ -5631,9 +5651,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT m.message_id, m.run_id, m.run_status,
               CASE WHEN m.run_status = 'queued' AND m.role = 'user'
                 AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
-              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
+              CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
               CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
-              CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
+              CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
             FROM project_messages m
             WHERE m.project_update IS NOT 'coordination'
               OR json_array_length(m.payload_json, '$.attachments') > 0
@@ -5820,11 +5840,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       });
 
     const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
-      sql
-        .withTransaction(
+      (options.view === "project-conversation"
+        ? sql.withTransaction(readProjectConversation(threadId, options)).pipe(NodeSqliteClient.readOnly)
+        : sql.withTransaction(
           Effect.gen(function* () {
-            if (options.view === "project-conversation")
-              return yield* readProjectConversation(threadId, options);
             if (options.view === "worker-progress" && options.recent && options.itemId === undefined) {
               const local = yield* readLocalWorkerTail(threadId, options);
               if (local !== null) return {
@@ -5860,13 +5879,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             };
           }),
         )
-        .pipe(
-          Effect.mapError((cause) =>
-            isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
-              ? cause
-              : new ProjectionStoreReadError({ threadId, cause }),
-          ),
-        );
+      ).pipe(
+        Effect.mapError((cause) =>
+          isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
+            ? cause
+            : new ProjectionStoreReadError({ threadId, cause }),
+        ),
+      );
 
     const getThreadSnapshotWindow: ProjectionStoreV2Shape["getThreadSnapshotWindow"] = (
       threadId,

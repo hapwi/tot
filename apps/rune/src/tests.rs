@@ -2751,6 +2751,7 @@ struct AttachmentHost {
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
     scoped_events: Option<std::sync::mpsc::Receiver<&'static str>>,
+    reply_delay: Duration,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -2879,7 +2880,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                             if route == "/api/message"
                                 && !h.history.iter().any(|m| m["id"] == input["id"])
                             {
-                                let files: Vec<Value> = input["photos"].as_array().unwrap().iter().map(|id| {
+                                let files: Vec<Value> = input["photos"].as_array().into_iter().flatten().map(|id| {
                                     let (_, name, mime, bytes) = h.uploads.iter().find(|u| Value::from(u.0.clone()) == *id).unwrap();
                                     json!({"id":id,"name":name,"mimeType":mime,"sizeBytes":bytes.len()})
                                 }).collect();
@@ -2921,11 +2922,13 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
+                let reply_delay = h.reply_delay;
                 drop(h);
                 if let Some(wait) = hold {
                     let _ = wait.recv_timeout(Duration::from_secs(5));
                     if !reply_after_hold { return; }
                 }
+                if !reply_delay.is_zero() { thread::sleep(reply_delay); }
                 let reply = reply.to_string();
                 let _ = write!(
                     conn,
@@ -3046,6 +3049,91 @@ fn scoped_chat_events_apply_content_without_a_history_get() {
     pump(&mut rt, "streamed content", |s| s.messages.len() == 1);
     assert_eq!(rt.state.messages[0].text, "Only on the authorized stream");
     assert!(!rt.state.history_pending());
+}
+
+#[test]
+fn native_chat_presents_partial_replies_before_the_final_frame() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let latency = std::env::var("TOT_NATIVE_FIXTURE_REPLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    for project in [false, true] {
+        let (send, events) = mpsc::channel();
+        let mut fixture = AttachmentHost { reply_delay: Duration::from_millis(latency), ..Default::default() };
+        if project { fixture.scoped_events = Some(events); } else { fixture.chat_events = Some(events); }
+        let host = Arc::new(Mutex::new(fixture));
+        let mut s = state(&serve_attachment_host(host.clone()), false);
+        if project { s.page = Page::Project("project".into()); }
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        s.history_loaded = true;
+        s.wake = Some(Arc::new(|| {}));
+        s.editor = TextEdit::new("Check the fixture.");
+        let page = s.page.clone();
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        if project {
+            send.send("event: thread-history-v1\ndata: {\"v\":1,\"sequence\":19,\"page\":{\"items\":[]}}").unwrap();
+            pump(&mut rt, "open scoped feed", State::project_history_live);
+        }
+        if let Ok(path) = std::env::var("TOT_NATIVE_FIXTURE_FILE") {
+            let path = std::path::PathBuf::from(path);
+            let picked = Instant::now();
+            rt.state.attach(page.clone(), std::slice::from_ref(&path));
+            pump(&mut rt, "attachment ready", |s| s.attachments.all_ready(&page));
+            let elapsed = picked.elapsed().as_secs_f64() * 1000.;
+            let h = host.lock().unwrap();
+            assert_eq!(h.uploads.len(), 1);
+            assert_eq!(h.uploads[0].3, std::fs::read(path).unwrap());
+            eprintln!("{page:?} attachment ready={elapsed:.2}ms");
+        }
+        let click = Instant::now();
+        press(&mut rt, "send-button");
+        let id = rt.state.outbox.entries(&page)[0].id.clone();
+        assert!(find(&rt, &format!("entry/{id}")).is_some());
+        let bubble_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "host fixture received the POST", |_| host.lock().unwrap().sends.len() == 1);
+        let post_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "fixture accepted the POST", |s| !s.outbox.sending_message(&page, &id));
+        let accepted_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "settle send reconciliation", |s| !s.history_pending());
+        let reads_before_streaming = host.lock().unwrap().project_history_reads;
+        let echo = json!({"type":"user_message", "itemId":"echo", "messageId":"stored",
+            "clientRequestId":id, "text":"Check the fixture."});
+        for (index, (text, scoped)) in [
+            ("Looking at the", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":20,"page":{"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"Looking at the","streaming":true}]}}"#)),
+            ("Looking at the queue", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":21,"base":20,"drop":0,"keep":0,"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"Looking at the queue","streaming":true}]}"#)),
+            ("The queue is clear.", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":22,"base":21,"drop":0,"keep":0,"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"The queue is clear.","streaming":false}]}"#)),
+        ].into_iter().enumerate() {
+            let streaming = index < 2;
+            let sent = Instant::now();
+            if project { send.send(scoped).unwrap(); }
+            else {
+                let mut host = host.lock().unwrap();
+                host.history.truncate(1);
+                host.history.push(json!({"role":"assistant","id":"stream-reply","text":text,"streaming":streaming}));
+                send.send("main").unwrap();
+            }
+            pump(&mut rt, text, |s| s.messages.iter().any(|m| m.id.as_deref() == Some("stream-reply") && m.text == text && m.streaming == streaming));
+            assert!(find(&rt, "entry/stream-reply").is_some());
+            assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
+            eprintln!("{page:?} reply {index} event-to-layout={:.2}ms", sent.elapsed().as_secs_f64() * 1000.);
+        }
+        if project {
+            assert_eq!(host.lock().unwrap().project_history_reads, reads_before_streaming);
+            host.lock().unwrap().worker_history = vec![echo, json!({
+                "type":"assistant_message","itemId":"stream-reply","text":"The queue is clear.","streaming":false
+            })];
+            drop(send);
+            pump(&mut rt, "authorized history after scoped disconnect", |s| s.messages.len() == 2);
+            assert_eq!(rt.state.messages[1].text, "The queue is clear.");
+        }
+        assert_eq!(host.lock().unwrap().sends.len(), 1);
+        eprintln!("{page:?} first layout={bubble_ms:.2}ms, POST observed={post_ms:.2}ms, ack observed={accepted_ms:.2}ms");
+    }
 }
 
 #[test]

@@ -145,14 +145,27 @@ it.effect("reads send preflight and project records without waiting on the SQLit
       ], { concurrency: "unbounded" });
       const elapsed = performance.now() - before;
       const finishedBeforeWriter = !released;
+      const startupStarted = performance.now();
+      const [startup, timeline] = yield* Effect.all([
+        projections.getTurnStartContext(threadId, RunId.make("starting")).pipe(
+          Effect.map((value) => ({ value, beforeWriter: !released, ms: performance.now() - startupStarted })),
+        ),
+        projections.getTimelinePage(threadId, { view: "project-conversation", recent: true, limit: 50 }).pipe(
+          Effect.map((value) => ({ value, beforeWriter: !released, ms: performance.now() - startupStarted })),
+        ),
+      ], { concurrency: "unbounded" });
       yield* Fiber.join(writer);
       if (process.env.TOT_SEND_READER_TIMING) {
-        console.info(`send preflight and project reads: ${elapsed.toFixed(1)} ms`);
+        console.info(`send preflight ${elapsed.toFixed(1)} ms; provider startup read ${startup.ms.toFixed(1)} ms; project timeline read ${timeline.ms.toFixed(1)} ms`);
       }
       assert.deepEqual(reads[0], Option.some(receipt));
       assert.deepEqual(reads[1], { importedThreadCount: 0, importedMessageCount: 0 });
       assert.equal(reads[2].thread.id, threadId);
       assert.isTrue(finishedBeforeWriter, `read-only send checks took ${elapsed.toFixed(1)} ms behind a held writer`);
+      assert.equal(startup.value.thread.id, threadId);
+      assert.isTrue(startup.beforeWriter, `provider startup read took ${startup.ms.toFixed(1)} ms behind a held writer`);
+      assert.deepEqual(timeline.value.items, []);
+      assert.isTrue(timeline.beforeWriter, `project timeline read took ${timeline.ms.toFixed(1)} ms behind a held writer`);
 
       const nestedReceipt = { ...receipt, commandId: CommandId.make("send-reader-uncommitted") };
       yield* sql.withTransaction(Effect.gen(function* () {
