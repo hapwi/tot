@@ -6,10 +6,12 @@
 
 - Large conversation pages open faster over slower connections to Tot hosts.
 - Pasted images show a preview in the composer without waiting for the upload to finish.
+- Worker activity stays open and your reading position stays put when new activity or messages arrive. If you're at the bottom, the thread continues to follow the latest updates.
 - Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
 
 ### Desktop
 
+- When a pending decision blocks a host update, the Updates panel shows its project and thread and offers a shortcut to review it.
 - Preparing another Linux update no longer removes the AppImage you already verified. If the files are missing, Settings offers to download them again.
 - Host updates distinguish a pending provider decision from a thread that is still pausing.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.

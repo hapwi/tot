@@ -287,6 +287,7 @@ struct State {
     surfaces: desktop_surfaces::DesktopSurfacesState,
     /// Live questions and approvals, shared by the response drawer and In flight.
     decisions: decisions::DecisionState,
+    update_decision_focus: Option<desktop_surfaces::HostUpdateDecision>,
     /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
@@ -1746,6 +1747,24 @@ impl State {
             self.open(page);
         }
     }
+    fn review_host_update_decision(&mut self, decision: desktop_surfaces::HostUpdateDecision) {
+        let project = self.catalog.project_bots.iter().find(|bot|
+            self.catalog.environment_id.as_ref() == Some(&decision.environment_id)
+            && bot.id == decision.bot_id
+            && bot.project_id.as_ref() == Some(&decision.project_id));
+        let Some(project) = project else {
+            self.refresh_catalog();
+            return;
+        };
+        let page = if project.thread_id.as_ref() == Some(&decision.thread_id) {
+            Page::Project(project.id.clone())
+        } else {
+            Page::Worker { project: project.id.clone(), thread: decision.thread_id.clone() }
+        };
+        self.open(page);
+        self.update_decision_focus = Some(decision);
+        self.decisions.refresh_if_idle();
+    }
     /// Shows Settings or Usage in place of the conversation.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
         self.leave_for_surface();
@@ -2052,14 +2071,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
                     && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
-                    s.capture_live_unread(previous_worker_reply.clone());
-                    if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
-                        && let Some(previous) = previous_worker_reply
-                        && let Some((index, anchor)) = s.older_messages.iter().chain(&s.messages).enumerate()
-                            .find(|(_, row)| s.matches_read_boundary(row, &previous))
-                    {
-                        tx.keep_on_screen(workspace_view::entry_key(anchor, index));
-                    }
+                    s.capture_live_unread(previous_worker_reply);
                 }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
@@ -2115,7 +2127,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
         .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
         .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
-    if let Some(result) = s.worker_log.poll() {
+    let activity_result = {
+        let row = s.transcript_row.borrow();
+        let reading = row.as_ref().filter(|_| s.away_from_latest)
+            .and_then(|(key, _)| key.strip_prefix("entry/"));
+        let expanded = &s.expanded_messages;
+        s.worker_log.poll(|message| workspace_view::message_row_id(message).is_some_and(|id|
+            reading == Some(id) || expanded.iter().any(|key| key
+                .strip_prefix(workspace_view::WORKER_ACTIVITY_DISCLOSURE_PREFIX)
+                .and_then(|key| key.strip_prefix("entry/")) == Some(id))))
+    };
+    if let Some(result) = activity_result {
         if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
         if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
             tx.keep_on_screen(row.as_str());
@@ -2173,11 +2195,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.add_project.poll();
     changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
     changed |= s.surfaces.poll(now);
+    if let Some(decision) = s.surfaces.review_update_decision.take() {
+        s.review_host_update_decision(decision);
+        changed = true;
+    }
     if s.surfaces.take_pending_quit() || desktop_surfaces::hosting::relaunch_requested() {
         tx.quit();
         return true;
     }
     changed |= s.decisions.poll(&s.catalog);
+    if let Some(target) = &s.update_decision_focus {
+        if !matches!(s.target(), History::Thread(thread) | History::OwnedWorker { thread, .. }
+            if thread == target.thread_id)
+        {
+            s.update_decision_focus = None;
+        } else if let Some(card) = s.decisions.items.iter().find(|card|
+            card.target.environment_id.as_ref() == Some(&target.environment_id)
+            && card.target.thread_id.as_ref() == Some(&target.thread_id)
+            && card.target.request_id == target.request_id)
+        {
+            s.decisions.focus_decision(&card.id.clone());
+            s.update_decision_focus = None;
+            changed = true;
+        }
+    }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
     if s.work_area_state.take_close_request() {
         s.close_work_area();
@@ -2819,6 +2860,7 @@ impl State {
             next_read: 5.,
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
+            update_decision_focus: None,
             work_area: false,
             work_area_state,
             browser: browser::Browser::new(),

@@ -1254,6 +1254,8 @@ pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> S
     message_row_id(message).map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
 }
 
+pub(crate) const WORKER_ACTIVITY_DISCLOSURE_PREFIX: &str = "worker-details/";
+
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
 /// retains focus as it moves between the rail and the active pane.
 fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {

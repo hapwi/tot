@@ -20,6 +20,8 @@ import { stableMigrationBlocker } from "../src/host-update-compatibility.ts";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
+import { recordHostUpdateDecision } from "../src/chat/update-decision.ts";
+import type { HostAppUpdateState } from "../src/host-app-update.ts";
 import {
   HostUpdateBusyError,
   type HostInstallResult,
@@ -411,6 +413,7 @@ export async function installHost(
             "\n",
           )}\nExecStart=${args.map((arg) => quoteHostValue(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
   let store: Store | null = null;
+  let updateAttempt: HostAppUpdateState["request"];
   let switched = false;
   let runtimeAttempted = false;
   let heldBackend: string | null = null;
@@ -440,6 +443,7 @@ export async function installHost(
       await serviceStop("tot-local.service", legacy);
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     store = new Store(dataDir);
+    updateAttempt = store.get("host-app-update")?.request;
     const runtime = new TotChatRuntime(store, dataDir, destination);
     const currentRuntime = store.get("chat-t3-runtime");
     if (currentRuntime && store.get("connection")?.owner === "tot") {
@@ -633,8 +637,13 @@ export async function installHost(
         `Host activation and automatic restoration failed. Private backups are retained at ${backups}.`,
       );
     }
-    if (error instanceof HostUpdateBusyError && previousInstance && originalUnit)
+    if (error instanceof HostUpdateBusyError && previousInstance && originalUnit) {
+      if (error.decision && updateAttempt?.phase === "installing" &&
+          updateAttempt.version === metadata.version &&
+          (!updateAttempt.sourceCommit || updateAttempt.sourceCommit === metadata.sourceCommit))
+        await recordHostUpdateDecision(dataDir, updateAttempt.id, error.decision).catch(() => {});
       return deferred(error.message);
+    }
     throw error;
   }
 }

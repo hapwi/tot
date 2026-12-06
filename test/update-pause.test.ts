@@ -7,6 +7,8 @@ import { Store } from "../src/store.ts";
 import { updatePauseRuns } from "../src/chat/update-pause.ts";
 import { hostUpdatePolicy } from "../src/host-update-policy.ts";
 import { adoptRestartedRun } from "../src/chat/restart-ownership.ts";
+import { HostUpdateBusyError } from "../src/shared/host-update.ts";
+import { readHostUpdateDecision, recordHostUpdateDecision } from "../src/chat/update-decision.ts";
 import type { ChatProjection, ChatRun } from "../src/chat/contracts.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
 
@@ -80,7 +82,7 @@ function fixture(t: test.TestContext) {
       status: "running",
     },
   ]);
-  return { store, projection, config };
+  return { directory, store, projection, config };
 }
 
 test("controlled updates retain exact native runs and preserve disabled continuation, decisions and holds", (t) => {
@@ -138,6 +140,67 @@ test("controlled updates retain exact native runs and preserve disabled continua
   ]);
   f.projection.providerThreads[0].nativeThreadRef = null;
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
+});
+
+test("a cross-project update reveals only the exact pending decision to an authorized reviewer", async (t) => {
+  const { directory, store, projection: main, config } = fixture(t);
+  main.runtimeRequests = [{
+    id: "older-message",
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "message" },
+  } as never];
+  const bbp = structuredClone(main);
+  Object.assign(bbp.thread, { id: "bbp-worker", projectId: "bbp", title: "Check the roster" });
+  bbp.runtimeRequests = [{
+    id: "bbp-live-question",
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "live" },
+    questions: ["private payload is not part of the update receipt"],
+  } as never];
+  let blocker: HostUpdateBusyError | undefined;
+  assert.throws(() => updatePauseRuns(store, [main, bbp], config), (error) => {
+    if (!(error instanceof HostUpdateBusyError)) return false;
+    blocker = error;
+    return true;
+  });
+  const decision = blocker?.decision;
+  assert.ok(decision);
+  assert.equal(decision.threadId, "bbp-worker");
+  await recordHostUpdateDecision(directory, "attempt", decision);
+  let reads = 0;
+  const input = {
+    dataDir: directory,
+    attemptId: "attempt",
+    canReview: true,
+    environmentId: "owned",
+    project: (id: string) => id === "bbp" ? { id: "bbp-bot", name: "BBP" } : undefined,
+    projection: async (id: string) => {
+      assert.equal(id, "bbp-worker");
+      reads++;
+      return bbp;
+    },
+  };
+  assert.equal(await readHostUpdateDecision({ ...input, canReview: false }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, attemptId: "new-attempt" }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, environmentId: "another-host" }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, project: () => undefined }), null);
+  assert.equal(reads, 0);
+  assert.deepEqual(await readHostUpdateDecision(input), {
+    environmentId: "owned",
+    projectId: "bbp",
+    projectTitle: "BBP",
+    botId: "bbp-bot",
+    threadId: "bbp-worker",
+    threadTitle: "Check the roster",
+    requestId: "bbp-live-question",
+    kind: "user_input",
+  });
+  assert.equal(bbp.runtimeRequests[0].status, "pending");
+  assert.throws(() => updatePauseRuns(store, [main, bbp], config), HostUpdateBusyError);
+  bbp.runtimeRequests[0].status = "resolved";
+  assert.equal(await readHostUpdateDecision(input), null);
 });
 
 test("native restart edges rebind one original request and worker once without dispatching or completing it", (t) => {
