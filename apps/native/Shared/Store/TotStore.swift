@@ -713,7 +713,9 @@ final class TotStore {
     }
     var reconnectingConversation: Bool { conversationConnectionTitle != nil }
     var restoringHostUpdate: Bool { hostUpdateTracker.restoring }
-    var hostUpdateTitle: String? { hostUpdateTracker.title(phase: phase) }
+    var hostUpdateTitle: String? {
+        hostUpdateTracker.title(phase: phase, hasConnectionIssue: connectionIssue != nil)
+    }
 
     private func hostUpdateKey(_ record: ConnectionRecord) -> String {
         "Tot.fleetUpdate.\(record.instanceId).\(record.deviceId)"

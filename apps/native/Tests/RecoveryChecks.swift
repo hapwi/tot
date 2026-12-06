@@ -52,25 +52,43 @@ extension ProtocolChecks {
         var tracker = HostUpdateTracker()
         let installing = BackendClient.HostUpdateNotice.Request(id: "upd-1", version: "0.6.0-alpha.8", phase: .installing)
         tracker.restorePersisted(installing)
-        check(tracker.title(phase: "Connected") == nil,
-              "A persisted update record must not announce Updating your Tot host while connected.")
-        check(tracker.title(phase: "Reconnecting") == "Updating your Tot host",
-              "A persisted update record explains a real reconnect outage while the host restarts.")
+        check(tracker.title(phase: "Connected", hasConnectionIssue: false) == nil,
+              "A persisted update record must not announce Updating your Tot host on Main while connected.")
+        check(tracker.title(phase: "Paused", hasConnectionIssue: false) == nil,
+              "Backgrounding must not flash Updating your Tot host on Main.")
+        check(tracker.title(phase: "Disconnected", hasConnectionIssue: false) == nil)
+        check(tracker.title(phase: "Reconnecting", hasConnectionIssue: false) == "Updating your Tot host",
+              "A persisted installing record explains a real reconnect while the host restarts.")
         check(tracker.clearStalePersistedIfUnconfirmed(),
               "Unconfirmed persisted update state clears once live traffic arrives without a host-update notice.")
-        check(tracker.title(phase: "Reconnecting") == nil)
+        check(tracker.title(phase: "Reconnecting", hasConnectionIssue: true) == nil)
 
+        // Main-only connected sync control: a connected Main socket resync with a queued or downloading
+        // update must show "Syncing conversation…", never "Updating your Tot host".
+        let mainSyncTitle = ConnectionIssue.conversationTitle(
+            threadCurrent: false, hasThreadWindow: true, hostConnected: true,
+            restoredSnapshot: false, writeReady: true, issue: nil
+        )
+        check(mainSyncTitle == "Syncing conversation…")
         let downloading = BackendClient.HostUpdateNotice.Request(id: "upd-2", version: "0.6.0-alpha.9", phase: .downloading)
         let dlObs = tracker.observe(.init(instanceId: instance, request: downloading), expectedInstanceId: instance)
         check(dlObs.persistRequest == downloading && !dlObs.clearPersisted)
-        check(tracker.title(phase: "Connected") == nil,
-              "Downloading a host update while connected must not hijack connected sync banners.")
-        check(tracker.title(phase: "Reconnecting") == "Updating your Tot host")
+        check(tracker.title(phase: "Connected", hasConnectionIssue: false) == nil,
+              "Downloading a host update while connected must not hijack Main's sync banner.")
+        check(tracker.title(phase: "Paused", hasConnectionIssue: false) == nil,
+              "Backgrounding while downloading must not flash Updating your Tot host on Main.")
+        check(tracker.title(phase: "Reconnecting", hasConnectionIssue: false) == nil,
+              "Routine foreground resume without an outage must not flash Updating your Tot host while downloading.")
+        check((tracker.title(phase: "Connected", hasConnectionIssue: false) ?? mainSyncTitle) == "Syncing conversation…")
+        check(tracker.title(phase: "Reconnecting", hasConnectionIssue: true) == "Updating your Tot host",
+              "An actual connection failure while downloading reports the host update.")
 
+        // Genuine update transition control: live installing -> restart -> completed -> restored.
         let liveInstalling = BackendClient.HostUpdateNotice.Request(id: "upd-2", version: "0.6.0-alpha.9", phase: .installing)
         let instObs = tracker.observe(.init(instanceId: instance, request: liveInstalling), expectedInstanceId: instance)
         check(instObs.persistRequest == liveInstalling)
-        check(tracker.title(phase: "Connected") == "Updating your Tot host")
+        check(tracker.title(phase: "Connected", hasConnectionIssue: false) == "Updating your Tot host")
+        check(tracker.title(phase: "Reconnecting", hasConnectionIssue: true) == "Updating your Tot host")
 
         let wrongInstanceObs = tracker.observe(.init(instanceId: "other-instance", request: nil), expectedInstanceId: instance)
         check(!wrongInstanceObs.clearPersisted && tracker.current == liveInstalling)
@@ -79,13 +97,13 @@ extension ProtocolChecks {
         let doneObs = tracker.observe(.init(instanceId: instance, request: completed), expectedInstanceId: instance)
         check(doneObs.clearPersisted && doneObs.scheduleRefresh && doneObs.retrySocket,
               "Completed update must clear persisted state immediately so relaunch cannot resurrect installing.")
-        check(tracker.title(phase: "Connected") == "Restoring your conversation")
+        check(tracker.title(phase: "Connected", hasConnectionIssue: false) == "Restoring your conversation")
         let replayObs = tracker.observe(.init(instanceId: instance, request: liveInstalling), expectedInstanceId: instance)
         check(replayObs.persistRequest == nil && tracker.current == completed,
               "A stale repeat of a settled update must not re-enter Updating your Tot host.")
         check(tracker.markSnapshotReceived(forUpdateID: "upd-2"))
         check(tracker.finishRestoreIfReady(restoredSnapshot: false, hostConnected: true, projecting: false, conversationReady: true))
-        check(tracker.title(phase: "Connected") == nil && tracker.current == nil)
+        check(tracker.title(phase: "Connected", hasConnectionIssue: false) == nil && tracker.current == nil)
         print("Saved conversation: result restoration without a task list, secret and approval exclusion, host update state tracking, and actionable connection errors passed")
     }
 

@@ -118,12 +118,15 @@ struct HostUpdateTracker: Equatable, Sendable {
         return true
     }
 
-    func title(phase: String) -> String? {
-        guard let update = current, phase != "Pairing required" else { return nil }
+    func title(phase: String, hasConnectionIssue: Bool = false) -> String? {
+        guard let update = current,
+              !["Paused", "Disconnected", "Pairing required"].contains(phase) else { return nil }
         if update.phase == .completed { return "Restoring your conversation" }
         guard update.active else { return nil }
         if source == .live && update.phase == .installing { return "Updating your Tot host" }
-        if phase != "Connected" { return "Updating your Tot host" }
+        if phase != "Connected" && (update.phase == .installing || hasConnectionIssue) {
+            return "Updating your Tot host"
+        }
         return nil
     }
 }
