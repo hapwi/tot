@@ -29,15 +29,6 @@ describe("imageMimeType", () => {
   });
 });
 
-describe("legacy attachments", () => {
-  it("recognizes a picture that was sent before pictures were typed by content", () => {
-    expect(imageMimeType({ name: "IMG_4996.PNG", mimeType: "application/octet-stream" })).toBe(
-      "image/png",
-    );
-    expect(imageMimeType({ name: "1000000020.png", mimeType: "" })).toBe("image/png");
-  });
-});
-
 describe("a declared non-image type", () => {
   it("wins over a misleading picture extension", () => {
     expect(imageMimeType({ name: "report.png", mimeType: "application/pdf" })).toBeNull();

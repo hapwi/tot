@@ -1700,14 +1700,18 @@ fn settle_frames(rt: &mut Runtime<HarnessState>) {
 
 #[test]
 fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
-    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let slow_srv = slow.clone();
+    let (started, checking) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let hold_next_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hold_refresh = hold_next_refresh.clone();
     let (origin, requests) = spawn_http_server(move |req| {
         let inst = ("x-tot-instance".into(), "inst-42".into());
         let json_ct = ("Content-Type".into(), "application/json".into());
         let body = if req.path.starts_with("/api/desktop-updates?") {
-            if slow_srv.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(500));
+            if req.path.contains("refresh=1") && hold_refresh.swap(false, Ordering::SeqCst) {
+                started.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
             }
             json!({
                 "available": true,
@@ -1778,12 +1782,13 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
     let before = update_page_frame(&rt, band, true);
     let before_unfocused = update_page_frame(&rt, band, false);
 
-    slow.store(true, Ordering::SeqCst);
     let desktop_checks = |r: &Arc<Mutex<Vec<RecordedReq>>>| {
         r.lock().unwrap().iter().filter(|q| q.path.starts_with("/api/desktop-updates?") && q.path.contains("refresh=1")).count()
     };
     let checks_before = desktop_checks(&requests);
+    hold_next_refresh.store(true, Ordering::SeqCst);
     click_key(&mut rt, "client-updates-check");
+    checking.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(rt.state.surfaces.update_check_pending(), "the check is running");
     let mut pending_frames = 0;
     let start = Instant::now();
@@ -1815,9 +1820,12 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
             assert_eq!(update_page_frame(&rt, band, false), before_unfocused, "frame {pending_frames} changed while checking");
         }
         pending_frames += 1;
+        if pending_frames == 6 {
+            release.send(()).unwrap();
+        }
         thread::sleep(Duration::from_millis(15));
     }
-    assert!(pending_frames > 5, "the delayed mock kept the check running across frames");
+    assert!(pending_frames >= 6, "the check stays pending until the mock responds");
     rt.update(|s, _| { s.surfaces.poll(start.elapsed().as_secs_f64()); });
     settle_frames(&mut rt);
     assert_eq!(desktop_checks(&requests) - checks_before, 1, "one fresh check per click while pending");

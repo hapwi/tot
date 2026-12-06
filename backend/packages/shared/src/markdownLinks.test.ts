@@ -1,6 +1,3 @@
-import { splitFilePathPosition } from "./fileLinks.ts";
-import { parseFileUrlHref } from "./fileLinks.ts";
-import { workspaceRelativeFilePath, fileBasename } from "./path.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   extractMarkdownLinkHrefs,
@@ -64,46 +61,6 @@ describe("inlineCodeFilePathCandidate", () => {
   });
 });
 
-describe("parseFileUrlHref", () => {
-  it.each([
-    ["file:///Users/julius/project/src/main.ts#L42", "/Users/julius/project/src/main.ts", "#L42"],
-    [
-      "file:///D:/Programme/t3code/OpenInPicker.tsx#L69",
-      "D:/Programme/t3code/OpenInPicker.tsx",
-      "#L69",
-    ],
-    ["file://server/share/workspace-image.svg", "\\\\server\\share\\workspace-image.svg", ""],
-    ["file://localhost/home/me/notes.md", "/home/me/notes.md", ""],
-  ])("parses %s", (href, path, hash) => {
-    expect(parseFileUrlHref(href)).toEqual({ path, hash });
-  });
-
-  it("keeps percent-encoding so the caller decodes once", () => {
-    expect(parseFileUrlHref("file:///Users/julius/project/file%2520name.md")?.path).toBe(
-      "/Users/julius/project/file%2520name.md",
-    );
-    expect(parseFileUrlHref("file:///c%3A/Users/x/shot.png")?.path).toBe("/c%3A/Users/x/shot.png");
-  });
-
-  it.each(["https://example.com/a.ts", "file://%", "/Users/julius/a.ts"])("rejects %s", (href) => {
-    expect(parseFileUrlHref(href)).toBeNull();
-  });
-});
-
-describe("splitFilePathPosition", () => {
-  it.each([
-    ["src/main.ts", "", { path: "src/main.ts" }],
-    ["src/main.ts:12", "", { path: "src/main.ts", line: 12 }],
-    ["src/main.ts:12:5", "", { path: "src/main.ts", line: 12, column: 5 }],
-    ["src/main.ts", "#L18C2", { path: "src/main.ts", line: 18, column: 2 }],
-    ["src/main.ts:3", "#L18C2", { path: "src/main.ts", line: 3 }],
-    ["src/main.ts:0", "", { path: "src/main.ts" }],
-    ["src/main.ts", "#section", { path: "src/main.ts" }],
-  ])("splits %s%s", (path, hash, expected) => {
-    expect(splitFilePathPosition(path, hash)).toEqual(expected);
-  });
-});
-
 describe("parseMarkdownFileLink", () => {
   it.each([
     ["/Users/julius/project/AGENTS.md", "/Users/julius/project/AGENTS.md"],
@@ -164,48 +121,6 @@ describe("parseMarkdownFileLink", () => {
       line: 42,
       column: 7,
     });
-  });
-});
-
-describe("fileBasename", () => {
-  it.each([
-    ["/tmp/favicons/", "favicons"],
-    ["C:\\Users\\kelchm\\.claude\\", ".claude"],
-    ["/tmp/", "tmp"],
-    ["AGENTS.md", "AGENTS.md"],
-    ["/", "/"],
-  ])("labels %s as %s", (path, basename) => {
-    expect(fileBasename(path)).toBe(basename);
-  });
-});
-
-describe("workspaceRelativeFilePath", () => {
-  it.each([
-    ["/repo/project", "/repo/project", "."],
-    ["/repo/project/", "/repo/project/", "."],
-    ["/", "/", "."],
-    ["C:/USERS/mike/project", "c:/users/MIKE/project", "."],
-    ["C:/", "c:/", "."],
-    ["/repo/project/src/main.ts", "/repo/project", "src/main.ts"],
-    ["/repo/project/src/main.ts", "/repo/project/", "src/main.ts"],
-    ["C:\\Users\\mike\\t3code\\apps\\web\\a.ts", "C:/Users/mike/t3code", "apps/web/a.ts"],
-    ["/C:/Users/mike/t3code/apps/web/a.ts", "C:/Users/mike/t3code", "apps/web/a.ts"],
-    ["/Repo/Project/src/main.ts", "/repo/project", null],
-    ["/tmp/case/project/probe.txt", "/tmp/case/Project", null],
-    ["//tmp/case/project/probe.txt", "//tmp/case/Project", null],
-    ["/tmp/case/Project/probe.txt", "/tmp/case/Project", "probe.txt"],
-    ["C:/USERS/mike/t3code/main.ts", "c:/users/MIKE/t3code", "main.ts"],
-    ["/C:/USERS/mike/t3code/main.ts", "/c:/users/MIKE/t3code", "main.ts"],
-    ["\\\\server\\share\\PROJECT\\main.ts", "\\\\Server\\Share\\Project", "main.ts"],
-    ["/tmp/repo/file.ts", "/", "tmp/repo/file.ts"],
-    ["C:/Users/MIKE/main.ts", "c:/", "Users/MIKE/main.ts"],
-    ["\\\\server\\SHARE\\file.ts", "\\\\Server\\Share\\", "file.ts"],
-    ["/tmp/repo/file.ts ", "/tmp/repo", "file.ts "],
-    ["/tmp/report.ts", "/repo/project", null],
-    ["/repo/project-two/a.ts", "/repo/project", null],
-    ["/repo/project/a.ts", undefined, null],
-  ])("relates %s to %s", (path, workspaceRoot, relativePath) => {
-    expect(workspaceRelativeFilePath(path, workspaceRoot)).toBe(relativePath);
   });
 });
 

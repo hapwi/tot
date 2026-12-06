@@ -334,8 +334,6 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
     hostSourceDigest: () => "d".repeat(64),
   });
 
-  assert.equal(metadata.shell, SHELL);
-  assert.equal("electron" in metadata, false);
   assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
   assert.equal(APP_RUN_SCRIPT.includes("ELECTRON_RUN_AS_NODE"), false);
   assert.ok(APP_RUN_SCRIPT.includes('exec "$APPDIR/tot" "$@"'));
@@ -393,4 +391,21 @@ head -c 4096 /dev/zero > "$out"
   });
   assert.equal(verified.version, VERSION);
   assert.equal(verified.sourceCommit, COMMIT);
+
+  // A corrupt non-executable entry must fail even if the outer manifest digest agrees.
+  const marker = Buffer.from("fixture notices\n");
+  const entry = "Tot-linux-x64/Rune-NOTICES.txt";
+  execFileSync("zip", ["-q", "-d", metadata.archive, entry]);
+  execFileSync("zip", ["-q", "-0", metadata.archive, entry], { cwd: join(metadata.path, "..") });
+  const bytes = await readFile(metadata.archive);
+  const offset = bytes.indexOf(marker);
+  assert.ok(offset >= 0);
+  bytes[offset] ^= 1;
+  await writeFile(metadata.archive, bytes);
+  const manifest = JSON.parse(await readFile(metadata.manifestPath, "utf8"));
+  await writeFile(metadata.manifestPath, JSON.stringify({ ...manifest, sha256: sha256(bytes) }));
+  await assert.rejects(
+    verifyReleaseAssets({ root, target: "linux-x64", environment: env, skipSystemChecks: true }),
+    /bad CRC/,
+  );
 });

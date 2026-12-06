@@ -5,7 +5,7 @@ import {
   type CompanionChoices,
   type CompanionColor,
 } from "../../../src/shared/companion.ts";
-import { apiFetch } from "./machines";
+import { apiFetch } from "./machines.ts";
 
 export type ModelOptionChoice = {
   id: string;
