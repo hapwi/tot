@@ -108,9 +108,12 @@ export function makeAssistantStreamingFilter(mode: ResponseStreamingMode) {
       return event;
     }
     if (mode === "turn") return null;
-    // Codex has already coalesced assistant text by item before it reaches persistence.
-    if (event.driver === "codex" && (event.type === "message.updated" ||
-      (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"))) return event;
+    // These adapters coalesce assistant text by item before it reaches persistence.
+    if (
+      (event.driver === "codex" || event.driver === "claude") &&
+      (event.type === "message.updated" ||
+        (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"))
+    ) return event;
     const previous = delivered.get(key);
     if (previous && now - previous.at < 400) return null;
     const { ready } = splitBufferedAssistantText(text);

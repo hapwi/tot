@@ -11,6 +11,7 @@ pub(crate) const MAIN: u8 = 1;
 pub(crate) const PROJECTS: u8 = 2;
 pub(crate) const THREADS: u8 = 4;
 pub(crate) const ACTIVITY: u8 = 8;
+pub(crate) const MAIN_STATUS: u8 = 16;
 
 #[derive(Default)]
 struct Pending {
@@ -168,12 +169,12 @@ impl ChatUpdates {
                             continue;
                         }
                         let flags = match line {
-                            "data: main" => MAIN,
+                            "data: main" => MAIN | MAIN_STATUS,
                             "data: threads" => THREADS,
                             "data: projects" => PROJECTS | THREADS,
                             "data: activity" => ACTIVITY,
-                            "data: ready" => MAIN | PROJECTS | THREADS | ACTIVITY,
-                            "data: both" => MAIN | PROJECTS | THREADS,
+                            "data: ready" => MAIN | MAIN_STATUS | PROJECTS | THREADS | ACTIVITY,
+                            "data: both" => MAIN | MAIN_STATUS | PROJECTS | THREADS,
                             _ => continue,
                         };
                         if line == "data: threads" {
@@ -203,7 +204,7 @@ impl ChatUpdates {
     }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
     pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
-    pub(crate) fn pending(&self) -> bool {
-        self.0.flags.load(Ordering::Acquire) != 0
+    pub(crate) fn pending(&self, flags: u8) -> bool {
+        self.0.flags.load(Ordering::Acquire) & flags != 0
     }
 }

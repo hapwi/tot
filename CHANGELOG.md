@@ -20,11 +20,14 @@
 
 ### Chat and work
 
+- Long persona and project conversations load earlier messages faster. Worker catch-up reads skip unrelated history, and Main restores published replies without loading a full conversation projection.
 - Main Tot waits for its own project controls when starting a Codex session. If the connection fails, it reports the connection error instead of answering without those controls.
 - Project bots can carry your original approval into the next step on the same worker after it reports completion.
 - Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
 - You can rename a routine even when its project is unavailable.
 - Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
+- Claude replies start appearing before each block finishes. On desktop, Main chat updates more often during replies.
+- Project routines can watch specific local files without running a bot until their contents or presence change. Signed GitHub webhooks can trigger project routines for matching pushes and issues.
 
 ### iPhone development build
 

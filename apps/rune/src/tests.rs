@@ -2972,6 +2972,7 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         s.catalog.ordered_chat_delivery = true;
         s.next_read = f64::MAX;
         s.history_loaded = true;
+        if s.page == Page::Main { s.next_chat_update = f64::MAX; }
         let (release, blocked) = mpsc::channel::<()>();
         s.refresh.request(move || {
             let _ = blocked.recv();
@@ -3130,6 +3131,20 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
             drop(send);
             pump(&mut rt, "authorized history after scoped disconnect", |s| s.messages.len() == 2);
             assert_eq!(rt.state.messages[1].text, "The queue is clear.");
+        } else {
+            let (reconnect, events) = mpsc::channel();
+            {
+                let mut host = host.lock().unwrap();
+                host.chat_events = Some(events);
+                host.history.last_mut().unwrap()["text"] = json!("The final reply after reconnect.");
+            }
+            reconnect.send("ready").unwrap();
+            drop(send);
+            pump(&mut rt, "authorized Main history after reconnect", |s| {
+                s.messages.iter().any(|m| m.id.as_deref() == Some("stream-reply")
+                    && m.text == "The final reply after reconnect." && !m.streaming)
+            });
+            assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
         }
         assert_eq!(host.lock().unwrap().sends.len(), 1);
         eprintln!("{page:?} first layout={bubble_ms:.2}ms, POST observed={post_ms:.2}ms, ack observed={accepted_ms:.2}ms");

@@ -116,6 +116,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import { readHandoffRuns } from "./orchestration-v2/HandoffRuns.ts";
+import { readMainPublicFacts } from "./orchestration-v2/MainPublicFacts.ts";
 import { readProjectActivity } from "./orchestration-v2/ProjectActivity.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import { includeProjectBotAssignmentInputs, includeProjectBotCompletions } from "./orchestration-v2/ProjectBotCompletionProjection.ts";
@@ -1875,6 +1876,16 @@ const layerWsRpc = (
             Effect.mapError((cause) =>
               new OrchestrationV2GetShellSnapshotError({
                 message: "Tot could not read the registered projects' run history.",
+                cause,
+              }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.mainPublicFacts]: (input) =>
+          readMainPublicFacts(sql, input).pipe(
+            Effect.mapError((cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: "Tot could not restore published Main conversation facts.",
                 cause,
               }),
             ),

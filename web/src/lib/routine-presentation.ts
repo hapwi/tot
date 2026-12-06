@@ -44,6 +44,8 @@ function clock(timeOfDay: string) {
 export function cadence(schedule: RoutineSchedule, timeZone: string) {
   if (schedule.type === "provider_reset")
     return `${schedule.instanceId} · ${schedule.delayMinutes ? `${schedule.delayMinutes} min after` : "At"} ${schedule.windowId} reset`;
+  if (schedule.type === "file_watch")
+    return `File watch · ${schedule.paths.length} ${schedule.paths.length === 1 ? "path" : "paths"} · ${every(schedule.everyMs)} · ${schedule.maxRunsPerDay}/day`;
   if (schedule.type === "event")
     return `${schedule.event.replaceAll("-", " ")}${schedule.dataFilter ? ` · ${schedule.dataFilter.field} = ${JSON.stringify(schedule.dataFilter.equals)}` : ""} · ${schedule.maxRunsPerDay}/day${schedule.repository ? ` · ${schedule.repository}` : ""}${schedule.branch ? ` · ${schedule.branch}` : ""}`;
   if (schedule.type === "once")
@@ -78,6 +80,7 @@ export function scheduledTiming({ schedule, enabled, nextRunAt, timeZone }: Rout
     timeZone,
   });
   if (schedule.type === "once") return `Once · ${date}`;
+  if (schedule.type === "file_watch") return `${rule} · Next check ${date}`;
   const frequency = schedule.type === "fixed_time" ? days(schedule.weekdays) : rule;
   return `${frequency} · Next ${date}`;
 }
