@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.0.0
+
 ### Chat
 
 - Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
