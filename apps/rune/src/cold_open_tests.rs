@@ -216,6 +216,62 @@ fn drive(
 }
 
 #[test]
+fn windowed_main_restores_the_same_rows_after_project_switch() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") {
+            let messages: Vec<_> = (0..50).map(|index| json!({
+                "role": "assistant", "id": format!("reply-{index}"),
+                "text": format!("Main marker {index:02}\n\n{}",
+                    "A synthetic paragraph with a **decision**. ".repeat(4 + index % 9))
+            })).collect();
+            ("200 OK", json!({"messages": messages}).to_string())
+        } else {
+            fixture_response(path)
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, start, "windowed Main at the latest reply", |rt| {
+        rt.state.catalog_loaded && rt.state.transcript_opening.is_none()
+            && rt.state.transcript_scroll.get().is_some_and(TranscriptScroll::at_end)
+    });
+    assert!(find(&rt, "entry/reply-49").is_some());
+    assert!(find(&rt, "entry/reply-0").is_none(), "cold Main must not mount offscreen rows");
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    let visible_rows = |rt: &Runtime<State>| {
+        rt.elements().into_iter().filter_map(|row| {
+            let id = row.key.as_deref()?.strip_prefix("entry/reply-")?.parse::<usize>().ok()?;
+            (row.visible[3] > 1. && !row.exiting).then_some((id, row.rect[1] - y))
+        }).collect::<Vec<_>>()
+    };
+    for _ in 0..8 {
+        rt.wheel(x + w / 2., y + h / 2., 200.);
+        rt.frame(start.elapsed().as_secs_f64());
+    }
+    let before = visible_rows(&rt);
+    assert!(rt.state.away_from_latest && !before.is_empty() && before.last().unwrap().0 < 49);
+    let before_y = rt.state.transcript_scroll.get().unwrap().offset;
+    press(&mut rt, "project/project");
+    drive(&mut rt, Instant::now(), "project history", |rt| {
+        matches!(rt.state.page, Page::Project(_)) && rt.state.transcript_opening.is_none() && rt.state.history_loaded
+    });
+    press(&mut rt, "main");
+    drive(&mut rt, Instant::now(), "restored Main", |rt| {
+        rt.state.page == Page::Main && rt.state.transcript_opening.is_none()
+    });
+    let after = visible_rows(&rt);
+    let after_y = rt.state.transcript_scroll.get().unwrap().offset;
+    println!("Main visible rows {before:?} at {before_y} before, {after:?} at {after_y} after");
+    assert_eq!(before.iter().map(|row| row.0).collect::<Vec<_>>(), after.iter().map(|row| row.0).collect::<Vec<_>>());
+    assert!(before.iter().zip(after).all(|(before, after)| (before.1 - after.1).abs() <= 2.));
+}
+
+#[test]
 fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
         if path.contains("beforePosition=100") {
