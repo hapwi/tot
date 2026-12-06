@@ -57,6 +57,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { readHostUpdateDecision } from "./chat/update-decision.ts";
 import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
 import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
@@ -1351,8 +1352,32 @@ const server = createServer(async (req, res) => {
         }
       })));
     }
-    if (req.method === "GET" && url.pathname === "/api/host-app-update")
-      return json(res, 200, hostAppUpdates.view());
+    if (req.method === "GET" && url.pathname === "/api/host-app-update") {
+      const view = hostAppUpdates.view();
+      if (!deviceControls || view.request?.phase !== "error" ||
+          url.searchParams.get("reviewDecision") !== "1")
+        return json(res, 200, view);
+      res.setHeader("Cache-Control", "no-store");
+      const decision = await readHostUpdateDecision({
+        dataDir,
+        attemptId: view.request.id,
+        canReview: deviceControls,
+        environmentId: store.get("chat-t3-runtime")?.environmentId,
+        project: id => actAs.projectBots().find(bot => bot.projectId === id),
+        projection: threadId => threadUpdateRpc.request("orchestration.getThreadProjection", { threadId }),
+      }).catch(() => null);
+      // The request can change while the native projection is in flight.
+      const live = hostAppUpdates.view();
+      const deviceId = access.device?.deviceId;
+      const device = deviceId ? pairing.devices().find(item => item.deviceId === deviceId) : undefined;
+      const stillAuthorized = hostControls || (pairing.active(device) &&
+        device.tokenHash === access.device?.tokenHash &&
+        PAIRING_SCOPES.every(scope => device.scopes.includes(scope)));
+      return json(res, 200, decision && live.request?.id === view.request.id &&
+        live.request.phase === "error" && stillAuthorized &&
+        decision.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? { ...live, blockingDecision: decision } : live);
+    }
     if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
       return json(res, 200, {
         instanceId: pairing.instanceId,

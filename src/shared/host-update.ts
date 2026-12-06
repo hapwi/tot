@@ -1,5 +1,19 @@
 /** An owned host can retry at an idle boundary without interrupting its current turn. */
-export class HostUpdateBusyError extends Error {}
+export class HostUpdateBusyError extends Error {
+  readonly decision?: HostUpdateDecisionRef;
+
+  constructor(message: string, decision?: HostUpdateDecisionRef) {
+    super(message);
+    this.decision = decision;
+  }
+}
+
+export type HostUpdateDecisionRef = {
+  environmentId: string;
+  projectId: string;
+  threadId: string;
+  requestId: string;
+};
 
 export type HostInstallResult = {
   origin: string;

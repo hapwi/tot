@@ -7,12 +7,15 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
-import { HostUpdateBusyError } from "../src/shared/host-update.ts";
+import { HostUpdateBusyError, type HostUpdateDecisionRef } from "../src/shared/host-update.ts";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A Linux host on its systemd units, opened for the first time by an app that supervises it. */
-async function fixture(t: test.TestContext, options: { failInstall?: boolean } = {}) {
+async function fixture(t: test.TestContext, options: {
+  failInstall?: boolean;
+  blockingDecision?: HostUpdateDecisionRef;
+} = {}) {
   const home = await mkdtemp(join(tmpdir(), "tot-host-supervised-"));
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "linux" });
@@ -73,6 +76,8 @@ async function fixture(t: test.TestContext, options: { failInstall?: boolean } =
   const store = new Store(dataDir);
   store.set("coordinator-backend", "tot-t3");
   store.set("chat-t3-runtime", { baseDir: join(dataDir, "chat/backend-data") } as never);
+  if (options.blockingDecision)
+    store.set("host-app-update", { request: { id: "attempt", version: "0.17.0", phase: "installing" } });
   store.db.close();
 
   const calls: string[] = [];
@@ -117,6 +122,8 @@ async function fixture(t: test.TestContext, options: { failInstall?: boolean } =
         throw new HostUpdateBusyError("A native run is active.");
       // The pause is sealed through the engine's own (legacy) manager.
       calls.push(`boundary:${process.env.TOT_SUPERVISOR ? "supervised" : "legacy"}`);
+      if (!forQuit && options.blockingDecision)
+        throw new HostUpdateBusyError("A decision is pending.", options.blockingDecision);
     }
     async install() {
       calls.push("engine-install");
@@ -226,6 +233,25 @@ test("a failed move restarts the systemd host and keeps its units", async (t) =>
     "tot-local.service",
   ]);
   assert.deepEqual(await readdir(join(f.base, "releases")), ["0.16.3-old", "0.17.0-aaaaaaaaaaaa"]);
+});
+
+test("a pending decision defers installation and records only the attempted update's review identity", async (t) => {
+  const decision = {
+    environmentId: "same-chat", projectId: "bbp", threadId: "bbp-worker", requestId: "bbp-question",
+  };
+  const f = await fixture(t, { blockingDecision: decision });
+  await mkdir(f.supervisor, { recursive: true });
+  await writeFile(join(f.supervisor, "tot-local.service.json"),
+    await readFile(f.legacy["tot-local.service"]));
+  f.state["legacy:tot-local.service"] = f.state["legacy:tot-chat.service"] = "inactive";
+  f.state["supervised:tot-local.service"] = f.state["supervised:tot-chat.service"] = "active";
+  const result = await f.installHost(f.bundle);
+  assert.deepEqual(result.deferred, { version: "0.17.0", reason: "A decision is pending." });
+  assert.deepEqual(JSON.parse(await readFile(join(f.home, "tot/host-update-decision.json"), "utf8")),
+    { attemptId: "attempt", ...decision });
+  assert.equal(f.state["supervised:tot-local.service"], "active");
+  assert.equal(f.state["supervised:tot-chat.service"], "active");
+  assert.ok(!f.calls.includes("engine-install"));
 });
 
 test("host quit leaves active work alone and restores intake if an input races the first check", async (t) => {

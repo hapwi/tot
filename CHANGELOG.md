@@ -8,6 +8,7 @@
 
 ### Desktop
 
+- When a pending decision blocks a host update, the Updates panel shows its project and thread and offers a shortcut to review it.
 - Preparing another Linux update no longer removes the AppImage you already verified. If the files are missing, Settings offers to download them again.
 - Host updates distinguish a pending provider decision from a thread that is still pausing.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.

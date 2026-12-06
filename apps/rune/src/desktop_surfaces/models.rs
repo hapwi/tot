@@ -1642,6 +1642,21 @@ pub struct HostUpdateView {
     pub reason: Option<String>,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
+    #[serde(default)]
+    pub(crate) blocking_decision: Option<HostUpdateDecision>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostUpdateDecision {
+    pub environment_id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub bot_id: String,
+    pub thread_id: String,
+    pub thread_title: String,
+    pub request_id: String,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
