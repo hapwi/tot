@@ -2155,7 +2155,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
             (id1.as_str(), "working", None),
             (id2.as_str(), "queued", Some("Queued")),
             (id2.as_str(), "starting", Some("Starting")),
-            (id2.as_str(), "working", Some("Working")),
+            (id2.as_str(), "working", Some("Tot is working")),
         ] {
             rt.state.recent_loaded(HistoryPage {
                 earlier_conversation: None,
@@ -2187,12 +2187,8 @@ fn assert_main_prompt_pending(rt: &Runtime<State>) {
     assert!(elements.iter().all(|e| e.exiting || !matches!(
         e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
     )), "routine delivery status must not be visible");
-    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
-    assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
-        "1 worker in progress, Message pending. Inspect work in flight"
-    } else {
-        "Message pending"
-    }));
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity")).unwrap();
+    assert_eq!(card.label.as_deref(), Some("Message pending"));
 }
 
 #[test]
@@ -2343,10 +2339,10 @@ fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
     let indicator = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("composer-activity"))
+        .find(|e| e.key.as_deref() == Some("composer-bot-activity"))
         .expect("activity missing on active running thread");
     assert_eq!(indicator.role, "status");
-    assert!(indicator.label.as_deref().unwrap_or("").contains("Working"));
+    assert!(indicator.label.as_deref().unwrap_or("").ends_with("is working"));
 
     // Pending, paused, stopped, and idle threads NEVER show working-indicator.
     for page in [
@@ -2850,6 +2846,7 @@ struct AttachmentHost {
     sends: Vec<(String, Value)>,
     discards: Vec<String>,
     fail_sends: usize,
+    fail_uploads: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
     project_history_reads: usize,
@@ -2973,13 +2970,19 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         let reply = json!({"id":id,"type":kind,"name":name,"mimeType":mime,
                             "sizeBytes":body.len(),"url":format!("/api/photo?id={id}")});
                         h.uploads.push((id, name, mime, body));
-                        ("201 Created", reply)
+                        if h.fail_uploads > 0 {
+                            h.fail_uploads -= 1;
+                            ("503 Unavailable", json!({"error":"Upload interrupted."}))
+                        } else {
+                            ("201 Created", reply)
+                        }
                     }
                     "/api/photo/discard" => {
                         let input: Value = serde_json::from_slice(&body).unwrap();
                         h.discards.push(input["id"].as_str().unwrap().to_owned());
                         ("200 OK", json!({"ok":true}))
                     }
+                    "/api/workbench/client" => ("200 OK", json!({"clientToken":"fixture-window"})),
                     route @ ("/api/message" | "/api/project-chat/photo-message" | "/api/project-chat/message" | "/api/agent/native-control") => {
                         let input: Value = serde_json::from_slice(&body).unwrap();
                         if route == "/api/agent/native-control" && input["action"] != "follow-up" {
@@ -3899,6 +3902,151 @@ fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
     let h = fixture.lock().unwrap();
     assert_eq!(h.uploads[0].1, "Pasted image.png");
     assert_eq!(h.uploads[0].3, image.png());
+}
+
+#[test]
+fn composer_clipboard_paste_folds_exact_text_and_retries_as_a_draft_file() {
+    use std::sync::{Arc, Mutex};
+    for (page, size, route) in [
+        (Page::Main, (1180., 760.), "/api/message"),
+        (Page::Project("project".into()), (430., 740.), "/api/project-chat/photo-message"),
+    ] {
+        let fixture = Arc::new(Mutex::new(AttachmentHost { fail_uploads: 1, ..Default::default() }));
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.next_read = f64::MAX;
+        s.page = page.clone();
+        s.editor = TextEdit::new("before old after");
+        let mut rt = Runtime::new(s, view, size, Env::new(false, 1.));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        rt.update(|s, tx| {
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        // 32 KiB minus one byte stays inline, despite using more bytes than the draft's UTF-16 limit.
+        let below = format!("{}a", "é".repeat(16_383));
+        rt.paste(below.clone());
+        rt.frame(0.);
+        assert_eq!(rt.state.editor.text, format!("before {below} after"));
+        assert!(rt.state.attachments.entries(&page).is_empty());
+        rt.update(|s, tx| {
+            s.editor = TextEdit::new("before old after");
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        let exact = format!("{}\r\n\t ", "é🙂".repeat(5_460) + "  é");
+        assert_eq!(exact.len(), 32 * 1024);
+        rt.paste(exact.clone());
+        rt.frame(0.);
+        assert_eq!(rt.state.editor.text, "before old after");
+        assert_eq!(rt.state.editor.selected(), "old");
+        let id = rt.state.attachments.entries(&page)[0].id.clone();
+        pump(&mut rt, "failed text upload", |s| s.attachments.entries(&page)[0].error().is_some());
+        assert!(!rt.state.send(), "failed upload must hold the whole message");
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(format!("retry-attachment/{id}"), true));
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        pump(&mut rt, "retried text upload", |s| s.attachments.all_ready(&page));
+        {
+            let host = fixture.lock().unwrap();
+            assert_eq!(host.uploads.len(), 2);
+            for (_, name, mime, body) in &host.uploads {
+                assert_eq!(name, "pasted-text.txt");
+                assert_eq!(mime, "text/plain;charset=utf-8");
+                assert_eq!(body, exact.as_bytes());
+            }
+        }
+        rt.update(|_, tx| tx.focus("message", false));
+        rt.frame(0.);
+        rt.paste("x".repeat(crate::MAX_INLINE_MESSAGE_UNITS));
+        rt.frame(0.);
+        assert_eq!(rt.state.attachments.entries(&page)[1].name, "pasted-text-2.txt");
+        pump(&mut rt, "second text upload", |s| s.attachments.all_ready(&page));
+        settle(&mut rt);
+        let removed = rt.state.attachments.entries(&page)[1].id.clone();
+        press(&mut rt, &format!("remove-attachment/{removed}"));
+        pump(&mut rt, "unused upload discard", |_| !fixture.lock().unwrap().discards.is_empty());
+        assert_eq!(rt.state.attachments.entries(&page).len(), 1);
+        rt.update(|s, tx| {
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        rt.paste("café");
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        pump(&mut rt, "send using existing draft attachment route", |_| !fixture.lock().unwrap().sends.is_empty());
+        let host = fixture.lock().unwrap();
+        assert_eq!(host.discards, ["photo-3"]);
+        assert_eq!(host.sends[0].0, route);
+        assert_eq!(host.sends[0].1["text"], "before café after");
+        assert_eq!(host.sends[0].1["photos"], json!(["photo-2"]));
+    }
+}
+
+#[test]
+fn composer_clipboard_paste_cannot_upload_without_write_permission() {
+    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.can_chat = false;
+    let mut rt = Runtime::new(s, view, (430., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    rt.paste("ü".repeat(20_000));
+    settle(&mut rt);
+    assert!(find(&rt, "message").is_none());
+    assert!(rt.state.editor.text.is_empty());
+    assert!(rt.state.attachments.entries(&Page::Main).is_empty());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
+}
+
+#[test]
+fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
+    for (page, size, dark) in [
+        (Page::Main, (1180., 740.), true),
+        (Page::Project("project".into()), (430., 740.), false),
+    ] {
+        for reduced in [false, true] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.page = page.clone();
+            let mut rt = Runtime::new(s, view, size, Env::new(dark, 1.));
+            rt.set_system_reduced_motion(reduced);
+            settle(&mut rt);
+            press(&mut rt, "message");
+            let [x, y, w, h] = find(&rt, "composer").unwrap();
+            let within = |rt: &Runtime<State>| {
+                if let Some([left, top, width, height]) = find(rt, "composer-send-face") {
+                    assert!(left >= x && left + width <= x + w + 0.5
+                        && top >= y && top + height <= y + h + 0.5, "{size:?} {reduced}: {left} {top}");
+                }
+            };
+            assert!(find(&rt, "send-button").is_none());
+            rt.key(KeyEvent { key: Key::Text("a".into()), mods: Default::default() });
+            rt.frame(0.);
+            let first = find(&rt, "composer-send-face").unwrap();
+            within(&rt);
+            for _ in 0..18 {
+                rt.frame(1. / 60.);
+                within(&rt);
+            }
+            let last = find(&rt, "composer-send-face").unwrap();
+            if reduced { assert_eq!(first, last); }
+            else { assert!((1. ..=10.).contains(&(first[0] - last[0])), "{first:?} → {last:?}"); }
+            rt.key(KeyEvent { key: Key::Backspace, mods: Default::default() });
+            rt.frame(0.);
+            for _ in 0..18 {
+                within(&rt);
+                assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("send-button")).all(|e| e.exiting && e.inert));
+                rt.frame(1. / 60.);
+            }
+            assert!(find(&rt, "send-button").is_none());
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+        }
+    }
 }
 
 #[test]

@@ -18,6 +18,9 @@ const PHOTO: Icon = crate::hugeicons::IMAGE;
 const FILE: Icon = crate::hugeicons::FILE;
 const REMOVE: Icon = crate::hugeicons::CANCEL;
 
+// T3 Checker folds at 32 KiB of UTF-8, even when the text would fit inline.
+const PASTED_TEXT_ATTACHMENT_BYTES: usize = 32 * 1024;
+
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {
     if s.page == crate::Page::Main && s.surfaces.composer_model_switching { return false; }
@@ -26,17 +29,68 @@ pub(crate) fn send_ready(s: &State) -> bool {
     if files && !s.attachments.all_ready(&s.page) {
         return false;
     }
-    (!text.is_empty() || files) && text.chars().count() <= 20000
+    (!text.is_empty() || files) && text.encode_utf16().count() <= crate::MAX_INLINE_MESSAGE_UNITS
 }
 
-/// Stage the image separately and let Rune insert the plain text with native caret and undo.
-pub(crate) fn paste_image(s: &mut State, content: &rune::ClipboardContent, _: &mut rune::Tx) -> bool {
+fn paste_exceeds_inline_limit(s: &State, text: &str) -> bool {
+    let editor_units = s.editor.text.encode_utf16().count() - s.editor.selected().encode_utf16().count();
+    let reference_units = s.references.get(&s.page).into_iter().flatten()
+        .map(|reference| reference.encode_utf16().count() + 2).sum::<usize>();
+    editor_units + reference_units + text.encode_utf16().count() > crate::MAX_INLINE_MESSAGE_UNITS
+}
+
+pub(super) fn paste(s: &mut State, content: &rune::ClipboardContent, _: &mut rune::Tx) -> bool {
+    if !s.can_chat { return true; }
+    let page = s.page.clone();
+    let text = content.text();
+    let exceeds_inline = paste_exceeds_inline_limit(s, text);
+    if !text.is_empty() && (text.len() >= PASTED_TEXT_ATTACHMENT_BYTES || exceeds_inline) {
+        let result = if s.accepts_attachments() {
+            s.attachments.add_pasted_text(page.clone(), text, &s.host, s.wake.as_ref())
+        } else {
+            Err("This conversation doesn’t accept attachments.".into())
+        };
+        match result {
+            Ok(()) => {
+                s.attachment_note = None;
+                if let Some(image) = content.image() {
+                    paste_image(s, image);
+                }
+                // The file lives in the strip. Keep the editor and its selection intact.
+                return true;
+            }
+            Err(reason) if exceeds_inline => {
+                s.attachment_note = Some((page, format!("Couldn’t attach pasted text. {reason}")));
+                return true;
+            }
+            Err(_) => {}
+        }
+    }
     if s.accepts_attachments() && let Some(image) = content.image() {
-        let page = s.page.clone();
-        s.attachment_note = s.attachments.add_png(page.clone(), "Pasted image.png", image.png().to_vec(), &s.host, s.wake.as_ref())
-            .map(|note| (page, note));
+        paste_image(s, image);
     }
     false
+}
+
+fn paste_image(s: &mut State, image: &rune::ClipboardImage) {
+    let page = s.page.clone();
+    s.attachment_note = s.attachments.add_png(page.clone(), "Pasted image.png", image.png().to_vec(), &s.host, s.wake.as_ref())
+        .map(|note| (page, note));
+}
+
+pub(super) fn paste_inline(s: &State, tx: &mut rune::Tx) {
+    let page = s.page.clone();
+    tx.read_clipboard(move |s: &mut State, content, tx| {
+        if s.page != page || !s.can_chat || tx.focused() != Some("message") || content.text().is_empty() {
+            return;
+        }
+        if paste_exceeds_inline_limit(s, content.text()) {
+            s.attachment_note = Some((page, "Pasted text is too large to keep inline. Paste normally to attach it.".into()));
+        } else {
+            s.attachment_note = None;
+            s.editor.paste(content.text());
+        }
+    });
 }
 
 /// The composer's Attach control opens the system picker for several files at once.
@@ -76,23 +130,22 @@ pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
 
 /// The composer and its inset share one drop target.
 pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) -> El {
-    if !s.accepts_attachments() {
-        return composer;
-    }
     let note = s
         .attachment_note
         .as_ref()
         .filter(|(page, _)| *page == s.page)
         .map(|(_, note)| note.as_str());
+    if !s.accepts_attachments() && note.is_none() { return composer; }
     let mut stack = col()
         .key("composer-files")
         .w(width)
         .items_center()
         .gap(6.)
         .on_drop_hover(|s: &mut State, over, tx| {
-            s.file_hover = over.then(|| (s.page.clone(), tx.drag_paths().map_or(0, |p| p.len())));
+            s.file_hover = (over && s.accepts_attachments()).then(|| (s.page.clone(), tx.drag_paths().map_or(0, |p| p.len())));
         })
         .on_drop_files(|s: &mut State, paths, tx| {
+            if !s.accepts_attachments() { return; }
             s.file_hover = None;
             #[cfg(not(target_os = "ios"))]
             tx.focus(super::composer_dictation::focus_key(s), false);
@@ -120,7 +173,8 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         stack = stack.child(chips);
     }
     if let Some(note) = note {
-        stack = stack.child(text(note.to_owned()).font(META).color(c.waiting).key("attachment-note").wrap());
+        stack = stack.child(text(note.to_owned()).font(META).color(c.waiting).key("attachment-note")
+            .role("status").wrap());
     }
     stack = stack.child(composer);
     if let Some((page, count)) = &s.file_hover && page == &s.page {
@@ -344,6 +398,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
                 .role("button")
                 .label(format!("Retry uploading {}", item.name))
                 .focusable(true)
+                .press_on_return()
                 .child(text("Retry").font(NAME).color(c.action))
                 .on_press(move |s: &mut State| {
                     let page = s.page.clone();

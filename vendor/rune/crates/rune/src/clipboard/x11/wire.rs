@@ -715,9 +715,9 @@ impl Backend for X11Board {
     }
 
     fn text(&mut self) -> Option<Zeroizing<String>> {
-        self.read_format(MIME_TEXT_UTF8)
-            .or_else(|| self.read_format(MIME_TEXT_PLAIN))
-            .and_then(|b| String::from_utf8(b).ok())
+        // GTK converts line endings for its MIME aliases, but not UTF8_STRING.
+        ["UTF8_STRING", MIME_TEXT_UTF8, MIME_TEXT_PLAIN].into_iter()
+            .find_map(|target| self.read_format(target).and_then(|bytes| String::from_utf8(bytes).ok()))
             .map(Zeroizing::new)
     }
 

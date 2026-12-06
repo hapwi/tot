@@ -1471,6 +1471,17 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             stick_bottom: false,
         });
 
+    let main_working = activity::main_bot_is_working(s);
+    if main_working {
+        list = list.child(well(row().key("flight-main-bot").w_full().max_w(720.)
+            .min_h(44.).px(12.).gap(9.).items_center(), c, 12.)
+            .role("status").label("Tot is working")
+            .child(mark(s, None, 20., c).a11y_hidden())
+            .child(label("Tot", LABEL, c.text).a11y_hidden())
+            .child(el().grow(1.))
+            .child(activity::working_glyph(&s.activity, 15., 16., "Working").a11y_hidden())
+            .child(label("Working", META, c.secondary).a11y_hidden()));
+    }
     let decisions = decisions::decision_section_themed(
         &s.decisions,
         &s.catalog,
@@ -1483,7 +1494,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     if let Some(section) = decisions {
         list = list.child(section);
     }
-    let mut groups = 0;
+    let mut groups = usize::from(main_working);
     if let Some(work) = unfinished.filter(|items| !items.is_empty()) {
         list = list.child(attention::section(s, work, c));
         groups += 1;
@@ -1512,12 +1523,11 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         }
     }
     for p in &s.catalog.project_bots {
-        let active: Vec<_> = p
-            .workers
-            .iter()
-            .filter_map(|w| Some((w, s.decisions.reconcile_run_activity(&w.thread_id, &w.run)?)))
+        let bot_status = activity::project_bot_status(s, p);
+        let active: Vec<_> = TeamRoster::new(s, p).workers.into_iter()
+            .filter_map(|(worker, status)| Some((worker, status?)))
             .collect();
-        if active.is_empty() && s.decisions.reconcile_channel_activity(p).is_none() {
+        if active.is_empty() && bot_status.is_none() {
             continue;
         }
         let mut lead = row()
@@ -1532,7 +1542,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             .hover_fill(c.hover)
             .cursor(Cursor::Pointer)
             .role("button")
-            .label(format!("Open {}", p.name))
+            .label(match bot_status {
+                Some(status) => format!("{}, {status}. Open project chat", p.name),
+                None => format!("Open {}", p.name),
+            })
             .focusable(true)
             .on_press({
                 let page = Page::Project(p.id.clone());
@@ -1549,11 +1562,9 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
             lead = lead.child(label(&active.len().to_string(), META, c.muted));
         }
         lead = lead.child(el().grow(1.));
-        // The project shows its own state only when no listed worker already carries it.
-        if let Some(state) = s.decisions.reconcile_channel_activity(p)
-            && !active.iter().any(|(_, st)| *st == state)
-        {
-            lead = lead.child(activity::status_slot(&s.activity, state, 15., 16., c));
+        if let Some(state) = bot_status {
+            lead = lead.child(activity::status_slot(&s.activity, state, 15., 16., c).a11y_hidden())
+                .child(label(state, META, c.secondary).a11y_hidden());
         }
         lead = lead.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
 
@@ -1573,7 +1584,8 @@ fn flight_view(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         groups += 1;
     }
 
-    if s.catalog_error.is_none() && let Some(workers) = &s.catalog.activity_workers {
+    if s.catalog_error.is_none() && s.catalog.activity_workers_current != Some(false)
+        && let Some(workers) = &s.catalog.activity_workers {
         let listed: std::collections::HashSet<_> = s.catalog.project_bots.iter()
             .flat_map(|p| p.workers.iter().map(|w| w.thread_id.as_str())).collect();
         let mut extra = well(col(), c, 12.).w_full().max_w(720.).padding(4.);
@@ -1807,8 +1819,10 @@ fn project_team(
                 .child(label("Project bot", META, c.muted)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
-    if let Some(state) = s.decisions.reconcile_channel_activity(p) {
-        bot = bot.child(activity::status_slot(&s.activity, state, 13., 16., c));
+    if let Some(state) = activity::project_bot_status(s, p) {
+        bot = bot.label(format!("{}, {state}. Open project chat", p.name))
+            .child(activity::status_slot(&s.activity, state, 13., 16., c).a11y_hidden())
+            .child(label(state, META, c.secondary).a11y_hidden());
     }
     if s.page == Page::Project(p.id.clone()) {
         bot = selected_fill(bot, c);
@@ -2624,7 +2638,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     );
     let header = header.child(header_col);
 
-    let activity = if compact || in_worker { None } else { composer_activity_card(s, &c, column) };
+    let activity = if compact || in_worker { None } else { composer_activity_cards(s, title, &c, column) };
     let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
     let activity_clearance = if reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
@@ -3154,7 +3168,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     if ready { c.on_action } else { c.muted },
                 )
             };
-            let mut send_face = el().size(30., 30.).center().radius(15.).fill(if ready {
+            let mut send_face = el().key("composer-send-face").size(30., 30.).center().radius(15.).fill(if ready {
                 c.action
             } else {
                 c.pill
@@ -3162,6 +3176,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
+            let send_motion = s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
                 None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
@@ -3175,6 +3190,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     })
                     .focusable(true)
                     .disabled(!ready)
+                    .press_on_return()
+                    .transition(if send_motion {
+                        rune::Transition::offset(9., 0.).combined(rune::Transition::opacity())
+                    } else {
+                        rune::Transition::none()
+                    })
+                    .transition_motion(
+                        if send_motion { rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.14, rune::Easing::EASE_IN).into() } else { rune::Anim::INSTANT },
+                    )
                     .child(send_face.child(send_icon))
                     .on_press_tx(|s: &mut State, tx| {
                         if s.send() {
@@ -3185,6 +3210,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 None => None,
             };
             let actions = row()
+                .key("composer-actions")
                 .items_center()
                 .self_end()
                 .children({
@@ -3193,7 +3219,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     #[cfg(target_os = "ios")]
                     { None::<El> }
                 })
-                .children(action);
+                .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
             let input_row = row()
                 .key("composer-input-row")
                 .w_full()
@@ -3224,10 +3250,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(c.text)
                         .placeholder(format!("Message {composer_title}"), c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
-                        .on_input_paste(composer_files::paste_image)
+                        .on_input_paste(composer_files::paste)
                         .on_input_key(|s: &mut State, ev, tx| {
                             #[cfg(target_os = "macos")]
                             if automatic_period(s, ev) { return true; }
+                            if ev.is_command('v') && ev.mods.shift && !ev.mods.alt {
+                                composer_files::paste_inline(s, tx);
+                                return true;
+                            }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
@@ -3252,7 +3282,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
-                .child(actions);
+                .child(actions)
+                // Anchor Send to the composer, not to the row that widens to make room for it.
+                .children(action.map(|button| button.pin(None, None, Some(4.), Some(0.))));
             #[cfg(not(target_os = "ios"))]
             let input_row = composer_dictation::recording_controls(s, &c).unwrap_or(input_row);
             let composer = col()
@@ -3413,56 +3445,50 @@ fn mini_chat_header(
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 
-fn composer_activity_card(s: &State, c: &Colors, column: f32) -> Option<El> {
+fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> Option<El> {
     let activity = activity::composer_activity(s);
     let worker_label = activity.worker_label();
     let reply = activity.reply_label();
-    let prompt_status = reply.or(activity.prompt_pending().then_some("Message pending"));
-    let status = match (&worker_label, prompt_status) {
-        (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
-        (Some(workers), None) => workers.clone(),
-        (None, Some(reply)) => reply.into(),
-        (None, None) => return None,
-    };
-
-    let mut card = row().key("composer-activity").max_w(column).h(ACTIVITY_CARD_HEIGHT)
-        .px(9.).gap(6.).items_center().radius(8.).continuous_corners()
-        .fill(c.composer.alpha(0.76)).border(1., c.edge_soft);
-    if activity.spinning() {
+    if worker_label.is_none() && reply.is_none() { return None; }
+    let surface = |key: &'static str| well(row().key(key).h(ACTIVITY_CARD_HEIGHT)
+        .px(9.).gap(6.).items_center(), c, 8.);
+    let bot = reply.map(|reply| {
+        let status = if reply == "Working" { format!("{title} is working") } else { reply.to_owned() };
+        let mut bot = surface("composer-bot-activity").shrink().min_w(0.)
+            .role("status").label(status.clone());
+        if reply != "Queued" {
+            bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
+        }
+        let key = if reply == "Working" { "working-indicator" } else { "composer-send-status" };
+        bot.child(label(&status, META, c.text).key(key)
+            .max_lines(1).shrink().min_w(0.).a11y_hidden())
+    });
+    let cards = row().key("composer-activity-slot").w(column).h(ACTIVITY_CARD_HEIGHT)
+        .gap(5.).items_center();
+    let Some(workers) = worker_label else { return Some(cards.children(bot)); };
+    let mut card = surface("composer-activity").max_w(column).shrink().min_w(0.);
+    if activity.has_workers() {
         card = card.child(activity::working_glyph(&s.activity, 14., 15., "Work in progress").a11y_hidden());
     }
-    if let Some(workers) = &worker_label {
-        let count = label(workers, META, c.secondary).max_lines(1);
-        let mut text = el().key("project-workers-indicator").shrink().min_w(0.).clip_rounded(0.).child(count);
-        if activity.has_workers() && s.activity.motion_allowed(s.surfaces.motion_enabled()) {
-            let sweep = |from, to| rune::LoopSpec::slide(2.7, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
-            text = text.child(
-                el().key("worker-count-sweep").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                    .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
-                    .child(el().w_full().h_full().looping(sweep(1., -1.))
-                        .child(label(workers, META, c.text.alpha(0.65)).max_lines(1))),
-            );
-        }
-        card = card.child(text.a11y_hidden());
+    let count = label(&workers, META, c.secondary).max_lines(1);
+    let mut text = el().key("project-workers-indicator").shrink().min_w(0.).clip_rounded(0.).child(count);
+    if activity.has_workers() && s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+        let sweep = |from, to| rune::LoopSpec::slide(2.7, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
+        text = text.child(
+            el().key("worker-count-sweep").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
+                .child(el().w_full().h_full().looping(sweep(1., -1.))
+                    .child(label(&workers, META, c.text.alpha(0.65)).max_lines(1))),
+        );
     }
-    if let Some(reply) = reply {
-        if worker_label.is_some() {
-            card = card.child(label("·", META, c.muted).a11y_hidden());
-        }
-        let key = if activity.reply == Some(crate::host::SendPhase::Working) {
-            "working-indicator"
-        } else {
-            "composer-send-status"
-        };
-        card = card.child(label(reply, META, c.text).key(key).max_lines(1).a11y_hidden());
-    }
+    card = card.child(text.a11y_hidden());
 
     match (activity.has_workers(), &s.page) {
         (true, Page::Main | Page::Project(_)) => {
             let project = matches!(s.page, Page::Project(_));
             let action = if project { "Open project team" } else { "Inspect work in flight" };
-            card = card.role("button").label(format!("{status}. {action}"))
-                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover.alpha(0.86))
+            card = card.role("button").label(format!("{workers}. {action}"))
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.well_hover)
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     if project {
                         open_team(s, tx);
@@ -3477,9 +3503,9 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> Option<El> {
                 card = card.has_popup(rune::HasPopup::Dialog);
             }
         }
-        _ => card = card.role("status").label(status),
+        _ => card = card.role("status").label(workers),
     }
-    Some(card)
+    Some(cards.child(card).children(bot))
 }
 
 fn user_text_bubble(

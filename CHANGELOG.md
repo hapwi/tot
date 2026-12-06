@@ -9,6 +9,8 @@
 ### Desktop
 
 - Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.
+- The send button slides a short distance inside the composer. Long clipboard text attaches as a text file, while short pastes stay inline.
+- Main and project chats show bot activity separately from worker activity on solid inset cards. The bot appears first in its activity list while working.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Project work

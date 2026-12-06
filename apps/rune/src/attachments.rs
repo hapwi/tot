@@ -29,15 +29,15 @@ pub enum DraftStatus {
 #[derive(Clone)]
 enum Source {
     File(PathBuf),
-    Screenshot { name: String, bytes: std::sync::Arc<Vec<u8>> },
+    Bytes { name: String, mime: &'static str, bytes: std::sync::Arc<Vec<u8>> },
 }
 
 impl Source {
     fn upload(self, host: &Host) -> Result<Attachment, String> {
         match self {
             Self::File(path) => host.upload_attachment(&path),
-            Self::Screenshot { name, bytes } => host.upload_attachment_bytes(
-                &name, "image/png", bytes.as_ref().clone(),
+            Self::Bytes { name, mime, bytes } => host.upload_attachment_bytes(
+                &name, mime, bytes.as_ref().clone(),
             ),
         }
     }
@@ -67,7 +67,7 @@ impl DraftAttachment {
     pub fn local_bytes(&self) -> Option<Result<Vec<u8>, String>> {
         match self.source.as_ref()? {
             Source::File(path) => Some(std::fs::read(path).map_err(|_| "Couldn’t read this file.".to_owned())),
-            Source::Screenshot { bytes, .. } => Some(Ok(bytes.as_ref().clone())),
+            Source::Bytes { bytes, .. } => Some(Ok(bytes.as_ref().clone())),
         }
     }
     pub fn is_image(&self) -> bool {
@@ -184,12 +184,34 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
     pub fn add_png(
         &mut self, page: P, name: &str, bytes: Vec<u8>, host: &Host, wake: Option<&Waker>,
     ) -> Option<String> {
+        self.add_bytes(page, name, "image/png", bytes, host, wake)
+    }
+
+    pub fn add_pasted_text(
+        &mut self, page: P, text: &str, host: &Host, wake: Option<&Waker>,
+    ) -> Result<(), String> {
+        let list = self.entries(&page);
+        let name = (1..).map(|n| if n == 1 { "pasted-text.txt".into() } else {
+            format!("pasted-text-{n}.txt")
+        }).find(|name| !list.iter().any(|item| item.name.eq_ignore_ascii_case(name))).unwrap();
+        let mime = "text/plain;charset=utf-8";
+        crate::host::check_attachment_size(&name, mime, text.len() as u64)?;
+        match self.add_bytes(page, &name, mime, text.as_bytes().to_vec(), host, wake) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn add_bytes(
+        &mut self, page: P, name: &str, mime: &'static str, bytes: Vec<u8>,
+        host: &Host, wake: Option<&Waker>,
+    ) -> Option<String> {
         let list = self.pages.entry(page).or_default();
         if list.len() >= MAX_ATTACHMENTS {
             return Some(format!("Tot accepts up to {MAX_ATTACHMENTS} attachments per message."));
         }
         let size = bytes.len() as u64;
-        let source = Source::Screenshot { name: name.into(), bytes: std::sync::Arc::new(bytes) };
+        let source = Source::Bytes { name: name.into(), mime, bytes: std::sync::Arc::new(bytes) };
         let id = uuid::Uuid::new_v4().to_string();
         list.push(DraftAttachment { id: id.clone(), name: name.into(), size,
             source: Some(source.clone()), status: DraftStatus::Uploading });

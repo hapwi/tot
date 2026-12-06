@@ -66,6 +66,20 @@ pub fn coordinator_needs_attention(decisions: &DecisionState) -> bool {
     })
 }
 
+pub(crate) fn main_bot_is_working(s: &crate::State) -> bool {
+    match s.activity.coordinator_session() {
+        Some(session) => coordinator_is_working(Some(session), &s.decisions),
+        None => s.main_send_phase() == Some(crate::host::SendPhase::Working),
+    }
+}
+
+pub(crate) fn project_bot_status(s: &crate::State, channel: &Channel) -> Option<&'static str> {
+    if s.catalog_error.is_some() { return None; }
+    channel.thread_id.as_deref().and_then(|id| s.decisions.live_attention_for_thread(id))
+        .or_else(|| channel_bot_is_working(channel, &s.decisions).then_some("Working"))
+        .or_else(|| channel.queued.then_some("Queued"))
+}
+
 /// Resolves the sidebar trailing status for a project row.
 ///
 /// Priority:
@@ -146,7 +160,7 @@ impl ComposerActivity {
             || self.has_workers()
     }
 
-    pub fn prompt_pending(&self) -> bool {
+    fn prompt_pending(&self) -> bool {
         use crate::host::SendPhase;
         matches!(self.reply, Some(SendPhase::Sending | SendPhase::Received))
     }
@@ -157,7 +171,8 @@ impl ComposerActivity {
             SendPhase::Queued => "Queued",
             SendPhase::Starting => "Starting",
             SendPhase::Working => "Working",
-            SendPhase::Sending | SendPhase::Received | SendPhase::Unknown => return None,
+            SendPhase::Sending | SendPhase::Received => "Message pending",
+            SendPhase::Unknown => return None,
         })
     }
 
@@ -187,8 +202,10 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
         }),
         _ => None,
     };
-    let working = (catalog_current || matches!(page, Page::Main))
-        && active_thread_working(page, catalog, decisions, s.activity.coordinator_session());
+    let working = match page {
+        Page::Main => main_bot_is_working(s),
+        _ => catalog_current && active_thread_working(page, catalog, decisions, s.activity.coordinator_session()),
+    };
     let worker_scope = matches!(page, Page::Main) || project.is_some() || thread.is_some();
     let workers = if !worker_scope {
         Some(0)
@@ -206,7 +223,8 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
             .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
             .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
-    let reply = s.main_send_phase().or(working.then_some(crate::host::SendPhase::Working));
+    let reply = working.then_some(crate::host::SendPhase::Working)
+        .or_else(|| s.main_send_phase().filter(|phase| *phase != crate::host::SendPhase::Working));
     ComposerActivity { reply, workers }
 }
 
