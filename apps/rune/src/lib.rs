@@ -39,6 +39,7 @@ pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
+use host::chat_updates::{ACTIVITY, MAIN, MAIN_STATUS, PROJECTS, THREADS};
 mod worker_history;
 mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
@@ -49,6 +50,8 @@ use std::{
 };
 use transcript::Message;
 use host_quit::view;
+
+const MAIN_CHAT_REFRESH_SECONDS: f64 = 0.10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
@@ -194,6 +197,7 @@ struct State {
     chat_updates: Option<host::chat_updates::ChatUpdates>,
     thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
     next_chat_update: f64,
+    next_main_chat_update: f64,
     reply_changed: bool,
     startup_cache: Option<startup_cache::StartupCache>,
     /// Project icons fetched from the host this session; cached ones still refresh once.
@@ -2285,28 +2289,38 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.thread_updates = Some((target, updates));
         }
     }
+    let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
+    if let Some(updates) = &s.chat_updates {
+        if !main_visible {
+            updates.take(MAIN);
+        } else if now >= s.next_main_chat_update && !s.history_pending() && updates.take(MAIN) {
+            s.next_main_chat_update = now + MAIN_CHAT_REFRESH_SECONDS;
+            s.load();
+        }
+    }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
-        let activity_changed = !s.activity.coordinator_read_pending() && updates.take(ACTIVITY);
-        if activity_changed {
+        let coordinator_idle = !s.activity.coordinator_read_pending();
+        let activity_changed = coordinator_idle && updates.take(ACTIVITY);
+        let main_status = coordinator_idle && updates.take(MAIN_STATUS);
+        if activity_changed || main_status {
             s.activity.refresh_coordinator_if_idle(&s.host);
+        }
+        if activity_changed {
             s.decisions.refresh_if_idle();
         }
-        let (main, threads) = if s.history_pending() {
-            (false, false)
+        let threads = if s.history_pending() {
+            false
         } else {
             // A sidebar/catalog read must not delay a message in the open thread.
             let scoped = s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(THREADS));
             let global_threads = updates.take(THREADS);
-            (updates.take(MAIN), scoped || (global_threads && !s.project_history_live()))
+            scoped || (global_threads && !s.project_history_live())
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && s.flight_activity_shown() { in_flight::refresh(s); }
-        if main || threads || projects {
-            if main { s.activity.refresh_coordinator_if_idle(&s.host); }
-            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
-            if visible_thread_changed && workspace_view::conversation_shown(s)
-                && matches!(s.target(), History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
+        if main_status || threads || projects {
+            if threads && s.page != Page::Main && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
                 s.load();
             }
             if projects { s.refresh_catalog(); }
@@ -2411,8 +2425,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
-    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending())
-        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending()) {
+    if main_visible && !s.history_pending() &&
+        s.chat_updates.as_ref().is_some_and(|updates| updates.pending(MAIN)) {
+        next_wake = next_wake.min(Duration::from_secs_f64((s.next_main_chat_update - now).max(0.)));
+    }
+    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending(ACTIVITY | MAIN_STATUS | PROJECTS | THREADS))
+        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending(THREADS)) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
     if let Some(at) = history_retry_at && !s.history_pending() {
@@ -2603,6 +2621,7 @@ impl State {
             chat_updates: None,
             thread_updates: None,
             next_chat_update: 0.,
+            next_main_chat_update: 0.,
             reply_changed: false,
             startup_cache: None,
             fresh_marks: HashSet::new(),

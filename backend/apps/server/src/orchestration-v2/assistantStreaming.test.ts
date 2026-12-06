@@ -52,15 +52,24 @@ const turnItem = (
 });
 
 describe("V2 assistant streaming", () => {
-  it("delivers a provider's partial reply before any paragraph boundary or terminal output", () => {
-    const filter = makeAssistantStreamingFilter("paragraph");
-    for (const [index, text] of ["First", "First words", "First words arrive"].entries()) {
-      const turn = turnItem(text);
-      expect(filter(turn, index * 100)).toBe(turn);
-    }
-    const final = turnItem("First words arrive before the turn ends.", false);
-    expect(filter(final, 900)).toBe(final);
-  });
+  it.each(["codex", "claude"] as const)(
+    "delivers %s assistant partials before paragraph boundaries in the default mode",
+    (driver) => {
+      const filter = makeAssistantStreamingFilter("paragraph");
+      const wholeTurn = makeAssistantStreamingFilter("turn");
+      for (const [index, text] of ["First", "First words", "First words arrive"].entries()) {
+        const turn = { ...turnItem(text), driver: ProviderDriverKind.make(driver) };
+        expect(filter(turn, index * 100)).toBe(turn);
+        expect(wholeTurn(turn, index * 100)).toBeNull();
+      }
+      const final = {
+        ...turnItem("First words arrive before the turn ends.", false),
+        driver: ProviderDriverKind.make(driver),
+      };
+      expect(filter(final, 900)).toBe(final);
+      expect(wholeTurn(final, 900)).toBe(final);
+    },
+  );
   it("passes cumulative assistant text and the authoritative final snapshot through", () => {
     const filter = makeAssistantStreamingFilter("paragraph");
     const first = message("First");
