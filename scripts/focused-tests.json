@@ -62,6 +62,7 @@
   "test/local-checkout.test.ts",
   "test/specialist-routing.test.ts",
   "test/personal-memory.test.ts",
+  "test/project-evidence.test.ts",
   "test/chat-context-policy.test.ts",
   "test/chat-source-recovery.test.ts",
   "test/chat-live.test.ts",

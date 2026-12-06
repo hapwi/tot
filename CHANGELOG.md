@@ -6,6 +6,10 @@
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
+### Project work
+
+- Tot can reuse project-specific feature maps and recurring corrections when it briefs workers. Reconciled checks keep the original command when the provider records it through a shell launcher.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

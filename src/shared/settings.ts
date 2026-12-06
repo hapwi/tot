@@ -472,6 +472,7 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `project-evidence:${string}`]: import("../project-evidence.ts").ProjectEvidence;
   "tot-host-links": import("./host-links.ts").TotHostLink[];
   [key: `chat-thread-watches:${string}`]: import("../chat/thread-watches.ts").ThreadWatchState;
   "host-app-update": HostAppUpdateState;

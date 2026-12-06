@@ -1,4 +1,5 @@
 import { checkoutDevCommand } from "./project-files-tool.ts";
+import { workerProjectEvidence } from "../project-evidence.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectDevServerTool } from "./project-dev-server-tool.ts";
 import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
@@ -1409,7 +1410,8 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(args.task, projection.thread, workflow),
+              task: projectWorkerBrief(args.task, projection.thread, workflow,
+                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task)),
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }

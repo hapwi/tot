@@ -3927,6 +3927,8 @@ describe("orchestrator MCP toolkit", () => {
             expect((yield* orchestrator.getThreadProjection(localTask.childThreadId)).runs[0]?.workspacePreparation)
               .toMatchObject({ type: "worktree", baseRef: originHead, startFromOrigin: false });
             const originalOwner = teamChildren[0]!;
+            const siblingId = teamChildren[1]!.childThreadId;
+            const siblingBefore = yield* orchestrator.getThreadProjection(siblingId);
             const owner = yield* waitForProjection(orchestrator, originalOwner.childThreadId,
               (projection) => projection.providerTurns.some((turn) => turn.status === "running"));
             const ownerScope = {
@@ -3987,6 +3989,9 @@ describe("orchestrator MCP toolkit", () => {
             const replay = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
             expect(replay.structuredContent).toEqual(merge.structuredContent);
             const queuedOwner = yield* orchestrator.getThreadProjection(owner.thread.id);
+            const siblingAfter = yield* orchestrator.getThreadProjection(siblingId);
+            expect(siblingAfter.messages.map(({ id }) => id)).toEqual(siblingBefore.messages.map(({ id }) => id));
+            expect(siblingAfter.runs.map(({ id }) => id)).toEqual(siblingBefore.runs.map(({ id }) => id));
             expect(queuedOwner.messages.find((message) => message.id === receipt.messageId)?.text).toContain(hold);
             expect(queuedOwner.thread.worktreePath).toBe(owner.thread.worktreePath);
             expect(queuedOwner.runs.find((run) => run.id === receipt.runId)?.delegatedTaskId).toBe(receipt.taskId);

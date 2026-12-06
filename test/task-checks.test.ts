@@ -197,6 +197,30 @@ test("latest command result wins and an earlier item ID cannot cherry-pick a pas
   );
 });
 
+test("reconciling a shell-wrapped regression check preserves the required command", async (t) => {
+  const f = fixture(t);
+  const command = "node --test test/native-worker-continuation.test.ts";
+  f.store.set(f.key, {
+    ...f.store.get(f.key)!,
+    contract: { ...f.contract, requiredEvidence: { checks: "required", commands: [command] } },
+  });
+  saveHandoff(f.store, f.receipt, {
+    ...f.receipt.handoff,
+    checks: [{ command, result: "passed", evidenceItemId: "stale-item" }],
+  });
+  f.projection.turnItems = [
+    { ...f.item, id: "red", input: `/bin/bash -lc '${command}'`, status: "failed", exitCode: 1 },
+    { ...f.item, id: "green", input: `/usr/bin/zsh -lc '${command}'`, ordinal: 2 },
+  ];
+  const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
+  await assert.rejects(
+    verifier.reconcileChecks("task", "worker", "run", ["red"], () => {}),
+    /latest|match/,
+  );
+  await verifier.reconcileChecks("task", "worker", "run", ["green"], () => {});
+  assert.doesNotThrow(() => assertTaskEvidence(f.store, "task"));
+});
+
 test("concurrent verification shares one read; terminal evidence is reused until the source grant changes", async (t) => {
   const f = fixture(t);
   let reads = 0;
