@@ -1507,8 +1507,9 @@ export class PersonaThreads {
         this.main.nativeMcp?.browsers?.workerActivity?.(
           thread.id,
           thread.projectId,
-          !!(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
-            thread.pendingBackgroundTasks?.length),
+          !!settledWorkerShell(thread) &&
+            !(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
+              thread.pendingBackgroundTasks?.length),
         );
     };
     if (item.kind === "snapshot") {
