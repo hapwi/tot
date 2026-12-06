@@ -37,6 +37,8 @@ struct AgentsBar: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PhoneAppearance.motion) private var motion = true
     var channel: TotStore.PhoneChannel? = nil
     var threadId: String? = nil
@@ -48,16 +50,18 @@ struct AgentsBar: View {
         DockSlot(present: activity.visible,
                  insertion: reduceMotion ? .identity : .opacity,
                  removal: reduceMotion ? .identity : .opacity) {
-            HStack(spacing: 5) {
-                if let work = activity.work {
-                    workCard(work)
-                        .accessibilityIdentifier("tot.composer-activity")
-                        .layoutPriority(1)
-                }
-                if let reply = activity.reply {
-                    statusCard(reply == .working ? "\(channel?.title ?? store.nickname) is working" : reply.rawValue,
-                               running: reply == .working)
-                        .accessibilityIdentifier("tot.composer-activity.reply")
+            GlassEffectContainer(spacing: 0) {
+                HStack(spacing: 5) {
+                    if let work = activity.work {
+                        workCard(work)
+                            .accessibilityIdentifier("tot.composer-activity")
+                            .layoutPriority(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
+                    }
+                    if let reply = activity.reply {
+                        statusCard(reply == .working ? "\(channel?.title ?? store.nickname) is working" : reply.rawValue,
+                                   running: reply == .working)
+                            .accessibilityIdentifier("tot.composer-activity.reply")
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,30 +89,34 @@ struct AgentsBar: View {
     }
 
     private func card(_ title: String, running: Bool, worker: Bool, chevron: String? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        return HStack(spacing: 6) {
+        let foreground = reduceTransparency ? theme.foreground : Color.primary
+        let label = HStack(spacing: 6) {
             if running {
                 Group {
-                    if motion && !reduceMotion { ProgressView().controlSize(.mini).tint(theme.foreground) }
-                    else { TotIcon.inFlight.image(13).foregroundStyle(theme.foreground) }
+                    if motion && !reduceMotion { ProgressView().controlSize(.mini).tint(foreground) }
+                    else { TotIcon.inFlight.image(13) }
                 }
                 .frame(width: 15, height: 15)
                 .accessibilityHidden(true)
             }
-            Text(title).font(.tot(.caption)).lineLimit(1)
-                .foregroundStyle(worker ? theme.mutedForeground : theme.foreground)
+            Text(title).font(.tot(.caption)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .foregroundStyle(worker && reduceTransparency ? theme.mutedForeground : foreground)
             if let chevron {
                 Image(systemName: chevron).font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.mutedForeground).accessibilityHidden(true)
+                    .accessibilityHidden(true)
             }
         }
+        .foregroundStyle(foreground)
         .padding(.horizontal, 9)
         .frame(minHeight: cardHeight)
-        .background(theme.activityWell, in: shape)
-        .overlay {
-            shape.strokeBorder(LinearGradient(colors: [theme.activityBorder, theme.activityHeader],
-                                              startPoint: .top, endPoint: .bottom))
-                .allowsHitTesting(false)
+
+        return Group {
+            if reduceTransparency {
+                label.background(theme.activityWell, in: .capsule)
+                    .overlay { Capsule().strokeBorder(theme.activityBorder).allowsHitTesting(false) }
+            } else {
+                label.glassEffect(.regular.interactive(chevron != nil && !reduceMotion), in: .capsule)
+            }
         }
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())

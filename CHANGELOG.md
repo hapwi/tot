@@ -24,7 +24,7 @@ Candidate: 2.1.0
 ### iPhone development build
 
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
-- Main and project chat use separate recessed cards above the composer for worker activity and replies. Main also shows when work is waiting or workers are snoozed.
+- Main and project chat show worker activity and reply status in separate Liquid Glass cards above the composer. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
 - Updates shows which project conversation is blocking a host update and lets you open it to review the decision.
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
