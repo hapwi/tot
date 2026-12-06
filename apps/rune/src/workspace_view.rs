@@ -77,6 +77,8 @@ const CHROME_LIGHTS_GAP: f32 = 10.;
 const SIDEBAR_TOGGLE_W: f32 = 32.;
 const SIDEBAR_TOGGLE_H: f32 = 28.;
 const WORKER_BACK_H: f32 = SIDEBAR_TOGGLE_H;
+const CHAT_COLUMN_MAX: f32 = 720.;
+const PROJECT_CHAT_HEADER_MARGIN: f32 = 16.;
 const DESKTOP_CHAT_HEADER_TOP: f32 = 9.;
 const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
@@ -2331,19 +2333,24 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None if bench_split => content_width - bench_width - inset,
         None => content_width - if split { team_width + inset } else { 0. },
     };
-    let column = (panel_width - 2. * margin - 2.).clamp(1., 720.);
+    let column = (panel_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
+    let header_column = if !narrow && !mini && matches!(s.page, Page::Project(_)) {
+        (panel_width - 2. * PROJECT_CHAT_HEADER_MARGIN - 2.).clamp(1., CHAT_COLUMN_MAX)
+    } else {
+        column
+    };
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     // Beside the project team, the closed toggle leads the team's header, the window's
     // leading corner, so it never sits between the two panes.
     let chat_docked = docked && !full_work_area && !split;
-    let column_edge = (panel_width - column) / 2.;
+    let header_edge = (panel_width - header_column) / 2.;
     // The closed toggle uses the pane's leading edge for every conversation, not the
     // centered message column. A worker's narrow header still shares the Back row's height.
     let chat_dock = if narrow && in_worker && project.is_some() {
         [dock[0], NARROW_CHAT_HEADER_TOP]
     } else { dock };
-    let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - column_edge).max(0.) } else { 0. };
-    let header_width = (column - leading_room).max(1.);
+    let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - header_edge).max(0.) } else { 0. };
+    let header_width = (header_column - leading_room).max(1.);
 
     if !mini
         && matches!(s.page, Page::Project(_))
