@@ -1674,7 +1674,10 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "load-earlier").is_some_and(|r| r[1] >= y && r[1] < y + 60.), "not at the top");
-    let before = find(&rt, "entry/m10").unwrap()[1];
+    let reply_y = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|el| el.text.as_deref() == Some("Reply m10") && !el.exiting && el.visible[3] > 1.)
+        .unwrap().rect[1] - find(rt, "transcript").unwrap()[1];
+    let before = reply_y(&rt);
     rt.state.earlier.request((), |_| {
         Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
     });
@@ -1686,8 +1689,8 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "entry/m0").is_some() && find(&rt, "load-earlier").is_none());
-    let after = find(&rt, "entry/m10").unwrap()[1];
-    assert!((after - before).abs() <= 2., "first message moved from {before} to {after}");
+    let after = reply_y(&rt);
+    assert!((after - before).abs() <= 2., "first reply text moved from {before} to {after}");
     // The recent window slides forward; the shown conversation stays continuous.
     rt.state.recent_loaded(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();

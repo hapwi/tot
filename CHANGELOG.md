@@ -12,6 +12,7 @@
 
 - Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
 - Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
+- Loading earlier messages in desktop chat keeps the reply you were reading in place.
 
 ### Development and packaging
 
