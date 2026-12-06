@@ -134,7 +134,7 @@ final class DeviceReviewTests: XCTestCase {
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 8), "Closing Channels should not switch chats")
 
-        XCTAssertFalse(app.buttons["tot.channel.team"].exists)
+        XCTAssertTrue(app.navigationBars.buttons["tot.channel.team"].isHittable)
         app.buttons["tot.composer-activity"].tap()
         XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 8))
         capture("phone-project-team")

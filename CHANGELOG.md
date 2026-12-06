@@ -17,7 +17,7 @@
 
 ### iPhone development build
 
-- Open In flight and Project Team from the card above the composer, even when no workers are running. Project Team shows Settled as it opens and keeps your place when you return from a worker. In flight updates automatically without pull-to-refresh.
+- Open In flight from the card above the composer and Project Team from either the card or the project chat’s top-right icon, even when no workers are running. Project Team shows Settled as it opens and keeps your place when you return from a worker. In flight updates automatically without pull-to-refresh.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.

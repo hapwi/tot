@@ -417,9 +417,15 @@ final class ViewportTests: XCTestCase {
                 app.buttons["tot.channels.project.fixture"].tap()
                 XCTAssertTrue(status.waitForExistence(timeout: 5))
                 XCTAssertEqual(status.label, "Project team", "Idle projects must still expose their workers")
-                XCTAssertFalse(app.buttons["tot.channel.team"].exists)
+                let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+                XCTAssertTrue(toolbarTeam.isHittable, "Idle projects must also expose Project team in the toolbar")
+                toolbarTeam.tap()
+                let team = app.navigationBars["Project team"]
+                XCTAssertTrue(team.waitForExistence(timeout: 5))
+                team.buttons["Done"].tap()
+                XCTAssertTrue(team.waitForNonExistence(timeout: 5))
                 status.tap()
-                XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 5))
+                XCTAssertTrue(team.waitForExistence(timeout: 5))
             }
             app.terminate()
         }
@@ -438,8 +444,9 @@ final class ViewportTests: XCTestCase {
         project.tap()
         let card = app.buttons["tot.composer-activity"]
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["tot.channel.team"].exists)
-        card.tap()
+        let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+        XCTAssertTrue(toolbarTeam.isHittable)
+        toolbarTeam.tap()
         let team = app.navigationBars["Project team"]
         XCTAssertTrue(team.waitForExistence(timeout: 5))
         capture("project-team-first-open")

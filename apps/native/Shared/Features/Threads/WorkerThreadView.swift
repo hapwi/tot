@@ -835,6 +835,19 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
+            if channel.projectId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { openTeam(channel) } label: {
+                        Label {
+                            Text("Project team")
+                        } icon: {
+                            TotIcon.inFlight.image(20).foregroundStyle(theme.foreground)
+                        }
+                        .labelStyle(.iconOnly)
+                    }
+                    .accessibilityIdentifier("tot.channel.team")
+                }
+            }
             if canWrite && !voice.active {
                 ToolbarItem(placement: .topBarTrailing) {
                     LiveVoiceButton(start: openVoice)
