@@ -391,6 +391,74 @@ fn windowed_main_restores_the_same_rows_after_project_switch() {
 }
 
 #[test]
+fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") {
+            let messages = (0..50).map(|index| {
+                let text = match index {
+                    47 => (0..30).map(|p| format!("Earlier section {p}: details and **decisions**.\n\n")).collect(),
+                    48 => "An earlier prompt for Main.".into(),
+                    49 => "The latest answer in Main.\n\n".repeat(5),
+                    _ => format!("Earlier Main message {index}."),
+                };
+                json!({"role": if index == 48 { "user" } else { "assistant" },
+                    "id": format!("main-{index}"), "text": text})
+            }).collect::<Vec<_>>();
+            return ("200 OK", json!({"messages": messages}).to_string());
+        }
+        if path.starts_with("/api/agent?threadId=bot-thread&") {
+            thread::sleep(Duration::from_millis(350));
+            return ("200 OK", json!({"items": [{
+                "type": "assistant_message", "itemId": "project-tail",
+                "text": "Field Notes has a short transcript."
+            }]}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, Instant::now(), "Main history", |rt| find(rt, "entry/main-49").is_some());
+    super::tests::settle(&mut rt);
+    let ink = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|el| {
+        let words = el.text?;
+        (el.visible[3] > 1. && el.opacity > 0.1
+            && (words.starts_with("Earlier section ") || words.starts_with("The latest answer in Main.")))
+            .then_some((words, el.visible[1]))
+    }).collect::<Vec<_>>();
+    let expected = ink(&rt);
+    assert!(expected.iter().any(|(words, _)| words.starts_with("Earlier section ")));
+    assert!(expected.iter().any(|(words, _)| words.starts_with("The latest answer in Main.")));
+    let mut snapshots = None;
+    project_switch_snapshot(&mut rt, &mut snapshots, "main-before-switch", (1120, 734));
+    press(&mut rt, "project/project");
+    drive(&mut rt, Instant::now(), "short project history", |rt| find(rt, "entry/project-tail").is_some());
+    super::tests::settle(&mut rt);
+    press(&mut rt, "main");
+    let mut drift = Vec::new();
+    for frame in 0..30 {
+        let actual = ink(&rt);
+        let stable = actual.len() == expected.len() && actual.iter().zip(&expected)
+            .all(|((text, y), (before, before_y))| text == before && (y - before_y).abs() <= 2.);
+        if !stable {
+            drift.push((frame, actual.first().map(|(text, y)| (text.clone(), *y)), actual.len()));
+            if drift.len() == 1 {
+                project_switch_snapshot(&mut rt, &mut snapshots, "main-first-unstable-frame", (1120, 734));
+            }
+        }
+        if frame == 0 {
+            project_switch_snapshot(&mut rt, &mut snapshots, "main-first-return-frame", (1120, 734));
+        }
+        rt.frame(1. / 60.);
+    }
+    assert!(drift.is_empty(), "Main text moved on warm return. Expected first line {:?}, {} text elements. Different frames: {drift:?}",
+        expected.first(), expected.len());
+}
+
+#[test]
 fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
         if path.contains("beforePosition=100") {
