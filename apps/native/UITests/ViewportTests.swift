@@ -594,6 +594,7 @@ final class ViewportTests: XCTestCase {
         editor.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         let control = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["tot.send", "tot.dictate", "tot.stop"])).firstMatch
+        let activity = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
         var report: [String] = []
         for message in ["Tap to visible", "Tap to visible follow-up"] {
             editor.typeText(message)
@@ -601,6 +602,10 @@ final class ViewportTests: XCTestCase {
             restoreSoftwareKeyboard(app, field: editor, settling: send)
             let composerOrigin = editor.frame.minY
             send.tap()
+            if report.isEmpty {
+                XCTAssertTrue(activity.waitForExistence(timeout: 2), "Main should show Working before any host reply")
+                XCTAssertEqual(activity.label, "Working")
+            }
             let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'visible='"), object: control)
             XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 5), .completed, "The bubble must reach the screen")
             let value = control.value as? String ?? ""

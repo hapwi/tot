@@ -17,6 +17,7 @@ final class TotStore {
             retireConversationSocket()
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
+            mainSend = nil
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
             hostUpdate = api.flatMap { savedHostUpdate($0.record) }
             settledHostUpdate = nil
@@ -55,6 +56,11 @@ final class TotStore {
     @ObservationIgnored private var followUps: [String: SteeringTarget] = [:]
     private(set) var sending = false
     private(set) var lastOutgoingMessageId: String?
+    private struct MainSend {
+        let id: String
+        var expectingStart: Bool
+    }
+    private var mainSend: MainSend?
     private(set) var deliveryMeasurement = ""
     @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
     @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
@@ -555,14 +561,47 @@ final class TotStore {
     }
     private var composerCoordinatorWorking: Bool {
         guard phase == "Connected", !restoredSnapshot,
-              !coordinatorRequests.contains(where: { $0.live == true && $0.blocking != false }) else { return false }
+              !mainSendBlocked else { return false }
         if conversationTarget != nil {
-            return foreground && threadCurrent && threadWindow?.runs.contains { $0.status == "running" } == true
+            return foreground && threadCurrent && threadWindow?.active != nil
         }
         if activityMainCurrent { return live.coordinatorWorking }
         let session = state?.coordinator?.session
         return activityCatalogCurrent && (session?.executing ??
             (session?.activeRunId != nil && ["running", "in_progress"].contains(session?.state ?? "")))
+    }
+
+    private var mainSendBlocked: Bool {
+        coordinatorRequests.contains { $0.live == true && $0.blocking != false }
+    }
+
+    private var mainSendStatus: ComposerActivity.Reply? {
+        guard let mainSend else { return nil }
+        if conversationTarget == nil || threadCurrent {
+            let status = conversationTarget == nil
+                ? live.runs.last(where: { ($0.workId ?? $0.userMessageId) == mainSend.id })?.status ?? workByID[mainSend.id]?.status
+                : threadWindow?.runs.last(where: { $0.userMessageId == mainSend.id })?.status
+            switch status {
+            case "queued": return .queued
+            case "preparing", "starting", "running", "in_progress": return mainSendBlocked ? nil : .working
+            case nil, "sending": break
+            default: return nil
+            }
+        }
+        return mainSend.expectingStart && !mainSendBlocked ? .working : nil
+    }
+
+    private func trackMainSend(_ id: String, expectingStart: Bool) {
+        mainSend = MainSend(id: id, expectingStart: expectingStart)
+        guard expectingStart else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            self?.finishMainSendStart(id)
+        }
+    }
+
+    private func finishMainSendStart(_ id: String) {
+        if mainSend?.id == id { mainSend?.expectingStart = false }
     }
 
     func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
@@ -606,7 +645,8 @@ final class TotStore {
         } : []
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
-        return ComposerActivity(working: working, workers: runningWorkers, children: children)
+        let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : nil)
+        return ComposerActivity(reply: reply, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
@@ -1452,12 +1492,13 @@ final class TotStore {
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = trimmed.firstMatch(of: /^\/([a-zA-Z0-9-]+)\b/)
         let recipient: String?, wireText: String
+        let grouped: Bool
         var body: String?
         var participants: [String]?
         do {
             let route = try DesktopDraftRules.route(trimmed, names: personaNames, selected: selectedPersona, reply: draft.reply)
             let delivery = composerDelivery(trimmed, createsPersona: route.create, personaID: route.id)
-            let grouped = delivery.grouped
+            grouped = delivery.grouped
             let attachedProject = delivery.project
             recipient = delivery.id
             let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
@@ -1502,6 +1543,16 @@ final class TotStore {
         sendEntrances[pending.id] = animateText
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
+        if recipient == nil && !grouped && command == nil {
+            let session = state?.coordinator?.session
+            let queued = live.runs.contains { $0.status == "queued" } ||
+                threadWindow?.runs.contains { $0.status == "queued" } == true
+            trackMainSend(pending.id, expectingStart: !mainSendBlocked && !composerCoordinatorWorking &&
+                threadWindow?.active == nil && (session?.state == nil || session?.state == "idle") &&
+                !queued && followUps[pending.id] == nil && pending.steerRunId == nil)
+        } else {
+            mainSend = nil
+        }
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
         if pending.conversation != nil {
             outgoingDraft.parkSubmission()
@@ -1716,6 +1767,7 @@ final class TotStore {
                 if threadWindow == nil { scheduleRefresh() }
             } catch {
                 guard self.api === api, self.draft === editor else { return }
+                finishMainSendStart(message.id)
                 startingTurns.remove(message.id)
                 followUps.removeValue(forKey: message.id)
                 persist(immediately: true)
@@ -1804,6 +1856,7 @@ final class TotStore {
             scheduleRefresh()
         } catch {
             guard current() else { return }
+            finishMainSendStart(message.id)
             if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
             startingTurns.remove(message.id)
             outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)

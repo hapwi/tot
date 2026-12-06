@@ -16,6 +16,7 @@ struct PendingRequest: Decodable, Identifiable, Sendable {
     let projectId: String?
     let environmentId: String?
     let threadId: String?
+    var requestId: String? = nil
     var workerReference: WorkerReference? {
         guard let environmentId, !environmentId.isEmpty, let threadId, !threadId.isEmpty else { return nil }
         return WorkerReference(threadId: threadId, environmentId: environmentId, title: projectTitle ?? "Project work", status: status)

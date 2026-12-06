@@ -27,6 +27,8 @@
 
 ### iPhone development build
 
+- Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
+- Updates shows which project conversation is blocking a host update and lets you open it to review the decision.
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
