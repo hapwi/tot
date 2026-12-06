@@ -57,6 +57,7 @@ type PersonaSendResult = {
 type ThreadOptions = {
   projectConversation?: boolean;
   fromTot?: boolean;
+  acknowledgeInMain?: boolean;
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
@@ -84,6 +85,7 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
+  mainAcknowledgment?: { threadId: string; environmentId: string };
   continuation?: boolean;
   assignment?: ProjectBotAssignment;
   at: string;
@@ -280,6 +282,7 @@ export class PersonaThreads {
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
+  private acknowledging = new Map<string, Promise<boolean>>();
   private attention = new Map<string, "approval" | "question">();
   private projectBotPhases = new Map<string, ProjectBotPhase>();
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
@@ -776,6 +779,37 @@ export class PersonaThreads {
     );
   }
 
+  private acknowledgeHandoff(id: string, messageId: string): Promise<boolean> {
+    const inFlight = this.acknowledging.get(messageId);
+    if (inFlight) return inFlight;
+    const pending = this.pending(id).find((entry) => entry.messageId === messageId);
+    if (!pending?.mainAcknowledgment) return Promise.resolve(true);
+    const target = pending.mainAcknowledgment;
+    const isCurrent = () => {
+      const session = this.main.session();
+      return !this.closed && session?.environmentId === target.environmentId &&
+        session.threadId === target.threadId;
+    };
+    if (pending.awaitingAcceptance || !isCurrent()) return Promise.resolve(false);
+    const promise = this.main.recordFact({
+      messageId: `act-as-handoff:${messageId}`,
+      text: `Sent to the ${pending.personaName} project bot.`,
+      attempt: 1,
+    }, () => {
+      if (!isCurrent()) throw new Error("The Main conversation changed before acknowledgment.");
+    }, target.threadId).then((recorded) => {
+      if (!recorded) return false;
+      this.main.store.set(`act-as-pending:${id}`, this.pending(id).map((entry) => {
+        if (entry.messageId !== messageId) return entry;
+        const { mainAcknowledgment: _acknowledgment, ...acknowledged } = entry;
+        return acknowledged;
+      }));
+      return true;
+    }).catch(() => false).finally(() => this.acknowledging.delete(messageId));
+    this.acknowledging.set(messageId, promise);
+    return promise;
+  }
+
   private rememberRelay(id: string, threadId: string, messageId: string, workerUpdateDelivered = false) {
     this.main.store.set(`act-as-relay:${messageId}`, {
       id, threadId, ...(workerUpdateDelivered ? { workerUpdateDelivered } : {}),
@@ -1163,6 +1197,9 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
+        ...(options.acknowledgeInMain ? { mainAcknowledgment: {
+          threadId: session.threadId, environmentId: session.environmentId,
+        } } : {}),
         ...(options.continuation ? { continuation: true } : {}),
         ...(assignment ? { assignment } : {}),
         at: new Date().toISOString(),
@@ -1197,15 +1234,14 @@ export class PersonaThreads {
         });
       this.watch();
       await this.main.command(command);
+      this.main.store.transaction(() => this.confirm(id, pending));
+      const acknowledged = !pending.mainAcknowledgment || await this.acknowledgeHandoff(id, messageId);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
-      this.main.store.transaction(() => {
-        this.confirm(id, pending);
-        if (result?.delivered)
-          this.main.store.set(
-            `act-as-pending:${id}`,
-            this.pending(id).filter((item) => item.messageId !== messageId),
-          );
-      });
+      if (result?.delivered && acknowledged)
+        this.main.store.set(
+          `act-as-pending:${id}`,
+          this.pending(id).filter((item) => item.messageId !== messageId),
+        );
       this.actAs.changed();
       return this.receipt({ delivered: true, persona: persona.name, threadId, messageId });
     } finally {
@@ -1719,6 +1755,8 @@ export class PersonaThreads {
             this.main.store.transaction(() => this.confirm(id, pending));
             this.actAs.changed();
           }
+          if (pending.mainAcknowledgment && !await this.acknowledgeHandoff(id, pending.messageId))
+            continue;
           if (pending.runId !== run.id) {
             pending.runId = run.id;
             this.main.store.set(
@@ -2106,7 +2144,7 @@ export class PersonaThreads {
     const threadId = projection.thread.id;
     const session = this.main.session();
     if (!session) return;
-    const pending = new Set(this.pending(id).map((item) => item.messageId));
+    const pending = new Map(this.pending(id).map((item) => [item.messageId, item]));
     for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
       if (run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
       const input = projection.messages.find((message) => message.id === run.userMessageId);
@@ -2115,6 +2153,7 @@ export class PersonaThreads {
       const anchor = projectBotOriginRun(projection, input.delegatedCompletion.parentRunId);
       const source = anchor?.userMessageId;
       if (!anchor || !source || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
+      if (pending.get(source)?.mainAcknowledgment) continue;
       if (this.main.store.get(`project-assignment-target:${source}`)) continue;
       const lastInput = projection.messages.findLast((message) =>
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);

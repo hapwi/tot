@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Chat
+
+- Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
