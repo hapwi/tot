@@ -6,6 +6,7 @@ Candidate: 2.0.0
 
 ### Chat
 
+- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
 - Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
 - Removed shared Groups from Tot. Existing group data is retained on the host.
 - Worker activity stays open and your reading position stays put when new activity or messages arrive. If you're at the bottom, the thread continues to follow the latest updates.

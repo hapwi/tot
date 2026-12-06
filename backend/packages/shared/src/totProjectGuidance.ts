@@ -5,7 +5,7 @@
  * current instruction instead of narrating the conversation that produced it.
  */
 export const briefingGuidance =
-  'Start with the action and where it applies. Include only relevant context, exact UI copy and references. Use userEvidence for exact user approval and limits when available. Name only the unresolved action and its actual blocker. Do not add holds or ask for approval already given. Turn vague feedback into something the worker can see or test. Keep checks focused. For a follow-up send just the new instruction, without narrating who said it.';
+  "Lead with the job and its scope. Give the recipient only the context they lack, the allowed actions and limits, and what evidence will show it is done. Keep exact copy, references and verified user quotes only when they carry a requirement or authority. An investigation is read-only unless the user asks for edits. A fix or PR does not authorize merging or release. For an existing owner, send just what changed, what to do next, and any limit needed to understand the change. Keep the same checkout, repository rules, approvals and holds.";
 
 export const projectActionAuthority =
   "A PR grants no production authority. Deployment requires explicit approval for the target environment and audience. That approval covers routine effects needed by the approved workflow within that scope, such as its usual version record. Other production writes and real transactions require separate approval for the action and target. Preserve explicit prohibitions, stops and approval gates. If a limit conflicts with a required effect, hold only that step and report the conflict.";
@@ -19,7 +19,7 @@ export const projectBuildStorageGuidance =
 export const matchesUserLines = (request: string, excerpt: string) =>
   `\n${request}\n`.includes(`\n${excerpt}\n`);
 
-export function workerUserEvidence(excerpts: unknown, requests: readonly string[]): string {
+export function verifiedUserLines(excerpts: unknown, requests: readonly string[]): string[] {
   if (
     !Array.isArray(excerpts) ||
     excerpts.length > 4 ||
@@ -31,8 +31,14 @@ export function workerUserEvidence(excerpts: unknown, requests: readonly string[
     )
   )
     throw new Error("Quote exact complete lines from the selected user request for worker evidence.");
-  if (!excerpts.length) return "";
-  return `User instructions (verbatim)\n${[...new Set(excerpts)].map((excerpt) => JSON.stringify(excerpt)).join("\n")}`;
+  return [...new Set(excerpts)];
+}
+
+export function workerUserEvidence(excerpts: unknown, requests: readonly string[]): string {
+  const verified = verifiedUserLines(excerpts, requests);
+  return verified.length
+    ? `User instructions (verbatim)\n${verified.map((excerpt) => JSON.stringify(excerpt)).join("\n")}`
+    : "";
 }
 
 export const workerUiGuidance =

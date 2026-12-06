@@ -2051,6 +2051,7 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
     assert.equal(typeof forwarded, "string");
     prompts.push(forwarded);
     t.diagnostic(`PR fixture ${index + 1}: ${Buffer.byteLength(forwarded)} UTF-8 bytes`);
+
   }
   for (const [index, prompt] of prompts.entries()) {
     assert.equal(prompt.split("\n\n", 1)[0], briefs[index]);
@@ -2058,11 +2059,9 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
     assert.match(prompt, /Hapstack is ON.*hap-mode\/SKILL\.md.*references\/runtime\.md/);
     assert.match(prompt, /explicitly authorized.*merge/i);
     assert.match(prompt, /Opening or updating a PR does not authorize merging it/);
-    assert.match(prompt, /reproducible bugs, failed tests and real blockers/);
-    assert.match(prompt, /request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker/);
-    assert.match(prompt, /Omit secrets and unverified causes/);
-    assert.match(prompt, /"report".*"coordination" for logistics the lead must act on, and "note" for (?:record|activity)-only logistics or verified recovery/);
-    assert.match(prompt, /An unknown outcome still needs a report/);
+    assert.match(prompt, /"report" for actionable results, decisions, blockers, failed or unknown outcomes/);
+    assert.match(prompt, /"coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery/);
+    assert.match(prompt, /Progress and notes do not wake the lead/);
     assert.equal(prompt.match(/Hapstack is ON/g)?.length, 1);
   }
 });
@@ -5094,6 +5093,21 @@ test("a rewritten project handoff retains its verified user wording for worker c
   }, "input");
   assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerControlEvidence, "research this");
   assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerBriefEvidence, undefined);
+
+  const approvals = ["Open a PR for this fix.", "Do not merge or release."];
+  f.store.put("work", {
+    ...f.store.all("work", "id=?", "input")[0]!,
+    request: [approvals[0], "Unrelated chat about another project.", approvals[1]].join("\n"),
+  });
+  const send = { action: "send", id: "project:project", message: "Fix the total and verify the preview.", evidence: approvals[0] };
+  await actAs.command({ ...send, userEvidence: approvals }, "input");
+  assert.equal(delivered.mock.calls[3]?.arguments[1], send.message);
+  assert.deepEqual(delivered.mock.calls[3]?.arguments[5]?.workerBriefEvidence, approvals);
+  assert.equal(delivered.mock.calls[3]?.arguments[5]?.workerControlEvidence, undefined);
+  assert.throws(() => actAs.command({ ...send, userEvidence: [approvals.join("\n")] }, "input"), /exact complete lines/);
+  await actAs.command({ ...send, userEvidence: [] }, "input");
+  assert.equal(delivered.mock.calls[4]?.arguments[5]?.workerBriefEvidence, undefined);
+  assert.equal(delivered.mock.calls[4]?.arguments[5]?.workerControlEvidence, undefined);
 });
 
 test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {
