@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
@@ -133,6 +135,178 @@ const layerSession = Layer.mergeAll(
   McpProviderSessions.layer,
   TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
 );
+
+describe("AntigravityAdapterV2 quota outcome", () => {
+  const notice = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4h16m31s.";
+  const cases = [
+    { name: "native countdown", step: [17, notice], status: "failed", delay: 15_391 },
+    {
+      name: "missing reset",
+      step: [17, "RESOURCE_EXHAUSTED (code 429): Quota exhausted."],
+      status: "failed",
+    },
+    {
+      name: "invalid countdown",
+      step: [17, notice.replace("4h16m31s", "4h-16m")],
+      status: "failed",
+    },
+    {
+      name: "structured reset timestamp",
+      step: [
+        17,
+        '{"status":"RESOURCE_EXHAUSTED","reason":"QUOTA_EXHAUSTED","quotaResetTimeStamp":"2099-01-01T00:00:00Z","quotaResetDelay":"3600s"}',
+      ],
+      status: "failed",
+      resetAt: "2099-01-01T00:00:00.000Z",
+    },
+    {
+      name: "transport retry hint without a quota reset",
+      step: [17, '{"status":"RESOURCE_EXHAUSTED","retryDelay":"42s"}'],
+      status: "failed",
+    },
+    { name: "quoted notice", step: [15, notice], status: "completed" },
+    { name: "stale error", step: null, status: "completed" },
+    { name: "linked session log", step: [17, notice], status: "completed", linked: true },
+    { name: "cancelled prompt", step: [17, notice], status: "cancelled" },
+  ] as const;
+
+  it.effect.each(cases)("classifies $name at the ACP terminal boundary", (fixture) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const crypto = yield* Crypto.Crypto;
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "antigravity-outcome-" });
+      const conversations = path.join(cwd, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+        const sessionLog = path.join(conversations, "mock-session-1.db");
+        const databasePath = "linked" in fixture ? path.join(cwd, "foreign.db") : sessionLog;
+      const database = yield* Effect.acquireRelease(
+          Effect.sync(() => new DatabaseSync(databasePath)),
+        (database) => Effect.sync(() => database.close()),
+      );
+        if ("linked" in fixture) yield* fs.symlink(databasePath, sessionLog);
+      database.exec(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+      );
+      const insert = database.prepare("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)");
+      insert.run(17, Buffer.from(notice));
+      const instanceId = ProviderInstanceId.make("antigravity");
+      const modelSelection = { instanceId, model: "gemini-test-low" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd,
+      });
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        profileDirectory: cwd,
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.succeed(undefined),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd,
+              env: { T3_ACP_ANTIGRAVITY: "1" },
+            },
+          }).pipe(
+            Effect.provideService(Crypto.Crypto, crypto),
+            Effect.map((runtime) => ({
+              ...runtime,
+              prompt: (...args: Parameters<typeof runtime.prompt>) =>
+                runtime.prompt(...args).pipe(
+                  Effect.map((result) => {
+                    if (fixture.step !== null)
+                      insert.run(fixture.step[0], Buffer.from(fixture.step[1]));
+                    return fixture.status === "cancelled"
+                      ? { stopReason: "cancelled" as const }
+                      : result;
+                  }),
+                ),
+            })),
+          ),
+      });
+      const threadId = ThreadId.make("antigravity-outcome");
+      const session = yield* adapter.openSession({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        providerSessionId: ProviderSessionId.make("antigravity-outcome"),
+      });
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      yield* session.startTurn({
+        threadId,
+        providerThread,
+        modelSelection,
+        runtimePolicy,
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        runId: RunId.make("antigravity-outcome"),
+        attemptId: RunAttemptId.make("antigravity-outcome"),
+        rootNodeId: NodeId.make("antigravity-outcome"),
+        appThread: {
+          id: threadId,
+          projectId: ProjectId.make("antigravity-outcome"),
+          title: "Quota outcome",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: runtimePolicy.runtimeMode,
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          activeProviderThreadId: providerThread.id,
+          createdBy: "user",
+          creationSource: "web",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        message: {
+          messageId: MessageId.make("antigravity-outcome"),
+          text: "Continue the assigned work.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const terminal = yield* session.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.map(Option.getOrUndefined),
+      );
+      assert.equal(terminal?.status, fixture.status);
+      if (fixture.status === "failed") {
+        assert.equal(terminal?.failure?.class, "usage_limit");
+        const expectedReset =
+          "delay" in fixture
+            ? DateTime.formatIso(DateTime.add(now, { seconds: fixture.delay }))
+            : "resetAt" in fixture
+              ? fixture.resetAt
+              : null;
+        assert.equal(terminal?.failure?.resetAt, expectedReset);
+      }
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+});
 
 describe("AntigravityAdapterV2 client file system", () => {
   it.effect("confines agent file requests to the workspace under full access", () =>

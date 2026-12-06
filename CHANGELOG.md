@@ -6,6 +6,10 @@
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
+### Project work
+
+- Tot snoozes unfinished Antigravity work when the provider reports a quota reset and resumes it once it’s due, unless the work was stopped or is still on hold.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
