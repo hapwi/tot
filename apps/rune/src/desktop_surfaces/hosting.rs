@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+type HostInstall<'a> = dyn Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), String>
+    + Send + Sync + 'a;
+
 static ON_RELAUNCH: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 pub(crate) fn on_relaunch(handler: impl Fn() + Send + Sync + 'static) {
     let _ = ON_RELAUNCH.set(Box::new(handler));
@@ -122,12 +125,12 @@ impl Controller {
         version: &str,
         bundle: &Path,
         progress: &DownloadProgressTracker,
-        install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
+        install: &HostInstall<'_>,
     ) -> Result<(), String> {
         self.phase(id, version, "downloading")?;
         if self.env.app_version == version {
             self.phase(id, version, "installing")?;
-            return install(bundle, version, false);
+            return install(bundle, version, false, None);
         }
         let offer = check_client_update(&self.client, &self.env.app_version, false)?;
         if !offer.is_some_and(|offer| offer.version == version) {
@@ -144,7 +147,7 @@ impl Controller {
         &self,
         id: &str,
         staged: &StagedUpdate,
-        install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
+        install: &HostInstall<'_>,
     ) -> Result<(), String> {
         let bundle = self.bundled_host(staged)?;
         self.activate_bundle(id, staged, &bundle, install)
@@ -220,7 +223,7 @@ impl Controller {
         id: &str,
         staged: &StagedUpdate,
         new_bundle: &Path,
-        install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
+        install: &HostInstall<'_>,
     ) -> Result<(), String> {
         let _handoff = APP_HANDOFF.try_lock().map_err(|_| "Tot is already updating or checking whether it can quit.")?;
         let version = &staged.version;
@@ -236,8 +239,9 @@ impl Controller {
             }
         }
         self.phase(id, version, "installing")?;
-        install(new_bundle, version, staged.stable_return.is_some())?;
-        start_update_helper(&self.env, staged, std::process::id())?;
+        install(new_bundle, version, staged.stable_return.is_some(), Some(&|| {
+            start_update_helper(&self.env, staged, std::process::id())
+        }))?;
         RELAUNCH.store(true, Ordering::Release);
         if let Some(quit) = ON_RELAUNCH.get() {
             quit();
@@ -250,7 +254,7 @@ pub fn start_host_update_controller(
     endpoint: String,
     instance: String,
     bundle: PathBuf,
-    install: impl Fn(&Path, &str, bool) -> Result<(), String> + Send + Sync + 'static,
+    install: impl Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), String> + Send + Sync + 'static,
 ) {
     let env = ClientUpdateEnvironment::detect();
     if env.manual_reason.is_some()
@@ -370,7 +374,7 @@ pub fn start_host_update_controller(
                                 // A verified desktop reopened before its matching backend finished.
                                 owner
                                     .phase(&request.id, &request.version, "installing")
-                                    .and_then(|()| install(&bundle, &request.version, false))
+                                    .and_then(|()| install(&bundle, &request.version, false, None))
                                     .map(|()| None)
                             } else {
                                 owner.apply(
@@ -489,8 +493,9 @@ mod tests {
                 "0.81.0",
                 bundle,
                 &Default::default(),
-                &|path, version, stable_return| {
+                &|path, version, stable_return, relaunch| {
                     assert!(!stable_return);
+                    assert!(relaunch.is_none());
                     assert_eq!(path, bundle);
                     assert_eq!(version, "0.81.0");
                     operations.lock().unwrap().push("install host".into());
@@ -506,7 +511,7 @@ mod tests {
                     "0.81.0",
                     bundle,
                     &Default::default(),
-                    &|_, _, _| panic!()
+                    &|_, _, _, _| panic!()
                 )
                 .is_err()
         );

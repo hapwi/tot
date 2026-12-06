@@ -223,8 +223,8 @@ fn open(saved: Saved) -> Result<(), String> {
                     let expected = instance_id.clone();
                     tot_rune::start_host_update_controller(
                         current.origin, instance_id.clone(), bundle,
-                        move |bundle, version, stable_return| {
-                            crate::local_host::install_update(bundle, version, &expected, stable_return)
+                        move |bundle, version, stable_return, relaunch| {
+                            crate::local_host::install_update(bundle, version, &expected, stable_return, relaunch)
                         },
                     );
                 }

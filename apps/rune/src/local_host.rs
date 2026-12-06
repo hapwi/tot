@@ -1,6 +1,6 @@
 //! The Tot host installed on this computer: its receipt, identity and service lifecycle.
 //!
-use crate::host_session::{HostSession, Operation};
+use crate::host_session::{HostSession, Operation, RelaunchTarget};
 use crate::supervisor;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
@@ -155,11 +155,20 @@ fn supervisor_status(directory: &Path) -> Result<(), supervisor::RequestError> {
 }
 
 /// Waits through a previous window's shutdown without taking over a live supervisor.
-fn start_supervised(directory: &Path, grace: Duration) -> Result<bool, String> {
+fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result<bool, String> {
     use supervisor::{ListenError, RequestError};
 
     let deadline = Instant::now() + grace;
     loop {
+        {
+            let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*owned, Ownership::Unclaimed)
+                && let Some(session) = HostSession::adopt(directory, instance)
+            {
+                *owned = Ownership::Hosting(session);
+                return Ok(true);
+            }
+        }
         match supervisor_status(directory) {
             Ok(()) => {
                 return Ok(matches!(
@@ -208,7 +217,7 @@ pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let directory = receipt.base.join("supervisor");
-    let mut owned = start_supervised(&directory, Duration::from_secs(75))?;
+    let mut owned = start_supervised(&directory, &receipt.instance_id, Duration::from_secs(75))?;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         let identity = identity(&client, &receipt.origin, &receipt.instance_id);
@@ -226,6 +235,7 @@ pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
                     // Do not connect to a service whose owner is retiring.
                     owned = start_supervised(
                         &directory,
+                        &receipt.instance_id,
                         deadline.saturating_duration_since(Instant::now()),
                     )?;
                     continue;
@@ -308,6 +318,10 @@ pub fn quit_when_idle(instance: &str) -> Result<(), String> {
     let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
     if let Ownership::Hosting(session) = &mut *owned
         && !session.has_exited()
+        && !host_base().is_ok_and(|base| matches!(
+            supervisor_status(&base.join("supervisor")),
+            Err(supervisor::RequestError::NotRunning),
+        ))
     {
         let bundle = bundled_host()
             .ok_or("Tot couldn’t verify that the host is idle without its bundled host files.")?;
@@ -413,6 +427,7 @@ pub fn install_update(
     version: &str,
     instance: &str,
     stable_return: bool,
+    relaunch: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<(), String> {
     let current = receipt()?.ok_or("The local host installation was removed.")?;
     if current.instance_id != instance {
@@ -441,7 +456,36 @@ pub fn install_update(
     {
         return Err("The host restarted without the requested version and identity.".into());
     }
-    Ok(())
+    let Some(relaunch) = relaunch else { return Ok(()) };
+    if !supports_host_relaunch(&metadata) {
+        return relaunch();
+    }
+    // A systemd service can kill its whole cgroup when this app exits. Keep the
+    // existing restart path there, regardless of whether the swap helper is detached.
+    #[cfg(target_os = "linux")]
+    if !std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| {
+        !groups.lines().any(|line| line.rsplit('/').next().is_some_and(|unit| {
+            unit.ends_with(".service") && !unit.starts_with("user@")
+        }))
+    }) {
+        return relaunch();
+    }
+    let target = serde_json::from_value::<RelaunchTarget>(installed)
+        .map_err(|_| "Could not verify the updated host receipt.")?;
+    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    let Ownership::Hosting(session) = &mut *owned else {
+        return Err("Tot is shutting down.".into());
+    };
+    let prepared = session.prepare_relaunch(target).is_ok();
+    let result = relaunch();
+    if prepared && result.is_err() {
+        session.cancel_relaunch();
+    }
+    result
+}
+
+fn supports_host_relaunch(metadata: &serde_json::Value) -> bool {
+    metadata["runeHostRelaunch"].as_u64() == Some(1)
 }
 fn open_private(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -465,6 +509,15 @@ fn open_private(path: &Path) -> Result<std::fs::File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_compatible_replacement_may_hold_host_ownership() {
+        use serde_json::json;
+        for (capability, supported) in [(json!(null), false), (json!("1"), false), (json!(2), false), (json!(1), true)] {
+            assert_eq!(supports_host_relaunch(&json!({ "runeHostRelaunch": capability })), supported);
+        }
+        assert!(!supports_host_relaunch(&json!({})));
+    }
 
     #[test]
     fn local_host_startup_recovers_after_previous_supervisor_stops_answering() {

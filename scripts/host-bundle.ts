@@ -167,6 +167,7 @@ export async function stageHostBundle(root: string, output: string) {
         sourceDigest: sourceIdentity(output).sourceDigest,
         platform: process.platform,
         arch: process.arch,
+        runeHostRelaunch: 1,
       },
       null,
       2,

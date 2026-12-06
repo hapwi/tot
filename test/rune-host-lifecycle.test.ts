@@ -12,8 +12,8 @@ const intake = "tot-local.service";
 const engine = "tot-chat.service";
 const options = { timeout: 25000, skip: !bin && "Set TOT_RUNE_FIXTURE_BIN to an isolated Rune build" };
 
-async function until<T>(read: () => Promise<T | false>, message: string): Promise<T> {
-  const end = Date.now() + 8000;
+async function until<T>(read: () => Promise<T | false>, message: string, timeout = 8000): Promise<T> {
+  const end = Date.now() + timeout;
   do {
     const result = await read();
     if (result) return result;
@@ -51,14 +51,27 @@ async function fixture(t: TestContext, { bridge = false } = {}) {
   await writeFile(appScript, `
     import { spawn } from 'node:child_process';
     import { createInterface } from 'node:readline';
-    const helper = spawn(process.argv[2], ['--host-supervisor', process.argv[3]],
+    import { createConnection } from 'node:net';
+    import { readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const directory = process.argv[3];
+    const adopted = process.argv[4].startsWith('adopt');
+    const helper = adopted ? null : spawn(process.argv[2], ['--host-supervisor', directory],
       {stdio:['pipe','pipe','inherit']});
-    createInterface({input: helper.stdout}).on('line', line => process.send({pid:helper.pid, reply:JSON.parse(line)}));
+    const link = adopted ? createConnection(join(directory, 'relaunch.sock')) : null;
+    if (link) {
+      const { nonce } = JSON.parse(readFileSync(join(directory, 'relaunch.json'), 'utf8'));
+      link.write(process.argv[4] === 'adopt-wrong' ? 'x'.repeat(nonce.length) : nonce);
+    }
+    const input = link ?? helper.stdin, output = link ?? helper.stdout;
+    createInterface({input: output}).on('line', line => process.send({pid:helper?.pid, reply:JSON.parse(line)}));
     process.on('message', command => {
-      if (command === 'quit') helper.stdin.end();
-      else helper.stdin.write(JSON.stringify(command) + '\\n');
+      if (command === 'quit') input.end();
+      else if (command === 'relaunch') { input.end(); process.exit(0); }
+      else input.write(JSON.stringify(command) + '\\n');
     });
-    helper.on('exit', code => {process.exitCode = code; process.disconnect();});
+    helper?.on('exit', code => {process.exitCode = code; process.disconnect();});
+    link?.on('end', () => process.disconnect());
   `);
   const service = join(home, "service.mjs");
   await writeFile(service, `
@@ -98,8 +111,8 @@ async function fixture(t: TestContext, { bridge = false } = {}) {
       error.code === "ENOENT" ? null : "present"), "fixture supervisor failed to retire").catch(() => {});
     await rm(home, { recursive: true, force: true });
   });
-  const launch = async () => {
-    const app = spawn(process.execPath, [appScript, bin!, directory], {
+  const launch = async (mode = "start") => {
+    const app = spawn(process.execPath, [appScript, bin!, directory, mode], {
       env: { HOME: home, XDG_DATA_HOME: home, PATH: "/usr/bin:/bin" },
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
@@ -126,6 +139,83 @@ async function fixture(t: TestContext, { bridge = false } = {}) {
   const log = async () => (await readFile(events, "utf8").catch(() => "")).trim().split("\n");
   return { launch, command, start, pid, url, log, receipt, data, kept, bundle, home };
 }
+
+test("the replacement desktop keeps the verified update's running backend", options, async (t) => {
+  const f = await fixture(t);
+  const old = await f.launch();
+  await f.start(intake);
+  const oldEngine = await f.start(engine);
+  await f.command("stop", engine);
+  const updatedEngine = await f.start(engine);
+  assert.notEqual(updatedEngine, oldEngine);
+  const target = { instanceId: f.kept.instanceId, version: "2.0.0", sourceCommit: "a".repeat(40) };
+  await writeFile(f.receipt, JSON.stringify({ ...f.kept, ...target }));
+
+  const prepared = once(old.app, "message");
+  old.app.send({ PrepareRelaunch: target });
+  const [reply] = await prepared;
+  const offered = "Ok" in reply.reply;
+  old.app.send("relaunch");
+  await old.exit;
+  if (!offered) await until(async () => !running(old.pid), "old owner did not retire");
+  if (offered) {
+    const wrong = await f.launch("adopt-wrong");
+    assert.deepEqual(wrong.reply, { Err: "The Tot host relaunch is not authorized." });
+    await wrong.exit;
+    assert.equal(await f.pid(engine), updatedEngine);
+  }
+  const next = await f.launch(offered ? "adopt" : "start");
+  assert.deepEqual(next.reply, { Ok: null });
+  const retained = await f.start(engine);
+  assert.equal(retained, updatedEngine, "app relaunch must not restart the verified replacement engine");
+  assert.equal((await f.log()).filter((line) => line.startsWith(`start:${engine}:`)).length, 2);
+  assert.deepEqual(await (await fetch(await f.url(engine))).json(), f.kept);
+  next.app.send("quit");
+  assert.deepEqual(await next.exit, [0, null]);
+  assert(!running(retained), "the replacement app still owns normal shutdown");
+});
+
+test("cancelling a desktop relaunch disarms transfer and keeps ordinary host shutdown", options, async (t) => {
+  const f = await fixture(t);
+  const owner = await f.launch();
+  const enginePid = await f.start(engine);
+  const target = { instanceId: f.kept.instanceId, version: "2.0.0", sourceCommit: "a".repeat(40) };
+  await writeFile(f.receipt, JSON.stringify({ ...f.kept, ...target }));
+  const request = async (operation: unknown) => {
+    const result = once(owner.app, "message");
+    owner.app.send(operation as object | string);
+    return (await result)[0].reply;
+  };
+  assert.deepEqual(await request({ PrepareRelaunch: { ...target, version: "3.0.0" } }),
+    { Err: "The verified host release changed before desktop relaunch." });
+  assert.deepEqual(await request({ PrepareRelaunch: target }), { Ok: null });
+  assert.deepEqual(await request("CancelRelaunch"), { Ok: null });
+  assert.equal(await f.pid(engine), enginePid, "failed app swap must not retire the running host");
+  owner.app.send("quit");
+  assert.deepEqual(await owner.exit, [0, null]);
+  assert(!running(enginePid));
+});
+
+test("an abandoned desktop relaunch stops its host and allows a normal reopen", { ...options, timeout: 32000 }, async (t) => {
+  const f = await fixture(t);
+  const owner = await f.launch();
+  const enginePid = await f.start(engine);
+  const target = { instanceId: f.kept.instanceId, version: "2.0.0", sourceCommit: "a".repeat(40) };
+  await writeFile(f.receipt, JSON.stringify({ ...f.kept, ...target }));
+  const prepared = once(owner.app, "message");
+  owner.app.send({ PrepareRelaunch: target });
+  assert.deepEqual((await prepared)[0].reply, { Ok: null });
+  owner.app.send("relaunch");
+  await owner.exit;
+  assert(running(enginePid), "keep the verified host alive during the handoff window");
+  await until(async () => !running(owner.pid) && !running(enginePid), "the unclaimed host did not retire", 23000);
+  const reopened = await f.launch();
+  assert.deepEqual(reopened.reply, { Ok: null });
+  assert.notEqual(await f.start(engine), enginePid);
+  assert.deepEqual(JSON.parse(await readFile(f.data, "utf8")), f.kept);
+  reopened.app.send("quit");
+  await reopened.exit;
+});
 
 test("Rune's host owner serves multiple clients and retires both services before relaunch", options, async (t) => {
   const f = await fixture(t);
