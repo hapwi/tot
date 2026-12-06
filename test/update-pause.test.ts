@@ -140,6 +140,8 @@ test("controlled updates retain exact native runs and preserve disabled continua
   ]);
   f.projection.providerThreads[0].nativeThreadRef = null;
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
+  run.status = "preparing";
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
 });
 
 test("a cross-project update reveals only the exact pending decision to an authorized reviewer", async (t) => {
@@ -259,6 +261,34 @@ test("native restart edges rebind one original request and worker once without d
   assert.equal(f.store.get("chat-retained-request:request")?.status, "pending");
   assert.equal(f.store.get("chat-retained-request:request")?.runId, "continued");
   assert.equal(f.store.all("work")[0].result, null);
+});
+
+test("a saved background send with a lost acknowledgement follows its exact native continuation", (t) => {
+  const { store, projection } = fixture(t);
+  const session = {
+    id: "main", epoch: "epoch", environmentId: "owned", threadId: "thread",
+    backend: "tot-t3", state: "unverified", activeInputId: "notification",
+  } as Parameters<typeof adoptRestartedRun>[3];
+  const [work] = store.all("work");
+  store.put("work", { ...work, run_id: null, status: "recovering" });
+  store.set("work-source:request", {
+    backend: "tot-t3", sessionId: "main", epoch: "epoch", environmentId: "owned", threadId: "thread",
+  });
+  store.set("chat-run:main:cut", { id: "cut", userMessageId: "original", status: "cancelled" });
+  store.set("chat-message-work:main:original", "request");
+  store.set("chat-message-input:main:original", "notification");
+  store.set("provider-input:notification", {
+    id: "notification", workId: "request", sessionId: "main", kind: "tool-result",
+    phase: "uncertain", recovery: "observe-only", messageId: "original", createdAt: "2026-11-01",
+  });
+  const resumed = {
+    ...projection.runs[0], id: "continued", restartContinuationOfRunId: "cut",
+    userMessageId: "message:restart-continuation:cut",
+  };
+  adoptRestartedRun(store, "owned", resumed, session);
+  assert.equal(store.all("work", "id=?", "request")[0].run_id, "continued");
+  assert.equal(store.get("provider-input:notification")?.phase, "accepted");
+  assert.equal(store.get("chat-message-input:main:message:restart-continuation:cut"), "notification");
 });
 
 test("unrelated runs, foreign environments and user stops never replace a paused owner", (t) => {

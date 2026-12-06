@@ -2,6 +2,7 @@ import { ownerRequestId } from "../request-owner.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
 import type { ChatProjection, ChatRuntimeRequest } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ChatProviderSession, InputReceipt } from "../shared/settings.ts";
 import type { Store } from "../store.ts";
 
 export type UpdatePause = {
@@ -34,6 +35,49 @@ export function updateDecisionError(
   );
 }
 
+/** A stopped intake can preserve a send only if its original payload and target are still bound. */
+export function canRetainUpdateInput(
+  store: Store,
+  session: ChatProviderSession,
+  input: InputReceipt,
+) {
+  if (
+    !input.id ||
+    !input.workId ||
+    !input.commandId ||
+    !input.messageId ||
+    (input.epoch && input.epoch !== session.epoch) ||
+    !["user", "tool-result"].includes(input.kind)
+  )
+    return false;
+  const command = input.command;
+  if (
+    command &&
+    (command.type !== "message.dispatch" ||
+      command.commandId !== input.commandId ||
+      command.threadId !== session.threadId ||
+      command.messageId !== input.messageId)
+  )
+    return false;
+  if (input.kind === "tool-result" && command?.type === "message.dispatch") return true;
+
+  // Older foreground receipts kept their payload in the saved work and message rows.
+  const source = store.get(`work-source:${input.workId}`);
+  return (
+    source?.backend === "tot-t3" &&
+    source.sessionId === session.id &&
+    source.environmentId === session.environmentId &&
+    source.epoch === session.epoch &&
+    source.threadId === session.threadId &&
+    store.get(`chat-message-work:${session.id}:${input.messageId}`) === input.workId &&
+    store.get(`chat-message-input:${session.id}:${input.messageId}`) === input.id &&
+    store.all("work", "id=?", input.workId).length === 1
+  );
+}
+
+export const updateSendUnconfirmed =
+  "Message saved. Backend delivery is unconfirmed. Tot did not resend it.";
+
 /** A shutdown may continue only work the native runtime can durably recover. */
 export function updatePauseRuns(
   store: Store,
@@ -48,7 +92,7 @@ export function updatePauseRuns(
   for (const projection of projections) {
     const { thread } = projection;
     const live = projection.runs.filter((run) =>
-      ["running", "waiting", "starting", "queued"].includes(run.status),
+      ["running", "waiting", "preparing", "starting", "queued"].includes(run.status),
     );
     if (!live.length) continue;
     const override = config.settings.projectSettingsOverrides?.[thread.projectId];
@@ -110,6 +154,7 @@ export function updatePauseRuns(
         projection.providerSessions.find((session) => session.id === provider.providerSessionId);
       if (
         run.status === "starting" ||
+        run.status === "preparing" ||
         !provider ||
         provider.ownerNodeId !== null ||
         !provider.nativeThreadRef?.nativeId ||

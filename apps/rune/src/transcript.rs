@@ -10,6 +10,7 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub queue_status: Option<QueueStatus>,
+    pub(crate) delivery: Option<MessageDelivery>,
     #[serde(skip)]
     pub(crate) worker_activity: Option<WorkerActivity>,
     sender_thread_id: Option<String>,
@@ -35,6 +36,11 @@ pub struct Message {
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+pub(crate) struct MessageDelivery {
+    pub(crate) phase: crate::host::SendPhase,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -351,6 +357,7 @@ impl ThreadItem {
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             worker_activity,
             queue_status: self.queue_status,
+            delivery: None,
             sender_thread_id,
             sender_label,
             sender_identity: self.sender_identity,

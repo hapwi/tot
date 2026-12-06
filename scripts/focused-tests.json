@@ -89,6 +89,7 @@
   "test/browser-action-observation.test.ts",
   "test/coordinated-updates.test.ts",
   "test/update-pause-boundary.test.ts",
+  "test/update-send-recovery.test.ts",
   "test/release-cleanup.test.ts",
   "test/build-cleanup.test.ts",
   "test/release-retry.test.ts",

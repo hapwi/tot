@@ -2812,6 +2812,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
         if !follows_merge { merge_run = None; }
         let handoff = s.page != Page::Main && message.is_handoff();
+        let delivery_unconfirmed = message.delivery.as_ref()
+            .is_some_and(|receipt| receipt.phase == crate::host::SendPhase::Unconfirmed);
         let build_entry = || {
             let mut item = col()
                 .key(entry.clone())
@@ -2851,6 +2853,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         label(status.label(), META, c.muted).role("status")
                     });
+                } else if delivery_unconfirmed {
+                    item = item.child(label("Delivery unconfirmed", META, c.muted).role("status")
+                        .help("Message saved. Tot did not resend it."));
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
@@ -2904,7 +2909,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
-                    (expanded, menu, s.can_chat, message.queue_status, follows_merge, continues_project_reply),
+                    (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply),
                 ),
                 build_entry,
             )

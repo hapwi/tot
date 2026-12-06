@@ -47,6 +47,16 @@ export function adoptRestartedRun(
     threadId: run.threadId,
     to: run.id,
   });
+  const previousMessageId = session && store.get(`chat-run:${session.id}:${previous}`)?.userMessageId;
+  const previousInputId = session && previousMessageId
+    ? store.get(`chat-message-input:${session.id}:${previousMessageId}`) : null;
+  const previousInput = previousInputId ? store.get(`provider-input:${previousInputId}`) : null;
+  const pausedInput =
+    session && previousInput?.recovery === "observe-only" &&
+    previousInput.id === previousInputId && previousInput.sessionId === session.id &&
+    previousInput.messageId === previousMessageId &&
+    store.get(`chat-message-work:${session.id}:${previousMessageId}`) === previousInput.workId
+      ? previousInput : null;
   for (const work of store.all("work")) {
     if (store.get(`stop:${work.id}`)) continue;
     const goal = ownerRequestId(store, work.id);
@@ -101,22 +111,26 @@ export function adoptRestartedRun(
       automationPaused(store, session)
     )
       continue;
-    const source = store.get(`work-source:${work.id}`),
-      input = store.get(`provider-input:${work.id}`);
+    const source = store.get(`work-source:${work.id}`);
+    const retainedPrimary = pausedInput?.workId === work.id ? pausedInput : null;
+    const input = retainedPrimary ?? store.get(`provider-input:${work.id}`);
     if (
       source?.sessionId !== session.id ||
       source.epoch !== session.epoch ||
       source.environmentId !== environmentId ||
       source.threadId !== run.threadId ||
-      work.run_id !== previous ||
-      input?.runId !== previous
+      !input
     )
       continue;
-    const primary = input.delivery !== "steer";
-    store.set(`provider-input:${work.id}`, {
+    const observedAfterLostAck =
+      retainedPrimary && input.phase === "uncertain" && !work.run_id && !input.runId;
+    if (!observedAfterLostAck && (work.run_id !== previous || input.runId !== previous)) continue;
+    const primary = retainedPrimary !== null || input.delivery !== "steer";
+    store.set(`provider-input:${input.id}`, {
       ...input,
       runId: run.id,
       messageId: primary ? run.userMessageId : input.messageId,
+      ...(retainedPrimary && input.delivery === "steer" ? { delivery: "start" } : {}),
       phase: "accepted",
       status: run.status,
       restartSources: [
