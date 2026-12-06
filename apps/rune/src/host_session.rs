@@ -7,6 +7,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 pub const ARG: &str = "--host-supervisor";
 const ORDER: &[&str] = &["tot-local.service", "tot-chat.service"];
@@ -97,7 +102,19 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
         out.write_all(b"\n")?;
         out.flush()
     };
-    let supervisor = match Supervisor::listen(directory.clone()) {
+    let attached = Arc::new(AtomicBool::new(true));
+    let (send, requests) = mpsc::sync_channel(1);
+    let pipe_attached = Arc::clone(&attached);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+        pipe_attached.store(false, Ordering::Release);
+    });
+    let supervisor = match Supervisor::listen_owned(directory.clone(), attached) {
         Ok(supervisor) => supervisor,
         Err(error) => {
             let _ = write_reply(Err(match &error {
@@ -108,8 +125,7 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
         }
     };
     if write_reply(Ok(())).is_ok() {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        for line in requests {
             let result = match serde_json::from_str(&line) {
                 Ok(Operation::Install {
                     bundle,

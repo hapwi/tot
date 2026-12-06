@@ -56,6 +56,8 @@ fn valid_unit(unit: &str) -> bool {
 }
 
 const SHUTTING_DOWN: &str = "Tot is shutting down.";
+pub const OWNER_STATUS: &str = "host-owner";
+pub const UNKNOWN_ACTION: &str = "Unknown supervisor action.";
 
 #[derive(Debug)]
 pub enum RequestError {
@@ -140,6 +142,7 @@ struct Inner {
     state: Mutex<State>,
     exited: Condvar,
     retired: AtomicBool,
+    attached: Arc<AtomicBool>,
 }
 
 pub struct Supervisor {
@@ -149,8 +152,13 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Listens on the supervisor socket. Refuses when another supervisor already answers there.
+    #[cfg(test)]
     pub fn listen(directory: PathBuf) -> Result<Self, ListenError> {
+        Self::listen_owned(directory, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Listens only once per host, keeping the socket until shutdown and accepted work drain.
+    pub fn listen_owned(directory: PathBuf, attached: Arc<AtomicBool>) -> Result<Self, ListenError> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -195,6 +203,7 @@ impl Supervisor {
             state: Mutex::default(),
             exited: Condvar::new(),
             retired: AtomicBool::new(false),
+            attached,
         });
         let serving = Arc::clone(&inner);
         thread::spawn(move || {
@@ -255,8 +264,7 @@ fn serve(inner: &Arc<Inner>, connection: UnixStream) {
             if inner.state.lock().unwrap().closed {
                 return Err(SHUTTING_DOWN.to_owned());
             }
-            let request: Value =
-                serde_json::from_str(&line).map_err(|_| "Unknown supervisor action.".to_owned())?;
+            let request: Value = serde_json::from_str(&line).map_err(|_| UNKNOWN_ACTION.to_owned())?;
             let unit = request["unit"]
                 .as_str()
                 .filter(|u| valid_unit(u))
@@ -265,7 +273,9 @@ fn serve(inner: &Arc<Inner>, connection: UnixStream) {
                 Some("start") => start(inner, unit)?,
                 Some("stop") => stop(inner, unit),
                 Some("status") => {}
-                _ => return Err("Unknown supervisor action.".to_owned()),
+                Some(OWNER_STATUS) if inner.attached.load(Ordering::Acquire) => {}
+                Some(OWNER_STATUS) => return Err(SHUTTING_DOWN.to_owned()),
+                _ => return Err(UNKNOWN_ACTION.to_owned()),
             }
             let active = inner.state.lock().unwrap().running.contains_key(unit);
             Ok(json!({ "ok": true, "status": if active { "active" } else { "inactive" } }))

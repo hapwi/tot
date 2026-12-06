@@ -143,7 +143,15 @@ pub fn requires_setup() -> bool {
 // Older windows may stop accepting requests before they release the socket. A status
 // request never waits for a service to start, so keep this probe short.
 fn supervisor_status(directory: &Path) -> Result<(), supervisor::RequestError> {
-    supervisor::request_with_timeout(directory, "status", HOST_UNIT, Duration::from_secs(1))
+    let query = |action| {
+        supervisor::request_with_timeout(directory, action, HOST_UNIT, Duration::from_secs(1))
+    };
+    match query(supervisor::OWNER_STATUS) {
+        Err(supervisor::RequestError::Refused(error)) if error == supervisor::UNKNOWN_ACTION => {
+            query("status")
+        }
+        result => result,
+    }
 }
 
 /// Waits through a previous window's shutdown without taking over a live supervisor.
@@ -490,7 +498,7 @@ mod tests {
             let (peer, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&peer).read_line(&mut line).unwrap();
-            assert!(line.contains("status"));
+            assert!(line.contains(supervisor::OWNER_STATUS));
             // Model an older window with a socket still bound during shutdown.
             std::thread::sleep(Duration::from_millis(1050));
             std::fs::remove_file(socket).unwrap();

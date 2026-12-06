@@ -181,6 +181,9 @@ test("killing the desktop drains an admitted update before retiring the host", o
   await first.exit;
   try {
     assert(pids.every(running), "the owner cannot tear down an accepted install midway");
+    await until(async () => (await f.command("host-owner", intake)).error === "Tot is shutting down.",
+      "a draining supervisor still appeared to own the host");
+    assert.deepEqual(await f.command("status", intake), {ok: true, status: "active"});
   } finally {
     await writeFile(complete, "complete");
   }
