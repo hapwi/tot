@@ -2620,6 +2620,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
     }
+    let (scroll, mut transcript) = if s.transcript_windowed == Some(true) {
+        (Some(transcript), col().key("transcript-rows").w_full().gap(18.).items_center()
+            .growth(rune::GrowthSpec::default()).virtualize(104.).virtual_overscan(0.5, 0.5))
+    } else {
+        (None, transcript)
+    };
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
         _ => None,
@@ -2868,6 +2874,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if rendered_entries > 0 {
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING));
     }
+    let transcript = match scroll {
+        Some(scroll) => scroll.child(transcript),
+        None => transcript,
+    };
 
     let mut stage = col()
         .key("transcript-stage")

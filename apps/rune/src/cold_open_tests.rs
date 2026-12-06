@@ -157,7 +157,7 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
                 && element.visible[2] > 0. && element.visible[3] > 0.),
                 "outgoing {other} reply is still visible when {id} opens");
             assert!(rt.state.transcript_scroll.get().unwrap().at_end());
-            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "cached"); }
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "cached", (860, 734)); }
             let fresh = drive(&mut rt, start, "fresh project reply", |rt|
                 find(rt, &format!("entry/{}", reply(id,latest))).is_some());
             let [_, top, _, height] = find(&rt, "transcript").unwrap();
@@ -166,7 +166,7 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
             assert!(divider >= top && divider + divider_height <= first && first < top + height,
                 "unread divider and first unread should land together in the viewport: top={top}, divider={divider}, first={first}");
             println!("round {round} {id}: cached first frame {first_frame_ms} ms, fresh unread reply {} ms", fresh.duration_since(start).as_millis());
-            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "fresh"); }
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "fresh", (860, 734)); }
             rt.update(|s, tx| s.jump_to_latest(tx));
             drive(&mut rt, start, "read receipt", |rt| rt.state.read_receipts[id] == reply(id,latest));
         }
@@ -181,17 +181,18 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
 
 fn project_switch_snapshot(
     rt: &mut Runtime<State>, snapshots: &mut Option<(rune::Gpu, Renderer, Offscreen)>, name: &str,
+    (width, height): (u32, u32),
 ) {
     let Some(dir) = std::env::var_os("TOT_PROJECT_SWITCH_SNAPSHOT_DIR") else { return; };
     let (gpu, renderer, target) = snapshots.get_or_insert_with(|| {
         let gpu = rune::Gpu::headless();
         let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-        let target = Offscreen::new(&gpu.device, 860, 734);
+        let target = Offscreen::new(&gpu.device, width, height);
         (gpu, renderer, target)
     });
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
     let out = std::path::PathBuf::from(dir).join(format!("{name}.png"));
-    write_png(&out, 860, 734, &target.read(&gpu.device)).unwrap();
+    write_png(&out, width, height, &target.read(&gpu.device)).unwrap();
 }
 
 fn drive(
@@ -212,6 +213,55 @@ fn drive(
         rt.update(|_, tx| tx.request_poll());
         thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.contains("beforePosition=100") {
+            let items: Vec<_> = (0..10).map(|index| json!({
+                "type": "assistant_message", "itemId": format!("earlier-{index}"),
+                "text": format!("Earlier fixture reply {index}.")
+            })).collect();
+            return ("200 OK", json!({"items": items}).to_string());
+        }
+        let (status, payload) = fixture_response(path);
+        if path.starts_with("/api/agent?") && status == "200 OK" {
+            let mut value: Value = serde_json::from_str(&payload).unwrap();
+            value["historyBefore"] = json!(100);
+            (status, value.to_string())
+        } else {
+            (status, payload)
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    press(&mut rt, "project/project");
+    let visible = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|element|
+        element.key.as_deref() == Some(key) && element.visible[3] > 0. && !element.exiting);
+    drive(&mut rt, start, "latest project reply", |rt| visible(rt, "entry/reply-49"));
+    assert_eq!(rt.state.messages.len(), 50, "windowing must not truncate the fetched history");
+    assert!(find(&rt, "entry/reply-0").is_none(), "offscreen history should not be mounted on first paint");
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
+    drive(&mut rt, start, "load earlier control", |rt| visible(rt, "load-earlier"));
+    let before = find(&rt, "entry/reply-0").unwrap()[1];
+    press(&mut rt, "load-earlier");
+    drive(&mut rt, start, "earlier project page", |rt| rt.state.older_messages.len() == 10);
+    super::tests::settle(&mut rt);
+    let after = find(&rt, "entry/reply-0").unwrap()[1];
+    assert!((after - before).abs() <= 2., "loading older replies moved the reader from {before} to {after}");
+    let mut snapshots = None;
+    project_switch_snapshot(&mut rt, &mut snapshots, "earlier-page", (1120, 734));
+    rt.update(|s, tx| s.jump_to_latest(tx));
+    drive(&mut rt, start, "jump to last project reply", |rt| visible(rt, "entry/reply-49"));
+    project_switch_snapshot(&mut rt, &mut snapshots, "latest", (1120, 734));
 }
 
 #[test]

@@ -199,6 +199,7 @@ struct State {
     history_loaded: bool,
     transcript_scroll: std::rc::Rc<std::cell::Cell<Option<TranscriptScroll>>>,
     transcript_opening: Option<TranscriptOpening>,
+    transcript_windowed: Option<bool>,
     send_started: HashMap<Page, RecentSend>,
     worker_title: String,
     editor: TextEdit,
@@ -843,6 +844,7 @@ impl State {
                     && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after)) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
+                    self.transcript_windowed.get_or_insert(false);
                     tx.instant();
                     if let Some(y) = opening.saved_y {
                         tx.scroll_to_y("transcript", y);
@@ -855,6 +857,14 @@ impl State {
             }
         }
         let Some(opening) = self.transcript_opening.take() else { return false; };
+        // Pick the layout before the first transcript frame. Changing it later
+        // would discard measured row heights and move the reader's scroll anchor.
+        self.transcript_windowed.get_or_insert(
+            !self.embedded && matches!(self.page, Page::Main | Page::Project(_))
+                && self.history_loaded && !expired && self.history_error.is_none()
+                && opening.saved_y.is_none() && self.unread_visit.is_none()
+                && self.messages.len() >= 32,
+        );
         if opening.cached_project && !opening.previewed { tx.instant(); }
         if expired && !self.history_loaded && self.history_pending() && self.history_error.is_none() {
             self.history_error = Some(HistoryNotice::Reconnecting);
@@ -943,6 +953,7 @@ impl State {
                     self.unread_visit = None;
                     self.transcript_scroll = Default::default();
                     self.transcript_opening = Some(TranscriptOpening::new(None, true));
+                    self.transcript_windowed = None;
                     self.history_loaded = false;
                     self.history_error = None;
                     self.history_retry = None;
@@ -1264,6 +1275,7 @@ impl State {
         self.history_loaded = false;
         self.transcript_scroll = Default::default();
         self.transcript_opening = Some(TranscriptOpening::new(None, true));
+        self.transcript_windowed = None;
         self.history_error = None;
         self.history_retry = None;
         self.worker_history_cached = false;
@@ -2535,6 +2547,7 @@ impl State {
             history_loaded: false,
             transcript_scroll: Default::default(),
             transcript_opening: None,
+            transcript_windowed: None,
             send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),

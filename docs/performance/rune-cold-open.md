@@ -52,3 +52,20 @@ cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib cold_op
 ```
 
 The scripts print per-run JSON. For the baseline, include the same timing fixture and test module declaration on `74a1a002b` without the production changes. All inputs are synthetic. Neither command installs Tot, reads a live transcript, or starts or restarts an installed host.
+
+## Desktop transcript layout after 1.18.0
+
+The installed Linux app and host reported 1.18.0, source `93670bfe4`. This comparison used the same debug Rune build and 50 Markdown replies on each side, with the post-publication main `ab4081efc` as the source baseline. Four alternating blocks yielded six samples per side at each condition, using a loopback host. Each sample starts without transcript history; the first project click also drops speculative history.
+
+| First usable transcript | Baseline median (range) | Windowed median (range) |
+| --- | ---: | ---: |
+| Main startup, no added delay | 294 ms (285–532) | 265 ms (246–272) |
+| First project click, no added delay | 117 ms (101–160) | 104 ms (97–107) |
+| Main startup, 240 ms history delay | 502 ms (473–528) | 397 ms (349–479) |
+| First project click, 240 ms history delay | 419 ms (336–443) | 367 ms (338–424) |
+
+Unshaped startup separated in this fixture. The other ranges overlap. The unshaped first click did not show a spinner on either side. With the delay, its median visible duration was 352 ms before and 313 ms after. The first frame still uses the authorized full page. The viewport only lays out the rows it needs. A visit that starts at an unread marker or restored offset keeps the original layout, which also preserves the existing earlier-page placement.
+
+T3 Tot Checker at `5768558065` can restore an environment- and thread-scoped projection, then resume over its existing socket. That is a source comparison. The Rune measurements exclude launching the packaged app and host, a real backend, GPU presentation, and Mac or iPhone latency. They do not establish T3 parity.
+
+Run `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib empty_cache_open_stage_timings -- --ignored --nocapture` on both source revisions. Compare the printed `usableMs` and `loadingVisibleMs` for each condition.
