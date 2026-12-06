@@ -447,6 +447,14 @@ test("persona handoffs retry before dispatch and reconcile an interrupted send w
   await finish();
   assert.equal(commands.length, 1, "the stopped request cannot replay its command");
   f.store.set("stop:input", null);
+  const receiptKey = `provider-input:${active.activeInputId}` as const;
+  const receipt = f.store.get(receiptKey)!;
+  f.store.set(receiptKey, { ...receipt, recovery: "observe-only" });
+  restarted.recoverActive(active);
+  await finish();
+  assert.equal(commands.length, 1, "an update-retained receipt is only observed");
+  assert.equal(f.store.get<PersonaTotMessage>(key)?.phase, "dispatching");
+  f.store.set(receiptKey, receipt);
   restarted.recoverActive(active);
   restarted.recoverActive(active);
   await finish();

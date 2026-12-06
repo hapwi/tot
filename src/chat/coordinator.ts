@@ -763,9 +763,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       phase: "preparing",
       createdAt: now(),
     };
-    this.store.set(`provider-input:${work.id}`, input);
-    this.store.set(`chat-message-work:${session.id}:${work.id}`, work.id);
-    this.store.set(`chat-message-input:${session.id}:${work.id}`, work.id);
+    this.store.transaction(() => {
+      this.store.set(`provider-input:${work.id}`, input);
+      this.store.set(`chat-message-work:${session.id}:${work.id}`, work.id);
+      this.store.set(`chat-message-input:${session.id}:${work.id}`, work.id);
+    });
     this.notify();
     try {
       const attachments = [];
@@ -783,12 +785,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.blockingPending().length
       )
         throw new Error("The target turn stopped or needs a decision. This message was not sent.");
-      this.store.set(`provider-input:${work.id}`, { ...input, phase: "dispatching" });
       const context = this.store.get(`chat-draft-context:${work.id}`);
       // T3 resolves a completed-target race into a new turn under its thread lock.
       // A new user message with no steer target uses the native serialized queue.
       harnessLatency("intake_to_dispatch", Date.now() - Date.parse(work.created_at));
-      const receipt = await this.command({
+      const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
         threadId: session.threadId,
@@ -799,7 +800,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(targetRunId ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
         dispatchMode: targetRunId ? { type: "steer_active", targetRunId } : { type: "queue_after_active" },
         ...(context?.totVoice === true ? voiceActor : actor),
-      });
+      };
+      this.store.set(`provider-input:${work.id}`, { ...input, command, phase: "dispatching" });
+      const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${work.id}`);
       this.store.set(`provider-input:${work.id}`, {
         ...current,
@@ -1790,9 +1793,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             detail: JSON.stringify(eventBatch),
           },
         });
-      // Save the exact notification command atomically with its active input, before dispatch.
+      // Save the exact payload atomically with its active input, before dispatch.
       this.store.transaction(() => {
-        this.store.set(`provider-input:${id}`, eventBatch ? { ...input, command } : input);
+        this.store.set(`provider-input:${id}`, { ...input, command });
         this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
         this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
         this.saveSession({ ...session, activeInputId: id, state: "sending" });
@@ -2075,18 +2078,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       delegatedCompletion: run.delegatedCompletion,
     });
     if (!work) return;
+    const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
+    let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (
       run.status === "cancelled" &&
       pendingUpdateRun(this.store, session.environmentId, run.threadId, run.id)
     ) {
+      if (input?.recovery === "observe-only" && !input.runId &&
+          input.workId === work.id && input.sessionId === session.id &&
+          input.messageId === run.userMessageId) {
+        this.store.set(`provider-input:${input.id}`, {
+          ...input, runId: run.id, phase: "accepted", status: run.status,
+        });
+        this.update(work.id, { run_id: run.id });
+        if (input.id === session.activeInputId && !session.activeRunId)
+          this.saveSession({ ...session, activeRunId: run.id, state: "unverified" });
+      }
       this.update(work.id, {
         status: "recovering",
         error: "Waiting for the backend's saved update continuation.",
       });
       return;
     }
-    const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
-    let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (input && input.restartSources?.some((source) => source.runId === run.id)) return;
     if (input && input.messageId !== run.userMessageId) return;
     if (
@@ -2190,7 +2203,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ? {
             error: failureMessage(run.error),
           }
-        : {}),
+        : input.recovery === "observe-only" ? { error: null } : {}),
     });
     this.store.set(`run-state:${workId}`, {
       backend: "tot-t3",
@@ -3019,7 +3032,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .map((row) => JSON.parse(String(row.value)) as InputReceipt)
       .some(
         (input) =>
-          input.sessionId === session.id &&
+          input?.sessionId === session.id &&
+          input.recovery !== "observe-only" &&
           ["preparing", "dispatching", "uncertain"].includes(input.phase),
       );
     if (!uncertain)
@@ -3138,6 +3152,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input?.sessionId !== session.id ||
         input.kind !== "tool-result" ||
         input.phase !== "uncertain" ||
+        input.recovery === "observe-only" ||
         input.runId ||
         input.id === session.activeInputId ||
         !input.messageId ||
@@ -3194,6 +3209,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input = this.store.get(`provider-input:${wake.inputId}`);
       if (
         input?.sessionId !== session.id ||
+        input.recovery === "observe-only" ||
         input.phase !== "terminal" ||
         input.status !== "failed" ||
         !input.commandId?.endsWith(":queued-v1") ||
@@ -3236,6 +3252,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       automationPaused(this.store, session) ||
       input?.kind !== "tool-result" ||
       input.phase !== "uncertain" ||
+      input.recovery === "observe-only" ||
       input.runId ||
       input.sessionId !== session.id
     )

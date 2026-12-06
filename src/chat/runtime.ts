@@ -1,6 +1,12 @@
 import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
-import { blockingUpdateDecision, updateDecisionError, updatePauseRuns } from "./update-pause.ts";
+import {
+  blockingUpdateDecision,
+  canRetainUpdateInput,
+  updateDecisionError,
+  updatePauseRuns,
+  updateSendUnconfirmed,
+} from "./update-pause.ts";
 import { sourceIdentity } from "../source-identity.ts";
 import {
   serviceFile,
@@ -483,49 +489,24 @@ export class TotChatRuntime {
     if (!controlled && (session.activeInputId || session.activeRunId))
       throw new HostUpdateBusyError("Waiting for Tot to finish its current turn.");
     const inputs = this.store.db
-      .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
+      .prepare("SELECT key, value FROM settings WHERE key GLOB 'provider-input:*'")
       .all()
-      .map((row) => JSON.parse(String(row.value)) as InputReceipt);
-    const unsettled = inputs.filter(
-      (input) =>
-        input &&
-        (input.sessionId === session.id ||
-          (checksOwned &&
-            this.store.get(`chat-session:${input.sessionId}`)?.environmentId ===
-              saved.environmentId)) &&
-        ["preparing", "dispatching", "uncertain"].includes(input.phase),
-    );
-    // The old intake is already stopped. An orphaned or unverified scheduled/background
-    // result with a durable queue command (and no created run) can keep its unresolved
-    // acknowledgement across the upgrade, whether the session is still unverified on it
-    // or has already returned to idle after a later turn completed. Any run the command did
-    // create will be in the exact native projection and must pass the usual pause checks.
-    const isRetainableBackgroundReceipt = (input: InputReceipt) => {
-      const command = input.command;
-      const matchesSession =
-        (session.state === "unverified" && input.id === session.activeInputId) ||
-        (session.state === "idle" && !session.activeInputId);
-      return Boolean(
-        controlled &&
-          matchesSession &&
-          !session.activeRunId &&
-          !session.nativeChildGate &&
-          input.kind === "tool-result" &&
-          input.sessionId === session.id &&
-          input.phase === "uncertain" &&
-          !input.runId &&
-          command?.type === "message.dispatch" &&
-          command.threadId === session.threadId &&
-          command.commandId === input.commandId &&
-          command.messageId === input.messageId &&
-          command.dispatchMode?.type === "queue_after_active" &&
-          !this.store.get(`stop:${input.workId}`),
-      );
-    };
-    const retainScheduledReceipt =
-      unsettled.length > 0 && unsettled.every(isRetainableBackgroundReceipt);
-    if (unsettled.length && !retainScheduledReceipt)
-      throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
+      .map((row) => ({ key: row.key, input: JSON.parse(String(row.value)) as InputReceipt | null }));
+    const retained: InputReceipt[] = [];
+    for (const { key, input } of inputs) {
+      if (!input || !["preparing", "dispatching", "uncertain"].includes(input.phase)) continue;
+      const owner = input.sessionId === session.id
+        ? session
+        : checksOwned ? this.store.get(`chat-session:${input.sessionId}`) : null;
+      if (!owner || owner.environmentId !== saved.environmentId) continue;
+      if (
+        (!controlled && input.recovery !== "observe-only") ||
+        key !== `provider-input:${input.id}` ||
+        !canRetainUpdateInput(this.store, owner, input)
+      )
+        throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
+      retained.push(input);
+    }
     const client = new T3ChatClient(this.store);
     try {
       // An upgrade can require new scopes. Renew through the owned CLI before the
@@ -560,7 +541,8 @@ export class TotChatRuntime {
           }),
         );
         const main = projections[0]!;
-        const decision = retainScheduledReceipt && main.runtimeRequests.find(blockingUpdateDecision);
+        const retainedMain = retained.some((input) => input.sessionId === session.id);
+        const decision = retainedMain && main.runtimeRequests.find(blockingUpdateDecision);
         if (decision) throw updateDecisionError(main, session.environmentId, decision);
         const runs = updatePauseRuns(this.store, projections, config);
         const receipt = {
@@ -579,7 +561,23 @@ export class TotChatRuntime {
           observedAt: new Date().toISOString(),
           runs,
         };
-        this.store.set("chat-update-pause", receipt);
+        this.store.transaction(() => {
+          // A read-only projection can confirm arrival, but absence is not permission to send.
+          for (const input of retained) {
+            this.store.set(`provider-input:${input.id}`, {
+              ...input,
+              phase: "uncertain",
+              recovery: "observe-only",
+            });
+            if (input.kind !== "user" || this.store.get(`stop:${input.workId}`)) continue;
+            const work = this.store.all("work", "id=?", input.workId)[0];
+            if (work && ["sending", "recovering"].includes(work.status))
+              this.store.put("work", { ...work, status: "recovering", error: updateSendUnconfirmed });
+          }
+          if (retainedMain)
+            this.store.set(`chat-session:${session.id}`, { ...session, state: "unverified" });
+          this.store.set("chat-update-pause", receipt);
+        });
         // Native shutdown records idempotent restart effects before releasing provider sessions.
         await serviceStop(unit);
         if (

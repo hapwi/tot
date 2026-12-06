@@ -2742,6 +2742,27 @@ fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
 }
 
 #[test]
+fn main_history_marks_a_saved_unconfirmed_send_after_restart() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let history = |delivery| HistoryPage {
+        messages: vec![serde_json::from_value(json!({
+            "id": "saved", "role": "user", "text": "Keep this message.", "delivery": delivery,
+        })).unwrap()],
+        earlier_conversation: None,
+        tracked_send: None,
+        older: None,
+    };
+    s.recent_loaded(history(json!({ "phase": "unconfirmed" })));
+    let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Delivery unconfirmed")));
+    rt.update(|s, _| { s.recent_loaded(history(Value::Null)); });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("Keep this message.")));
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("Delivery unconfirmed")));
+}
+
+#[test]
 fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());

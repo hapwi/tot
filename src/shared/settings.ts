@@ -197,6 +197,7 @@ export interface InputReceipt {
   messageId?: string;
   commandId?: string;
   commandSequence?: number;
+  recovery?: "observe-only";
   runId?: string;
   delivery?: string;
   targetRunId?: string;

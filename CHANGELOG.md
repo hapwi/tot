@@ -8,6 +8,7 @@
 
 ### Desktop
 
+- Host updates keep unconfirmed sends without replaying them. Tot confirms messages it finds after restart and leaves other sends marked as unconfirmed.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging

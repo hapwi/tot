@@ -170,7 +170,7 @@ export class PersonaTotMessages {
     if (!exhausted) this.wake(nextAttemptAt);
   }
 
-  /** Read the saved command receipt using the same ID and payload, never a replacement send. */
+  /** Retry the same ID only when recovery is permitted to dispatch it. */
   recoverActive(session: ChatProviderSession) {
     const { store } = this.chat;
     const input = store.get(`provider-input:${session.activeInputId}`);
@@ -185,6 +185,7 @@ export class PersonaTotMessages {
     const command = input.command;
     if (
       !["dispatching", "uncertain"].includes(input.phase) ||
+      input.recovery === "observe-only" ||
       message.exhaustedAt ||
       !this.owns(message, session) ||
       automationPaused(store, session) ||
