@@ -2637,6 +2637,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut user_runs = std::collections::HashSet::new();
     let mut rendered_entries = 0usize;
     let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
+    let reconnecting = matches!(s.history_error, Some(super::HistoryNotice::Reconnecting));
     if in_worker || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
@@ -2682,7 +2683,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label(if loading { "Loading…" } else { "Load earlier" }, LABEL, c.secondary)),
         );
     }
-    if s.history_error.is_none() {
+    if opening && reconnecting {
+        transcript = transcript.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
+            .key("history-reconnecting").role("status").w(column).py(6.));
+    } else if s.history_error.is_none() {
         let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
             Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
         } else if in_worker && s.history_loaded && s.messages.is_empty() && s.older_messages.is_empty() {
@@ -2965,7 +2969,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.grow(1.).h_full().child(stage);
     }
 
-    if !compact && let Some(super::HistoryNotice::Reconnecting) = &s.history_error {
+    if !compact && !opening && reconnecting {
         body = body.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
             .key("history-reconnecting").role("status").w(column).py(6.));
     }

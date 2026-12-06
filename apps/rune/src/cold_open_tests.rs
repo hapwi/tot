@@ -215,6 +215,125 @@ fn drive(
     }
 }
 
+fn first_switch_with_prefetch(rows: usize, delay_ms: u64, expire_opening: bool) -> Value {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (requested, requests) = mpsc::channel();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let head = if rows == 8 { 7 } else { 1799 };
+    let tail = format!("entry/project-{head}");
+    let (endpoint, served) = serve_with(Duration::ZERO, move |path| {
+        if path.starts_with("/api/agent?threadId=bot-thread&") {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let _ = requested.send(Instant::now());
+            thread::sleep(Duration::from_millis(delay_ms));
+            let items: Vec<_> = (head + 1 - rows..=head).map(|n| json!({
+                "type": "assistant_message", "itemId": format!("project-{n}"),
+                "messageId": format!("project-{n}"),
+                "text": format!("**Project note {n}.**\n\n{}", "Fixture decision. ".repeat(if rows == 8 { 8 } else { 120 })),
+            })).collect();
+            let cursor = (rows > 8).then_some(head + 1 - rows);
+            return ("200 OK", json!({"items": items, "historyBefore": cursor}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    rt.state.warm_recent_project();
+    let requested_at = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    thread::sleep(Duration::from_millis(delay_ms / 2));
+    let visible = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|el|
+        el.key.as_deref() == Some(key) && !el.exiting && el.opacity > 0. && el.visible[3] > 0.);
+    let click = Instant::now();
+    press(&mut rt, "project/project");
+    if expire_opening {
+        rt.update(|s, tx| {
+            s.transcript_opening.as_mut().unwrap().expires = Instant::now();
+            tx.request_poll();
+        });
+    }
+    let mut loading = false;
+    let mut reconnecting = false;
+    let usable = drive(&mut rt, click, "cold project frame", |rt| {
+        loading |= visible(rt, "transcript-opening");
+        reconnecting |= visible(rt, "history-reconnecting");
+        visible(rt, &tail)
+    });
+    assert_eq!(rt.state.messages.len(), rows);
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    assert_eq!(rt.state.older.is_some(), rows > 8);
+    assert!(!visible(&rt, "history-reconnecting"));
+    let count_at_paint = count.load(Ordering::Relaxed);
+    let history = served.try_iter().filter(|(family, ..)| *family == "project").collect::<Vec<_>>();
+    assert!(!history.is_empty());
+    press(&mut rt, "main");
+    let revisit = Instant::now();
+    press(&mut rt, "project/project");
+    assert!(!visible(&rt, "transcript-opening"));
+    let warm = drive(&mut rt, revisit, "cached project frame", |rt| visible(rt, &tail));
+    json!({
+        "rows": rows, "hostDelayMs": delay_ms, "hostBytes": history[0].3,
+        "prefetchHeadStartMs": click.duration_since(requested_at).as_millis(),
+        "clickToHistoryMs": history.last().unwrap().2.saturating_duration_since(click).as_millis(),
+        "firstFrameMs": usable.duration_since(click).as_millis(),
+        "warmFrameMs": warm.duration_since(revisit).as_millis(),
+        "readsAtFirstFrame": count_at_paint, "loading": loading, "reconnecting": reconnecting,
+    })
+}
+
+#[test]
+fn first_switch_reuses_started_project_prefetch_without_claiming_reconnect() {
+    let sample = first_switch_with_prefetch(50, 600, true);
+    println!("{sample}");
+    assert_eq!(sample["readsAtFirstFrame"], 1, "a started prefetch is the same authorized read");
+    assert_eq!(sample["reconnecting"], false, "the host has not reported an interruption");
+    assert_eq!(sample["loading"], true);
+}
+
+#[test]
+fn first_switch_shows_a_confirmed_interruption_in_the_transcript() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let offline = Arc::new(AtomicBool::new(true));
+    let backend = offline.clone();
+    let (endpoint, _) = serve_with(Duration::ZERO, move |path| {
+        if path.starts_with("/api/agent?threadId=bot-thread&") && backend.load(Ordering::Relaxed) {
+            return ("503 Service Unavailable", json!({"code": "conversation-backend-unavailable"}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let start = Instant::now();
+    press(&mut rt, "project/project");
+    drive(&mut rt, start, "reconnect notice", |rt| find(rt, "history-reconnecting").is_some());
+    let [_, top, _, height] = find(&rt, "transcript").unwrap();
+    let [_, notice, ..] = find(&rt, "history-reconnecting").unwrap();
+    assert!((top..top + height).contains(&notice));
+    assert!(find(&rt, "transcript-opening").is_none());
+    offline.store(false, Ordering::Relaxed);
+    drive(&mut rt, start, "authorized reply after retry", |rt| find(rt, "entry/reply-49").is_some());
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn first_switch_prefetch_timings() {
+    for (rows, delay_ms) in [(8, 360), (50, 700)] {
+        println!("{}", first_switch_with_prefetch(rows, delay_ms, false));
+    }
+}
+
 #[test]
 fn windowed_main_restores_the_same_rows_after_project_switch() {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
