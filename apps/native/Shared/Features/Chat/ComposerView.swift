@@ -157,7 +157,6 @@ struct ComposerView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.glass = $1 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
         // Mount both edge controls on their layout slots, outside the glass content that shrinks after a send.
         .overlayPreferenceValue(ComposerControlSlots.self) { slots in

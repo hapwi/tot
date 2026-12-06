@@ -143,6 +143,14 @@ final class TotStore {
 
     init() {
         #if DEBUG
+        if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] == "1" {
+            let record = AppearanceFixtureHost.record
+            connection = record
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [AppearanceFixtureHost.self]
+            api = BackendClient(record: record, configuration: config)
+            return
+        }
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer", "agents:operate"])
             if ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"] != nil,
@@ -589,6 +597,7 @@ final class TotStore {
             default: return nil
             }
         }
+        if draft.outbox.contains(where: { $0.id == mainSend.id }) { return .unconfirmed }
         return mainSend.expectingStart && !mainSendBlocked ? .working : nil
     }
 
@@ -647,7 +656,19 @@ final class TotStore {
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
         let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : nil)
-        return ComposerActivity(reply: reply, workers: runningWorkers, children: children)
+        let waiting: ComposerActivity.Work?
+        if !activityCatalogCurrent && (channel == nil || channel?.projectId != nil || root != nil) {
+            waiting = .unavailable
+        }
+        else if channel == nil && runningWorkers.isEmpty && children.isEmpty {
+            let snoozed = Set(projectBotActivities.values.flatMap(\.workers)
+                .filter { $0.snooze != nil }.map(\.id)).count
+            if snoozed > 0 { waiting = .snoozed(snoozed) }
+            else if !(phoneUnfinishedWork?.isEmpty ?? true) || !phoneFlightProjects.isEmpty ||
+                decisionCount > 0 || !activePersonas.isEmpty { waiting = .inFlight }
+            else { waiting = nil }
+        } else { waiting = nil }
+        return ComposerActivity(reply: reply, waiting: waiting, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }

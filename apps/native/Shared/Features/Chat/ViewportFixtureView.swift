@@ -139,6 +139,77 @@ struct ReconnectionFixtureView: View {
     }
 }
 
+struct AppearanceSyncFixtureView: View {
+    @Environment(TotStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.conversationTheme) private var theme
+
+    var body: some View {
+        NavigationStack {
+            if store.state != nil {
+                NativeThemes().toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Text("\(scheme == .dark ? "dark" : "light") \(theme.visualColors["--background"] ?? "missing")")
+                            .accessibilityIdentifier("tot.fixture.appearance")
+                    }
+                }
+            } else { ProgressView() }
+        }
+        .task { try? await store.refresh() }
+    }
+}
+
+final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {
+    static let record = ConnectionRecord(endpoint: "https://appearance.fixture.invalid",
+        instanceId: "00000000-0000-4000-8000-000000000044", origin: "https://appearance.fixture.invalid",
+        deviceId: "fixture", accessToken: "fixture", expiresAt: nil, scopes: ["read", "settings:write"])
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var preferences = ["theme": "dark", "lightPalette": "tot-bot", "darkPalette": "ocean"]
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "appearance.fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let path = request.url?.path
+        let body: [String: Any]
+        let status: Int
+        switch (request.httpMethod, path) {
+        case ("GET", "/api/state"):
+            status = 200
+            body = ["instanceId": Self.record.instanceId, "messages": [],
+                    "preferences": Self.lock.withLock { Self.preferences }]
+        case ("GET", "/api/act-as"):
+            status = 200
+            body = [:]
+        case ("POST", "/api/preferences"):
+            if let data = request.httpBody ?? request.httpBodyStream.flatMap({ stream in
+                stream.open(); defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 1024)
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                return count > 0 ? Data(bytes.prefix(count)) : nil
+            }), let patch = try? JSONDecoder().decode([String: String].self, from: data), patch.count == 1,
+               let field = patch.keys.first, ["theme", "lightPalette", "darkPalette"].contains(field) {
+                Self.lock.withLock { Self.preferences.merge(patch) { _, new in new } }
+                status = 200
+                body = ["ok": true]
+            } else {
+                status = 400
+                body = ["error": "Expected one host appearance preference."]
+            }
+        default:
+            status = 404
+            body = ["error": "Unexpected appearance fixture request."]
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": Self.record.instanceId])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 struct BrowserFixtureView: View {
     @State private var open = true
     @State private var browser = BrowserModel()

@@ -30,14 +30,17 @@ function rgb(value: string): number {
 export const nativeThemes = Object.fromEntries(
   (Object.keys(bundledThemes) as (keyof typeof bundledThemes)[]).map((id) => [
     id,
-    Object.fromEntries(
-      (["light", "dark"] as const).map((mode) => {
-        const visualColors = Object.entries(appHtmlRenderTheme(id, mode).variables).filter(
-          ([role]) => role !== "--radius" && !role.startsWith("--font-"),
-        );
-        const colors = [...Object.entries(bundledThemes[id][mode]), ...visualColors];
-        return [mode, Object.fromEntries(colors.map(([role, value]) => [role, rgb(value)]))];
-      }),
-    ),
+    {
+      label: bundledThemes[id].label,
+      ...Object.fromEntries(
+        (["light", "dark"] as const).map((mode) => {
+          const visualColors = Object.entries(appHtmlRenderTheme(id, mode).variables).filter(
+            ([role]) => role !== "--radius" && !role.startsWith("--font-"),
+          );
+          const colors = [...Object.entries(bundledThemes[id][mode]), ...visualColors];
+          return [mode, Object.fromEntries(colors.map(([role, value]) => [role, rgb(value)]))];
+        }),
+      ),
+    },
   ]),
 );
