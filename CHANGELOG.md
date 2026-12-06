@@ -6,6 +6,7 @@ Candidate: 1.19.1
 
 ### Desktop
 
+- Tot chat keeps the same messages in view when you switch to another conversation and back.
 - Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
 - On Linux, the Wayland Work browser skips idle redraws and an unused full-frame graphics copy. Tot’s decorative avatar pauses while a web page is visible. The browser has square lower edges, and web pages show through Mini Chat’s rounded corners.
 - Use the refresh icon in the Project changes popover and in Settings → Projects.

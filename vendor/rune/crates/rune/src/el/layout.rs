@@ -259,11 +259,11 @@ impl PathBind {
 
     pub fn on_scroll_offset(&mut self, f: impl Fn(crate::ScrollPos) + 'static) -> &mut Self {
         self.on_scroll_offset = Some(match self.on_scroll_offset.take() {
-            Some(prev) => Rc::new(move |at| {
-                prev(at);
+            Some(prev) => Rc::new(move |at, lookup| {
+                prev(at, lookup);
                 f(at);
             }),
-            None => Rc::new(f),
+            None => Rc::new(move |at, _| f(at)),
         });
         self
     }

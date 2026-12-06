@@ -424,9 +424,9 @@ fn merge_path_handlers(
     if let Some(next) = patch.on_scroll_offset.take() {
         let h: &mut crate::el::Handlers = &mut *dst;
         h.on_scroll_offset = Some(match h.on_scroll_offset.take() {
-            Some(prev) => Rc::new(move |at| {
-                prev(at);
-                next(at);
+            Some(prev) => Rc::new(move |at, lookup| {
+                prev(at, lookup);
+                next(at, lookup);
             }),
             None => next,
         });

@@ -48,12 +48,22 @@ impl RuntimeCore {
                 viewport, drawn, direction, source };
             for effect in step(&mut st.watch, Event::Seen { at, handler: Some(f), by_hand }) {
                 let Effect::Tell { at, scrolled } = effect;
-                calls.push((f.clone(), at, scrolled));
+                calls.push((i, f.clone(), at, scrolled));
             }
         }
-        for (f, at, scrolled) in &calls {
+        for (i, f, at, scrolled) in &calls {
+            let viewport_path = &self.tree.nodes[*i].path;
             let prev_ctx = SCROLL_WATCH_STATE.replace((*scrolled, instant, now));
-            f(*at);
+            f(*at, &|list, prefix| {
+                let (_, v) = self.commit.virtuals.iter().find(|(path, v)| {
+                    !v.horizontal && &v.scroll_path == viewport_path
+                        && self.tree.index_of_path(path).is_some_and(|i| self.tree.nodes[i].key.as_deref() == Some(list))
+                })?;
+                let offset = at.offset[1] - v.top;
+                let (key, y) = v.first_visible(offset, |key| key.starts_with(prefix))?;
+                let y = y - offset;
+                (y < at.viewport[1]).then_some((key, y))
+            });
             SCROLL_WATCH_STATE.set(prev_ctx);
         }
         !calls.is_empty()
@@ -68,13 +78,13 @@ pub(in crate::runtime) struct Watch {
     /// The handler that was told, held weakly: a rebuilt view's new handler hears where the
     /// viewport stands, though it didn't move. A weak reference keeps the old handler's
     /// allocation alive, so a later handler can't be built at its address and pass for it.
-    handler: Option<std::rc::Weak<dyn Fn(crate::ScrollPos)>>,
+    handler: Option<std::rc::Weak<crate::el::ScrollOffsetHandler>>,
 }
 
 pub(in crate::runtime) enum Event<'a> {
     /// The viewport stands at `at`, its handler is `handler` (None when it has none), and a
     /// hand or an app's instant jump moved it since the last tell (`by_hand`).
-    Seen { at: crate::ScrollPos, handler: Option<&'a std::rc::Rc<dyn Fn(crate::ScrollPos)>>, by_hand: bool },
+    Seen { at: crate::ScrollPos, handler: Option<&'a crate::el::ScrollOffsetFn>, by_hand: bool },
 }
 
 #[derive(Debug, PartialEq)]
