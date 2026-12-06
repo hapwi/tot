@@ -34,7 +34,7 @@ export function projectWorkerBrief(
 
 export const projectWorkerFollowupTool: McpTool = {
   name: "t3_thread_send",
-  description: "Send a related instruction to its existing worker, including any newly authorized source integration. An idle but unsettled owner can start the next turn in the same checkout. Set afterCurrent for ordered work while it is active. Report the exact receipt. Never resume stopped, held, dismissed or settled work.",
+  description: "Send a related instruction to its existing worker. When that worker's completion wakes you, use userEvidence to carry the original user's exact instructions for the same assignment. An idle but unsettled owner can start the next turn in the same checkout. Set afterCurrent for ordered work while it is active. Report the exact receipt. Never resume stopped, held, dismissed or settled work.",
   inputSchema: object({
     threadId: string,
     message: { ...string, minLength: 1, maxLength: 120_000 },

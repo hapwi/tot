@@ -169,6 +169,73 @@ it("queues a worker message with its exact assignment on the project bot", async
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
+it("reuses exact user evidence for the same worker after its completion wakes the project bot", async () => {
+  const botId = ThreadId.make("tot-project-bot:completion-evidence");
+  const wakeRunId = RunId.make("run:bot-wake");
+  const wakeId = MessageId.make("message:bot-wake");
+  const evidence = "Merge PR #42 when the required checks pass. Do not deploy.";
+  const bot = baseThread({ threadId: botId, title: "Project bot", instanceId: parentInstanceId, model: "gpt-5.4" });
+  const worker = {
+    ...baseThread({ threadId: childThreadId, title: "Worker", instanceId: parentInstanceId, model: "gpt-5.4" }),
+    lineage: { parentThreadId: botId, relationshipToParent: "subagent", rootThreadId: botId },
+    latestRunId: childRunId,
+  };
+  const activeRun = { ...makeRun({ id: wakeRunId, ordinal: 2, status: "running" }), userMessageId: wakeId };
+  const wake = {
+    id: wakeId, runId: wakeRunId, createdBy: "agent", creationSource: "server", role: "user",
+    text: "Worker completed its checks.",
+    delegatedCompletion: { parentRunId: activeRunId, generation: 1, taskIds: [taskId] },
+  };
+  const user = { runId: activeRunId, role: "user", createdBy: "user", text: evidence };
+  const task = { id: taskId, threadId: botId, runId: activeRunId, origin: "app_owned", childThreadId, status: "completed" };
+  let currentTask = taskId;
+  let currentInput: Array<typeof wake | typeof user> = [wake];
+  const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
+  const layer = layerOrchestratorService.pipe(Layer.provide(Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed((id === botId ? bot : { ...worker, id }) as unknown as OrchestrationV2ThreadShell),
+      getThreadRecords: (id, fields, filter) => Effect.succeed((id !== botId ? {
+        thread: worker,
+        runs: [{ ...makeRun({ id: childRunId, ordinal: 1, status: "completed" }), delegatedTaskId: currentTask }],
+      } : (fields as readonly string[]).includes("messages") ? {
+        thread: bot,
+        messages: [...currentInput, user].filter((message) => filter?.messageRunIds?.includes(message.runId)),
+      } : (fields as readonly string[]).includes("subagents") ? {
+        thread: bot, subagents: [task].filter((item) => filter?.subagentIds?.includes(item.id)),
+      } : { thread: bot, runs: [activeRun] }) as unknown as OrchestrationV2ThreadProjection),
+      hasReceipt: () => Effect.succeed(false),
+      sendToThread: (input) => {
+        sent.push(input);
+        return Effect.succeed({ run: { id: childRunId, status: "queued" }, delivery: "queued" } as unknown as ThreadManagementService.ThreadManagementSendResult);
+      },
+    }),
+    ServerSettings.layerTest(),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+    Layer.mock(ProjectService.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    NodeCrypto.layer,
+  )));
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const scope = { ...makeScope(), thread: { ...makeScope().thread!, threadId: botId } };
+    const input = { threadId: childThreadId, message: "Complete the authorized merge.", mode: "queue" as const, userEvidence: [evidence] };
+    const result = yield* service.sendToThread(scope, input);
+    expect(result).toMatchObject({ threadId: childThreadId, delivery: "queued" });
+    expect(sent[0]?.text).toBe(`Complete the authorized merge.\n\nUser instructions (verbatim)\n${JSON.stringify(evidence)}`);
+    const invalid = (args: typeof input) => service.sendToThread(scope, args).pipe(Effect.flip);
+    expect((yield* invalid({ ...input, userEvidence: ["Merge PR #42"] })).code).toBe("invalid_request");
+    expect((yield* invalid({ ...input, threadId: ThreadId.make("thread:other-worker") })).code).toBe("invalid_request");
+    currentTask = NodeId.make("node:new-assignment");
+    expect((yield* invalid(input)).code).toBe("invalid_request");
+    currentTask = taskId;
+    currentInput = [wake, { ...user, runId: wakeRunId, text: "Hold the merge." }];
+    expect((yield* invalid(input)).code).toBe("invalid_request");
+    expect(sent).toHaveLength(1);
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
 it("readThread prefers activity-run status over a newer cancelled queued run", async () => {
   const projection = {
     thread: baseThread({
