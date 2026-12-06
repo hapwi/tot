@@ -65,6 +65,9 @@ const PHONE_INSET: f32 = 6.;
 const PANEL_RADIUS: f32 = 12.;
 /// Space under the last message, on top of the transcript's 18pt row gap.
 const TRANSCRIPT_TRAILING: f32 = 18.;
+const TRANSCRIPT_BOTTOM_FADE: f32 = 32.;
+const ACTIVITY_CARD_HEIGHT: f32 = 28.;
+const ACTIVITY_CARD_INSET: f32 = 4.;
 
 /// The 52pt desktop top bar gives the native traffic lights and toolbar the same centreline.
 /// Keep the native button inset in sync with the T3 desktop reference (16pt from the left,
@@ -2576,9 +2579,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     );
     let header = header.child(header_col);
 
-    // A scroll view's extent ends at its last child, not its padding, so a real trailing
-    // spacer (below) gives the last message its room above the composer. The bottom fade only
-    // shows while more lies below; at the latest message the last line is fully crisp.
+    let activity = if compact || in_worker { None } else { composer_activity_card(s, &c, column) };
+    let activity_clearance = if activity.is_some() { ACTIVITY_CARD_HEIGHT + 2. * ACTIVITY_CARD_INSET } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
@@ -2592,7 +2594,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
+        .clip_fade_linear(0., 8., 0., if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
         .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];
@@ -2912,7 +2914,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     if rendered_entries > 0 {
-        transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING));
+        // Scroll extent ends at the last child, so padding alone can't clear the floating card.
+        transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
     let transcript = match scroll {
         Some(scroll) => scroll.child(transcript),
@@ -2929,7 +2932,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !opening && s.away_from_latest && rendered_entries > 0 {
         stage = stage.child(
             row()
-                .pin(Some(0.), None, Some(0.), Some(10.))
+                .pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
                 .justify_center()
                 .child(
                     row()
@@ -2948,6 +2951,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .role("button")
                         .label("Jump to latest")
                         .focusable(true)
+                        .press_on_return()
                         .on_press_tx(|s: &mut State, tx| {
                             s.away_from_latest = false;
                             tx.scroll_to_bottom("transcript");
@@ -2957,6 +2961,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    stage = stage.children(activity.map(|card| {
+        card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
+    }));
     // Keyed so it keeps its identity when the rail beside it mounts or unmounts, and moves
     // with it rather than cross-fading as a new pane.
     let mut body = col()
@@ -3036,10 +3043,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     }) {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
-    }
-
-    if !compact && !in_worker {
-        body = body.child(composer_activity_card(s, &c, column));
     }
 
     if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
@@ -3316,9 +3319,8 @@ fn mini_chat_header(
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 
-fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
+fn composer_activity_card(s: &State, c: &Colors, column: f32) -> Option<El> {
     let activity = activity::composer_activity(s);
-    let slot = row().key("composer-activity-slot").w(column).h(36.).items_center();
     let worker_label = activity.worker_label();
     let reply = activity.reply_label();
     let prompt_status = reply.or(activity.prompt_pending().then_some("Message pending"));
@@ -3326,10 +3328,10 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
         (Some(workers), Some(reply)) => format!("{workers}, {reply}"),
         (Some(workers), None) => workers.clone(),
         (None, Some(reply)) => reply.into(),
-        (None, None) => return slot,
+        (None, None) => return None,
     };
 
-    let mut card = well(row().key("composer-activity").max_w(column).h(28.).px(9.).gap(6.).items_center(), c, 8.);
+    let mut card = well(row().key("composer-activity").max_w(column).h(ACTIVITY_CARD_HEIGHT).px(9.).gap(6.).items_center(), c, 8.);
     if activity.spinning() {
         card = card.child(activity::working_glyph(&s.activity, 14., 15., "Work in progress").a11y_hidden());
     }
@@ -3381,7 +3383,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> El {
         }
         _ => card = card.role("status").label(status),
     }
-    slot.child(card)
+    Some(card)
 }
 
 fn user_text_bubble(

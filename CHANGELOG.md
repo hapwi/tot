@@ -6,6 +6,7 @@ Candidate: 1.20.0
 
 ### Desktop
 
+- Messages in Main and project chats fade into the composer instead of cutting off above the worker activity card.
 - Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
 - Mini Chat keeps your reading position when you hide or minimize it and reopen it.
 - Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.

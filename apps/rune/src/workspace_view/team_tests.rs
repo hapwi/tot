@@ -121,7 +121,7 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
 }
 
 #[test]
-fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
+fn worker_thread_keeps_status_in_header_without_a_composer_card() {
     use crate::{HistoryNotice, host::DecisionsSnapshot};
     use serde_json::json;
 
@@ -133,7 +133,7 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
 
-        assert!(find(&rt, "composer-activity-slot").is_none(), "worker transcript has no composer inset");
+        assert!(find(&rt, "composer-activity").is_none(), "worker transcript has no composer activity card");
         let status = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
         let running = status(&rt);
@@ -164,7 +164,7 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         assert_eq!(status(&rt).label.as_deref(), Some("Needs your response"));
         assert!(find(&rt, "decision-drawer").is_some(), "the pending question keeps its dock");
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Worker history is unavailable")));
-        assert!(find(&rt, "composer-activity-slot").is_none());
+        assert!(find(&rt, "composer-activity").is_none());
     }
 }
 
@@ -182,7 +182,7 @@ fn worker_mini_chat_keeps_status_in_its_header() {
         .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
     assert_eq!(status.label.as_deref(), Some("Working"));
     assert!(status.rect[1] >= header[1] && status.rect[1] + status.rect[3] <= header[1] + header[3]);
-    assert!(find(&rt, "composer-activity-slot").is_none());
+    assert!(find(&rt, "composer-activity").is_none());
 }
 
 #[test]
