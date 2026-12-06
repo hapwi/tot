@@ -10,6 +10,7 @@ mod desktop_surfaces;
 mod host;
 mod in_flight;
 mod groups;
+mod host_quit;
 mod hugeicons;
 mod icons;
 mod local_startup;
@@ -44,7 +45,7 @@ use std::{
     time::Duration,
 };
 use transcript::Message;
-use local_startup::view;
+use host_quit::view;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
@@ -159,6 +160,7 @@ impl TranscriptScroll {
 
 struct State {
     local_startup: Option<local_startup::Startup>,
+    host_quit: Option<host_quit::HostQuit>,
     host: Host,
     page: Page,
     catalog: Catalog,
@@ -1778,16 +1780,12 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.local_startup.is_some() {
-        if ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
-            tx.quit();
-            return true;
-        }
-        return false;
-    }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
-        tx.quit();
+        host_quit::request(s, tx);
         return true;
+    }
+    if s.local_startup.is_some() {
+        return false;
     }
     if !s.embedded && s.media.viewer.is_some() {
         return false;
@@ -2505,6 +2503,7 @@ impl State {
         work_area_state.can_reconcile_work = client.scopes().can_manage_work;
         Self {
             local_startup: None,
+            host_quit: None,
             orb: orb::OrbController::new(),
             activity: activity::ActivityState::new(),
             last_system_dark: std::cell::Cell::new(true),
@@ -2705,21 +2704,28 @@ pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
 }
 
 pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(), String> {
-    run_desktop_window(reader, hosting_here, None)
+    run_desktop_window(reader, hosting_here, None, None)
 }
 
 /// Opens the desktop window immediately and connects only after the local host starts.
 pub fn run_desktop_starting_host(
     reader: impl std::io::Read,
     start: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    quit: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> Result<(), String> {
-    run_desktop_window(reader, true, Some(local_startup::Startup::new(start)))
+    run_desktop_window(
+        reader,
+        true,
+        Some(local_startup::Startup::new(start)),
+        Some(std::sync::Arc::new(quit)),
+    )
 }
 
 fn run_desktop_window(
     reader: impl std::io::Read,
     hosting_here: bool,
     mut startup: Option<local_startup::Startup>,
+    quit: Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
 ) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
@@ -2730,15 +2736,31 @@ fn run_desktop_window(
     }
     let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
     if hosting_here && !rune::is_headless() {
-        run_hosting_window(app)
+        run_hosting_window(app, quit)
     } else {
         app.try_run()
     }
 }
 
 // Closing the host window must keep the service reachable from paired devices. Quit is explicit.
-fn run_hosting_window(app: App<State>) -> Result<(), String> {
+fn run_hosting_window(
+    app: App<State>,
+    quit_check: Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
+) -> Result<(), String> {
     use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+    let app = if let Some(check) = quit_check {
+        let window = app.handle();
+        app.handle().update(move |s, _| s.host_quit = Some(host_quit::HostQuit::new(window, check)));
+        app.on_quit_request_with_reason(|s, reason, tx| {
+            if reason.is_session_end() {
+                return rune::QuitResponse::Quit;
+            }
+            host_quit::request(s, tx);
+            rune::QuitResponse::Defer
+        })
+    } else {
+        app
+    };
     let quit = app.handle();
     desktop_surfaces::hosting::on_relaunch(move || quit.quit());
     let window = app.handle();
@@ -2751,7 +2773,7 @@ fn run_hosting_window(app: App<State>) -> Result<(), String> {
         TrayEvent::Activate { token: Some(token) } => window.activate(token),
         TrayEvent::Activate { token: None } => window.open(),
         TrayEvent::Menu(id) if id == "open" => window.open(),
-        TrayEvent::Menu(id) if id == "quit" => window.quit(),
+        TrayEvent::Menu(id) if id == "quit" => window.update(host_quit::request),
         _ => {}
     });
     if cfg!(target_os = "linux") || tray.is_ok() {

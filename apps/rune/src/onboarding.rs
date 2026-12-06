@@ -35,8 +35,8 @@ pub enum Local {
 impl Local {
     pub fn detect() -> Self {
         match local_host::receipt() {
-            Ok(Some(_)) => Local::Installed,
-            Ok(None) => local_host::bundled_host().map_or(Local::Unavailable, Local::Bundled),
+            Ok(Some(_)) if !local_host::requires_setup() => Local::Installed,
+            Ok(Some(_)) | Ok(None) => local_host::bundled_host().map_or(Local::Unavailable, Local::Bundled),
             Err(error) => Local::Unreadable(error.into()),
         }
     }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Action needed
+
+- If your Tot host still uses an older system service, choose **Set up this computer** to move it under the app and keep the same host data and device connections.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -77,6 +81,7 @@
 ### Desktop
 
 - Long chats that open at the latest message lay out fewer offscreen rows, so the first transcript can appear sooner.
+- **Quit Tot** keeps hosting while work or a decision is still pending. If the host app crashes, its services shut down instead of running independently.
 - The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. On native Wayland, the separate Tot Browser window fits narrower layouts.
 - Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
 

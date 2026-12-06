@@ -77,11 +77,15 @@ export class Store {
   private listeners: Set<ChangeListener>;
   private pendingChanges: Change[] | null;
   private savepointCounter = 0;
-  constructor(directory: string) {
+  constructor(directory: string, { readOnly = false } = {}) {
     this.statements = new Map();
     this.listeners = new Set();
     this.pendingChanges = null;
     this.directory = directory;
+    if (readOnly) {
+      this.db = new DatabaseSync(join(directory, "tot.sqlite"), { readOnly: true });
+      return;
+    }
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "tot.sqlite"));
     chmodSync(join(directory, "tot.sqlite"), 0o600);

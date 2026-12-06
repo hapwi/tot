@@ -30,6 +30,7 @@ import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { supervisorDirectory } from "./host-service.ts";
+import { watchServiceLease } from "./service-lease.ts";
 import {
   openAIVoiceUpstream,
   VoiceCall,
@@ -4096,7 +4097,10 @@ const pullRequestRefresh = setInterval(async () => {
     refreshingPullRequests = false;
   }
 }, 60000);
+let closing = false;
 function close() {
+  if (closing) return;
+  closing = true;
   startup.abort();
   deploymentCatchup.close();
   webhookRelays.close();
@@ -4137,3 +4141,4 @@ function close() {
 }
 process.on("SIGINT", close);
 process.on("SIGTERM", close);
+watchServiceLease(close);

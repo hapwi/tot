@@ -117,7 +117,7 @@ For a first request:
 
 > Read this project's README and suggest one useful next step. Do not edit files or launch workers.
 
-The current [installer source](scripts/install.sh) supports an explicit version and local or private HTTPS artifact sources, with manifest and checksum checks. It never publishes. Host provisioning and device approval are separate from downloading a client. Current [host installation](scripts/host-install.ts), [service management](src/host-service.ts), and [desktop startup](apps/rune/src/entry.rs) implement local hosting on Linux and macOS, including macOS launchd services.
+The current [installer source](scripts/install.sh) supports an explicit version and local or private HTTPS artifact sources, with manifest and checksum checks. It never publishes. Host provisioning and device approval are separate from downloading a client. The desktop app owns hosting on Linux and macOS. See [host app lifecycle](docs/app-host-lifecycle.md) for window close, Quit, and moving an older system-service installation under the app.
 
 The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.md), and [hosted-interface](docs/hosted-setup.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
 

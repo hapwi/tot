@@ -7,23 +7,27 @@ import type { Writable, Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { desktopBrowserKey, type DesktopBrowserKey } from "../shared/browser-transport.ts";
 import { connectBrowserDuplex, type BrowserDuplex } from "../shared/browser-duplex.ts";
+import { watchServiceLease } from "../service-lease.ts";
 
 const [entry, ...args] = process.argv.slice(2);
 if (!entry) throw new Error("Select the owned backend entry.");
 const bridge = args[0] === "serve" && process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+const leased = bridge && process.env.TOT_APP_SERVICE_LEASE === "1";
 const child = spawn(process.execPath, [entry, ...args], {
-  stdio: bridge ? ["inherit", "inherit", "inherit", "pipe", "pipe", "pipe"] : "inherit",
+  stdio: bridge ? [leased ? "pipe" : "inherit", "inherit", "inherit", "pipe", "pipe", "pipe"] : "inherit",
   env: { ...process.env, ...(bridge ? { T3CODE_BOOTSTRAP_FD: "5", T3CODE_MODE: "web" } : {}) },
 });
 let closed = false;
 const shutdown = new AbortController();
 const stop = () => {
+  if (closed) return;
   closed = true;
   shutdown.abort();
   child.kill("SIGTERM");
 };
-process.once("SIGTERM", stop);
-process.once("SIGINT", stop);
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+if (leased) watchServiceLease(stop);
 child.once("exit", (code) => {
   closed = true;
   process.exit(code ?? 1);

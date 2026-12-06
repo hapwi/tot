@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -18,8 +18,16 @@ pub(crate) fn on_relaunch(handler: impl Fn() + Send + Sync + 'static) {
 }
 
 static RELAUNCH: AtomicBool = AtomicBool::new(false);
+static APP_HANDOFF: Mutex<()> = Mutex::new(());
 pub(crate) fn relaunch_requested() -> bool {
     RELAUNCH.load(Ordering::Acquire)
+}
+
+pub(crate) fn quit_when_idle(check: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let busy = || "Tot is applying an update. Wait for it to reopen.".to_owned();
+    let _handoff = APP_HANDOFF.try_lock().map_err(|_| busy())?;
+    if relaunch_requested() { return Err(busy()); }
+    check()
 }
 
 struct LocalInstall {
@@ -214,6 +222,7 @@ impl Controller {
         new_bundle: &Path,
         install: &impl Fn(&Path, &str, bool) -> Result<(), String>,
     ) -> Result<(), String> {
+        let _handoff = APP_HANDOFF.try_lock().map_err(|_| "Tot is already updating or checking whether it can quit.")?;
         let version = &staged.version;
         if !staged.staged_payload.exists() || !new_bundle.is_dir() {
             return Err("The verified update files are no longer available. Prepare the update again.".into());

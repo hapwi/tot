@@ -39,6 +39,7 @@ import {
   supervisorSpecText,
 } from "../src/host-service.ts";
 import { fileURLToPath } from "node:url";
+import { appHostOwner } from "../src/app-host-session.ts";
 
 const exec = promisify(execFile);
 export const closedHostPort = (error: unknown) =>
@@ -690,9 +691,54 @@ export async function pruneHostLeftovers(input: {
   }
 }
 
+export async function prepareHostQuit(instanceId: string, root = resolve(import.meta.dirname, "..")) {
+  const directory = supervisorDirectory();
+  if (!directory) throw new Error("The hosting app does not own this Tot service.");
+  const owner = appHostOwner(
+    JSON.parse(await readFile(join(directory, "../installation.json"), "utf8")),
+    await readFile(serviceFile("tot-local.service"), "utf8"),
+  );
+  if (owner.instanceId !== instanceId) throw new Error("The local Tot host changed.");
+  const store = new Store(owner.dataDir, { readOnly: true });
+  try {
+    const runtime = store.get("chat-t3-runtime");
+    const ownedChat = runtime && store.get("coordinator-backend") === "tot-t3";
+    const boundary = new TotChatRuntime(store, owner.dataDir, root);
+    const check = async () => {
+      if (ownedChat && await serviceStatus("tot-chat.service") === "active")
+        await boundary.updateBoundary(runtime, { forQuit: true });
+    };
+    // Don't disconnect devices just to discover a running turn. Recheck after intake
+    // closes so an input accepted after the first check cannot race a successful quit.
+    await check();
+    await serviceStop("tot-local.service");
+    try {
+      if (await serviceStatus("tot-local.service") !== "inactive")
+        throw new Error("Tot intake did not stop.");
+      await check();
+    } catch (error) {
+      await serviceStart("tot-local.service");
+      throw error;
+    }
+  } finally {
+    store.close();
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = await installHost(undefined, (stage) => {
-    process.stderr.write(`tot-host-stage:${stage}\n`);
-  }, process.argv[2] === "--stable-return");
-  console.log(JSON.stringify(result));
+  if (process.argv[2] === "--prepare-quit") {
+    try {
+      await prepareHostQuit(process.argv[3]);
+    } catch (error) {
+      console.log(JSON.stringify(error instanceof HostUpdateBusyError
+        ? "Tot is still working or waiting for a decision. Try quitting when it’s idle."
+        : "Tot couldn’t verify that the host is safe to stop. Check the host connection and try again."));
+      process.exitCode = 1;
+    }
+  } else {
+    const result = await installHost(undefined, (stage) => {
+      process.stderr.write(`tot-host-stage:${stage}\n`);
+    }, process.argv[2] === "--stable-return");
+    console.log(JSON.stringify(result));
+  }
 }

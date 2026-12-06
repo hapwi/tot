@@ -57,7 +57,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 
 /// Launchers written before the standalone entry pass their record on a pipe without an option.
 #[cfg(unix)]
-fn stdin_is_launcher_pipe() -> bool {
+pub(crate) fn stdin_is_launcher_pipe() -> bool {
     use std::os::fd::AsFd;
     use std::os::unix::fs::FileTypeExt;
     std::io::stdin()
@@ -68,7 +68,7 @@ fn stdin_is_launcher_pipe() -> bool {
         .is_ok_and(|meta| meta.file_type().is_fifo() || meta.file_type().is_socket())
 }
 #[cfg(not(unix))]
-fn stdin_is_launcher_pipe() -> bool {
+pub(crate) fn stdin_is_launcher_pipe() -> bool {
     false
 }
 
@@ -192,6 +192,9 @@ fn open(saved: Saved) -> Result<(), String> {
     match saved {
         Saved::Host { instance_id } => {
             let receipt = crate::local_host::selected_receipt(&instance_id)?;
+            if crate::local_host::requires_setup() {
+                return Err("This host still uses the old system service. Use Set up this computer to move it under Tot without changing its data or connections.".into());
+            }
             #[cfg(target_os = "linux")]
             {
                 use sha2::{Digest, Sha256};
@@ -207,6 +210,7 @@ fn open(saved: Saved) -> Result<(), String> {
                 }
             }
             let record = connection::local_record(&receipt).to_string();
+            let quit_instance = instance_id.clone();
             // The workspace window owns the startup and retry state. It only connects after
             // the installed host proves its identity, then opens chat without a relaunch.
             let result = tot_rune::run_desktop_starting_host(record.as_bytes(), move || {
@@ -214,8 +218,8 @@ fn open(saved: Saved) -> Result<(), String> {
                 if current.origin != receipt.origin {
                     return Err("The local Tot host address changed. Reopen Tot to connect.".into());
                 }
-                crate::local_host::ensure_running(&current)?;
-                if let Some(bundle) = crate::local_host::bundled_host() {
+                let owns_host = crate::local_host::ensure_running(&current)?;
+                if owns_host && let Some(bundle) = crate::local_host::bundled_host() {
                     let expected = instance_id.clone();
                     tot_rune::start_host_update_controller(
                         current.origin, instance_id.clone(), bundle,
@@ -225,7 +229,7 @@ fn open(saved: Saved) -> Result<(), String> {
                     );
                 }
                 Ok(())
-            });
+            }, move || crate::local_host::quit_when_idle(&quit_instance));
             crate::local_host::shutdown();
             result
         }

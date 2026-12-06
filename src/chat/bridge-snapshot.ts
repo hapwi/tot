@@ -4,6 +4,7 @@ import { join, dirname } from "node:path";
 
 const files = [
   "chat/browser-runtime.ts",
+  "service-lease.ts",
   "shared/browser-transport.ts",
   "shared/browser-duplex.ts",
 ];
