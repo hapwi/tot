@@ -182,10 +182,7 @@ final class NativeSettingsTests: XCTestCase {
         }
     }
 
-    func testProviderLimitsPicksUpNewAntigravityQuota() throws {
-        #if !DEBUG
-        throw XCTSkip("The usage fixture is available in Debug builds.")
-        #else
+    func testProviderLimitsPicksUpNewAntigravityQuota() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOT_UI_USAGE_LIMITS_FIXTURE"] = "1"
@@ -207,6 +204,7 @@ final class NativeSettingsTests: XCTestCase {
         }
         XCTAssertTrue(shows("63% remaining"))
         XCTAssertTrue(shows("0% remaining"))
+        XCTAssertFalse(shows("100% remaining"))
         XCTAssertTrue(shows("Resets "))
         XCTAssertTrue(shows("Last known limits"))
         XCTAssertTrue(app.staticTexts["Codex"].exists)
@@ -215,7 +213,6 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Antigravity · Gemini · 5-hour: Waiting for a post-reset reading."].waitForExistence(timeout: 5))
         XCTAssertFalse(shows("0% remaining"))
         XCTAssertTrue(app.staticTexts["Codex"].exists)
-        #endif
     }
 }
 
