@@ -8,6 +8,7 @@
 
 ### Desktop
 
+- Rune worker threads show expandable live activity with clearer command, tool, failure and provider reasoning details where available. Earlier work stays in the timeline.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging

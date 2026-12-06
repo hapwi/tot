@@ -9,7 +9,7 @@ const search = { type: "command_execution", input: 'rg -n "not-found|missing" sr
 test("a plain rg search with exit 1 and recorded empty output has no matches", () => {
   assert.deepEqual(step({ ...search, exitCode: 1, output: "" }), {
     title: "File search", status: "completed", detail: "Exit code 1",
-    context: { preview: "rg -n … src", outcome: "no_matches" },
+    context: { preview: "rg -n … src", outcome: "no_matches", command: true, inputHidden: true },
   });
   assert.equal(step({ ...search, exitCode: 0, output: "file:123:SECRET_MATCH" }).status, "completed");
   const native = {
@@ -20,7 +20,7 @@ test("a plain rg search with exit 1 and recorded empty output has no matches", (
   assert.equal(step({ ...native, output: "rg: permission denied" } as Partial<TurnItem>).status, "failed");
   assert.deepEqual(step({
     ...search, input: "rg --files -g 'SECRET_GLOB' src", exitCode: 1, output: "",
-  }).context, { preview: "rg --files -g … src", outcome: "no_matches" });
+  }).context, { preview: "rg --files -g … src", outcome: "no_matches", command: true, inputHidden: true });
 });
 
 test("ambiguous exit 1, real errors and interruptions preserve their status", () => {
@@ -51,9 +51,9 @@ test("ambiguous exit 1, real errors and interruptions preserve their status", ()
 test("previews retain observed commands, known flags and source targets, not arbitrary values", () => {
   const fixtures = [
     ["/bin/bash -lc 'cargo test --locked SECRET_ARGUMENT'", "cargo test --locked …"],
-    ['"/bin/bash" -lc "node --test test/worker-progress.test.ts"', "node --test worker-progress.test.ts"],
-    ["/bin/zsh -lc 'git status --short; node --test test/worker-progress.test.ts'", "git status --short; node --test worker-progress.test.ts"],
-    ["/bin/bash -lc 'rg -n SECRET_PATTERN src/worker-progress.ts'", "rg -n … worker-progress.ts"],
+    ['"/bin/bash" -lc "node --test test/worker-progress.test.ts"', "node --test test/worker-progress.test.ts"],
+    ["/bin/zsh -lc 'git status --short; node --test test/worker-progress.test.ts'", "git status --short; node --test test/worker-progress.test.ts"],
+    ["/bin/bash -lc 'rg -n SECRET_PATTERN src/worker-progress.ts'", "rg -n … src/worker-progress.ts"],
     ["cat /home/fictional-user/work/project/worker.ts", "cat worker.ts"],
     ["cat /home/SECRET_USER/.ssh/work.ts", "cat …"],
     ["cat /home/user/project/credentialDump.ts", "cat …"],

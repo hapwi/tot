@@ -919,6 +919,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               title: null,
               completedAt: streaming ? null : emittedAt,
               type: "reasoning",
+              workerReasoning: "thinking",
               text: item.text,
               streaming,
             },

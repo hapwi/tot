@@ -5,6 +5,7 @@ export type ThreadWindowOptions = {
   messagesOnly?: boolean;
   workerProgress?: boolean;
   workerMessages?: boolean;
+  workerDetail?: boolean;
   projectConversation?: boolean;
   beforePosition?: number;
   beforeItemId?: string;
@@ -28,6 +29,7 @@ export async function readThreadWindow(
     return t3.call("t3_thread_read", {
       ...base,
       ...projectView,
+      ...(options.workerDetail ? { view: "worker-progress" as const, limit: 1, runLimit: 1, workerDetail: true as const } : {}),
       threadId,
       itemId: options.itemId,
       textOffset: options.textOffset ?? 0,

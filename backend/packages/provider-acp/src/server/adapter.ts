@@ -2316,6 +2316,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completedAt: completed ? now : null,
               updatedAt: now,
               type: "reasoning",
+              workerReasoning: "thinking",
               text: segment.text,
               streaming: !completed,
             },

@@ -2120,6 +2120,22 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if let Some(detail) = s.worker_log.poll_detail() {
+        match detail {
+            Ok(updated) => {
+                if updated && s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+                    tx.keep_on_screen(row.as_str());
+                }
+                changed |= updated;
+            }
+            Err(error) => {
+                s.clear_thread_history();
+                s.history_error = Some(HistoryNotice::Failed(error.message()));
+                tx.instant();
+                changed = true;
+            }
+        }
+    }
     if let Some((owner, mark)) = s.loading_mark.take() {
         s.cache_mark(owner, mark);
         s.load_next_mark();
@@ -2407,14 +2423,27 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if activity_visible && !s.worker_log.initialized && !s.worker_log.pending()
         && let Page::Worker { thread, .. } = &s.page {
         s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        s.worker_log.next_refresh = now + 2.;
         changed = true;
     }
-    if now >= s.next_read {
+    let mut live_activity = false;
+    if activity_visible && let Page::Worker { thread, .. } = &s.page {
         let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));
-        let refreshing_activity = s.worker_log.running || running;
-        if !s.away_from_latest && !s.worker_log.pending() {
-            s.worker_log.running = running;
+        let active_detail = s.worker_log.detail_is_active(&s.messages, &s.older_messages);
+        if let Some(active) = active_detail {
+            s.worker_log.update_detail(&s.host, thread, active, now, s.wake.clone());
         }
+        live_activity = running || s.worker_log.running || active_detail == Some(true);
+        if live_activity && s.worker_log.initialized && !s.worker_log.pending()
+            && (s.worker_log.before.is_none() || s.worker_log.error.is_none())
+            && now >= s.worker_log.next_refresh
+        {
+            s.worker_log.running = running;
+            s.worker_log.next_refresh = now + if s.worker_log.error.is_some() { 5. } else { 2. };
+            s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        }
+    }
+    if now >= s.next_read {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
@@ -2422,11 +2451,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // history read can suppress new text until that slower read finishes.
         if !s.history_pending() && !scoped_history_live {
             s.load();
-        }
-        if activity_visible && !s.away_from_latest && refreshing_activity
-            && s.worker_log.initialized && s.worker_log.error.is_none()
-            && let Page::Worker { thread, .. } = &s.page {
-            s.worker_log.load(&s.host, thread, None, s.wake.clone());
         }
         s.decisions.refresh_if_idle();
         s.activity.refresh_coordinator_if_idle(&s.host);
@@ -2521,6 +2545,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_wake = next_wake.min(Duration::from_secs_f64((at - now).max(0.)));
     }
     if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
+    if live_activity { next_wake = next_wake.min(Duration::from_secs(1)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
     }

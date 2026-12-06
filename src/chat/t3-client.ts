@@ -17,6 +17,11 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "orchestration.subscribeCommandOutput": {
+    input: { threadId: string; itemId: string };
+    output: void;
+    event: { kind: "replace" | "append"; text: string; truncated: boolean; running: boolean };
+  };
   "orchestration.mainPublicFacts": {
     input: { threadId: string; after: string | null };
     output: { threadId: string; messages: PublicChatMessage[]; next: string | null };
