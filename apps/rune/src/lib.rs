@@ -2019,6 +2019,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed = true;
             page
         }
+        (Some(page), false) if matches!(fetched, Some(Err(HistoryError::BackendUnavailable))) && !s.history_pending() => {
+            fetched = None;
+            Some(page)
+        }
         (Some(_), false) if fetched.is_some() || s.history_pending() => {
             s.reply_changed = true;
             None
