@@ -1,11 +1,17 @@
+import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { writeEvent } from "../event-stream.ts";
 import type { T3ChatClient } from "./t3-client.ts";
 
 const changed = "event: thread-changed\ndata: threads\n\n";
 const interval = 150;
+const maxContentBytes = 128 * 1024;
 
-type Reader = { response: ServerResponse; authorized: () => boolean };
+type Reader = {
+  response: ServerResponse;
+  authorized: () => boolean;
+  content?: { load: () => Promise<unknown>; pending?: number; loading?: boolean; digest?: string };
+};
 type Subscription = {
   readers: Set<Reader>;
   abort: AbortController;
@@ -14,8 +20,8 @@ type Subscription = {
   cooldown?: { timer: ReturnType<typeof setTimeout>; dirty: boolean };
 };
 
-// The RPC's cursor orders dirty signals. The reader's history cursor, not the stream,
-// owns transcript recovery. No upstream message, reasoning, or attachment travels here.
+// The RPC sequence orders wakeups, not transcript rows. Only the host's authorized
+// history view can supply content. Reconnect starts with a replacement history window.
 export class ThreadUpdates {
   private subscriptions = new Map<string, Subscription>();
   private rpc: Pick<T3ChatClient, "request">;
@@ -50,7 +56,7 @@ export class ThreadUpdates {
       if (!current.readers.size) this.closeSubscription(key, current);
     });
     if (start) this.follow(key, threadId, current);
-    else if (current.ready) this.write(reader, changed);
+    else if (current.ready) this.refresh(reader, current.sequence);
     return true;
   }
 
@@ -65,8 +71,56 @@ export class ThreadUpdates {
   }
 
   private write(reader: Reader, frame: string) {
-    if (!reader.authorized()) reader.response.end();
+    if (reader.response.destroyed || reader.response.writableEnded) return;
+    if (!reader.authorized()) this.revoke(reader);
     else writeEvent(reader.response, frame);
+  }
+
+  private revoke(reader: Reader) {
+    // Unlike end(), destroy() drops bytes still queued for a reader without access.
+    if (reader.content) reader.response.destroy();
+    else reader.response.end();
+  }
+
+  private refresh(reader: Reader, sequence: number) {
+    const content = reader.content;
+    if (!content) return this.write(reader, changed);
+    if (reader.response.destroyed || reader.response.writableEnded) return;
+    content.pending = sequence;
+    if (content.loading) {
+      if (!reader.authorized()) this.revoke(reader);
+      return;
+    }
+    content.loading = true;
+    void (async () => {
+      try {
+        while (content.pending !== undefined && !reader.response.destroyed && !reader.response.writableEnded) {
+          const id = content.pending;
+          content.pending = undefined;
+          if (!reader.authorized()) { this.revoke(reader); break; }
+          const page = await content.load();
+          if (reader.response.destroyed || reader.response.writableEnded) break;
+          if (!reader.authorized()) { this.revoke(reader); break; }
+          const data = page == null ? null : JSON.stringify(page);
+          if (!data || Buffer.byteLength(data) > maxContentBytes) {
+            content.digest = undefined;
+            writeEvent(reader.response, changed);
+            continue;
+          }
+          const digest = createHash("sha256").update(data).digest("hex");
+          if (digest === content.digest) continue;
+          content.digest = digest;
+          writeEvent(reader.response, `id: ${id}\nevent: thread-history\ndata: ${data}\n\n`);
+        }
+      } catch {
+        // Projection unavailable. Let the existing history reader classify the failure.
+        content.digest = undefined;
+        this.write(reader, changed);
+      } finally {
+        content.loading = false;
+        if (content.pending !== undefined) this.refresh(reader, content.pending);
+      }
+    })();
   }
 
   private closeSubscription(key: string, current: Subscription) {
@@ -87,7 +141,7 @@ export class ThreadUpdates {
     };
     cooldown.timer.unref();
     current.cooldown = cooldown;
-    for (const reader of current.readers) this.write(reader, changed);
+    for (const reader of current.readers) this.refresh(reader, current.sequence);
   }
 
   private follow(key: string, threadId: string, current: Subscription) {
@@ -115,7 +169,7 @@ export class ThreadUpdates {
               }
               clearTimeout(opening);
               current.ready = true;
-              for (const reader of current.readers) this.write(reader, changed);
+              for (const reader of current.readers) this.refresh(reader, sequence);
               return;
             }
             if (!current.ready) return;

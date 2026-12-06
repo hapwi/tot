@@ -7,6 +7,7 @@ final class BackendClient {
         case change
         case thread
         case threadChanged = "thread-changed"
+        case threadHistory = "thread-history"
         case userMessage = "user-message"
         case hostUpdate = "host-update"
     }
@@ -88,9 +89,11 @@ final class BackendClient {
             throw TotError.http(http.statusCode, body?["error"] as? String ?? "Backend request failed (\(http.statusCode)).")
         }
         guard http.value(forHTTPHeaderField: "X-Tot-Instance") == record.instanceId else {
-            throw TotError.message("The response belongs to a different Tot instance. Pair again.")
+            throw TotError.message(Self.wrongInstance)
         }
     }
+
+    static let wrongInstance = "The response belongs to a different Tot instance. Pair again."
 
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
         let data = try await getData(path)
@@ -248,24 +251,34 @@ final class BackendClient {
         try await events(path: "/api/events?userMessages=1", receive)
     }
 
+    enum ThreadUpdate: Sendable {
+        case history(WorkerTranscript.Page)
+        case reload
+    }
+
     func threadRefreshes(query: String, working: @escaping @MainActor () -> Bool)
-        -> (updates: AsyncStream<Void>, stop: () -> Void) {
-        let (updates, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        -> (updates: AsyncStream<ThreadUpdate>, stop: () -> Void) {
+        let (updates, wake) = AsyncStream<ThreadUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var live = false
         let subscription = Task {
             var delay = 1
             while !Task.isCancelled {
                 do {
-                    try await events(path: "/api/agent?threadId=\(query)&updates=1") { event, _ in
-                        guard event == .threadChanged else { return }
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent") { event, data in
+                        guard event == .threadChanged || event == .threadHistory else { return }
                         live = true
                         delay = 1
-                        wake.yield()
+                        if event == .threadHistory,
+                           let page = try? await Self.decode(WorkerTranscript.Page.self, from: data) {
+                            wake.yield(.history(page))
+                        } else {
+                            wake.yield(.reload)
+                        }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
                     live = false
-                    wake.yield()
+                    wake.yield(.reload)
                     // Older hosts can return history JSON, while external workers have no
                     // Tot-owned stream. Keep the history fallback without probing those hosts.
                     if case .http(let status, _) = error as? TotError, [401, 403, 404, 501].contains(status) { return }
@@ -280,7 +293,7 @@ final class BackendClient {
                 // Live updates drive the hot path. Periodic reads also repair status or
                 // history changes that don't produce a native thread event.
                 do { try await Task.sleep(for: .seconds(live ? 20 : working() ? 1 : 5)) } catch { return }
-                wake.yield()
+                wake.yield(.reload)
             }
         }
         wake.onTermination = { _ in subscription.cancel(); recovery.cancel() }

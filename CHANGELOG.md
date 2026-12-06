@@ -8,7 +8,7 @@
 
 ### Chat and work
 
-- Open project, persona, and worker conversations pick up the first update after a quiet period sooner on connected devices.
+- New messages arrive sooner in open project, persona, and worker chats on desktop and iPhone, especially on slower connections.
 
 ### Usage
 

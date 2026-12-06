@@ -53,6 +53,7 @@ struct WorkerThreadView: View {
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
     @State private var openedFromProjectCache = false
+    @State private var historyAccessLost = false
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
@@ -190,8 +191,12 @@ struct WorkerThreadView: View {
             guard scenePhase == .active, let api = store.api else { return }
             let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
             defer { feed.stop() }
-            for await _ in feed.updates {
-                await reconcileUpdate(from: api)
+            for await update in feed.updates {
+                if case .history(let page) = update, !reading, store.api === api {
+                    await read(delivered: page)
+                } else {
+                    await reconcileUpdate(from: api)
+                }
             }
         }
         .task(id: SentKey(scene: scenePhase, revision: sentMessageRevision)) {
@@ -564,7 +569,7 @@ struct WorkerThreadView: View {
 
     /// The first read takes the recent window; later reads continue after the last position seen, so
     /// polls never leave a gap and never drop older pages or text the reader already expanded.
-    private func read(older: Bool = false) async {
+    private func read(older: Bool = false, delivered eventPage: WorkerTranscript.Page? = nil) async {
         guard !reading else { return }
         reading = true; defer { reading = false }
         if older { readingOlder = true }
@@ -581,9 +586,20 @@ struct WorkerThreadView: View {
             return
         }
         do {
-            let next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
+            let delivered = historyAccessLost ? nil : eventPage
+            let next: WorkerTranscript.Page
+            if let delivered, window == .recent {
+                next = delivered
+            } else if let delivered, case .after(let cursor) = window,
+                      let first = delivered.items.first?.position, first - 1 <= cursor,
+                      let last = delivered.items.last?.position, last >= cursor {
+                next = delivered
+            } else {
+                next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
+            }
             try Task.checkCancellation()
             guard store.api === api else { return }
+            historyAccessLost = false
             if window == .recent && !fresh {
                 let cached = loaded ? cacheEntry : await WorkerThreadCache.restore(key)
                 try Task.checkCancellation()
@@ -615,7 +631,13 @@ struct WorkerThreadView: View {
         } catch {
             guard !Task.isCancelled, store.api === api else { return }
             let cacheAllowed = Self.canReadCache(after: error)
-            if openedFromProjectCache && !cacheAllowed {
+            let accessLost = switch error as? TotError {
+            case .http(let status, _): [401, 403, 404].contains(status)
+            case .message(let message): message == BackendClient.wrongInstance
+            default: false
+            }
+            if accessLost || (openedFromProjectCache && !cacheAllowed) {
+                historyAccessLost = accessLost
                 WorkerThreadCache.forget(key)
                 openedFromProjectCache = false
                 fresh = false
