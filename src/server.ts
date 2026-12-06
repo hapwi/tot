@@ -18,7 +18,8 @@ import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { routineRelayWake } from "./routine-relay-wake.ts";
-import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { githubRoutineSecretKey, isGitHubRoutineEvent, rotateGitHubRoutineWebhook, rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { readGitHubRoutineEvent } from "./github-routine-ingress.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
 import { inFlightSnapshot, manageInFlight, unfinishedWork } from "./in-flight-work.ts";
@@ -891,6 +892,27 @@ const server = createServer(async (req, res) => {
   let orderedAccepted = false;
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
+    const githubHook = /^\/hooks\/github\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
+    if (githubHook) {
+      const id = githubHook[1];
+      const input = await readGitHubRoutineEvent(req, () => store.get<string>(githubRoutineSecretKey(id)));
+      if ("status" in input) {
+        if (input.status === 429) res.setHeader("Retry-After", "5");
+        return json(res, input.status, { outcome: input.status === 200 ? "ignored" : "rejected" });
+      }
+      let delivery: WebhookDelivery;
+      try {
+        delivery = routines.deliverGitHubWebhook(id, input.event);
+      } catch {
+        res.setHeader("Retry-After", "5");
+        return json(res, 503, { error: "Retry with the same GitHub delivery ID." });
+      }
+      if (delivery.outcome === "backpressure") {
+        res.setHeader("Retry-After", String(delivery.retryAfterSeconds));
+        return json(res, 429, delivery);
+      }
+      return json(res, delivery.outcome === "paused" ? 409 : delivery.outcome === "not_found" ? 404 : 202, delivery);
+    }
     const routineHook = /^\/hooks\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
     if (routineHook) {
       if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
@@ -1878,20 +1900,16 @@ const server = createServer(async (req, res) => {
         return json(res, 200, configureTaskEvents(store, input.taskId, input.policy));
       }
       if (url.pathname === "/api/routines/webhook") {
-        if (
-          !deviceControls ||
-          typeof input.id !== "string" ||
-          !routines
-            .list()
-            .some(
-              (routine) =>
-                routine.id === input.id &&
-                routine.schedule.type === "event" &&
-                routine.schedule.event === "webhook",
-            )
-        )
+        const routine = deviceControls && typeof input.id === "string"
+          ? routines.list().find((item) => item.id === input.id)
+          : undefined;
+        if (routine?.schedule.type !== "event")
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
-        return json(res, 200, rotateRoutineWebhook(store, input.id));
+        if (routine.schedule.event === "webhook")
+          return json(res, 200, rotateRoutineWebhook(store, routine.id));
+        if (isGitHubRoutineEvent(routine.schedule.event) && routine.projectTarget)
+          return json(res, 200, rotateGitHubRoutineWebhook(store, routine.id));
+        return json(res, 403, { error: "Choose a webhook routine with full control access." });
       }
       if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });

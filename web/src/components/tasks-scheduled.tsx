@@ -21,25 +21,29 @@ function ScheduleIcon({
   type: RoutinesResponse["routines"][number]["schedule"]["type"];
 }) {
   if (type === "event") return <ZapIcon className="size-4" />;
-  if (type === "interval" || type === "provider_reset") return <RefreshCwIcon className="size-4" />;
+  if (type === "interval" || type === "provider_reset" || type === "file_watch")
+    return <RefreshCwIcon className="size-4" />;
   return <CalendarClockIcon className="size-4" />;
 }
 
-function WebhookSetup({ id }: { id: string }) {
+function WebhookSetup({ id, event }: { id: string; event: "webhook" | "github-push" | "github-issues" }) {
   const [key, setKey] = useState<{ secret: string; path: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
     <details className="basis-full text-xs text-muted-foreground">
       <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-        Webhook connection
+        {event === "webhook" ? "Webhook connection" : "GitHub webhook connection"}
       </summary>
       <div className="mt-2 flex flex-col gap-2">
-        <p>
+        {event === "webhook" ? <p>
           Send JSON with a stable <code>id</code> and optional <code>repository</code>,{" "}
           <code>branch</code> and <code>data</code>. Use the key as a Bearer authorization header.
           Keep it in your sending system’s secret store.
-        </p>
+        </p> : <p>
+          Use the endpoint and secret in a GitHub repository webhook. Choose application/json and
+          subscribe only to {event === "github-push" ? "Pushes" : "Issues"}.
+        </p>}
         <Button
           size="sm"
           variant="outline"
@@ -259,7 +263,10 @@ export function ScheduledTasks({
             )}
             {!readOnly &&
               routine.schedule.type === "event" &&
-              routine.schedule.event === "webhook" && <WebhookSetup id={routine.id} />}
+              (routine.schedule.event === "webhook" || routine.schedule.event === "github-push" ||
+                routine.schedule.event === "github-issues") && (
+                <WebhookSetup key={JSON.stringify(routine.schedule)} id={routine.id} event={routine.schedule.event} />
+              )}
           </li>
         ))}
       </ul>

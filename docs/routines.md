@@ -36,6 +36,22 @@ A 202 response reports the run or an ignored filter mismatch. A full queue or ex
 
 For deliveries that must survive the host going offline, an optional [webhook relay](routine-webhook-relay.md) can hold them on a second reachable machine. Direct webhooks need only the Tot host and the sender.
 
+## Project file watches
+
+Ask Tot to watch exact paths in a registered local project. For example, “In my Docs project, check `docs/status.md` every 15 minutes. On a change, summarize what needs attention, at most twice a day. Do not edit or contact anyone.” The routine uses `{type:"file_watch",paths:["docs/status.md"],everyMs:900000,maxRunsPerDay:2}` with the explicit project ID and timezone.
+
+The first check records a baseline without starting a bot. Later checks compare file contents and presence, not timestamps. A change runs the saved prompt through the normal project routine. The event names the changed paths and whether they were created, modified or deleted. It includes no file contents or hashes. The baseline survives pause and restart. Changing the paths or project takes a fresh baseline. Checks wait while a previous occurrence is unfinished. Tot checks the latest state after downtime, so edits that are undone between checks do not trigger a run.
+
+Each watch checks 1–8 exact project-relative files, up to 256 KiB each, once per minute to once per day. Paths cannot traverse symlinks, hard links, or Git metadata. A read error preserves the baseline and is shown on the routine. If a change hits the daily limit, Tot checks again after the saved timezone rolls over. Watches do not run commands, call connected tools or fetch URLs.
+
+## Signed GitHub events
+
+Ask Tot to save a project routine for an exact repository and event. For pushes, choose an exact branch, such as `{type:"event",event:"github-push",repository:"owner/repo",branch:"main",maxRunsPerDay:3}`. For issues, omit the branch and optionally choose an exact filter, such as `{type:"event",event:"github-issues",repository:"owner/repo",dataFilter:{field:"action",equals:"opened"},maxRunsPerDay:3}`. Supported issue actions are `opened`, `closed`, `reopened`, `edited`, `labeled`, `unlabeled`, `assigned` and `unassigned`. Tags, issue comments, and pull requests do not trigger this ingress. Existing task-linked PR policies still govern PR events.
+
+In **Tasks → Scheduled → GitHub webhook connection**, a full-control user can create a secret and copy the endpoint. GitHub delivers to the endpoint only if it can reach the Tot host over HTTPS. Set GitHub’s content type to `application/json` and subscribe to the saved event. Keep the secret out of chat and repository files. Editing the saved repository, branch, event filter or project invalidates the prior secret. The [generic webhook relay](routine-webhook-relay.md) does not forward this protocol.
+
+Tot verifies GitHub’s `X-Hub-Signature-256` over the original request bytes before reading the payload. It does not accept bearer keys on the signed route. The body limit is 1 MiB. Both the delivery ID and signed body deduplicate across restarts. Accepted events share the existing per-routine queue, daily cap and pending-run recovery. A `429` response includes `Retry-After`; use GitHub’s delivery history to redeliver after the limit clears. The bot receives commit IDs and push flags or an issue number, action and state. Raw commit messages and issue text do not enter the prompt. The event grants no additional permissions or authority over an existing task.
+
 ## Tasks and review
 
 Tasks opens even when empty. Active collects work in progress, open decisions and reviewable results; Up next keeps queued, partial and held work; Scheduled lists Tot's routines; Resolved retains completed results beyond the compact activity bar's short retention window. History loads in pages of 50. Add a task opens a draft in the ongoing conversation rather than starting work without an instruction.

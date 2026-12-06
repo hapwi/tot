@@ -23,6 +23,7 @@
 - Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
 - You can rename a routine even when its project is unavailable.
 - Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
+- Project routines can watch specific local files without running a bot until their contents or presence change. Signed GitHub webhooks can trigger project routines for matching pushes and issues.
 
 ### iPhone development build
 
