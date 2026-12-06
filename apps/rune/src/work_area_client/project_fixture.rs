@@ -19,6 +19,21 @@ pub(crate) struct Fixture {
     pull_revision: Arc<AtomicU8>,
 }
 
+pub(crate) const REVIEW_FIXTURE_PATCH: &str = concat!(
+    "diff --git a/src/first.rs b/src/first.rs\r\n",
+    "index 123..456 100644\r\n",
+    "--- a/src/first.rs\r\n+++ b/src/first.rs\r\n",
+    "@@ -7,3 +7,3 @@ fn greeting() {\r\n",
+    "     let name = recipient();\r\n",
+    "-    println!(\"Hello\");\r\n",
+    "+    println!(\"Hello, {name}!\");  \r\n",
+    " }\r\n",
+    "@@ -42,2 +42,3 @@ fn describe() {\r\n",
+    "     let intro = greeting();\r\n",
+    "+    let detail = \"The other change is far enough away to need a separate section, and long enough to wrap in a narrow pane.\";\r\n",
+    " }\r\n",
+);
+
 impl Fixture {
     pub fn start() -> Self {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -117,8 +132,9 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     let detail = json!({
         "number":17, "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
         "status": if pull_revision == 0 { "open" } else { "merged" }, "canWrite":true,
-        "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":1,
-        "files":[{"path":"src/first.rs","additions":1}],
+        "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":3,
+        "files":[{"path":"src/first.rs","additions":2,"deletions":1},
+                 {"path":"src/second.rs","additions":181}, {"path":"asset.png"}],
     });
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut status = "200 OK";
@@ -171,9 +187,10 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>"#.into()
         }
         "/api/workbench/live-pages" => "[]".into(),
-        "/api/workbench/github/pull-request/diff" => json!({"patch":
-            "diff --git a/src/first.rs b/src/first.rs\n--- a/src/first.rs\n+++ b/src/first.rs\n@@ -0,0 +1 @@\n+added\n"
-        }).to_string(),
+        "/api/workbench/github/pull-request/diff" => json!({"patch": format!(
+            "{REVIEW_FIXTURE_PATCH}diff --git a/src/second.rs b/src/second.rs\n@@ -0,0 +1,181 @@\n{}+last line\n",
+            "+new line\n".repeat(180),
+        )}).to_string(),
         "/api/artifact" | "/api/workbench/github/pull-request/action" => {
             status = "403 Forbidden";
             json!({"error":"This fixture requires the expected pairing and request."}).to_string()

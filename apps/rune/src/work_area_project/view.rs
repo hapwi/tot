@@ -16,6 +16,8 @@ use crate::{
 };
 use rune::{Color, Cursor, El, Icon, Image, Key, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input};
 
+mod pull_file_diff;
+
 const TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
 const SECTION: TextStyle = TextStyle::new(11., 600.).lh(15.);
 const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
@@ -1799,7 +1801,8 @@ fn pull_request_file<S: 'static>(
         );
     // The path gets its own line so the navigation never squeezes it in a slim pane.
     let mut title = row().key("pull-file-title").w_full().gap(10.).items_center().child(file_path(path, c));
-    if let Some(file) = index.and_then(|i| pr.files.get(i)) {
+    let file = index.and_then(|i| pr.files.get(i));
+    if let Some(file) = file {
         title = title.child(diff_stat(file.additions, file.deletions, c));
     }
     let bar = col()
@@ -1817,23 +1820,8 @@ fn pull_request_file<S: 'static>(
             let open = state.pull_file(tab_id);
             state.open_pull_request_file(tab_id, open)
         })
-    } else if let Some(patch) = pull.patch_for(path) {
-        let view = col().w_full().grow(1.).min_h(0.).min_w(0.);
-        let view = if pull.wrap_diff { view.scroll(ScrollSpec::default()) } else { view.scroll_xy() };
-        col().w_full().grow(1.).min_h(0.).min_w(0.)
-            .child(row().w_full().flex_wrap().px(10.).py(4.).gap(6.)
-                .child(chip("pull-file-wrap", if pull.wrap_diff { "Wrap: On" } else { "Wrap: Off" },
-                    pull.wrap_diff, c, move |s: &mut S| get_mut(s).toggle_pull_diff_wrap(tab_id)))
-                .child(copy_button::<S>("pull-file-copy", "Copy diff", patch.to_owned(), c)))
-            .child(view.child(super::code::diff(path, patch, pull.wrap_diff, "pull-file-diff", c)))
-    } else if pull.patch_loading || pull.patches.is_none() {
-        state_message("pull-file-loading", "Loading changes…", c.muted)
     } else {
-        state_message(
-            "pull-file-limited",
-            "GitHub has no text diff for this file. It may be binary, a pure rename or too large.",
-            c.muted,
-        )
+        pull_file_diff::view(tab_id, path, file, pull, c, get_mut)
     };
     col()
         .key("pull-file")
@@ -1963,21 +1951,4 @@ pub fn dev_link_buttons<S: 'static>(
             .help(name.clone())
         })
         .collect()
-}
-
-/// Copies the shown file or diff to the clipboard.
-pub fn copy_button<S: 'static>(key: &str, label: &str, content: String, c: &ThemeColors) -> El {
-    row()
-        .key(key.to_owned())
-        .h(26.)
-        .px(9.)
-        .items_center()
-        .radius(7.)
-        .role("button")
-        .label(label)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .hover_fill(c.hover)
-        .on_press_tx(move |_: &mut S, tx| tx.copy(content.clone()))
-        .child(txt("Copy", TAB, c.secondary))
 }

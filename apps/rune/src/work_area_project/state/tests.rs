@@ -3,7 +3,7 @@ use crate::{
     appearance::ThemeColors,
     browser::Browser,
     host::{Catalog, Connection, Host},
-    work_area_client::project_fixture::Fixture,
+    work_area_client::project_fixture::{Fixture, REVIEW_FIXTURE_PATCH},
     work_area_view::view as work_area_view,
 };
 use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime};
@@ -12,9 +12,14 @@ use std::time::Instant;
 struct App {
     wa: WorkAreaState,
     browser: Browser,
+    dark: bool,
 }
 
 fn runtime(fixture: &Fixture) -> (Runtime<App>, u64) {
+    runtime_at(fixture, true, 1000.)
+}
+
+fn runtime_at(fixture: &Fixture, dark: bool, width: f32) -> (Runtime<App>, u64) {
     let host = Host::new(
         Connection {
             endpoint: fixture.endpoint.clone(),
@@ -29,11 +34,12 @@ fn runtime(fixture: &Fixture) -> (Runtime<App>, u64) {
     let id = wa.active_tab().unwrap().id;
     let browser = Browser::new();
     let mut rt = Runtime::new(
-        App { wa, browser },
+        App { wa, browser, dark },
         |app: &App, _| {
+            let colors = ThemeColors::new(app.dark);
             work_area_view(
                 app,
-                &ThemeColors::new(true),
+                &colors,
                 false,
                 false,
                 &Default::default(),
@@ -41,13 +47,84 @@ fn runtime(fixture: &Fixture) -> (Runtime<App>, u64) {
                 |app| &mut app.wa,
                 |app| &app.browser,
                 |app| &mut app.browser,
-            )
+            ).fill(colors.panel)
         },
-        (1000., 850.),
-        Env::new(true, 1.),
+        (width, 850.),
+        Env::new(dark, 1.),
     );
     rt.frame(0.);
     (rt, id)
+}
+
+#[test]
+fn project_pr_diff_reviews_code_without_patch_syntax() {
+    let fixture = Fixture::start();
+    for (dark, width) in [(true, 1000.), (false, 1000.), (true, 360.), (false, 360.)] {
+        let (mut rt, id) = runtime_at(&fixture, dark, width);
+        rt.state.wa.set_project_view(id, ProjectSubView::PullRequests);
+        wait_for(&mut rt, "pull-17");
+        click(&mut rt, "pull-17");
+        wait_for(&mut rt, "pull-tab-files");
+        click(&mut rt, "pull-tab-files");
+        click(&mut rt, "pull-file-0");
+        wait_for(&mut rt, "pull-file-diff");
+
+        if let Some(dir) = std::env::var_os("TOT_PR_DIFF_EVIDENCE_DIR") {
+            for _ in 0..24 {
+                rt.frame(1. / 60.);
+            }
+            let gpu = rune::Gpu::headless();
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, width as u32, 850);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            let path = std::path::PathBuf::from(dir).join(format!("rune-pr-{dark}-{width}.png"));
+            rune::render::write_png(&path, width as u32, 850, &target.read(&gpu.device)).unwrap();
+        }
+
+        let elements = rt.elements();
+        for expected in [
+            "    println!(\"Hello\");",
+            "    println!(\"Hello, {name}!\");  ",
+            "Before 7–9  ·  After 7–9",
+            "Before 42–43  ·  After 42–44",
+        ] {
+            assert!(elements.iter().any(|el| el.text.as_deref() == Some(expected)), "Missing {expected}");
+        }
+        for label in ["Removed. Before line 8.", "Added. After line 8.", "Unchanged. Before line 7, after line 7."] {
+            let entry = elements.iter().find(|el| el.label.as_deref() == Some(label)).unwrap();
+            assert!(entry.rect[0] >= 0. && entry.rect[0] + entry.rect[2] <= width);
+            assert_eq!(entry.fill.a, if label.starts_with("Unchanged") { 0. } else { 0.12 });
+        }
+        assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|line|
+            ["diff --git", "index ", "--- ", "+++ ", "@@", "+    println!", "-    println!"]
+                .iter().any(|prefix| line.starts_with(prefix))
+        )));
+
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        click(&mut rt, "pull-file-mode");
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("diff --git a/src/first.rs b/src/first.rs")));
+        click(&mut rt, "pull-file-copy");
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(REVIEW_FIXTURE_PATCH));
+        click(&mut rt, "pull-file-mode");
+        assert!(rt.find("pull-file-diff").is_some());
+
+        click(&mut rt, "pull-file-wrap");
+        assert!(rt.elements().iter().any(|el| el.scroll_axes == [true, true]
+            && el.key.as_deref().is_some_and(|key| key.starts_with("pull-diff-scroll/"))));
+        click(&mut rt, "pull-file-wrap");
+        click(&mut rt, "pull-file-next");
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Page 1 of 2")));
+        click(&mut rt, "pull-diff-next-page");
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("last line")));
+        assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Added. After line 181.")));
+        click(&mut rt, "pull-file-next");
+        assert!(rt.find("pull-file-limited").is_some());
+        click(&mut rt, "pull-file-mode");
+        assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Copy raw PR diff")));
+        click(&mut rt, "pull-file-previous");
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Page 1 of 2")));
+    }
 }
 
 fn wait_for(rt: &mut Runtime<App>, key: &str) {
