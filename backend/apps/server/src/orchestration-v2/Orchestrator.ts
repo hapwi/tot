@@ -11088,7 +11088,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "The Tot fact is not signed by the Tot service.",
       });
     }
-    const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     if (command.visual !== undefined) {
       const reference = readHtmlRenderReference(command.visual);
       if (
@@ -11102,6 +11101,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Choose a published HTML visual.",
         });
       }
+      const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
       // Record only the public reference. Never expose the persona's inputs or tool transcript.
       const id = idAllocator.derive.userTurnItem({ messageId: command.messageId });
       if (projection.turnItems.some((item) => item.id === id)) return;
@@ -11166,15 +11166,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       id: MessageId.make(command.messageId.replace(/:caller$/, ":tot")),
       text: cue, user: false, context: voiceContext, attachments: undefined,
     }])];
-    const { messages } = yield* projectionStore.getThreadRecords(command.threadId, ["messages"], {
+    const { thread, messages } = yield* projectionStore.getThreadRecords(command.threadId, ["messages"], {
       messageIds: facts.map(({ id }) => id),
     }).pipe(mapDispatchError(command));
-    const existing = new Set([...messages, ...projection.messages].map(({ id }) => id));
+    const existing = new Set(messages.map(({ id }) => id));
     const pendingFacts = facts.filter(({ id }) => !existing.has(id));
     if (!pendingFacts.length) return;
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
-    let ordinal = yield* nextTurnItemOrdinal(projection);
+    let ordinal = yield* nextTurnItemOrdinal({ thread });
     for (const fact of pendingFacts) {
       const { user } = fact;
       yield* emitEvent({

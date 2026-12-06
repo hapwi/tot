@@ -927,7 +927,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         yield* emit({
           type: "turn_item.updated",
           driver,
-          turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
+          turnItem: { ...base, type: "reasoning", workerReasoning: "thinking", text: entry.text, streaming: !completed },
         });
         return;
       }

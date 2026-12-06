@@ -130,7 +130,7 @@ impl<T: Send + 'static> ForegroundRead<T> {
 
 use crate::{
     host::{HistoryCursor, HistoryError, HistoryPage, Host},
-    transcript::Message,
+    transcript::{Message, WorkerDetail},
 };
 
 pub(crate) struct ActivitySegment {
@@ -146,13 +146,26 @@ pub(crate) struct WorkerLog {
     pub before: Option<HistoryCursor>,
     pub initialized: bool,
     pub running: bool,
+    pub next_refresh: f64,
+    pub detail: Option<ActivityDetail>,
+    detail_read: ForegroundRead<Result<WorkerDetail, HistoryError>>,
     retained_rows: usize,
     read: ForegroundRead<Result<HistoryPage, HistoryError>>,
+}
+
+pub(crate) struct ActivityDetail {
+    pub id: String,
+    pub content: Option<WorkerDetail>,
+    pub failed: bool,
+    observed_active: bool,
+    next_read: f64,
 }
 
 impl WorkerLog {
     pub fn close(&mut self) {
         self.read.cancel();
+        self.close_detail();
+        self.next_refresh = 0.;
         self.segments.clear();
         self.initialized = false;
         self.running = false;
@@ -184,6 +197,57 @@ impl WorkerLog {
             Err(error @ HistoryError::ThreadAccessLost) => Err(error),
             Err(error) => { self.error = Some(error.message()); Ok(()) }
         })
+    }
+
+    pub fn toggle_detail(&mut self, id: &str) {
+        let close = self.detail.as_ref().is_some_and(|detail| detail.id == id);
+        self.close_detail();
+        if !close {
+            self.detail = Some(ActivityDetail {
+                id: id.to_owned(), content: None, failed: false, observed_active: false, next_read: 0.,
+            });
+        }
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_read.cancel();
+        self.detail = None;
+    }
+
+    pub fn update_detail(&mut self, host: &Host, thread: &str, active: bool, now: f64, wake: Option<Waker>) {
+        let Some(detail) = self.detail.as_mut() else { return };
+        if self.detail_read.is_pending() { return; }
+        let settled = detail.observed_active && !active;
+        if !settled && (now < detail.next_read || !active && !detail.failed && detail.content.is_some()) {
+            return;
+        }
+        detail.observed_active = active;
+        detail.next_read = now + if detail.failed { 5. } else { 1. };
+        let (host, thread, id) = (host.clone(), thread.to_owned(), detail.id.clone());
+        self.detail_read.request_async(async move { host.read_worker_detail(&thread, &id).await }, wake);
+    }
+
+    pub fn poll_detail(&mut self) -> Option<Result<bool, HistoryError>> {
+        let result = self.detail_read.take(|| Err(HistoryError::BackendUnavailable))?;
+        let detail = self.detail.as_mut()?;
+        Some(match result {
+            Ok(content) => {
+                let changed = detail.failed || detail.content.as_ref() != Some(&content);
+                detail.content = Some(content);
+                detail.failed = false;
+                Ok(changed)
+            }
+            Err(error @ HistoryError::ThreadAccessLost) => Err(error),
+            Err(_) => Ok(!std::mem::replace(&mut detail.failed, true)),
+        })
+    }
+
+    pub fn detail_is_active(&self, messages: &[Message], earlier: &[Message]) -> Option<bool> {
+        let target = &self.detail.as_ref()?.id;
+        self.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev())
+            .chain(messages.iter().rev()).chain(earlier.iter().rev())
+            .filter_map(|row| row.worker_activity.as_ref())
+            .find(|step| &step.id == target).map(|step| step.active)
     }
 
     fn insert(&mut self, page: HistoryPage) {
