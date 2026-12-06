@@ -2119,6 +2119,11 @@ export const OrchestrationV2ConversationMessageJson = OrchestrationV2Conversatio
 export type OrchestrationV2ConversationMessageJson =
   typeof OrchestrationV2ConversationMessageJson.Type;
 
+export const OrchestrationV2MainPublicFact = OrchestrationV2ConversationMessageJson.mapFields(
+  ({ id, threadId, runId, role, text, streaming, attachments, createdAt, createdBy, creationSource, context }) =>
+    ({ id, threadId, runId, role, text, streaming, attachments, createdAt, createdBy, creationSource, context }),
+);
+
 export const OrchestrationV2CheckpointJson = OrchestrationV2Checkpoint.mapFields((fields) => ({
   ...fields,
   capturedAt: Schema.DateTimeUtcFromString,
@@ -3154,6 +3159,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreadStream: "orchestration.searchThreadStream",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadProjection: "orchestration.getThreadProjection",
+  mainPublicFacts: "orchestration.mainPublicFacts",
   projectActivity: "orchestration.projectActivity",
   handoffRuns: "orchestration.handoffRuns",
   getWorkflowScript: "orchestration.getWorkflowScript",
@@ -3722,6 +3728,14 @@ export const OrchestrationV2RpcSchemas = {
       count: Schema.Number,
       summary: Schema.NullOr(Schema.String),
     })),
+  },
+  mainPublicFacts: {
+    input: Schema.Struct({ threadId: ThreadId, after: Schema.NullOr(MessageId) }),
+    output: Schema.Struct({
+      threadId: ThreadId,
+      messages: Schema.Array(OrchestrationV2MainPublicFact),
+      next: Schema.NullOr(MessageId),
+    }),
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

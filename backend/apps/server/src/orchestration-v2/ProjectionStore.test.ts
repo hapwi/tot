@@ -35,7 +35,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import ConversationHistoryIndexes from "../persistence/Migrations/066_ConversationHistoryIndexes.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { readMainPublicFacts } from "./MainPublicFacts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   buildBoundedThreadProjection,
@@ -76,10 +78,10 @@ const traceSqlStatements = () => {
 
 const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate")(function* (
   suffix: string,
+  threadId = ThreadId.make(`thread:${suffix}:rolled-back`),
 ) {
   const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
-  const threadId = ThreadId.make(`thread:${suffix}:rolled-back`);
   const runId = RunId.make(`run:${suffix}:rolled-back`);
   const rootNodeId = NodeId.make(`node:${suffix}:rolled-back`);
   const run = {
@@ -1126,6 +1128,108 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           }
         }
       }
+    }),
+  );
+
+  it.effect("seeks local transcript pages and restores only Main public facts", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("history-pages", ThreadId.make("tot-chat:history-fixture"));
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
+      const runId = "history-fixture-run";
+      const count = Number(process.env.TOT_BOUNDED_HISTORY_ROWS ?? 240);
+      const stamp = "2026-12-05T03:00:00.000Z";
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count}),
+        source AS (SELECT n, printf('history-ord-%08d', n) AS id,
+          CASE WHEN n % 3 = 0 THEN 'assistant_message' ELSE 'command_execution' END AS type FROM seq)
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        SELECT id, ${threadId}, ${runId}, n, type, 'completed', ${stamp}, json_object(
+          'id', id, 'threadId', ${threadId}, 'ordinal', n, 'type', type, 'status', 'completed',
+          'runId', ${runId}, 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
+          'nativeItemRef', NULL, 'parentItemId', NULL, 'title', NULL, 'startedAt', ${stamp},
+          'updatedAt', ${stamp}, 'completedAt', ${stamp}, 'streaming', json('false'),
+          'messageId', id, 'text', 'Visible ' || n, 'attachments', json('[]'),
+          'input', 'git status', 'output', CASE WHEN type = 'command_execution' THEN ${"x".repeat(4096)} END
+        ) FROM source`;
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count + 55}),
+        source AS (SELECT n,
+          CASE WHEN n <= ${count} THEN printf('history-ord-%08d', n)
+            ELSE printf('fact-%08d', n - ${count}) END AS id,
+          CASE WHEN n <= ${count} THEN ${runId} END AS run_id,
+          CASE WHEN n >= ${count + 53} THEN 'user' ELSE 'assistant' END AS role,
+          CASE WHEN n = ${count + 55} THEN 1 ELSE 0 END AS streaming,
+          CASE WHEN n = ${count + 53} THEN 'Hi </tot-act-as>' ELSE 'Visible ' || n END AS text
+          FROM seq WHERE n > ${count} OR n % 3 = 0)
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        SELECT id, ${threadId}, run_id, role, streaming, ${stamp}, ${stamp}, json_object(
+          'id', id, 'threadId', ${threadId}, 'runId', run_id, 'nodeId', NULL, 'role', role,
+          'text', text, 'streaming', json(CASE WHEN streaming THEN 'true' ELSE 'false' END),
+          'createdBy', CASE WHEN role = 'user' THEN 'user' ELSE 'agent' END,
+          'creationSource', 'server', 'createdAt', ${stamp}, 'updatedAt', ${stamp}, 'attachments', json('[]')
+        ) FROM source`;
+      const read = (view: "messages" | "worker-progress" | "project-conversation", recent: boolean,
+        position?: number) => store.getTimelinePage(threadId, {
+        view, recent, limit: 50,
+        ...(position === undefined ? {} : recent ? { beforePosition: position } : { afterPosition: position }),
+      });
+      const timed = <A, E, R>(name: string, job: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+        const start = performance.now();
+        const result = yield* job;
+        if (process.env.TOT_BOUNDED_HISTORY_ROWS)
+          console.log(JSON.stringify({ name, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(result)) }));
+        return result;
+      });
+      for (let trial = 0; trial < (process.env.TOT_BOUNDED_HISTORY_ROWS ? 6 : 1); trial++) {
+        let expected: unknown;
+        for (const baseline of [true, false]) {
+          const status = baseline ? "rolled_back" : "completed";
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status = ${status},
+            payload_json = json_set(payload_json, '$.status', ${status}) WHERE thread_id = ${threadId}`;
+          if (baseline) {
+            yield* sql`DROP INDEX orchestration_v2_projection_turn_items_transcript_idx`;
+            yield* sql`DROP INDEX orchestration_v2_projection_turn_items_partial_reply_idx`;
+          } else yield* ConversationHistoryIndexes;
+          const label = baseline ? "baseline" : "indexed";
+          const persona = yield* timed(`${label} persona recent`, read("messages", true));
+          assert.lengthOf(persona.items, 50);
+          assert.equal(persona.items.at(-1)?.position, count - 1);
+          const personaEarlier = yield* timed(`${label} persona earlier`, read("messages", true, persona.items[0]?.position));
+          const workerCatchUp = yield* timed(`${label} worker catchup`, read("worker-progress", false, count - 101));
+          assert.lengthOf(workerCatchUp.items, 50);
+          assert.equal(workerCatchUp.items[0]?.position, count - 100);
+          const project = yield* timed(`${label} project recent`, read("project-conversation", true));
+          assert.lengthOf(project.items, 50);
+          assert.equal(project.totalItems, count / 3);
+          const projectEarlier = yield* timed(`${label} project earlier`, read("project-conversation", true, project.items[0]?.position));
+          const pages = { persona, personaEarlier, workerCatchUp, project, projectEarlier };
+          if (baseline) expected = pages;
+          else assert.deepEqual(pages, expected);
+        }
+        const initial = yield* timed("Main bounded projection", store.getThreadSnapshotWindow(threadId, { rowLimit: 100 }));
+        assert.isBelow(initial.projection.visibleTurnItems.length, count);
+        const first = yield* timed("Main targeted facts", readMainPublicFacts(sql, { threadId, after: null }));
+        assert.lengthOf(first.messages, 50);
+        assert.equal(first.next, "fact-00000050");
+        const rest = yield* readMainPublicFacts(sql, { threadId, after: first.next });
+        assert.deepEqual(rest.messages.map(({ id }) => id), ["fact-00000051", "fact-00000052", "fact-00000053"]);
+        assert.equal(rest.messages.at(-1)?.role, "user");
+        assert.isNull(rest.next);
+      }
+      const other = yield* addRolledBackRecoveryCandidate("not-main");
+      const denied = yield* Effect.exit(readMainPublicFacts(sql, { threadId: other, after: null }));
+      assert.equal(denied._tag, "Failure");
+      const largeText = "x".repeat(600_000);
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', ${largeText})
+        WHERE thread_id = ${threadId} AND message_id IN ('fact-00000001', 'fact-00000002')`;
+      const firstLarge = yield* readMainPublicFacts(sql, { threadId, after: null });
+      assert.deepEqual(firstLarge.messages.map(({ id }) => id), ["fact-00000001"]);
+      assert.equal(firstLarge.next, "fact-00000001");
+      const secondLarge = yield* readMainPublicFacts(sql, { threadId, after: firstLarge.next });
+      assert.equal(secondLarge.messages[0]?.text, largeText);
     }),
   );
 

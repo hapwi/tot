@@ -1692,6 +1692,12 @@ const WsOrchestrationV2ProjectActivityRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2MainPublicFactsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.mainPublicFacts, {
+  payload: OrchestrationV2RpcSchemas.mainPublicFacts.input,
+  success: OrchestrationV2RpcSchemas.mainPublicFacts.output,
+  error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   {
@@ -2108,6 +2114,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
+  WsOrchestrationV2MainPublicFactsRpc,
   WsOrchestrationV2ProjectActivityRpc,
   WsOrchestrationV2HandoffRunsRpc,
   WsOrchestrationV2LaunchThreadRpc,

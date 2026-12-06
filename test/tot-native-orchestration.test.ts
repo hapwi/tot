@@ -6516,21 +6516,23 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     streaming: false,
     text: "[[act-as:fantasy]]\n\nExisting team review",
   });
-  t.mock.method(f.chat.rpc, "request", async (method: string) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string, { after }) => {
     assert.equal(
       method,
-      "orchestration.getThreadProjection",
+      "orchestration.mainPublicFacts",
       "Backfill must never dispatch or replay work",
     );
     reads++;
     if (reads === 1) throw new Error("Temporary read failure");
-    return nativeProjection({ messages: [addressed, persona] });
+    return after === null
+      ? { threadId: "thread", messages: [addressed], next: addressed.id }
+      : { threadId: "thread", messages: [persona], next: null };
   });
   await assert.rejects(f.chat.syncPublicFacts(), /Temporary read failure/);
   await Promise.all([f.chat.syncPublicFacts(), f.chat.syncPublicFacts()]);
   await f.chat.syncPublicFacts();
   assert.equal(f.store.all("messages", "id=?", addressed.id)[0]?.created_at, addressed.createdAt);
-  assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
+  assert.equal(reads, 3, "Reads coalesce and successful backfill is once per session identity");
   assert.equal(
     f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text,
     persona.text,
@@ -6569,7 +6571,7 @@ test("assistant images survive the iPhone feed and are fetched only for their pu
   t.mock.method(f.chat.rpc, "runtime", () => ({ endpoint, environmentId: "native" }));
   let grants = 0;
   t.mock.method(f.chat.rpc, "request", async (method, input) => {
-    if (method === "orchestration.getThreadProjection") return nativeProjection({ messages: [fact] });
+    if (method === "orchestration.mainPublicFacts") return ({ threadId: "thread", messages: [fact], next: null });
     assert.equal(method, "assets.createUrl");
     assert.deepEqual(input.resource, {
       _tag: "attachment", attachmentId: attachment.id, fileName: attachment.name,
@@ -6607,7 +6609,7 @@ test("published documents survive history reload and require the exact message a
   const fact = nativeMessage("published-document", {
     threadId: "thread", runId: null, role: "assistant", text: "", attachments: [attachment],
   });
-  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ messages: [fact] }));
+  t.mock.method(f.chat.rpc, "request", async () => ({ threadId: "thread", messages: [fact], next: null }));
   const read = t.mock.method(f.chat.rpc, "readThreadAttachment", async () => ({
     bytes, mimeType: "application/octet-stream",
   }));
