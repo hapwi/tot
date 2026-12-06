@@ -8,6 +8,8 @@
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
 - Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
 - Pending work cards in Project Team keep the worker and model without the extra Starting label and dot.
+- The Linux Work browser has rounded bottom corners again.
+- On X11, typing after attaching a browser screenshot goes to chat even if the pointer is still over the page.
 
 ### Development and packaging
 

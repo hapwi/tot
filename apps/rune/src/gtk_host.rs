@@ -410,9 +410,12 @@ impl WebClip {
     }
 
     fn includes(self, x: f64, y: f64) -> bool {
-        let [left, top, _, _] = self.rect;
-        self.input()
-            .contains_point(x.floor() as i32 - left, y.floor() as i32 - top)
+        let [left, top, w, h] = self.rect;
+        let (x, y) = (x.floor() as i32 - left, y.floor() as i32 - top);
+        crate::browser_engine::ViewportBottom::new(w, h, 1).contains(x, y)
+            && !self.cuts.into_iter().flatten().any(|[left, top, w, h]| {
+                (left..left + w).contains(&x) && (top..top + h).contains(&y)
+            })
     }
 
     pub fn intersection(self, presented: Self) -> gtk::cairo::Region {
@@ -427,9 +430,7 @@ impl WebClip {
     }
 
     pub fn input(self) -> gtk::cairo::Region {
-        let [_, _, w, h] = self.rect;
-        let allowed =
-            gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, w, h));
+        let allowed = self.viewport(1);
         for [x, y, w, h] in self.cuts.into_iter().flatten() {
             allowed
                 .subtract_rectangle(&gtk::cairo::RectangleInt::new(x, y, w, h))
@@ -438,10 +439,19 @@ impl WebClip {
         allowed
     }
 
-    fn visual(self, scale: i32) -> gtk::cairo::Region {
+    fn viewport(self, scale: i32) -> gtk::cairo::Region {
         use gtk::cairo::{RectangleInt, Region};
-        let [_, _, w, h] = self.rect.map(|v| v * scale);
-        let visible = Region::create_rectangle(&RectangleInt::new(0, 0, w, h));
+        let [_, _, w, h] = self.rect;
+        let bands = crate::browser_engine::ViewportBottom::new(w, h, 1)
+            .bands()
+            .map(|[x, y, w, h]| RectangleInt::new(x * scale, y * scale, w * scale, h * scale))
+            .collect::<Vec<_>>();
+        Region::create_rectangles(&bands)
+    }
+
+    fn visual(self, scale: i32) -> gtk::cairo::Region {
+        use gtk::cairo::RectangleInt;
+        let visible = self.viewport(scale);
         for (i, cut) in self.cuts.into_iter().enumerate() {
             let Some([x, y, w, h]) = cut.map(|r| r.map(|v| v * scale)) else { continue };
             let radius = if i == 0 {
@@ -1358,6 +1368,27 @@ unsafe extern "C" fn route_touch(
 #[cfg(test)]
 mod tests {
     use super::{WebClip, guest_exposed};
+
+    #[test]
+    fn hosted_viewport_rounds_only_the_bottom_and_blocks_input_there() {
+        for scale in [1, 2] {
+            let rect = [10, 20, 200, 100].map(|v| v * scale);
+            let clip = WebClip::new(rect, [None; 5], scale);
+            let visual = clip.visual(scale);
+            for (x, y, exposed) in [
+                (0, 0, true),
+                (199, 0, true),
+                (0, 99, false),
+                (199, 99, false),
+                (8, 99, true),
+                (191, 99, true),
+                (0, 88, true),
+            ] {
+                assert_eq!(visual.contains_point(x * scale, y * scale), exposed, "{x},{y} at {scale}x");
+                assert_eq!(guest_exposed(Some(clip), Some(clip), f64::from(x + 10), f64::from(y + 20)), exposed);
+            }
+        }
+    }
 
     #[test]
     fn hosted_mini_chat_corners_show_the_page_without_releasing_input() {
