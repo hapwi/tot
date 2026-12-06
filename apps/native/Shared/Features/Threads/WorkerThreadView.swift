@@ -889,24 +889,28 @@ struct PhoneChannelView: View {
     }
 
     private var channelComposerDock: some View {
-        VStack(spacing: 0) {
+        let expansion = needsExpandedComposerLayout || (composerFocused && GCKeyboard.coalesced != nil)
+            ? 1 : dockViewport.keyboardExpansion
+        let progress = ComposerInputLayout.morphProgress(at: expansion)
+        return VStack(spacing: 0) {
             Color.clear.frame(height: activitySlot)
                 .accessibilityHidden(true).allowsHitTesting(false)
                 .overlay(alignment: .bottom) {
                     AgentsBar(channel: channel, threadId: reference?.threadId,
                               openActivity: channel.projectId.map { _ in { openTeam(channel) } })
+                        .padding(ComposerInputLayout.activityInsets(at: progress))
                         .frame(maxWidth: 736).frame(maxWidth: .infinity)
                         .padding(.horizontal, 12).padding(.bottom, 3)
                 }
-            composer
+            composer(progress: progress)
         }
     }
 
-    private var composer: some View {
-        let needsExpandedLayout = !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
-        let expansion = needsExpandedLayout || (composerFocused && GCKeyboard.coalesced != nil)
-            ? 1 : dockViewport.keyboardExpansion
-        let progress = ComposerInputLayout.morphProgress(at: expansion)
+    private var needsExpandedComposerLayout: Bool {
+        !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
+    }
+
+    private func composer(progress: CGFloat) -> some View {
         let maxLines = dockViewport.editorLines(at: editorLineHeight)
         let compactLines = min(3, maxLines)
         let lineLimit = compactLines + (maxLines - compactLines)
@@ -970,7 +974,7 @@ struct PhoneChannelView: View {
             .dropDestination(for: DroppedAttachment.self) { items, _ in
                 dropAttachments(items)
             } isTargeted: { dropTargeted = $0 }
-            .padding(.horizontal, 12 * (1 - progress))
+            .padding(.horizontal, ComposerInputLayout.glassInset(at: progress))
             .overlayPreferenceValue(ComposerControlSlots.self) { slots in
                 GeometryReader { proxy in
                     if let slot = slots.attachment {
@@ -993,7 +997,7 @@ struct PhoneChannelView: View {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+            .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedComposerLayout)
         }
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)

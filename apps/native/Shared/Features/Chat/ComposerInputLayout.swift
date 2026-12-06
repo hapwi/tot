@@ -19,6 +19,20 @@ struct ComposerInputLayout: Layout {
     let actionsWidth: CGFloat
     static let textLeadingInset: CGFloat = 5
     static let textTopInset: CGFloat = 8
+    private static let compactAttachmentX: CGFloat = 2
+    private static let attachmentWidth: CGFloat = 44
+
+    static func glassInset(at progress: CGFloat) -> CGFloat { 12 * (1 - progress) }
+
+    static func activityInsets(at progress: CGFloat) -> EdgeInsets {
+        let inset = glassInset(at: progress)
+        return .init(top: 0, leading: inset + attachmentOffset(at: progress) + attachmentWidth / 2,
+                     bottom: 0, trailing: inset)
+    }
+
+    private static func attachmentOffset(at progress: CGFloat) -> CGFloat {
+        compactAttachmentX + (8 - compactAttachmentX) * progress
+    }
 
     // One curve for the glass, intrinsic height and controls. A flat interval near either end
     // would make the controls wait while the keyboard and the rest of the composer are moving.
@@ -28,8 +42,7 @@ struct ComposerInputLayout: Layout {
     }
 
     // In the idle pill, the editor starts immediately after the 44-point attachment target.
-    private let compactAttachmentX: CGFloat = 2
-    private var compactEditorX: CGFloat { compactAttachmentX + 44 }
+    private var compactEditorX: CGFloat { Self.compactAttachmentX + Self.attachmentWidth }
 
     private func editorWidth(in width: CGFloat) -> CGFloat {
         let compact = compactEditorX + 12 + actionsWidth
@@ -55,9 +68,10 @@ struct ComposerInputLayout: Layout {
         let expandedTopFromBottom = editor.height + 48
         let editorY = bounds.maxY - (compactTopFromBottom + (expandedTopFromBottom - compactTopFromBottom) * progress)
 
-        let attachmentX = compactAttachmentX + (8 - compactAttachmentX) * progress
+        let attachmentX = Self.attachmentOffset(at: progress)
         let editorX = compactEditorX + (12 - compactEditorX) * progress
-        subviews[0].place(at: CGPoint(x: left + attachmentX, y: rowY), anchor: .leading, proposal: .init(width: 44, height: 44))
+        subviews[0].place(at: CGPoint(x: left + attachmentX, y: rowY), anchor: .leading,
+                          proposal: .init(width: Self.attachmentWidth, height: 44))
         subviews[1].place(at: CGPoint(x: left + editorX, y: editorY),
                           anchor: .topLeading, proposal: .init(width: editorWidth, height: editor.height))
         subviews[2].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,

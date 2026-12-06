@@ -385,6 +385,10 @@ final class ViewportTests: XCTestCase {
                     let projectStatus = app.buttons["tot.composer-activity"]
                     XCTAssertTrue(projectStatus.waitForExistence(timeout: 5))
                     XCTAssertEqual(projectStatus.label, "1 worker in progress")
+                    let projectAttach = app.buttons["tot.channel.attach"]
+                    XCTAssertTrue(projectAttach.waitForExistence(timeout: 5))
+                    XCTAssertEqual(projectStatus.frame.minX, projectAttach.frame.midX, accuracy: 2)
+                    capture("project-activity-over-plus")
                     projectStatus.tap()
                     let team = app.navigationBars["Project team"]
                     XCTAssertTrue(team.waitForExistence(timeout: 5))
@@ -420,6 +424,9 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(pill.label, "8 workers in progress")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
         XCTAssertLessThan(pill.frame.width, app.frame.width * 0.75)
+        let attach = app.buttons["tot.attach"]
+        XCTAssertTrue(attach.exists)
+        XCTAssertEqual(pill.frame.minX, attach.frame.midX, accuracy: 2)
         let restingY = pill.frame.minY
         capture("activity-at-latest")
 
@@ -432,8 +439,11 @@ final class ViewportTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         composer.typeText("Draft while workers run")
+        restoreSoftwareKeyboard(app, field: composer, settling: pill)
+        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY)
         XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 2)
         XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertEqual(pill.frame.minX, attach.frame.midX, accuracy: 2)
         XCTAssertTrue(pill.isHittable)
         capture("activity-over-history-with-keyboard")
 
