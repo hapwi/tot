@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.21.0
+
 ### Native chat
 
 - Agent messages show who sent them and use their existing avatar or project icon when Tot can verify the sender.
