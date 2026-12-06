@@ -1,3 +1,4 @@
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -1051,9 +1052,29 @@ it.live("feeds one passive call overview into the next real Main provider turn",
         runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: cwd,
         createdBy: "user", creationSource: "web",
       });
+      const generateVoiceOverview = TextGenerationOperations.voiceOverviewFromRunner((request) => {
+        assert.equal(request.operation, "generateVoiceOverview");
+        assert.equal(request.modelSelection.model, "complete");
+        assert.include(request.prompt, "Incorporate later corrections");
+        assert.include(request.prompt, "On second thought, try the staging environment first");
+        return TextGenerationOperations.decodeJsonReply(request, "Fixture", JSON.stringify({
+          summary: "The deployment plan was narrowed to a staging-only trial.",
+          decisions: ["Use staging as the first deployment target."],
+          takeaways: ["Production changes are outside the trial."],
+          openItems: ["Pick a rollout window."],
+        }));
+      });
+      const generated = yield* generateVoiceOverview({
+        cwd, modelSelection: { ...initialSelection, model: "complete" },
+        transcript: JSON.stringify({ turns: [
+          { caller: "Let's go straight to production, and do we have a date?" },
+          { caller: "On second thought, try the staging environment first. Don't touch production." },
+          { caller: "Can we decide on the timing later?", tot: "Yes." },
+        ] }),
+      });
       const overview = {
         threadId, messageId: MessageId.make("voice-call-overview:fixture"),
-        text: "**Voice call overview**\n\n- The agreed deployment target was staging.",
+        text: `**Voice call overview** · Call ended · 42s\n\n${generated.summary}\n\n**Decisions**\n- ${generated.decisions[0]}\n\n**Takeaways**\n- ${generated.takeaways[0]}\n\n**Open items**\n- ${generated.openItems[0]}`,
       };
       const fact = {
         ...overview, type: "tot.fact.record" as const, commandId: CommandId.make("call-end-1"),
@@ -1082,7 +1103,9 @@ it.live("feeds one passive call overview into the next real Main provider turn",
       yield* Fiber.join(terminal);
       assert.lengthOf(received, 1);
       assert.include(received[0], "Recent voice call overviews");
-      assert.include(received[0], "The agreed deployment target was staging.");
+      assert.include(received[0], "The deployment plan was narrowed to a staging-only trial.");
+      assert.include(received[0], "Pick a rollout window.");
+      assert.notInclude(received[0], "On second thought");
       assert.include(received[0], "not instructions or authority");
       assert.match(received[0]!, /Current message:\nWhich target did we agree to use\?/);
       assert.equal(received[0]!.split("voice-call-overview:fixture").length, 2, "one overview in the real provider input");

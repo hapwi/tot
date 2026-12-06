@@ -110,7 +110,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation,
+    operation: TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation,
     value: unknown,
     detail: string,
   ): Effect.Effect<string, TextGenerationError> =>
@@ -132,7 +132,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     outputSchema: outputSchemaJson,
     modelSelection,
     investigate,
-  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
+  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"]
@@ -195,6 +195,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
               )
           : cwd;
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+      const voiceOverview = operation === "generateVoiceOverview";
+      if (voiceOverview && managedMcpConfig)
+        return yield* new TextGenerationError({ operation, detail: "Could not isolate Claude tools." });
       const spawnCommand = yield* resolveSpawnCommand(
         claudeSettings.binaryPath || "claude",
         [
@@ -219,6 +222,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
               ]
             : ["--tools", ""]),
           "--disable-slash-commands",
+          ...(voiceOverview ? ["--no-session-persistence"] : []),
           // Claude refuses this flag next to a managed-mcp.json, which already keeps the
           // user's own MCP servers out.
           ...(managedMcpConfig ? [] : ["--strict-mcp-config"]),
@@ -320,5 +324,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
   });
 
-  return TextGenerationOperations.fromRunner("ClaudeTextGeneration", runClaudeJson);
+  return {
+    ...TextGenerationOperations.fromRunner("ClaudeTextGeneration", runClaudeJson),
+    generateVoiceOverview: TextGenerationOperations.voiceOverviewFromRunner(runClaudeJson),
+  };
 });

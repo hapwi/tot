@@ -315,16 +315,29 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   const facts = new Map<string, string>();
   let receiptLost = true;
   let overviewClock = 0;
-  const threads = new VoiceCallThreads({
+  const store = {
     db,
-    set: (key, value) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
-    delete: (key) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
-  }, () => binding, async (_binding, id, text) => {
+    set: (key: string, value: unknown) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
+    delete: (key: string) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
+  };
+  const synthesis: unknown[] = [];
+  const makeThreads = () => new VoiceCallThreads(store, () => binding, async (_binding, id, text) => {
     posts.push({ id, text });
     facts.set(id, text);
     if (receiptLost) throw new Error("Fixture lost the receipt after commit");
     return { id };
+  }, async (_id, target, transcript, assertGrant) => {
+    assertGrant();
+    assert.deepEqual(target, binding);
+    synthesis.push(JSON.parse(transcript));
+    return {
+      summary: "The release discussion settled the deployment scope, but not its timing.",
+      decisions: ["Use staging for the release candidate."],
+      takeaways: ["Production is outside the rollout scope."],
+      openItems: ["Confirm the rollout window."],
+    };
   });
+  const threads = makeThreads();
   const h = await harness(t, {
     snooze: { announce: false },
     wrapChat: (chat) => {
@@ -346,20 +359,82 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   await until(() => h.upstreams.length === 2, "Wake started another provider connection");
   h.latest({ type: "session.started", session: { id: "resumed" } });
   await until(() => phases(h).at(-1) === "listening", "call resumed");
-  h.latest({ type: "session.input_transcript.delta", delta: "Keep production unchanged.", start_ms: 0, end_ms: 200 });
-  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Keep production unchanged.", "final words");
+  h.latest({ type: "session.input_transcript.delta", delta: "Keep production unchanged. When should the rollout happen?", start_ms: 0, end_ms: 200 });
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text.startsWith("Keep production unchanged."), "final words");
   overviewClock = 75_000;
   h.client.send(JSON.stringify({ type: "end" }));
   h.client.send(JSON.stringify({ type: "end" }));
   await until(() => h.inbox.of("ended").length === 1, "call ended once");
   assert.equal(posts.length, 1);
   assert.deepEqual(h.chat.submits, [], "words before End are not sent as a new lookup");
-  assert.match(posts[0]!.text, /Call ended · 1m 15s.*Staging is our agreed target.*Keep production unchanged/s);
+  assert.deepEqual(h.inbox.of("summarizing"), [{ type: "summarizing" }]);
+  assert.match(h.inbox.of("ended")[0]!.reason, /retry posting the overview/);
+  assert.equal(synthesis.length, 1);
+  assert.match(JSON.stringify(synthesis), /Staging is our agreed target.*Keep production unchanged.*When should the rollout happen/);
+  assert.equal(posts[0]!.text, [
+    "**Voice call overview** · Call ended · 1m 15s",
+    "The release discussion settled the deployment scope, but not its timing.",
+    "**Decisions**\n- Use staging for the release candidate.",
+    "**Takeaways**\n- Production is outside the rollout scope.",
+    "**Open items**\n- Confirm the rollout window.",
+  ].join("\n\n"));
+  assert.doesNotMatch(posts[0]!.text, /Staging is our agreed target|Keep production unchanged/);
   receiptLost = false;
-  await threads.flush();
-  await threads.flush();
+  const restored = makeThreads();
+  await Promise.all([restored.flush(), restored.flush()]);
+  await restored.flush();
+  assert.equal(synthesis.length, 1, "delivery retry never sends the transcript again");
   assert.deepEqual(posts, [posts[0], posts[0]]);
   assert.equal(facts.size, 1);
+});
+
+test("an interrupted call reports unavailable synthesis without posting or retrying its transcript", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
+  t.after(() => db.close());
+  const store = {
+    db,
+    set: (key: string, value: unknown) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
+    delete: (key: string) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
+  };
+  const binding = { id: "main", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture" };
+  const facts: string[] = [];
+  const transcripts: string[] = [];
+  const model = Promise.withResolvers<never>();
+  let canPost = false;
+  const makeThreads = () => new VoiceCallThreads(store, () => binding, async (_binding, _id, text) => {
+    if (!canPost) return null;
+    facts.push(text);
+    return true;
+  }, async (_id, _binding, transcript) => {
+    transcripts.push(transcript);
+    return model.promise;
+  });
+  const threads = makeThreads();
+  const visible: unknown[] = [];
+  let now = 0;
+  const call = threads.open(binding, (turns) => visible.push(turns), () => false, () => now);
+  call.put({ id: "private", caller: "My password is secret-call-fixture.", tot: "I heard secret-call-fixture." });
+  call.put({ id: "safe", caller: "Could we move the rehearsal to Friday?" });
+  now = 31_000;
+  const ended = call.end(true);
+  assert.equal(call.end(false), ended);
+  assert.match(JSON.stringify(visible), /secret-call-fixture/);
+  assert.equal(transcripts.length, 1);
+  assert.match(transcripts[0]!, /move the rehearsal to Friday/);
+  assert.doesNotMatch(transcripts[0]!, /secret-call-fixture/);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT value FROM settings").all()), /rehearsal|secret-call-fixture/);
+  model.reject(new Error("Provider unavailable. Private diagnostics must not appear in Main."));
+  assert.equal(await ended, "failed");
+  assert.deepEqual(facts, []);
+  canPost = true;
+  const restored = makeThreads();
+  await restored.flush();
+  await restored.flush();
+  assert.equal(transcripts.length, 1);
+  assert.deepEqual(facts, [
+    "**Voice call overview** · Call interrupted · 31s\n\nThe overview could not be generated.",
+  ]);
 });
 
 test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
@@ -404,7 +479,13 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
     return { messageId };
   });
   const threads = new VoiceCallThreads(store, () => coordinator.session(),
-    (binding, id, text) => coordinator.recordFact({ messageId: id, text, attempt: 1 }, undefined, binding.threadId));
+    (binding, id, text) => coordinator.recordFact({ messageId: id, text, attempt: 1 }, undefined, binding.threadId),
+    async () => ({
+      summary: "The caller requested a location audit and a Phoenix forecast.",
+      decisions: [],
+      takeaways: ["The iOS audit found no use of device location."],
+      openItems: [],
+    }));
   const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
     (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
 
@@ -446,9 +527,10 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
 
   h.client.send(JSON.stringify({ type: "end" }));
   await until(() => h.inbox.of("ended").length === 1, "call ended");
+  assert.deepEqual(h.inbox.of("ended"), [{ type: "ended", reason: null }]);
   assert.equal(h.inbox.of("summarizing").length, 1);
   const summary = [...facts.entries()].find(([id]) => id.startsWith("voice-call-overview:"))?.[1];
-  assert.match(summary ?? "", /Call ended · \d+s.*Takeaways.*Phoenix/s);
+  assert.match(summary ?? "", /Call ended · \d+s.*Phoenix forecast.*Takeaways.*found no use of device location/s);
   assert.doesNotMatch(summary ?? "", /Check the weather in Phoenix|```tot-result/);
   assert.equal(main.length, 1, "posting never wakes Main");
   assert.equal(h.upstreams.length, 1, "display retry and end summary don't reconnect the provider");

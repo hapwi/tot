@@ -4,6 +4,7 @@ import type {
   ModelSelection,
   PullRequestReviewGuide,
   TextGenerationError,
+  VoiceOverview,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 
@@ -94,6 +95,13 @@ export type ReviewGuideGenerationResult = Omit<
 >;
 
 export interface ProviderTextGeneration {
+  readonly generateVoiceOverview?: (input: {
+    cwd: string;
+    transcript: string;
+    modelSelection: ModelSelection;
+  }) => Effect.Effect<typeof VoiceOverview.Type, TextGenerationError>;
+
+
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,
   ) => Effect.Effect<CommitMessageGenerationResult, TextGenerationError>;

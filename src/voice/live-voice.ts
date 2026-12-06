@@ -146,7 +146,7 @@ export type VoiceLatency = {
 /** The Tot Chat operations a call needs. `submit` must be idempotent for a repeated ID. */
 export type VoiceChat = {
   submit(text: string, id: string, mayDispatch?: () => boolean): Promise<{ id: string }>;
-  observe?(entry: { id: string; caller: string; tot?: string; status?: string; notable?: boolean }): void;
+  observe?(entry: { id: string; caller: string; tot?: string; status?: string }): void;
   end?(interrupted: boolean): Promise<OverviewDelivery>;
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
@@ -171,13 +171,15 @@ export function finishVoiceClient(
 ) {
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const complete = (status: OverviewDelivery) => {
+  const complete = (status: OverviewDelivery | "pending") => {
     if (settled) return;
     settled = true;
     if (timer) clearTimeout(timer);
     if (client.readyState === WebSocket.OPEN) {
-      client.send(JSON.stringify({ type: "ended", reason: reason ??
-        (status === "queued" ? "The call ended. Tot will retry posting its overview to Main." : null) }));
+      const detail = status === "queued" ? "Tot will retry posting the overview to Main."
+        : status === "pending" ? "Tot is still finishing the overview. Check Main for the result."
+        : status === "failed" ? "Tot couldn’t generate an overview." : null;
+      client.send(JSON.stringify({ type: "ended", reason: [reason, detail].filter(Boolean).join(" ") || null }));
       client.close(1000);
     } else if (client.readyState === WebSocket.CONNECTING) client.terminate();
     onClose?.();
@@ -185,9 +187,9 @@ export function finishVoiceClient(
   if (!overview) return complete("none");
   // Audio has stopped already. Give the passive fact a chance to land before Main is shown.
   if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "summarizing" }));
-  timer = setTimeout(() => complete("queued"), 2_000);
+  timer = setTimeout(() => complete("pending"), 2_000);
   timer.unref();
-  void overview.then(complete, () => complete("queued"));
+  void overview.then(complete, () => complete("failed"));
 }
 
 /** A running call of either engine. */

@@ -313,6 +313,43 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect("synthesizes a voice overview without Codex tools or persistent session state", () => {
+    const output = {
+      summary: "The rollout was limited to a staging trial.",
+      decisions: ["Start on staging."], takeaways: ["Keep production unchanged."],
+      openItems: ["Choose the date."],
+    };
+    return withFakeCodexEnv(
+      {
+        output: JSON.stringify(output),
+        mcpServers: [{ name: "workspace", enabled: true }],
+        requireArg: '--config mcp_servers={"workspace"={enabled=false}} --config web_search="disabled" --disable shell_tool --disable unified_exec --disable multi_agent --disable multi_agent_v2 --disable remote_plugin --ephemeral',
+        stdinMustContain: "Try staging before going any further.",
+      },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* textGeneration.generateVoiceOverview!({
+          cwd: process.cwd(),
+          transcript: '{"turns":[{"caller":"Try staging before going any further."}]}',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(result).toEqual(output);
+      }),
+    );
+  });
+
+  it.effect("refuses voice synthesis when Codex tool isolation cannot be confirmed", () =>
+    withFakeCodexEnv(
+      { output: '{"summary":"This must not be generated.","decisions":[],"takeaways":[],"openItems":[]}', mcpServers: 2 },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* Effect.result(textGeneration.generateVoiceOverview!({
+          cwd: process.cwd(), transcript: '{"turns":[{"caller":"Private call input."}]}',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        }));
+        expect(Result.isFailure(result) && result.failure.detail).toBe("Could not isolate Codex tools.");
+      }),
+    ),
+  );
+
   it.effect("keeps plugins and apps off over launch args that turn them on", () =>
     withFakeCodexEnv(
       {
