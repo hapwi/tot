@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.1.0
+
 ### Chat
 
 - On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a short summary with the duration when it ends.
