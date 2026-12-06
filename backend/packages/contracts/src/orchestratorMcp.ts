@@ -376,7 +376,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
-  view: Schema.optional(Schema.Literals(["messages", "activity", "project-conversation", "worker-progress"])),
+  view: Schema.optional(Schema.Literals(["messages", "activity", "project-conversation", "worker-progress", "worker-messages"])),
   afterPosition: Schema.optional(NonNegativeInt),
   recent: Schema.optional(Schema.Boolean),
   beforePosition: Schema.optional(NonNegativeInt),

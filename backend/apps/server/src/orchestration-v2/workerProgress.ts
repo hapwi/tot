@@ -6,6 +6,16 @@ const activityTypes = new Set<OrchestrationV2TurnItem["type"]>([
   "todo_list", "proposed_plan", "subagent", "error",
 ]);
 
+export function isWorkerMessageCandidate({ item }: { item: { type: OrchestrationV2TurnItem["type"] } }): boolean {
+  return item.type === "user_message" || item.type === "assistant_message";
+}
+
+export function isWorkerConversation({ item }: {
+  item: { type: OrchestrationV2TurnItem["type"]; createdBy?: string | null };
+}): boolean {
+  return item.type === "assistant_message" || (item.type === "user_message" && item.createdBy !== "system");
+}
+
 export function isWorkerProgressItem(row: {
   visibility: "local" | "inherited" | "synthetic";
   item: {

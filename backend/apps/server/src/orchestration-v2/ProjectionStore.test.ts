@@ -1065,19 +1065,32 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           payload_json = json_set(payload_json, '$.status', ${status}) WHERE thread_id = ${threadId}`;
       };
       const count = Number(process.env.TOT_WORKER_HISTORY_ROWS ?? 600);
+      const tail = Number(process.env.TOT_WORKER_FIRST_OPEN_TAIL ?? 90);
       const stamped = "2026-12-05T03:00:00.000Z";
+      const runs = Number(process.env.TOT_WORKER_FIRST_OPEN_RUNS ?? 0);
+      if (runs > 0) {
+        yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${runs})
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json)
+          SELECT 'fixture-run-' || n, thread_id, n + 1, provider, provider_thread_id, 'completed',
+            requested_at, ${stamped}, json_set(payload_json, '$.id', 'fixture-run-' || n,
+              '$.ordinal', n + 1, '$.status', 'completed', '$.completedAt', ${stamped})
+          FROM seq CROSS JOIN orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND ordinal = 1`;
+      }
       yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count}),
         fixture AS (SELECT n, 'long-worker-item-' || n AS id,
+          CASE WHEN ${runs} = 0 THEN 'fixture-run' ELSE 'fixture-run-' || (1 + ((n - 1) * ${runs} / ${count})) END AS run,
           CASE WHEN n = 1 THEN 'user_message'
-               WHEN n < ${count} - 90 AND n % 17 = 0 THEN 'assistant_message'
+               WHEN n < ${count} - ${tail} AND n % 17 = 0 THEN 'assistant_message'
                WHEN n % 7 = 0 THEN 'dynamic_tool'
                WHEN n % 5 = 0 THEN 'reasoning'
                ELSE 'command_execution' END AS type FROM seq)
         INSERT INTO orchestration_v2_projection_turn_items
           (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
-        SELECT id, ${threadId}, 'fixture-run', n, type, 'completed', ${stamped}, json_object(
+        SELECT id, ${threadId}, run, n, type, 'completed', ${stamped}, json_object(
           'id', id, 'threadId', ${threadId}, 'ordinal', n, 'type', type, 'status', 'completed',
-          'runId', 'fixture-run', 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
+          'runId', run, 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
           'nativeItemRef', NULL, 'parentItemId', NULL, 'title', NULL, 'startedAt', ${stamped},
           'updatedAt', ${stamped}, 'completedAt', ${stamped}, 'streaming', json('false'),
           'messageId', id, 'text', 'Visible fixture message ' || n, 'attachments', json('[]'),
@@ -1095,7 +1108,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         return result;
       });
       const rune = process.env.TOT_WORKER_HISTORY_RUNE_BIN;
-      const loopback = rune ? (yield* Effect.promise(() => import("../testUtils/workerHistoryLoopback.ts"))).runWorkerHistoryLoopback : undefined;
+      const candidate = process.env.TOT_WORKER_HISTORY_AFTER_BIN;
+      const loopback = rune || candidate
+        ? (yield* Effect.promise(() => import("../testUtils/workerHistoryLoopback.ts"))).runWorkerHistoryLoopback
+        : undefined;
+      if (process.env.TOT_WORKER_FIRST_OPEN === "1" && loopback) {
+        yield* fallback(false);
+        for (let i = 0; i < 5; ++i) {
+          if (rune) yield* Effect.promise(() => loopback(rune, store, threadId, false));
+          if (candidate) yield* Effect.promise(() => loopback(candidate, store, threadId, false, true));
+        }
+        return;
+      }
       for (let i = 0; i < (process.env.TOT_WORKER_HISTORY_ROWS ? 6 : 1); ++i) {
         let reference: { latest: ProjectionStore.ProjectionTimelinePage; earlier: ProjectionStore.ProjectionTimelinePage } | undefined;
         for (const baseline of [true, false]) {
@@ -1124,11 +1148,36 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               chunks.unshift(page.items);
             }
             const expected = Array.from({ length: count }, (_, i) => i + 1).filter((n) =>
-              n === 1 || (n < count - 90 && n % 17 === 0) || (n % 7 !== 0 && n % 5 !== 0));
+              n === 1 || (n < count - tail && n % 17 === 0) || (n % 7 !== 0 && n % 5 !== 0));
             assert.deepEqual(chunks.flat().map(({ position }) => position), expected.map((n) => n - 1));
           }
         }
       }
+      yield* fallback(false);
+      const privateItems = [`long-worker-item-${count - 1}`, `long-worker-item-${count}`];
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'assistant_message',
+        payload_json = json_set(payload_json, '$.type', 'assistant_message', '$.nativeItemRef',
+          json_object('driver', 'claudeAgent', 'nativeId', 'block:thinking:12'))
+        WHERE turn_item_id = ${privateItems[0]!}`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'user_message',
+        payload_json = json_set(payload_json, '$.type', 'user_message', '$.createdBy', 'system')
+        WHERE turn_item_id = ${privateItems[1]!}`;
+      const messages = (beforePosition?: number) => store.getTimelinePage(threadId, {
+        view: "worker-messages", recent: true, limit: 12,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      const lastMessage = Math.floor((count - tail - 1) / 17) * 17;
+      const recent = yield* messages();
+      assert.deepEqual(recent.items.map(({ sourceItemId }) => sourceItemId),
+        Array.from({ length: 12 }, (_, i) => `long-worker-item-${lastMessage - (11 - i) * 17}`));
+      const earlier = yield* messages(recent.items[0]!.position);
+      assert.equal(earlier.items.at(-1)?.position, recent.items[0]!.position - 1);
+      assert.isTrue(recent.hasMore);
+      yield* fallback(true);
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET run_id = 'run:long-worker-history:rolled-back'
+        WHERE thread_id = ${threadId} AND ordinal = 2`;
+      assert.deepEqual(yield* messages(), recent, "Fallback preserves message positions and visibility");
     }),
   );
 

@@ -655,7 +655,7 @@ export interface T3Tools {
       runLimit?: number | null;
       textOffset?: number | null;
       threadId: string;
-      view?: "messages" | "activity" | "project-conversation" | "worker-progress" | null;
+      view?: "messages" | "activity" | "project-conversation" | "worker-progress" | "worker-messages" | null;
     };
     output: {
       hasMore: boolean;
