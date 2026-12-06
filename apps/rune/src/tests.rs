@@ -279,13 +279,17 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             press(&mut rt, "sidebar-toggle");
             settle(&mut rt);
         }
-        press(&mut rt, "open-flight");
+        assert!(find(&rt, "open-flight").is_none());
+        rt.state.open(Page::Main);
+        rt.invalidate();
+        settle(&mut rt);
+        press(&mut rt, "composer-activity");
         settle(&mut rt);
         press(&mut rt, "flight-persona/persona-routine");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-routine"));
-        assert!(!rt.state.in_flight);
+        assert!(!rt.state.show_flight_inspector);
     }
 }
 
@@ -459,32 +463,21 @@ fn worker_names_skip_delegation_boilerplate_and_never_use_the_model() {
 }
 
 #[test]
-fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
-    let mut current = state("http://127.0.0.1:1", false);
-    current.catalog.project_bots.push(
-        serde_json::from_value(json!({
-            "id":"idle", "name":"Idle project", "threadId":"idle-thread"
-        }))
-        .unwrap(),
-    );
-    current.page = Page::Project("idle".into());
-    let mut rt = Runtime::new(current, view, (1260., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let tab = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("open-flight"))
-        .unwrap();
-    let [x, y, w, h] = tab.rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    for _ in 0..40 {
-        rt.frame(1. / 60.);
-    }
-    let has = |key| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
-    assert!(rt.state.in_flight && has("flight-project/project") && !has("flight-project/idle"));
-    assert!(!has("message"));
-    assert_eq!(rt.state.page, Page::Project("idle".into()));
+fn main_chat_opens_in_flight_only_from_the_composer() {
+    let mut s = main_activity_fixture();
+    s.catalog.project_bots.push(serde_json::from_value(json!({
+        "id":"idle", "name":"Idle project", "threadId":"idle-thread"
+    })).unwrap());
+    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(find(&rt, "open-flight").is_none());
+    press(&mut rt, "composer-activity");
+    settle(&mut rt);
+    assert!(find(&rt, "flight-inspector").is_some());
+    assert!(find(&rt, "flight-project/project").is_some());
+    assert!(find(&rt, "flight-project/idle").is_none());
+    assert!(find(&rt, "message").is_some());
+    assert_eq!(rt.state.page, Page::Main);
 }
 
 fn main_activity_fixture() -> State {
@@ -633,7 +626,7 @@ fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
         let composer = find(&rt, "composer");
         let assert_chat = |rt: &Runtime<State>| {
             assert_eq!(rt.state.page, Page::Main);
-            assert!(!rt.state.in_flight, "the composer card must not select the sidebar destination");
+            assert!(find(rt, "open-flight").is_none(), "In flight is no longer a sidebar destination");
             assert_eq!(rt.state.editor.text, "Keep this unsent draft");
             assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (9, 9));
         };
@@ -1313,7 +1306,8 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
     settle(&mut phone);
-    let rows = ["main", "open-flight", "open-personas", "phone-usage"]
+    assert!(find(&phone, "open-flight").is_none());
+    let rows = ["main", "open-personas", "phone-usage"]
         .map(|key| find(&phone, key).unwrap()[1]);
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(find(&phone, "work-area").is_none());
@@ -1421,10 +1415,12 @@ fn escape_steps_back_from_overlays_and_workers() {
     rt.on_key = Some(on_key);
     rt.frame(0.);
     let escape = || KeyEvent { key: Key::Escape, mods: Default::default() };
-    press(&mut rt, "open-flight");
+    rt.state.show_flight_inspector = true;
+    rt.invalidate();
+    settle(&mut rt);
     rt.key(escape());
     rt.frame(0.);
-    assert!(!rt.state.in_flight);
+    assert!(!rt.state.show_flight_inspector);
     rt.key(escape());
     rt.frame(0.);
     assert_eq!(rt.state.page, Page::Project("project".into()));
@@ -1762,10 +1758,7 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     check(&rt, "project");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
-    press(&mut rt, "open-flight");
-    settle(&mut rt);
-    assert!(rt.state.in_flight);
-    check(&rt, "in flight");
+    assert!(find(&rt, "open-flight").is_none());
 }
 
 fn timed(mut s: State) -> State {
@@ -1798,7 +1791,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "In flight", "Work area", "Usage"] {
+    for destination in ["Tot chat", "Work area", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -1877,9 +1870,9 @@ fn in_flight_worker_rows_align_with_the_project_and_keep_timers_inside() {
     for width in [390., 480., 720., 1180.] {
         let s = timed(state("http://127.0.0.1:1", false));
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
-        rt.state.in_flight = true;
+        rt.state.show_flight_inspector = true;
         settle(&mut rt);
-        assert!(find(&rt, "flight-heading").is_none(), "{width}: redundant working header");
+        assert!(find(&rt, "flight-heading").is_some(), "{width}: dialog has a persistent heading");
         let lead = find(&rt, "flight-project/project").unwrap();
         let worker = find(&rt, "worker/child").unwrap();
         let group = find(&rt, "flight-group/project").unwrap();
@@ -1912,7 +1905,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
         let mut rt = Runtime::new(s, view, (1280., 760.), Env::new(true, 1.));
         settle(&mut rt);
         for in_flight in [false, true] {
-            rt.state.in_flight = in_flight;
+            rt.state.show_flight_inspector = in_flight;
             rt.invalidate();
             settle(&mut rt);
             let elements = rt.elements();
@@ -1947,9 +1940,9 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
     press(&mut rt, "main");
     settle(&mut rt);
     assert!(rt.state.work_area && find(&rt, "message").is_some());
-    press(&mut rt, "open-flight");
+    press(&mut rt, "composer-activity");
     settle(&mut rt);
-    assert!(rt.state.work_area && rt.state.in_flight && find(&rt, "work-area-page").is_some());
+    assert!(rt.state.work_area && rt.state.show_flight_inspector && find(&rt, "work-area-page").is_some());
 }
 
 #[test]
@@ -4400,9 +4393,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.catalog.latest_reply_id = Some("reply".into());
     s.history_loaded = true;
     s.messages = serde_json::from_value(json!([{"id":"reply","role":"assistant","text":"Done"}])).unwrap();
-    s.in_flight = true;
+    s.show_flight_inspector = true;
     assert!(!s.mark_visible_reply_read());
-    s.in_flight = false;
+    s.show_flight_inspector = false;
     s.away_from_latest = true;
     assert!(!s.mark_visible_reply_read());
     s.away_from_latest = false;
@@ -5710,6 +5703,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
+        ..Default::default()
     }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);

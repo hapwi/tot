@@ -25,6 +25,30 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     }
 
     struct Worker: Decodable, Equatable, Identifiable, Sendable {
+        struct Snooze: Decodable, Equatable, Sendable {
+            let kind: String
+            let until, resetAt: String?
+            let autoResume: Bool?
+
+            var detail: String {
+                func parse(_ value: String?) -> Date? {
+                    guard let value else { return nil }
+                    return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+                        ?? (try? Date.ISO8601FormatStyle().parse(value))
+                }
+                let snoozedUntil = parse(until)
+                if kind == "manual" {
+                    return snoozedUntil.map { "Until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Snoozed"
+                }
+                guard let reset = parse(resetAt) else { return "Provider limit · reset unknown" }
+                if autoResume == true {
+                    let retry = max(reset, snoozedUntil ?? reset)
+                    return retry <= .now ? "Provider limit · retry pending"
+                        : "Provider limit · retry scheduled for \(retry.formatted(date: .abbreviated, time: .shortened))"
+                }
+                return "Provider limit · reset \(reset.formatted(date: .abbreviated, time: .shortened)), no automatic retry"
+            }
+        }
         struct Timing: Decodable, Equatable, Sendable {
             let startMs: Double
             let endMs: Double?
@@ -33,15 +57,45 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let driverKind, model, reasoningLabel, startedAt, attention: String?
         let paused: Bool?
         let timing: Timing?
+        var snooze: Snooze? = nil
         var statusLabel: String {
             if attention == "approval" { return "Needs approval" }
             if attention == "question" { return "Needs your answer" }
             if paused == true { return "Paused" }
+            if snooze != nil { return "Snoozed" }
             return status.capitalized
         }
         var id: String { threadId }
         var isWorking: Bool { ProjectActivity.activeStates.contains(status) }
-        var isInFlight: Bool { isWorking || status == "in_progress" || paused == true || attention == "question" || attention == "approval" }
+        var isInFlight: Bool { isWorking || status == "in_progress" || paused == true || snooze != nil || attention == "question" || attention == "approval" }
+        func reference(environment: String, project: String?) -> WorkerReference {
+            WorkerReference(threadId: threadId, environmentId: environment, title: title, status: status,
+                            driverKind: driverKind, model: model, reasoningLabel: reasoningLabel,
+                            projectTitle: project, expectsQuestion: attention == "question")
+        }
+    }
+
+    struct SettledWorker: Decodable, Identifiable, Sendable {
+        let threadId, title: String
+        let model, driverKind, status: String?
+        var id: String { threadId }
+        var statusLabel: String {
+            switch status {
+            case "completed": "Finished"
+            case "failed": "Failed"
+            case "usage-limit": "Usage limit"
+            case "interrupted": "Interrupted"
+            case "cancelled": "Cancelled"
+            case "rolled_back": "Rolled back"
+            case "idle": "Idle"
+            default: "Settled"
+            }
+        }
+
+        func reference(environment: String, project: String?) -> WorkerReference {
+            WorkerReference(threadId: threadId, environmentId: environment, title: title, status: status ?? "",
+                            driverKind: driverKind, model: model, projectTitle: project)
+        }
     }
 
     let id: String

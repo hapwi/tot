@@ -61,15 +61,8 @@ impl Attention {
 
 impl State {
     pub(crate) fn flight_activity_shown(&self) -> bool {
-        self.in_flight || self.show_flight_inspector
+        self.show_flight_inspector
     }
-}
-
-pub(crate) fn enter(s: &mut State) {
-    s.surfaces.close();
-    s.leave_for_surface();
-    s.in_flight = true;
-    refresh_on_open(s);
 }
 
 pub(crate) fn refresh_on_open(s: &mut State) {
@@ -132,7 +125,8 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         match result {
             Ok(snapshot) if s.attention.scope.as_ref().is_none_or(|scope| scope.matches(&snapshot)) => {
                 let cleared_error = s.attention.read_error.take().is_some();
-                changed |= s.flight_activity_shown() && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
+                changed |= (s.flight_activity_shown() || s.page == Page::Main)
+                    && (s.attention.snapshot.as_ref() != Some(&snapshot) || cleared_error);
                 s.attention.snapshot = Some(snapshot);
             }
             Ok(_) => {

@@ -6,6 +6,7 @@ import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { recoveryRunIds } from "./project-limit-recovery.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
@@ -1596,12 +1597,10 @@ export class NativeMcp {
     const seen = new Set<string>();
     while (!seen.has(current.thread.id) && seen.size < 16) {
       const thread = current.thread;
-      const binding = actingFor(store, {
-        environmentId,
-        threadId: thread.id,
-        runId: acceptedRunId,
-      });
-      if (binding) return binding;
+      for (const runId of recoveryRunIds(current.runs, acceptedRunId)) {
+        const binding = actingFor(store, { environmentId, threadId: thread.id, runId });
+        if (binding) return binding;
+      }
       const delegated = actingFor(store, { environmentId, threadId: thread.id });
       if (delegated?.route === "child" && delegated.projectId === projectId) return delegated;
       if (

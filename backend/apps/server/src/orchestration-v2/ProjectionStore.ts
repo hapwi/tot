@@ -183,6 +183,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
+  | "lineage"
 >;
 
 export type ProjectionThreadPullRequests = Pick<
@@ -484,6 +485,7 @@ export interface ProjectionStoreV2Shape {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
     readonly snooze: boolean;
+    readonly projectWorkers?: boolean;
   }) => Effect.Effect<ReadonlyArray<ProjectionLimitRecoveryCandidate>, ProjectionStoreV2Error>;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
@@ -1136,6 +1138,10 @@ type ShellThreadRow = {
   readonly forked_from_run_source_thread_id: string | null;
   readonly latest_run_id: string | null;
   readonly latest_run_status: string | null;
+  readonly displayed_run_model: string | null;
+  readonly displayed_run_provider_instance_id: string | null;
+  readonly blocking_run_model: string | null;
+  readonly blocking_run_provider_instance_id: string | null;
   readonly latest_run_requested_at: string | null;
   readonly latest_run_started_at: string | null;
   readonly latest_run_completed_at: string | null;
@@ -1650,6 +1656,8 @@ export function threadShellFromProjection(
       ? {}
       : { historyOrigin: projection.thread.historyOrigin }),
     latestRunId: latestRun?.id ?? null,
+    displayedRunModel: (activityRun ?? latestRun)?.modelSelection.model ?? null,
+    displayedRunProviderInstanceId: (activityRun ?? latestRun)?.providerInstanceId ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
     latestRunCompletedAt: latestRun?.completedAt ?? null,
@@ -1758,6 +1766,8 @@ type ShellThreadState = {
   readonly thread: OrchestrationV2ThreadProjection["thread"];
   readonly latestRunId: RunId | null;
   readonly latestRunStatus: OrchestrationV2ShellThreadStatus;
+  readonly displayedRunModel: string | null;
+  readonly displayedRunProviderInstanceId: ProviderInstanceId | null;
   readonly latestRunRequestedAt: DateTime.Utc | null;
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
@@ -1911,6 +1921,8 @@ function shellFromState(input: {
       ? {}
       : { historyOrigin: input.state.thread.historyOrigin }),
     latestRunId: input.state.latestRunId,
+    displayedRunModel: input.state.displayedRunModel,
+    displayedRunProviderInstanceId: input.state.displayedRunProviderInstanceId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,
     latestRunCompletedAt: input.state.latestRunCompletedAt,
@@ -4143,6 +4155,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           )
           WHERE t.deleted_at IS NULL
             AND json_extract(t.payload_json, '$.archivedAt') IS NULL
+            AND json_extract(t.payload_json, '$.settledAt') IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
             AND json_extract(item.payload_json, '$.failure.resetAt') IS NOT NULL
@@ -4165,8 +4178,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 )
                 AND (
                   ${booleanInt(options.autoResume)}
+                  OR (${booleanInt(options.projectWorkers === true)}
+                    AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                    AND json_extract(t.payload_json, '$.lineage.parentThreadId') GLOB 'tot-project-bot:*')
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                 )
+                AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) >=
+                  julianday(${DateTime.formatIso(options.now)}) - 1
               )
             )
             AND NOT EXISTS (
@@ -4198,6 +4216,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
+            lineage: thread.lineage,
           });
         }
         return candidates;
@@ -6691,6 +6710,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               END AS forked_from_run_source_thread_id,
               presented.run_id AS latest_run_id,
               presented.status AS latest_run_status,
+              json_extract(COALESCE(activity.payload_json, presented.payload_json), '$.modelSelection.model') AS displayed_run_model,
+              COALESCE(activity.provider_instance_id, presented.provider_instance_id) AS displayed_run_provider_instance_id,
+              json_extract(blocked.payload_json, '$.modelSelection.model') AS blocking_run_model,
+              blocked.provider_instance_id AS blocking_run_provider_instance_id,
               presented.requested_at AS latest_run_requested_at,
               json_extract(presented.payload_json, '$.startedAt') AS latest_run_started_at,
               presented.completed_at AS latest_run_completed_at,
@@ -6711,28 +6734,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND r.status = 'queued'
                   AND json_extract(r.payload_json, '$.queueHeld') = 1
               ) AS held_queue_count,
-              (
-                SELECT r.status
-                FROM orchestration_v2_projection_runs r
-                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
-                WHERE r.thread_id = t.thread_id
-                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-                ORDER BY r.ordinal DESC, r.run_id DESC
-                LIMIT 1
-              ) AS activity_run_status,
-              (
-                -- Mirrors orchestrationV2RunWorkStartedAt.
-                SELECT COALESCE(
-                  json_extract(r.payload_json, '$.workStartedAt'),
-                  json_extract(r.payload_json, '$.startedAt'),
-                  r.requested_at
-                )
-                FROM orchestration_v2_projection_runs r
-                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
-                WHERE r.thread_id = t.thread_id
-                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-                ORDER BY r.ordinal DESC, r.run_id DESC
-                LIMIT 1
+              activity.status AS activity_run_status,
+              COALESCE(
+                json_extract(activity.payload_json, '$.workStartedAt'),
+                json_extract(activity.payload_json, '$.startedAt'),
+                activity.requested_at
               ) AS activity_run_started_at,
               (
                 SELECT json_extract(session.payload_json, '$.lastError')
@@ -6852,6 +6858,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND json_extract(candidate.payload_json, '$.queueHeld') IS 1
                 )
               ORDER BY candidate.ordinal DESC, candidate.run_id DESC
+              LIMIT 1
+            )
+            LEFT JOIN orchestration_v2_projection_runs activity ON activity.run_id = (
+              SELECT r.run_id
+              FROM orchestration_v2_projection_runs r
+                INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+              WHERE r.thread_id = t.thread_id
+                AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+              ORDER BY r.ordinal DESC, r.run_id DESC
               LIMIT 1
             )
             LEFT JOIN orchestration_v2_projection_runs blocked ON blocked.run_id = (
@@ -7057,6 +7072,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              AND NOT (
+                json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+                AND COALESCE(json_extract(t.payload_json, '$.lineage.parentThreadId'), '') GLOB 'tot-project-bot:*'
+                AND r.status IS 'failed'
+                AND (
+                  SELECT json_extract(error.payload_json, '$.failure.class')
+                  FROM orchestration_v2_projection_turn_items error
+                  WHERE error.thread_id = t.thread_id AND error.run_id = r.run_id
+                    AND error.type = 'error' AND error.status = 'failed'
+                    AND error.node_id IS json_extract(r.payload_json, '$.rootNodeId')
+                  ORDER BY error.updated_at DESC, error.ordinal DESC, error.turn_item_id DESC
+                  LIMIT 1
+                ) IS 'usage_limit'
+              )
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs active
                 WHERE active.thread_id = t.thread_id
@@ -7210,6 +7239,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             : yield* decodeTurnItemPayload(row.terminal_failure_payload_json);
         let latestRunId = row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
         let latestRunStatus = shellStatusFromStoredRunStatus(row.latest_run_status);
+        let displayedRunModel = row.displayed_run_model;
+        let displayedRunProviderInstanceId = row.displayed_run_provider_instance_id;
         let latestRunRequestedAt =
           row.latest_run_requested_at === null
             ? null
@@ -7232,6 +7263,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               row.last_error,
             ).lastErrorClass === "usage_limit";
           if (blocksQueue && blockingFailure !== null) {
+            if (row.activity_run_status === null) {
+              displayedRunModel = row.blocking_run_model;
+              displayedRunProviderInstanceId = row.blocking_run_provider_instance_id;
+            }
             terminalFailureItem = blockingFailure;
             latestRunId = RunId.make(row.blocking_run_id);
             latestRunStatus = "failed";
@@ -7270,6 +7305,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           thread,
           latestRunId,
           latestRunStatus,
+          displayedRunModel,
+          displayedRunProviderInstanceId: displayedRunProviderInstanceId === null
+            ? null : ProviderInstanceId.make(displayedRunProviderInstanceId),
           latestRunRequestedAt,
           latestRunStartedAt,
           latestRunCompletedAt,
@@ -7709,6 +7747,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   (threadId === undefined || thread.id === threadId) &&
                   thread.deletedAt === null &&
                   thread.archivedAt === null &&
+                  thread.settledAt == null &&
                   (thread.pullRequests ?? []).length > 0,
               )
               .toSorted(
@@ -7756,7 +7795,11 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   thread.limitRecovery?.runId !== thread.latestRunId ||
                   thread.limitRecovery.resetAt !== thread.usageLimitResetAt
                 ) {
-                  return options.autoResume || (options.snooze && resetMs > nowMs);
+                  if (nowMs - resetMs > 24 * 60 * 60 * 1000) return false;
+                  return options.autoResume || (options.snooze && resetMs > nowMs) ||
+                    (options.projectWorkers === true &&
+                      thread.lineage.relationshipToParent === "subagent" &&
+                      thread.lineage.parentThreadId?.startsWith("tot-project-bot:") === true);
                 }
                 return (
                   thread.limitRecovery.autoResume &&

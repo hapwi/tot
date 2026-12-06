@@ -2,6 +2,7 @@ import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
+import { authorizeProjectRecovery } from "./chat/project-limit-recovery.ts";
 import { sleeperAvatars } from "./sleeper-avatars.ts";
 import {
   collectLimitAccounts,
@@ -944,6 +945,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/chat/apps-mcp")
       return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req), workerGateway);
+    if (url.pathname === "/chat/project-limit-recovery") {
+      const allowed = await authorizeProjectRecovery(chatProvider, req, await body(req, 40 * 1024));
+      return allowed === null ? json(res, 403, { error: "Invalid recovery authority request." })
+        : json(res, 200, { allowed });
+    }
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
       return;
