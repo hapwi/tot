@@ -1353,7 +1353,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) =>
     Effect.gen(function* () {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
-      const projection = yield* readCommandProjection(threadId);
+      const recent = yield* readCommandProjection(threadId, {
+        keepRunIds: options?.endedRunId === undefined ? [] : [options.endedRunId],
+      });
+      const next = nextQueuedRun(recent);
+      if (next === undefined) return;
+      const handoffSource = recent.runs.findLast(isHandoffSourceRun);
+      const messages = new Set(recent.messages.map(({ id }) => id));
+      // A handoff can need a provider turn from before the command window.
+      const needsHistoricalRead =
+        !modelSelectionsEqual(recent.thread.modelSelection, next.modelSelection) ||
+        (handoffSource !== undefined && handoffSource.providerInstanceId !== next.providerInstanceId) ||
+        recent.runs.some((run) => run.status === "queued" && !messages.has(run.userMessageId));
+      const projection = needsHistoricalRead ? yield* readCommandProjection(threadId) : recent;
       if (
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
@@ -1379,6 +1391,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (queuedRun === undefined) {
         return;
       }
+      yield* Effect.annotateCurrentSpan({ runId: queuedRun.id });
       // A message queued behind a worktree that was cancelled or never created
       // would run in the project checkout instead, so it waits for the user.
       const failedRun = latestExecutedRun(projection.runs);
@@ -1972,7 +1985,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         ],
       );
-    }).pipe(Effect.catch((cause) => failQueuedRunStart(threadId, cause)));
+    }).pipe(
+      Effect.catch((cause) => failQueuedRunStart(threadId, cause)),
+      Effect.withSpan("orchestrationV2.queue.promote", { attributes: { threadId } }),
+    );
 
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
@@ -11920,6 +11936,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               Stream.take(1),
               Stream.runDrain,
               Effect.timeoutOption("2 seconds"),
+              Effect.tap((boundary) => Effect.annotateCurrentSpan({ boundaryObserved: Option.isSome(boundary) })),
+              Effect.withSpan("orchestrationV2.dispatch.awaitSteeringBoundary", {
+                attributes: { threadId, runId: pending.runId },
+              }),
               Effect.catch((cause) => Effect.logWarning("Could not wait for native steering readiness", {
                 threadId, runId: pending.runId, cause,
               })),

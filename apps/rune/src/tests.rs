@@ -3167,6 +3167,7 @@ fn scoped_chat_events_apply_content_without_a_history_get() {
 fn native_chat_presents_partial_replies_before_the_final_frame() {
     use std::sync::{Arc, Mutex, mpsc};
     let latency = std::env::var("TOT_NATIVE_FIXTURE_REPLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let offscreen_dir = std::env::var_os("TOT_NATIVE_FIXTURE_PAINT_DIR").map(std::path::PathBuf::from);
     for project in [false, true] {
         let (send, events) = mpsc::channel();
         let mut fixture = AttachmentHost { reply_delay: Duration::from_millis(latency), ..Default::default() };
@@ -3183,6 +3184,14 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
         let page = s.page.clone();
         let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
         rt.poll = Some(poll);
+        let mut paint = offscreen_dir.as_ref().filter(|_| !project).map(|dir| {
+            for font in APP_FONTS { rt.add_font(*font); }
+            rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1100, 734);
+            (dir, gpu, renderer, target)
+        });
         settle(&mut rt);
         if project {
             send.send("event: thread-history-v1\ndata: {\"v\":1,\"sequence\":19,\"page\":{\"items\":[]}}").unwrap();
@@ -3233,6 +3242,13 @@ fn native_chat_presents_partial_replies_before_the_final_frame() {
             assert!(find(&rt, "entry/stream-reply").is_some());
             assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
             eprintln!("{page:?} reply {index} event-to-layout={:.2}ms", sent.elapsed().as_secs_f64() * 1000.);
+            if let Some((dir, gpu, renderer, target)) = &mut paint {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                let pixels = target.read(&gpu.device);
+                eprintln!("Main reply {index} event-to-offscreen-paint={:.2}ms send-to-offscreen-paint={:.2}ms",
+                    sent.elapsed().as_secs_f64() * 1000., click.elapsed().as_secs_f64() * 1000.);
+                rune::render::write_png(&dir.join(format!("main-reply-{index}.png")), 1100, 734, &pixels).unwrap();
+            }
         }
         if project {
             assert_eq!(host.lock().unwrap().project_history_reads, reads_before_streaming);

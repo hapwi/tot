@@ -965,6 +965,96 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(process.env.TOT_QUEUE_PROMOTION_TIMING === "compare"
+  ? Array.from({ length: 6 }).flatMap(() => ["legacy", "bounded"])
+  : ["bounded"]
+)("promotes queued input without hydrating obsolete user history (%s)", (mode) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("tot-chat:queued-history-fixture");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-queued-history"),
+      threadId,
+      projectId: ProjectId.make("project:queue-history"),
+      title: "Queue history fixture",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    for (const [index, id] of ["finished-input", "first-queued", "second-queued"].entries()) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        messageId: MessageId.make(id),
+        threadId,
+        text: id,
+        attachments: [],
+        dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    const [previous, first, second] = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("terminal-before-queue-promotion"),
+      type: "run.updated",
+      threadId,
+      runId: previous!.id,
+      occurredAt: now,
+      payload: { ...previous!, status: "completed", startedAt: now, completedAt: now },
+    });
+
+    const rows = process.env.TOT_QUEUE_PROMOTION_TIMING ? 6_000 : 20;
+    yield* sql`
+      WITH RECURSIVE history(i) AS (
+        VALUES (1) UNION ALL SELECT i + 1 FROM history WHERE i < ${rows}
+      )
+      INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+      SELECT 'obsolete-' || i, thread_id, 'obsolete-run', node_id, role, streaming,
+        created_at, updated_at, json_set(payload_json, '$.id', 'obsolete-' || i,
+          '$.runId', 'obsolete-run', '$.text', ${"x".repeat(2_048)})
+      FROM orchestration_v2_projection_messages CROSS JOIN history
+      WHERE message_id = 'finished-input'
+    `;
+    const read = projections.getThreadRecords;
+    let obsoleteInputs = 0;
+    const reads = vi.spyOn(projections, "getThreadRecords").mockImplementation((id, fields, filter) =>
+      read(id, fields, mode === "legacy" && filter?.sinceLastCompaction !== undefined
+        ? { ...filter, sinceLastCompaction: undefined }
+        : filter).pipe(Effect.tap((records) => Effect.sync(() => {
+        obsoleteInputs += records.messages.filter((row) => row.id.startsWith("obsolete-")).length;
+      }))),
+    );
+    const started = performance.now();
+    try {
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
+    } finally {
+      reads.mockRestore();
+    }
+    const promotionMs = performance.now() - started;
+    const after = yield* projections.getThreadRecords(threadId, ["runs", "turnItems"], {
+      turnItemRunId: first!.id,
+    });
+    assert.equal(after.runs.find(({ id }) => id === first!.id)?.status, "starting");
+    assert.equal(after.runs.find(({ id }) => id === second!.id)?.status, "queued");
+    assert.deepEqual(after.turnItems.flatMap((item) => item.type === "user_message" ? [
+      [item.messageId, item.inputIntent],
+    ] : []), [["first-queued", "queued_turn"]]);
+    if (process.env.TOT_QUEUE_PROMOTION_TIMING)
+      process.stdout.write(`Queue promotion ${mode}: ${promotionMs.toFixed(1)} ms; obsolete inputs hydrated: ${obsoleteInputs}/${rows}\n`);
+    assert.equal(obsoleteInputs, mode === "legacy" ? rows : 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("worker notes and progress are replayable without creating lead runs", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

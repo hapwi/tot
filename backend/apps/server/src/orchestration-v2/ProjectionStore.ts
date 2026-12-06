@@ -342,7 +342,7 @@ export interface ProjectionRecordFilter {
   readonly sinceLastCompaction?: {
     readonly keepRunIds: ReadonlyArray<RunId>;
     /** Keeps the run that already holds this message, for a message that is sent again. */
-    readonly keepMessageId: MessageId;
+    readonly keepMessageId?: MessageId;
   };
 }
 
@@ -2908,7 +2908,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           UNION
           SELECT message.run_id
           FROM orchestration_v2_projection_messages AS message
-          WHERE message.message_id = ${keep.keepMessageId}
+          WHERE message.message_id = ${keep.keepMessageId ?? null}
             AND message.thread_id = ${threadId} AND message.run_id IS NOT NULL
         `;
         return recent.length === 0 && keep.keepRunIds.length === 0

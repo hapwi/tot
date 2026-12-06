@@ -1,5 +1,6 @@
 export const harnessPerformanceEnabled = () => process.env.TOT_HARNESS_PERFORMANCE === "1";
 type Phase =
+  | "intake_to_dispatch"
   | "dispatch_acceptance"
   | "source_projection"
   | "request_reconciliation"
