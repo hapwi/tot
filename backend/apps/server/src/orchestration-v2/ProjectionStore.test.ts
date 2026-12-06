@@ -1738,6 +1738,245 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("project conversation cache stays coherent across tail streaming and rollback", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("project-conversation-cache");
+      const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const at = (index: number) =>
+        DateTime.makeUnsafe(new Date(Date.UTC(2026, 11, 4, 22, 0, index)).toISOString());
+
+      for (let i = 1; i <= 25; i++) {
+        const runId = RunId.make(`cache-run-${i}`);
+        const userMsgId = MessageId.make(`cache-u-${i}`);
+        const asstMsgId = MessageId.make(`cache-a-${i}`);
+        const baseSec = i * 2;
+        const runRecord = {
+          ...original,
+          id: runId,
+          userMessageId: userMsgId,
+          ordinal: i + 1,
+          status: "completed" as const,
+          requestedAt: at(baseSec),
+          startedAt: at(baseSec),
+          completedAt: at(baseSec + 1),
+        };
+        yield* store.apply({
+          id: EventId.make(`cache-ev:run:${i}`),
+          type: "run.created",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: runRecord,
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:u-msg:${i}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: {
+            id: userMsgId,
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            role: "user",
+            text: `user-${i}`,
+            attachments: [],
+            streaming: false,
+            createdAt: at(baseSec),
+            updatedAt: at(baseSec),
+            createdBy: "user",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:u-item:${i}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: {
+            id: TurnItemId.make(`turn-item:message:${userMsgId}`),
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            type: "user_message",
+            inputIntent: "turn_start",
+            providerThreadId: null,
+            providerTurnId: null,
+            parentItemId: null,
+            nativeItemRef: null,
+            ordinal: i * 10,
+            startedAt: at(baseSec),
+            completedAt: at(baseSec),
+            updatedAt: at(baseSec),
+            status: "completed",
+            title: null,
+            messageId: userMsgId,
+            text: `user-${i}`,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:a-msg:${i}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec + 1),
+          payload: {
+            id: asstMsgId,
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            role: "assistant",
+            text: `assistant-${i}`,
+            attachments: [],
+            streaming: false,
+            createdAt: at(baseSec + 1),
+            updatedAt: at(baseSec + 1),
+            createdBy: "agent",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:a-item:${i}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec + 1),
+          payload: {
+            id: TurnItemId.make(`turn-item:message:${asstMsgId}`),
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            type: "assistant_message",
+            providerThreadId: null,
+            providerTurnId: null,
+            parentItemId: null,
+            nativeItemRef: null,
+            ordinal: i * 10 + 1,
+            startedAt: at(baseSec + 1),
+            completedAt: at(baseSec + 1),
+            updatedAt: at(baseSec + 1),
+            status: "completed",
+            title: null,
+            messageId: asstMsgId,
+            text: `assistant-${i}`,
+            attachments: [],
+            streaming: false,
+          },
+        });
+      }
+
+      const initial = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 4,
+      });
+      const warm = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 4,
+      });
+      assert.deepEqual(warm, initial);
+      assert.equal(initial.totalItems, 50);
+
+      const liveRunId = RunId.make("cache-run-26");
+      const liveUserId = MessageId.make("cache-u-26");
+      const liveAsstId = MessageId.make("cache-a-26");
+      yield* store.apply({
+        id: EventId.make("cache-ev:run:26"),
+        type: "run.created",
+        threadId,
+        runId: liveRunId,
+        occurredAt: at(60),
+        payload: {
+          ...original,
+          id: liveRunId,
+          userMessageId: liveUserId,
+          ordinal: 27,
+          status: "running",
+          requestedAt: at(60),
+          startedAt: at(60),
+          completedAt: null,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("cache-ev:a-item:26:stream"),
+        type: "turn-item.updated",
+        threadId,
+        runId: liveRunId,
+        occurredAt: at(61),
+        payload: {
+          id: TurnItemId.make(`turn-item:message:${liveAsstId}`),
+          threadId,
+          runId: liveRunId,
+          nodeId: original.rootNodeId,
+          type: "assistant_message",
+          providerThreadId: null,
+          providerTurnId: null,
+          parentItemId: null,
+          nativeItemRef: null,
+          ordinal: 261,
+          startedAt: at(61),
+          completedAt: null,
+          updatedAt: at(61),
+          status: "running",
+          title: null,
+          messageId: liveAsstId,
+          text: "streaming partial reply",
+          attachments: [],
+          streaming: true,
+        },
+      });
+      const streamed = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 2,
+      });
+      assert.equal(streamed.totalItems, 51);
+      assert.equal(
+        streamed.items.at(-1)?.item.type === "assistant_message" && streamed.items.at(-1)?.item.text,
+        "streaming partial reply",
+      );
+
+      yield* store.apply({
+        id: EventId.make("cache-ev:run:3:rollback"),
+        type: "run.updated",
+        threadId,
+        runId: RunId.make("cache-run-3"),
+        occurredAt: at(62),
+        payload: {
+          ...original,
+          id: RunId.make("cache-run-3"),
+          userMessageId: MessageId.make("cache-u-3"),
+          ordinal: 4,
+          status: "rolled_back",
+          requestedAt: at(6),
+          startedAt: at(6),
+          completedAt: at(7),
+        },
+      });
+      const afterRollback = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: false,
+        limit: 20,
+      });
+      assert.equal(afterRollback.totalItems, 49);
+      assert.notInclude(
+        afterRollback.items.map((row) => row.sourceItemId),
+        "turn-item:message:cache-u-3",
+      );
+      assert.notInclude(
+        afterRollback.items.map((row) => row.sourceItemId),
+        "turn-item:message:cache-a-3",
+      );
+    }),
+  );
+
   it.effect(
     "SQL recovery selects unfinished runless native subagents",
     () => runlessNativeSubagentNeedsRecovery,

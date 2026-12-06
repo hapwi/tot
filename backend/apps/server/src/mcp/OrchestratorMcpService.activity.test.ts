@@ -279,6 +279,10 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
                 ? (projection.thread as unknown as OrchestrationV2ThreadShell)
                 : null,
             ),
+          getRunCount: (threadId) =>
+            threadId === parentThreadId
+              ? Effect.succeed(projection.runs.length)
+              : Effect.die(`unexpected thread ${threadId}`),
           getProjectThreadRecords: (input) =>
             input.threadId === parentThreadId
               ? Effect.succeed(projection)
@@ -355,6 +359,10 @@ it("readThread prefers waiting activity status over a newer cancelled queued run
                 ? (projection.thread as unknown as OrchestrationV2ThreadShell)
                 : null,
             ),
+          getRunCount: (threadId) =>
+            threadId === parentThreadId
+              ? Effect.succeed(projection.runs.length)
+              : Effect.die(`unexpected thread ${threadId}`),
           getProjectThreadRecords: (input) =>
             input.threadId === parentThreadId
               ? Effect.succeed(projection)
@@ -602,6 +610,10 @@ it("readThread and sendToThread reach threads in other projects", async () => {
               totalItems: 1,
               hasMore: false,
             }),
+          getRunCount: (threadId) =>
+            threadId === foreignThreadId || threadId === projectBotId
+              ? Effect.succeed(foreignProjection(threadId).runs.length)
+              : Effect.succeed(0),
           getProjectThreadRecords: (input) =>
             (input.threadId === foreignThreadId || input.threadId === projectBotId) &&
             input.projectId === foreignProjectId

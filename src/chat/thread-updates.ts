@@ -180,6 +180,7 @@ export class ThreadUpdates {
           threadId,
           acceptBoundedSnapshot: true,
           acceptCompactTurnItems: true,
+          acceptMinimalSnapshot: true,
         },
         {
           signal: current.abort.signal,
