@@ -2615,7 +2615,7 @@ fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
     let first = s.outbox.entries(&page)[0].id.clone();
     let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting to send")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Waiting to send")));
     rt.update(|s, _| { s.outbox.apply_result(&page, &first, Err("Connection interrupted".into()), &s.host.clone(), None); });
     settle(&mut rt);
     let elements = rt.elements();
@@ -2642,7 +2642,7 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     s.messages = vec![read(Some("queued"))];
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Queued")));
     let reply = || serde_json::from_value(json!({
         "role": "assistant", "id": "late-reply", "text": "The earlier check is complete.",
     })).unwrap();
@@ -2653,8 +2653,8 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
         });
     });
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
-    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.label.as_deref() == Some("Held")));
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.label.as_deref() == Some("Queued")));
     assert!(find(&rt, "entry/message").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
 
     rt.update(|s, _| {
@@ -2739,6 +2739,7 @@ struct AttachmentHost {
     fail_sends: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    project_history_reads: usize,
     attachment_reads: Vec<String>,
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     catalog: Option<Value>,
@@ -2836,6 +2837,9 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         let _ = write!(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     }
                     return;
+                }
+                if path.starts_with("/api/agent?threadId=bot-thread&") {
+                    h.project_history_reads += 1;
                 }
                 if path.starts_with("/api/agent?") && let Some(wait) = h.stall_history.take() {
                     drop(h);
@@ -3042,6 +3046,64 @@ fn scoped_chat_events_apply_content_without_a_history_get() {
     pump(&mut rt, "streamed content", |s| s.messages.len() == 1);
     assert_eq!(rt.state.messages[0].text, "Only on the authorized stream");
     assert!(!rt.state.history_pending());
+}
+
+#[test]
+fn warm_project_send_uses_its_scoped_echo_without_reloading_history() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (stream, scoped_events) = mpsc::channel();
+    let (global, chat_events) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        scoped_events: Some(scoped_events),
+        chat_events: Some(chat_events),
+        hold_project_send: Some(hold),
+        reply_after_project_send_hold: true,
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    let page = Page::Project("project".into());
+    s.page = page.clone();
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.wake = Some(Arc::new(|| {}));
+    s.editor = TextEdit::new("Send over the warm feed.");
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    stream.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":7,"page":{"items":[{"type":"assistant_message","itemId":"prior","text":"Warm feed"}]}}"#)).unwrap();
+    pump(&mut rt, "initial history frame", |s| s.messages.iter().any(|m| m.text == "Warm feed"));
+
+    press(&mut rt, "send-button");
+    let id = rt.state.outbox.entries(&page)[0].id.clone();
+    pump(&mut rt, "one POST", |_| fixture.lock().unwrap().sends.len() == 1);
+    let item = json!({
+        "type":"user_message", "itemId":"saved-send", "messageId":"saved-send",
+        "clientRequestId":id, "text":"Send over the warm feed.", "queueStatus":"queued",
+    });
+    fixture.lock().unwrap().worker_history = vec![item.clone()];
+    let delta = format!("event: thread-history-v1\ndata: {}", json!({
+        "v":1, "sequence":8, "base":7, "drop":0, "keep":1, "items":[item],
+    }));
+    // Fixture transport copies string literals into the connection thread.
+    stream.send(Box::leak(delta.into_boxed_str())).unwrap();
+    pump(&mut rt, "exact queued echo", |s| s.outbox.entries(&page).is_empty());
+    assert!(rt.state.outbox.sending_message(&page, &id));
+    release.send(()).unwrap();
+    global.send("threads").unwrap();
+    pump(&mut rt, "POST receipt", |s| !s.outbox.sending_message(&page, &id));
+    for _ in 0..120 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.history_pending(), "no redundant GET started");
+    assert_eq!(fixture.lock().unwrap().project_history_reads, 0, "one scoped delta is enough");
+
+    stream.send("threads").unwrap();
+    pump(&mut rt, "history fallback after feed invalidation", |_| {
+        fixture.lock().unwrap().project_history_reads == 1
+    });
+    assert_eq!(fixture.lock().unwrap().sends.len(), 1);
 }
 
 #[test]
@@ -3450,7 +3512,7 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
         assert_eq!(after, decoded, "the exact queued echo must retain decoded thumbnails");
         assert!(!loading);
         assert_eq!(slot(&rt, &id), before);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Queued")));
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Queued")));
 
         {
             let mut host = fixture.lock().unwrap();
@@ -4977,36 +5039,63 @@ fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
 }
 
 #[test]
-fn project_send_shows_intake_before_the_host_reports_a_queue() {
+fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
     use std::sync::{Arc, Mutex, mpsc};
     let (release, hold) = mpsc::channel();
+    let prior = json!({
+        "type": "assistant_message", "itemId": "prior-reply", "messageId": "prior-reply",
+        "text": "The project is open. What should I look at?",
+    });
     let fixture = Arc::new(Mutex::new(AttachmentHost {
         hold_project_send: Some(hold),
         reply_after_project_send_hold: true,
+        worker_history: vec![prior.clone()],
         ..Default::default()
     }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
     s.page = Page::Project("project".into());
     s.next_read = f64::MAX;
+    s.messages = vec![serde_json::from_value::<transcript::ThreadItem>(prior.clone()).unwrap().present(true).unwrap()];
+    s.history_loaded = true;
     s.editor = TextEdit::new("Check the project.");
-    assert!(s.send());
-    let id = s.outbox.entries(&s.page)[0].id.clone();
     let page = s.page.clone();
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     rt.poll = Some(poll);
-    rt.frame(0.);
+    settle(&mut rt);
+    press(&mut rt, "send-button");
+    let id = rt.state.outbox.entries(&page)[0].id.clone();
+    let key = format!("entry/{id}");
     let status = |rt: &Runtime<State>, text| {
         rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some(text)).count()
     };
+    let mut snapshots = None;
+    let mut capture = |rt: &mut Runtime<State>, stage: &str| {
+        let Some(dir) = std::env::var_os("TOT_SEND_SNAPSHOT_DIR") else { return; };
+        let (gpu, renderer, target) = snapshots.get_or_insert_with(|| {
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1100, 734);
+            (gpu, renderer, target)
+        });
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+        let path = std::path::PathBuf::from(dir).join(format!("{stage}.png"));
+        rune::render::write_png(&path, 1100, 734, &target.read(&gpu.device)).unwrap();
+    };
+    assert_eq!(status(&rt, "Check the project."), 1, "send paints before any host response");
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
-    assert_eq!(status(&rt, "Sending…"), 1, "show intake while POST is unacknowledged");
-    assert_eq!(status(&rt, "Queued"), 0);
+    settle(&mut rt);
+    let before = find(&rt, &key).unwrap();
+    capture(&mut rt, "pending");
+    assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
+    assert!(find(&rt, &format!("{key}/delivery-status")).is_none());
 
     release.send(()).unwrap();
     pump(&mut rt, "project POST accepted", |s| !s.outbox.sending_message(&page, &id));
-    assert_eq!(status(&rt, "Received"), 1);
+    settle(&mut rt);
+    assert_eq!(status(&rt, "Received"), 0);
     assert_eq!(status(&rt, "Queued"), 0);
+    assert_eq!(find(&rt, &key), Some(before), "ack must not move or resize the row");
 
     for (queue_status, label) in [(Some("queued"), "Queued"), (Some("held"), "Held"), (None, "")] {
         let message = json!({
@@ -5014,7 +5103,7 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
             "clientRequestId": id, "text": "Check the project.", "queueStatus": queue_status,
         });
         pump(&mut rt, "previous history read", |s| !s.history_pending());
-        fixture.lock().unwrap().worker_history = vec![message];
+        fixture.lock().unwrap().worker_history = vec![prior.clone(), message];
         rt.state.load();
         pump(&mut rt, "exact project echo", |s| {
             !s.history_pending() && s.messages.iter().any(|message| {
@@ -5023,10 +5112,14 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
             })
         });
         settle(&mut rt);
+        capture(&mut rt, if label.is_empty() { "delivered" } else { label });
         assert_eq!(status(&rt, "Check the project."), 1);
-        assert_eq!(status(&rt, "Received"), 0);
-        assert_eq!(status(&rt, "Queued"), usize::from(label == "Queued"));
-        assert_eq!(status(&rt, "Held"), usize::from(label == "Held"));
+        assert_eq!(status(&rt, "Queued") + status(&rt, "Held"), 0);
+        assert_eq!(find(&rt, &key), Some(before), "queue state must not move or resize the row");
+        let badge = rt.elements().into_iter().find(|e| {
+            !e.exiting && e.key.as_deref() == Some(&format!("{key}/delivery-status"))
+        });
+        assert_eq!(badge.and_then(|el| el.label), queue_status.map(|_| label.to_owned()));
     }
     assert_eq!(fixture.lock().unwrap().sends.len(), 1);
 }

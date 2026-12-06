@@ -2785,7 +2785,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
                 if let Some(status) = message.queue_status {
-                    item = item.child(label(status.label(), META, c.muted).role("status"));
+                    item = item.child(if matches!(s.page, Page::Project(_)) {
+                        let icon = match status {
+                            crate::transcript::QueueStatus::Queued => &icons::STATUS_WAITING,
+                            crate::transcript::QueueStatus::Held => &icons::STATUS_PAUSED,
+                        };
+                        outgoing_status(&entry, status.label(), icon, &c)
+                    } else {
+                        label(status.label(), META, c.muted).role("status")
+                    });
                 }
             } else {
                 let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
@@ -3416,6 +3424,18 @@ fn user_text_bubble(
     bubble
 }
 
+fn outgoing_status(key: &str, status: &str, icon: &'static rune::Icon, c: &Colors) -> El {
+    row()
+        .key(format!("{key}/delivery-status"))
+        .pin(None, None, Some(-12.), Some(5.))
+        .size(12., 16.)
+        .center()
+        .role("status")
+        .label(status)
+        .help(status)
+        .child(glyph(icon, 12., c.muted).a11y_hidden())
+}
+
 fn outgoing_bubble(
     s: &State,
     entry: &outbox::OutboxEntry,
@@ -3513,10 +3533,11 @@ fn outgoing_bubble(
                 .child(reason),
         );
     } else if entry.is_queued() {
-        item = item.child(label("Waiting to send", META, c.muted).role("status"));
-    } else if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
-        let status = if entry.is_sending() { "Sending…" } else { "Received" };
-        item = item.child(label(status, META, c.muted).role("status"));
+        item = item.child(if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
+            outgoing_status(&key, "Waiting to send", &icons::STATUS_QUEUED, c)
+        } else {
+            label("Waiting to send", META, c.muted).role("status")
+        });
     }
     item
 }

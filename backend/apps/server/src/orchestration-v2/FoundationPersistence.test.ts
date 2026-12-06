@@ -146,6 +146,9 @@ it.effect("reads send preflight and project records without waiting on the SQLit
       const elapsed = performance.now() - before;
       const finishedBeforeWriter = !released;
       yield* Fiber.join(writer);
+      if (process.env.TOT_SEND_READER_TIMING) {
+        console.info(`send preflight and project reads: ${elapsed.toFixed(1)} ms`);
+      }
       assert.deepEqual(reads[0], Option.some(receipt));
       assert.deepEqual(reads[1], { importedThreadCount: 0, importedMessageCount: 0 });
       assert.equal(reads[2].thread.id, threadId);
