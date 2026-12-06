@@ -3531,6 +3531,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: {
                   ...item,
                   type: "reasoning",
+                  ...(part.stream === "summary" ? { workerReasoning: "summary" as const } : {}),
                   nativeItemRef,
                   ...(interrupted ? { status: "interrupted" as const } : {}),
                 },

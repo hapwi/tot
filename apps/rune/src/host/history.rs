@@ -159,6 +159,32 @@ impl Host {
         }
         Ok(page)
     }
+    pub(crate) async fn read_worker_detail(
+        &self, thread: &str, item: &str,
+    ) -> Result<crate::transcript::WorkerDetail, HistoryError> {
+        #[derive(Deserialize)]
+        struct Response { detail: Option<crate::transcript::WorkerDetail> }
+
+        let mut request = self.history_client.get(self.origin.join("/api/worker-activity").unwrap())
+            .header("accept", "application/json").header("origin", &self.request_origin)
+            .query(&[("threadId", thread), ("itemId", item)]);
+        if !self.token.is_empty() { request = request.bearer_auth(&self.token); }
+        if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
+        let response = request.send().await.map_err(|_| HistoryError::BackendUnavailable)?;
+        let status = response.status();
+        let instance_matches = self.instance.is_empty() || response.headers().get("x-tot-instance")
+            .and_then(|value| value.to_str().ok()) == Some(self.instance.as_str());
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            || status.is_success() && !instance_matches {
+            return Err(HistoryError::ThreadAccessLost);
+        }
+        if status == StatusCode::NOT_FOUND { return Ok(Default::default()); }
+        if !status.is_success() { return Err(HistoryError::BackendUnavailable); }
+        let body: Response = response.json().await
+            .map_err(|_| HistoryError::Other("The host returned unreadable activity details.".into()))?;
+        Ok(body.detail.unwrap_or_default())
+    }
+
     pub(crate) async fn read_thread(
         &self, id: &str, project: bool, before: Option<&HistoryCursor>,
         environment: Option<&str>, message_id: Option<&str>, messages_first: bool,

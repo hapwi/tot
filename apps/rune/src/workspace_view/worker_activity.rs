@@ -1,6 +1,8 @@
 use super::{Colors, LABEL, META, State, glyph, icons, label};
-use crate::transcript::WorkerActivity;
-use rune::{Cursor, El, col, el, row};
+use crate::{hugeicons, transcript::{WorkerActivity, WorkerActivityKind, WorkerDetailState}};
+use rune::{Cursor, El, TextStyle, col, row};
+
+const COMMAND: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 
 use crate::{Page, host::HistoryCursor, transcript::Message};
 
@@ -66,10 +68,26 @@ pub(super) fn group(
     let stopped = steps.iter().filter(|step| step.status == "Stopped").count();
     let cancelled = steps.iter().filter(|step| step.status == "Cancelled").count();
     let declined = steps.iter().filter(|step| step.status == "Declined").count();
-    let summary = if steps.len() == 1 {
-        format!("{} · {}", steps[0].context.preview.as_deref().unwrap_or(steps[0].title), steps[0].status)
+    let summary = if let [step] = steps {
+        if step.kind == WorkerActivityKind::Thought && let Some(preview) = &step.context.preview {
+            format!("{} · {preview} · {}", step.title, step.status)
+        } else {
+            format!("{} · {}", step.context.preview.as_deref().unwrap_or(step.title), step.status)
+        }
     } else {
-        let mut summary = format!("{} work steps", steps.len());
+        let mut counts = [0; 5];
+        for step in steps {
+            counts[match step.kind {
+                WorkerActivityKind::Command => 0, WorkerActivityKind::Web => 1,
+                WorkerActivityKind::Thought => 2, WorkerActivityKind::Tool => 3, _ => 4,
+            }] += 1;
+        }
+        let mut summary = counts.into_iter().zip([
+            ("command", "commands"), ("web search", "web searches"), ("thought", "thoughts"),
+            ("tool call", "tool calls"), ("event", "events"),
+        ]).filter(|(count, _)| *count != 0).map(|(count, (one, many))|
+            format!("{count} {}", if count == 1 { one } else { many }))
+            .collect::<Vec<_>>().join(", ");
         if let Some(step) = active {
             summary.push_str(&format!(" · {} {}", step.title, step.status.to_lowercase()));
         }
@@ -83,141 +101,136 @@ pub(super) fn group(
     } else {
         "Show work details"
     };
-    let dot = if active.is_some() {
-        c.accent
-    } else if failed > 0 {
-        c.waiting
-    } else {
-        c.muted
-    };
-    let header = row()
-        .key(key.clone())
-        .w_full()
-        .min_h(if s.embedded { 44. } else { 34. })
-        .px(9.)
-        .gap(8.)
-        .items_center()
-        .radius(7.)
-        .hover_fill(c.hover)
-        .role("button")
-        .label(format!("{action}. {summary}"))
-        .expanded(open)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .press_on_return()
+    let decoration = if failed > 0 { &icons::STATUS_FAILED }
+        else if steps.len() == 1 { step_icon(steps[0]) }
+        else { &hugeicons::SOURCE_CODE };
+    let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
+    let header = disclosure(s, &key, open, &format!("{action}. {summary}"), c)
         .on_press(move |s: &mut State| {
-            if !s.expanded_messages.remove(&key) {
+            if s.expanded_messages.remove(&key) {
+                if s.worker_log.detail.as_ref().is_some_and(|detail| ids.contains(&detail.id)) {
+                    s.worker_log.close_detail();
+                }
+            } else {
                 s.expanded_messages.insert(key.clone());
             }
         })
-        .child(el().size(6., 6.).radius(3.).fill(dot))
-        .child(
-            label(&summary, LABEL, c.secondary)
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .wrap(),
-        )
-        .child(glyph(
-            if open {
-                &icons::CHEVRON_UP
-            } else {
-                &icons::CHEVRON_DOWN
-            },
-            13.,
-            c.secondary,
-        ));
-    let mut group = col()
-        .key(entry.to_owned())
-        .w(width)
-        .mt(-6.)
-        .gap(3.)
-        .child(header);
+        .child(glyph(decoration, 16., if failed > 0 { c.error } else { c.secondary }))
+        .child(label(&summary, LABEL, c.secondary).grow(1.).shrink().min_w(0.).wrap().max_lines(2))
+        .child(chevron(open, c));
+    let mut group = col().key(entry.to_owned()).w(width).mt(-6.).gap(2.).child(header);
     if open {
-        group = group.child(
-            col()
-                .ml(11.)
-                .pl(11.)
-                .gap(6.)
-                .py(5.)
-                .border_sides([0., 0., 0., 1.], c.edge_top)
-                .children(steps.iter().map(|step| step_row(s, step, c))),
-        );
+        group = group.child(col().pl(10.).gap(2.).children(steps.iter().map(|step| step_row(s, step, width, c))));
     }
     group
 }
 
-fn step_row(s: &State, step: &WorkerActivity, c: &Colors) -> El {
-    let title = step.context.preview.as_deref().unwrap_or(step.title);
+fn disclosure(s: &State, key: &str, open: bool, name: &str, c: &Colors) -> El {
+    row().key(key.to_owned()).w_full().min_h(if s.embedded { 44. } else { 30. })
+        .px(8.).gap(8.).items_center().radius(7.).hover_fill(c.hover)
+        .focus_ring(1., 1., c.focus).focus_ring_radius(7.)
+        .role("button").label(name.to_owned()).expanded(open).cursor(Cursor::Pointer)
+        .focusable(true).press_on_return()
+}
+
+fn chevron(open: bool, c: &Colors) -> El {
+    glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.secondary)
+}
+
+fn step_icon(step: &WorkerActivity) -> &'static rune::Icon {
+    match step.kind {
+        WorkerActivityKind::Command => &hugeicons::TERMINAL,
+        WorkerActivityKind::Tool => &hugeicons::SETTINGS,
+        WorkerActivityKind::Web => &hugeicons::GLOBE,
+        WorkerActivityKind::File => &hugeicons::FILE,
+        WorkerActivityKind::Thought => &hugeicons::BRAIN,
+        WorkerActivityKind::Error => &icons::STATUS_FAILED,
+        WorkerActivityKind::Event => &hugeicons::MESSAGE_SQUARE_TEXT,
+    }
+}
+
+fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
+    let context = &step.context;
+    let command = step.kind == WorkerActivityKind::Command;
+    let preview = context.preview.as_deref().or_else(|| {
+        (step.kind == WorkerActivityKind::Tool).then_some(context.detail.as_deref()).flatten()
+    });
+    let title = preview.unwrap_or(step.title);
     let summary = match step.exit_code {
         Some(code) if code != 0 && step.status == "Failed" => format!("Failed · Exit code {code}"),
         _ => step.status.to_owned(),
     };
-    let mut details = Vec::new();
-    if step.context.preview.is_some() {
-        details.push(step.title.to_owned());
-    }
-    if let Some(detail) = &step.context.detail {
-        details.push(detail.clone());
-    }
-    if let Some(code) = step.exit_code {
-        details.push(format!("Exit code {code}"));
-    }
-    if step.context.preview.as_deref().is_some_and(|preview| preview.contains('…')) {
-        details.push("Some command text hidden".into());
-    }
+    let narrow_failure = width < 360. && step.status == "Failed";
+    let short_status = if narrow_failure { "Failed" } else { &summary };
+    let color = match step.status {
+        "Failed" => c.error,
+        "Waiting" => c.waiting,
+        _ => c.secondary,
+    };
     let key = format!("worker-step/{}", step.id);
-    let open = s.expanded_messages.contains(&key);
-    let mut header = row()
-        .w_full()
-        .gap(8.)
-        .min_h(if s.embedded { 44. } else { 27. })
-        .items_center()
-        .child(label(title, LABEL, c.text).grow(1.).shrink().min_w(0.).wrap())
-        .child(label(&summary, META, if step.status == "Failed" { c.waiting } else { c.secondary })
-            .shrink().min_w(0.).wrap());
-    if !details.is_empty() && !step.id.is_empty() {
-        header = header
-            .key(key.clone())
-            .radius(6.)
-            .hover_fill(c.hover)
-            .role("button")
-            .label(format!("{title}. {summary}"))
-            .expanded(open)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .press_on_return()
-            .on_press(move |s: &mut State| {
-                if !s.expanded_messages.remove(&key) {
-                    s.expanded_messages.insert(key.clone());
-                }
-            })
-            .child(glyph(if open { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 12., c.secondary));
+    let selected = s.worker_log.detail.as_ref().filter(|detail| detail.id == step.id);
+    let open = selected.is_some();
+    let id = step.id.clone();
+    let mut heading = col().grow(1.).shrink().min_w(0.);
+    if preview.is_some() && step.kind == WorkerActivityKind::Thought {
+        heading = heading.child(label(step.title, META, c.secondary));
     }
+    let header = disclosure(s, &key, open, &format!("{}: {title}. {summary}", step.title), c)
+        .on_press(move |s: &mut State| s.worker_log.toggle_detail(&id))
+        .child(glyph(step_icon(step), 15., color))
+        .child(heading.child(label(title, if command && preview.is_some() { COMMAND } else { LABEL }, c.text)
+            .wrap_anywhere().max_lines(if narrow_failure { 2 } else { 1 })))
+        .child(label(short_status, META, color).shrink().min_w(0.).wrap())
+        .child(chevron(open, c));
     let mut entry = col().w_full().child(header);
-    if open {
-        entry = entry.child(
-            label(&details.join(" · "), META, c.secondary)
-                .key(format!("worker-step-detail/{}", step.id))
-                .w_full()
-                .py(5.)
-                .wrap(),
-        );
+    if let Some(selected) = selected {
+        let mut metadata = vec![step.title.to_owned()];
+        if let Some(detail) = &context.detail { metadata.push(detail.clone()); }
+        if let Some(code) = step.exit_code { metadata.push(format!("Exit code {code}")); }
+        let input_hidden = context.input_hidden.unwrap_or_else(|| command &&
+            preview.is_none_or(|value| value.contains('…')));
+        if input_hidden { metadata.push("Some command text hidden".into()); }
+        let mut body = col().key(format!("worker-step-detail/{}", step.id)).w_full()
+            .padding(9.).gap(5.).radius(7.).fill(c.card)
+            .child(label(&metadata.join(" · "), META, c.secondary).wrap_anywhere());
+        if command && let Some(text) = preview {
+            body = body.child(label(text, COMMAND, c.text).wrap_anywhere().selectable(true));
+        }
+        if let Some(content) = &selected.content {
+            if let Some(text) = content.text.as_deref().filter(|value| !value.is_empty()) {
+                let heading = match (content.truncated, content.redacted) {
+                    (true, true) => " · Partial · Redacted",
+                    (true, false) => " · Partial",
+                    (false, true) => " · Redacted",
+                    (false, false) => "",
+                };
+                body = body.child(label(&format!("{}{heading}", content.label.as_deref().unwrap_or("Details")), META, c.secondary))
+                    .child(label(text, if command { COMMAND } else { LABEL }, c.prose)
+                        .w_full().wrap_anywhere().selectable(true));
+            } else {
+                let note = match content.state {
+                    WorkerDetailState::Hidden => if command { "Output hidden" } else { "Tool payload hidden" },
+                    WorkerDetailState::Empty => "No output",
+                    WorkerDetailState::Waiting => "Waiting for output…",
+                    _ => "No additional detail recorded",
+                };
+                body = body.child(label(note, META, c.secondary));
+            }
+        }
+        if selected.failed {
+            body = body.child(label("Couldn’t refresh activity details. Retrying…", META, c.secondary).wrap());
+        } else if selected.content.is_none() {
+            body = body.child(label("Loading details…", META, c.secondary).role("status"));
+        }
+        entry = entry.child(col().pl(22.).pr(8.).pb(5.).w_full().child(body));
     }
     entry
 }
 
 pub(super) fn receipt(s: &State, status: &'static str, width: f32, c: &Colors) -> El {
-    row()
-        .key("worker-response-status")
-        .w(width)
-        .min_h(if s.embedded { 44. } else { 30. })
-        .px(9.)
-        .gap(8.)
-        .items_center()
-        .role("status")
-        .label(status)
-        .child(el().size(6., 6.).radius(3.).fill(c.accent))
+    row().key("worker-response-status").w(width).min_h(if s.embedded { 44. } else { 30. })
+        .px(8.).gap(8.).items_center().role("status").label(status)
+        .child(glyph(&icons::STATUS_WORKING, 15., c.secondary))
         .child(label(status, LABEL, c.secondary))
 }
 
@@ -403,7 +416,7 @@ mod tests {
             assert!(
                 rt.elements()
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Failed · Exit code 1"))
+                    .any(|e| e.text.as_deref() == Some(if width <= 390. { "Failed" } else { "Failed · Exit code 1" }))
             );
             assert_eq!(
                 rt.elements()
@@ -415,7 +428,7 @@ mod tests {
             assert!(find(&rt, "stop-turn").is_none());
 
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
-            assert!(group.label.unwrap().ends_with("17 work steps · 1 failed"));
+            assert!(group.label.unwrap().ends_with("16 commands, 1 event · 1 failed"));
             assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("worker-header-status")
                 && e.label.as_deref() == Some("Finished")));
             focus(&mut rt, "worker-header-delete");
@@ -525,8 +538,8 @@ mod tests {
             let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
             settle(&mut rt);
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
-            assert!(group.label.unwrap().ends_with("6 work steps · 1 failed · 1 stopped"));
-            for text in ["No matches", "Failed · Exit code 2", "Stopped", "Recovered", "worker_progress.rs"] {
+            assert!(group.label.unwrap().ends_with("4 commands, 2 events · 1 failed · 1 stopped"));
+            for text in ["No matches", if embedded { "Failed" } else { "Failed · Exit code 2" }, "Stopped", "Recovered", "worker_progress.rs"] {
                 assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)), "{text}");
             }
             let key = "worker-step/search-1";
@@ -568,7 +581,7 @@ mod tests {
             } else {
                 detailed_history(&mut s);
                 s.expanded_messages.insert(GROUP.into());
-                s.expanded_messages.insert(open.into());
+                s.worker_log.toggle_detail(open.trim_start_matches("worker-step/"));
             }
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
