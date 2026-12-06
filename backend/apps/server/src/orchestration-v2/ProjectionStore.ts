@@ -3110,8 +3110,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           filter.turnItemTypes.includes("user_message") &&
           filter.turnItemTypes.includes("error");
 
+        const controlTurnItemTypes = new Set<OrchestrationV2TurnItem["type"]>([
+          "user_input_request",
+          "approval_request",
+          "secret_request",
+          "run_interrupt_request",
+          "error",
+          "subagent",
+        ]);
+        const onlyControlTurnItemTypes =
+          filter?.turnItemTypes !== undefined &&
+          filter.turnItemTypes.length > 0 &&
+          filter.turnItemTypes.every((type) => controlTurnItemTypes.has(type));
+
         const boundedTurnItemRows =
-          fields !== undefined && !fields.includes("turnItems")
+          (fields !== undefined && !fields.includes("turnItems")) ||
+          (window === undefined && filter?.turnItemTypes?.length === 0)
             ? []
             : narrowCommandTurnItems
               ? yield* sql<PayloadRow>`
@@ -3134,6 +3148,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
                 WHERE ${projectionRunScope("turn_items", threadId, turnItemRunIds)}
+                  ${
+                    onlyControlTurnItemTypes
+                      ? sql`AND type IN ('user_input_request', 'approval_request', 'secret_request', 'run_interrupt_request', 'error', 'subagent')`
+                      : sql``
+                  }
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
                   ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
                 ORDER BY ordinal ASC, turn_item_id ASC
@@ -5581,6 +5600,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }),
         )
         .pipe(
+          NodeSqliteClient.readOnly,
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
               ? cause
@@ -6533,7 +6553,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
       (options.view === "project-conversation"
-        ? sql.withTransaction(readProjectConversation(threadId, options)).pipe(NodeSqliteClient.readOnly)
+        ? sql.withTransaction(readProjectConversation(threadId, options))
         : sql.withTransaction(
           Effect.gen(function* () {
             if (options.itemId === undefined) {
@@ -6595,6 +6615,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }),
         )
       ).pipe(
+        NodeSqliteClient.readOnly,
         Effect.mapError((cause) =>
           isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
             ? cause
@@ -6647,6 +6668,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }),
         )
         .pipe(
+          NodeSqliteClient.readOnly,
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
               ? cause
@@ -7402,6 +7424,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     const readShellSnapshot: ProjectionStoreV2Shape["readShellSnapshot"] = (options) =>
       readShellSnapshotRows(options).pipe(
+        NodeSqliteClient.readOnly,
         Effect.mapError(shellSnapshotReadError),
         Effect.map(decodeShellSnapshot),
       );
@@ -7409,7 +7432,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const getShellSnapshot: ProjectionStoreV2Shape["getShellSnapshot"] = (options) =>
       sql
         .withTransaction(readShellSnapshotRows(options))
-        .pipe(Effect.mapError(shellSnapshotReadError), Effect.flatMap(decodeShellSnapshot));
+        .pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError(shellSnapshotReadError),
+          Effect.flatMap(decodeShellSnapshot),
+        );
 
     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
       sql
@@ -7476,7 +7503,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             });
           }),
         )
-        .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
+        .pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        );
 
     return {
       apply,

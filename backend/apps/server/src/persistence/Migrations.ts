@@ -72,6 +72,7 @@ import Migration0066 from "./Migrations/066_ConversationHistoryIndexes.ts";
 
 import Migration0067 from "./Migrations/067_TotOutcomeReceipts.ts";
 import Migration0068 from "./Migrations/068_PerformanceIndexes.ts";
+import Migration0069 from "./Migrations/069_TurnItemsThreadTypeIndex.ts";
 
 export const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -143,6 +144,7 @@ export const migrationEntries = [
   [66, "ConversationHistoryIndexes", Migration0066],
   [67, "TotOutcomeReceipts", Migration0067],
   [68, "PerformanceIndexes", Migration0068],
+  [69, "TurnItemsThreadTypeIndex", Migration0069],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

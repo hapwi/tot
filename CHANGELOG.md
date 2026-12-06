@@ -4,6 +4,7 @@
 
 ### Chat
 
+- Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
 - Thread switching, live streaming updates, worker thread opening, and message dispatch are substantially faster on long conversations and busy projects by caching project-conversation indexes with tail-only streaming refreshes, bounding per-read and per-dispatch run queries, using minimal live-update subscription snapshots, and configuring WAL durability and indexes across host and backend SQLite stores.
 - Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
 - Project bots can use a model’s advertised reasoning or thinking level, including Antigravity models that report one. Follow Tot still inherits the lead model and its settings.

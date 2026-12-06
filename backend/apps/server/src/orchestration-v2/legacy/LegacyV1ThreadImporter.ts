@@ -648,6 +648,7 @@ const make = Effect.gen(function* () {
             )
             ON CONFLICT(thread_id) DO NOTHING
           `;
+          confirmedTranscriptThreadIds.delete(thread.id);
         }),
       );
       importedThreadCount += 1;
@@ -685,11 +686,18 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  // `transcript_imported_at` is never reset to NULL, so a positive answer
-  // stays valid for the process lifetime; ensureTranscript runs on most
-  // thread reads and command dispatches, so skipping the lock + lookup here
-  // keeps that path off the database entirely after first confirmation.
+  // `transcript_imported_at` is never reset to NULL, and native V2 threads never
+  // acquire a legacy import row unless `reconcileShells` inserts one (which
+  // deletes the thread id from this set). Caching both keeps repeated thread
+  // reads and command dispatches off SQLite entirely after first confirmation.
+  const MAX_CONFIRMED_TRANSCRIPT_CACHE = 10_000;
   const confirmedTranscriptThreadIds = new Set<ThreadId>();
+  const markTranscriptConfirmed = (threadId: ThreadId) => {
+    if (confirmedTranscriptThreadIds.size >= MAX_CONFIRMED_TRANSCRIPT_CACHE) {
+      confirmedTranscriptThreadIds.clear();
+    }
+    confirmedTranscriptThreadIds.add(threadId);
+  };
 
   const ensureTranscriptBase = (threadId: ThreadId) =>
     transcriptImports.withLock(
@@ -703,9 +711,7 @@ const make = Effect.gen(function* () {
         `.pipe(NodeSqliteClient.readOnly);
         const imported = imports[0];
         if (imported === undefined || imported.transcript_imported_at !== null) {
-          if (imported !== undefined) {
-            confirmedTranscriptThreadIds.add(threadId);
-          }
+          markTranscriptConfirmed(threadId);
           return { importedThreadCount: 0, importedMessageCount: 0 };
         }
         const messages = yield* listMessages(threadId);
@@ -752,7 +758,7 @@ const make = Effect.gen(function* () {
             last_error = NULL
           WHERE thread_id = ${threadId}
         `;
-        confirmedTranscriptThreadIds.add(threadId);
+        markTranscriptConfirmed(threadId);
         return {
           importedThreadCount: 1,
           importedMessageCount: missing.length,
