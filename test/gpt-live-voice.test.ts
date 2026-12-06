@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { VoiceCallThreads } from "../src/voice/call-thread.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -50,7 +52,7 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.equal(start.session.safety_identifier, "f".repeat(64));
   assert.match(start.session.instructions, /saved name is "Pete"/);
   assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
-  assert.match(start.session.instructions, /stable general knowledge.*Don't send these to Main Tot/);
+  assert.match(start.session.instructions, /stable general knowledge.*Don't delegate these/);
   assert.match(start.session.instructions, /Stay silent while the caller speaks.*No 'mm-hmm'/);
   assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
@@ -234,7 +236,7 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void } = {}) {
+async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat) => VoiceChat } = {}) {
   const startTime = Date.now();
   let offset = 0;
   const chat = new FakeChat();
@@ -258,7 +260,7 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
     host.close();
   });
   const ticket = sockets.ticket((client, closed) => {
-    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
+    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), options.wrapChat?.(chat) ?? chat, {
       identity: { assistant: "Tot", caller: "Pete" },
       safetyIdentifier: "a".repeat(64),
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
@@ -296,6 +298,60 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
   };
   return { chat, client, inbox, upstream, upstreams, start, send, latest, caller, tot, audio, calls, advance };
 }
+
+test("one call overview is posted after a provider reconnect, repeated End and a lost receipt", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
+  t.after(() => db.close());
+  const binding = { id: "main", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture" };
+  const posts: { id: string; text: string }[] = [];
+  const facts = new Map<string, string>();
+  let receiptLost = true;
+  const threads = new VoiceCallThreads({
+    db,
+    set: (key, value) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
+    delete: (key) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
+  }, () => binding, async (_binding, id, text) => {
+    posts.push({ id, text });
+    facts.set(id, text);
+    if (receiptLost) throw new Error("Fixture lost the receipt after commit");
+    return { id };
+  });
+  const h = await harness(t, {
+    snooze: { announce: false },
+    wrapChat: (chat) => {
+      const call = threads.open(binding, () => {});
+      return {
+        submit: chat.submit.bind(chat), reply: chat.reply.bind(chat), subscribe: chat.subscribe.bind(chat),
+        observe: call.put, end: call.end,
+      };
+    },
+  });
+  h.caller("Should we use the staging target?", 100, 300);
+  h.tot("Yes. Staging is our agreed target.", 450, 700);
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "first audio");
+  h.upstream.socket.close();
+  await until(() => phases(h).at(-1) === "snoozed", "provider disconnected");
+  assert.equal(posts.length, 0, "provider reconnect does not finalize the call");
+  h.client.send(JSON.stringify({ type: "wake" }));
+  await until(() => h.upstreams.length === 2, "Wake started another provider connection");
+  h.latest({ type: "session.started", session: { id: "resumed" } });
+  await until(() => phases(h).at(-1) === "listening", "call resumed");
+  h.latest({ type: "session.input_transcript.delta", delta: "Keep production unchanged.", start_ms: 0, end_ms: 200 });
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Keep production unchanged.", "final words");
+  h.client.send(JSON.stringify({ type: "end" }));
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended").length === 1, "call ended once");
+  assert.equal(posts.length, 1);
+  assert.deepEqual(h.chat.submits, [], "words before End are not sent as a new lookup");
+  assert.match(posts[0]!.text, /Staging is our agreed target.*Keep production unchanged/s);
+  receiptLost = false;
+  await threads.flush();
+  await threads.flush();
+  assert.deepEqual(posts, [posts[0], posts[0]]);
+  assert.equal(facts.size, 1);
+});
 
 test("a GPT-Live call starts with marin and its own instructions, and relays audio both ways", async (t) => {
   const h = await harness(t);

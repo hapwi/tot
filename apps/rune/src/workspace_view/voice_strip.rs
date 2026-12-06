@@ -1,8 +1,8 @@
-//! Live Voice for the main Tot chat starts from the sidebar phone. The call panel stays docked
+//! A separate voice call starts from the sidebar phone. The call panel stays docked
 //! in the sidebar or floats as a movable overlay when the sidebar is hidden.
 use super::{Colors, LABEL, META, glyph, label};
 use crate::{Page, State, icons, voice::{METER_BARS, Phase, Snapshot, VoiceCall}};
-use rune::{Color, Cursor, Drag, El, Icon, Key, LoopSpec, Shadow, TextStyle, col, el, row};
+use rune::{Color, Cursor, Drag, El, Icon, Key, LoopSpec, ScrollSpec, Shadow, TextStyle, col, el, row};
 
 const TIMER: TextStyle = TextStyle::new(12., 500.).lh(16.).mono();
 const CONTROL: TextStyle = TextStyle::new(12.5, 500.).lh(16.);
@@ -333,6 +333,31 @@ fn waveform(shown: &Snapshot, c: &Colors) -> El {
     bars
 }
 
+fn transcript(shown: &Snapshot, c: &Colors) -> El {
+    let line = |name: &str, text: &str| col().gap(2.).w_full()
+        .child(label(name, META, c.muted))
+        .child(label(text, META, c.text).w_full().wrap_anywhere());
+    let mut log = col().key("voice-transcript").label("Call transcript")
+        .w_full().h(96.).gap(8.).px(4.).scroll(ScrollSpec { stick_bottom: true });
+    for turn in &shown.transcript {
+        let mut exchange = col().key(&turn.id).w_full().gap(6.).child(line("You", &turn.caller));
+        if let Some(text) = &turn.tot { exchange = exchange.child(line("Tot", text)); }
+        log = log.child(exchange);
+    }
+    if let Some((from_tot, words)) = &shown.caption {
+        let last = shown.transcript.last().and_then(|turn| {
+            if *from_tot { turn.tot.as_deref() } else { Some(turn.caller.as_str()) }
+        });
+        if last != Some(words.as_str()) {
+            log = log.child(line(if *from_tot { "Tot" } else { "You" }, words));
+        }
+    } else if shown.transcript.is_empty() {
+        log = log.child(label("Main gets one overview when the call ends.", META, c.muted)
+            .w_full().wrap_anywhere());
+    }
+    log
+}
+
 pub(super) fn docked(s: &State, c: &Colors) -> Option<El> {
     panel(s, c, None).map(|panel| col().key("voice-docked").w_full().pt(8.)
         .transition(rune::Transition::opacity().hold_layout()).child(panel))
@@ -344,7 +369,7 @@ pub(super) fn overlay(
     let width = 256_f32.min((win_width - left - right - 16.).max(0.));
     let height = match &s.voice {
         Some((_, shown)) => {
-            let base = 142.;
+            let base = 248.;
             base
                 + if shown.phase == Phase::NeedsInput || shown.phase.snoozed() { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
@@ -372,7 +397,7 @@ fn header(c: &Colors, orb: El, elapsed: Option<u64>, connecting: bool, bounds: O
         .gap(8.)
         .items_center()
         .child(orb)
-        .child(label("Tot bot", LABEL, c.text).grow(1.).min_w(0.).single_line());
+        .child(label("Live call", LABEL, c.text).grow(1.).min_w(0.).single_line());
     if connecting || elapsed.is_some() {
         let content = if let Some(seconds) = elapsed {
             label(&timer(seconds), TIMER, c.text).single_line()
@@ -436,7 +461,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     let level = connected.then(|| shown.speaker[METER_BARS - 1].max(if shown.muted { 0 } else { shown.mic[METER_BARS - 1] }));
     let mut body = shell(c, floating).child(header(
         c, orb(level, call_state(shown)), shown.elapsed_seconds, !connected, bounds,
-    )).child(waveform(shown, c));
+    )).child(waveform(shown, c)).child(transcript(shown, c));
     // Tot waits on an approval or answer in the chat; the call can't go on without it.
     if shown.phase == Phase::NeedsInput {
         body = body.child(

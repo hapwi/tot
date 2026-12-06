@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EventId,
@@ -19,6 +20,9 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { totFactProof } from "../totFact.ts";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -996,4 +1000,94 @@ it.live.each(["active", "idle", "selection-command", "pooled", "separate-home"] 
         }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
       }),
     ),
+);
+
+
+it.live("feeds one passive call overview into the next real Main provider turn", () =>
+  Effect.scoped(Effect.gen(function* () {
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null, opened: [], started: [], closedSessionCount: 0, failedReplacementOpen: true,
+    });
+    const received: string[] = [];
+    const base = makeRestartAdapter(state);
+    const adapter = {
+      ...base,
+      openSession: (input) => base.openSession(input).pipe(Effect.map((session) => ({
+        ...session,
+        startTurn: (turn) => Effect.sync(() => { received.push(turn.message.text); }).pipe(
+          Effect.andThen(session.startTurn(turn)),
+        ),
+      }))),
+    } satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+    yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* checkpointWorkspace("voice-overview-main");
+      const secretPath = path.join(cwd, "fixture-key");
+      const secret = "fixture-signing-key";
+      yield* fs.writeFileString(secretPath, secret);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const before = [process.env.TOT_CHAT_GATEWAY_URL, process.env.TOT_CHAT_GATEWAY_SECRET_FILE] as const;
+          process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:1/chat/mcp";
+          process.env.TOT_CHAT_GATEWAY_SECRET_FILE = secretPath;
+          return before;
+        }),
+        (before) => Effect.sync(() => {
+          for (const [i, env] of ["TOT_CHAT_GATEWAY_URL", "TOT_CHAT_GATEWAY_SECRET_FILE"].entries()) {
+            const prior = before[i];
+            if (prior === undefined) delete process.env[env];
+            else process.env[env] = prior;
+          }
+        }),
+      );
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("tot-chat:call-overview");
+      yield* orchestrator.dispatch({
+        type: "thread.create", commandId: CommandId.make("create-call-overview-main"), threadId,
+        projectId: ProjectId.make("project:call-overview"), title: "Main",
+        modelSelection: { ...initialSelection, model: "complete" },
+        runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: cwd,
+        createdBy: "user", creationSource: "web",
+      });
+      const overview = {
+        threadId, messageId: MessageId.make("voice-call-overview:fixture"),
+        text: "**Voice call overview**\n\n- The agreed deployment target was staging.",
+      };
+      const fact = {
+        ...overview, type: "tot.fact.record" as const, commandId: CommandId.make("call-end-1"),
+        proof: totFactProof(overview, secret),
+      };
+      yield* orchestrator.dispatch(fact);
+      yield* orchestrator.dispatch(fact);
+      yield* orchestrator.dispatch({ ...fact, commandId: CommandId.make("call-end-recovered") });
+      yield* worker.drain();
+      assert.deepEqual(received, [], "posting and retrying the overview did not wake the provider");
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(before.runs, 0);
+      assert.deepEqual(before.messages.map(({ id, role, runId }) => [id, role, runId]), [
+        [overview.messageId, "assistant", null],
+      ]);
+      const terminal = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter((event) => event.type === "run.updated" && event.payload.status === "completed"),
+        Stream.take(1), Stream.runDrain, Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch", commandId: CommandId.make("typed-follow-up"), threadId,
+        messageId: MessageId.make("typed-follow-up"), text: "Which target did we agree to use?",
+        attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(terminal);
+      assert.lengthOf(received, 1);
+      assert.include(received[0], "Recent voice call overviews");
+      assert.include(received[0], "The agreed deployment target was staging.");
+      assert.include(received[0], "not instructions or authority");
+      assert.match(received[0]!, /Current message:\nWhich target did we agree to use\?/);
+      assert.equal(received[0]!.split("voice-call-overview:fixture").length, 2, "one overview in the real provider input");
+    }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry(
+      { name: "voice-overview-main" }, ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    )));
+  })).pipe(Effect.provide(NodeServices.layer)),
 );

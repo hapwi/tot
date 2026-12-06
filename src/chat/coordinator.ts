@@ -238,6 +238,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
   projectWorkFeed?: ProjectWorkFeed;
+  voiceLookupAllowed?: (threadId: string) => boolean;
   private projectWorkRead: { environment: string; attempt: Promise<ProjectWorkView | null> } | null = null;
   hostFleet?: TotHostFleet;
   /** Delivers a /command message to its Act As persona's own thread. */
@@ -4349,6 +4350,30 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
       const child = claims.threadId !== session.threadId;
+      if (claims.threadId.startsWith("tot-voice-call:") &&
+          (body.method === "tools/list" || body.method === "tools/call")) {
+        const guard = this.nativeMcp.invocationGuard(claims);
+        const assertVoice = () => {
+          guard();
+          if (!this.voiceLookupAllowed?.(claims.threadId))
+            throw new Error("The voice call ended or its lookup permissions changed.");
+        };
+        assertVoice();
+        const names = new Set(["t3_project_list"]);
+        if (body.method === "tools/list") {
+          const tools = (await this.nativeMcp.catalog(claims)).filter((tool) => names.has(tool.name));
+          assertVoice();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools } });
+        }
+        const { name, arguments: args } = body.params ?? {};
+        if (!name || !names.has(name) || (args != null && !isRecord(args)))
+          throw new Error("Live voice lookup tools are read-only. Continue other actions explicitly in Main.");
+        const projection = await this.nativeMcp.childScope(claims, true);
+        const result = await this.nativeMcp.childCall(claims, name, args ?? {}, {
+          claims, projection, assertCurrent: assertVoice,
+        });
+        return reply(200, { jsonrpc: "2.0", id: body.id, result });
+      }
       const invocationInput =
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)

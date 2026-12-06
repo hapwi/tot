@@ -6,6 +6,7 @@ import {
   voiceIntroduction,
   pendingSpeech,
   progressPreamble,
+  finishVoiceClient,
   WORKING,
   type VoiceChat,
   type VoiceExchange,
@@ -115,7 +116,7 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
       : "No name is saved for the caller. If they ask what their name is, say you don't have it saved yet and ask what to call them.",
     "Talk like a friendly teammate on a call. Use contractions, plain words, and one short thought at a time. Answer directly. Skip stock phrases like 'Great question' or 'I'd be happy to help', don't echo the request, and don't use the caller's name in every reply.",
     `When the caller asks who you are, answer directly on the call without delegating. For example: ${voiceIntroduction(assistant)} A simple question about your name only needs your name.`,
-    "Answer directly when you already have enough information: ordinary conversation, explanations from stable general knowledge, brainstorming, and follow-ups grounded in the call or the recent context below. Give enough substance to answer the question. Don't send these to Main Tot.",
+    "Answer directly when you already have enough information: ordinary conversation, explanations from stable general knowledge, brainstorming, and follow-ups grounded in the call or the recent context below. Give enough substance to answer the question. Don't delegate these.",
     "Stay silent while the caller speaks, including brief thinking pauses. No 'mm-hmm', 'yeah', filler, or other listening sounds. Wait until they have finished the thought, then respond naturally.",
     "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Delegate questions about registered projects too. The host can look up its project list and route explicitly addressed requests. Never delegate conversational examples or a hypothetical send. Never guess a project, result, status, progress or approval.",
     "Ask one short question when the caller hasn't clearly chosen a project or action. Don't turn an ambiguous name or an earlier topic into permission to send anything.",
@@ -483,6 +484,7 @@ const normalized = (text: string) =>
   text.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
 
 export class LiveVoiceCall {
+  private interrupted = false;
   private phase: "connecting" | "open" | "snoozed" | "closing" | "closed" = "connecting";
   private readonly timing: LiveTiming;
   private transcript: LiveTranscript;
@@ -578,7 +580,7 @@ export class LiveVoiceCall {
     this.ticker.unref();
     client.on("message", (data, binary) => this.clientMessage(data, binary));
     client.on("error", () => client.terminate());
-    client.on("close", () => this.finish());
+    client.on("close", () => this.finish(true));
     // GPT-Live decides turns. A client's local speech detector only opens its microphone.
     this.clientSend({ type: "turns", owner: "live" });
     const now = this.now();
@@ -720,13 +722,13 @@ export class LiveVoiceCall {
       return;
     }
     if (bytes.length > 1024) return;
-    let command: { type?: unknown; by?: unknown; announce?: unknown } | null;
+    let command: { type?: unknown; by?: unknown; announce?: unknown; interrupted?: unknown } | null;
     try {
       command = JSON.parse(bytes.toString("utf8"));
     } catch {
       return;
     }
-    if (command?.type === "end") this.finish();
+    if (command?.type === "end") this.finish(command.interrupted === true);
     else if (command?.type === "snooze-capable") {
       this.snoozeCapable = true;
       this.announceResults = command.announce === true;
@@ -978,6 +980,7 @@ export class LiveVoiceCall {
     this.dispatches.push(dispatch);
     this.byDelegation.set(key, dispatch);
     this.remember({ caller: text }, dispatch.id);
+    this.chat.observe?.({ id: dispatch.id, caller: text });
     // One chain keeps saved bubbles and dispatches in spoken order; retries reuse the same ID.
     this.submissions = this.submissions.then(() => this.deliver(dispatch));
   }
@@ -999,7 +1002,8 @@ export class LiveVoiceCall {
     }
     for (let attempt = 0; ; attempt++) {
       try {
-        const { id: workId } = await this.chat.submit(dispatch.text, dispatch.id);
+        const { id: workId } = await this.chat.submit(dispatch.text, dispatch.id,
+          () => this.phase !== "closed" && this.phase !== "closing");
         dispatch.delivery = { type: "sent", workId };
         break;
       } catch (error) {
@@ -1007,6 +1011,7 @@ export class LiveVoiceCall {
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";
           dispatch.delivery = { type: "failed", reason: this.notice };
+          this.chat.observe?.({ id: dispatch.id, caller: dispatch.text, status: "Lookup not confirmed.", notable: true });
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
@@ -1034,9 +1039,10 @@ export class LiveVoiceCall {
     if (!caller || /^(?:hey )?can you$/u.test(caller) ||
         (group.kind === "unanswered" && backchannel(group.caller))) return;
     this.remember({ caller: group.caller, ...(group.tot ? { tot: group.tot } : {}) });
-    if (!this.chat.record) return;
+    if (!this.chat.record && !this.chat.observe) return;
     const id = `voice-live-${this.callKey}-${++this.records}`;
     const exchange = { id, caller: group.caller, ...(group.tot ? { tot: group.tot } : {}) };
+    if (this.chat.observe) return this.chat.observe(exchange);
     this.submissions = this.submissions.then(async () => {
       for (let attempt = 0; ; attempt++) {
         try {
@@ -1170,11 +1176,11 @@ export class LiveVoiceCall {
     }
     if (update) {
       dispatch.chars += update.length;
-      this.queue(dispatch, update + (dispatch.capped ? " More is in Tot chat." : ""),
+      this.queue(dispatch, update + (dispatch.capped ? " More is in this call." : ""),
         "result", update);
     } else if (dispatch.capped && !dispatch.chars) {
       dispatch.chars = SPOKEN_LIMIT;
-      this.queue(dispatch, "The full reply is in Tot chat.", "result", "The full reply is in Tot chat.");
+      this.queue(dispatch, "The full reply is available in this call.", "result", "The full reply is available in this call.");
     }
     // Only a question or permission request holding this exact turn needs the caller.
     const pending = reply.status === "waiting" ? reply.pending?.[0] : undefined;
@@ -1191,9 +1197,9 @@ export class LiveVoiceCall {
     if (reply.messages.some((message) => !message.done)) return;
     dispatch.finished = true;
     if (!reply.handoffs?.length && !dispatch.chars && !dispatch.capped) {
-      const summary = reply.status === "completed" ? "The reply is in Tot chat."
+      const summary = reply.status === "completed" ? "The lookup did not return a spoken answer."
         : reply.status === "waiting_for_workers" ? "That request is still waiting for a worker update."
-          : "That request didn’t finish. Check Tot chat for details.";
+          : "That request didn’t finish.";
       this.queue(dispatch, summary, "result", summary);
     }
   }
@@ -1225,8 +1231,8 @@ export class LiveVoiceCall {
         update = update ? `${update} ${unit}` : unit;
       }
       const bot = handoff.bot || "The project bot";
-      const summary = update ? `${bot} reports: ${update}` : `${bot} replied. The details are in Tot chat.`;
-      this.queue(dispatch, summary + (update && capped ? " More is in Tot chat." : ""), "result", summary);
+      const summary = update ? `${bot} reports: ${update}` : `${bot} replied. The details are in the project conversation.`;
+      this.queue(dispatch, summary + (update && capped ? " More is in this call." : ""), "result", summary);
     }
   }
 
@@ -1389,8 +1395,9 @@ export class LiveVoiceCall {
     return true;
   }
 
-  private finish() {
+  private finish(interrupted = false) {
     if (this.phase === "closing" || this.phase === "closed") return;
+    this.interrupted = interrupted;
     if (this.phase === "connecting" || this.phase === "snoozed" || !this.live) {
       // End while snoozed removes the card; nothing reconnects.
       if (this.phase === "open") this.commit("end");
@@ -1403,6 +1410,7 @@ export class LiveVoiceCall {
     setTimeout(() => {
       if (this.phase !== "closing") return;
       this.commit("end");
+      if (this.chat.observe) return this.close(null);
       const drained = this.submissions;
       this.timer("finish", this.timing.finishMs, () => this.close(null));
       void drained.then(() => this.close(null));
@@ -1411,16 +1419,15 @@ export class LiveVoiceCall {
 
   private close(reason: string | null) {
     if (this.phase === "closed") return;
+    if (this.chat.observe) this.commit("end");
     this.phase = "closed";
     clearInterval(this.ticker);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.unsubscribe();
-    this.clientSend({ type: "ended", reason });
-    if (this.client.readyState === WebSocket.OPEN) this.client.close(1000);
-    else if (this.client.readyState === WebSocket.CONNECTING) this.client.terminate();
+    const overview = this.chat.end?.(this.interrupted || reason !== null);
     if (this.upstream) this.retire(this.upstream);
-    this.onClose?.();
+    finishVoiceClient(this.client, reason, overview, this.onClose);
   }
 
   /** Clients that can't snooze keep the old rule: end after a quiet stretch with no work left. */

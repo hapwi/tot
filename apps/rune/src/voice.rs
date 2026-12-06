@@ -98,12 +98,20 @@ impl Phase {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct CallTurn {
+    pub id: String,
+    pub caller: String,
+    pub tot: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub phase: Phase,
     /// Who is speaking (`true` for Tot) and the latest words.
     pub caption: Option<(bool, String)>,
     pub notice: Option<String>,
+    pub transcript: Vec<CallTurn>,
     pub muted: bool,
     connected_at: Option<Instant>,
     pub elapsed_seconds: Option<u64>,
@@ -124,6 +132,7 @@ impl Snapshot {
             phase: Phase::Connecting,
             caption: None,
             notice: None,
+            transcript: Vec::new(),
             muted: false,
             connected_at: None,
             elapsed_seconds: None,
@@ -867,6 +876,14 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             snapshot.notice = event["notice"].as_str().map(str::to_owned);
             snapshot.ready = event["ready"] == true;
             snapshot.retry_reply = event["retryReply"] == true;
+            None
+        }
+        Some("transcript") => {
+            if let Ok(turns) = serde_json::from_value::<Vec<CallTurn>>(event["turns"].clone())
+                && turns.len() <= 20
+            {
+                snapshot.transcript = turns;
+            }
             None
         }
         Some("turns") => {

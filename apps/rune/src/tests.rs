@@ -4907,6 +4907,11 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
     let mut snapshot = call.snapshot();
+    snapshot.transcript = vec![crate::voice::CallTurn {
+        id: "fixture-call-turn".into(),
+        caller: "Did the build pass?".into(),
+        tot: Some("The release build finished.".into()),
+    }];
     snapshot.caption = Some((true, "The release build finished.".into()));
     s.voice = Some((call, snapshot));
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
@@ -4915,14 +4920,13 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Live call")));
     assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
     let orb = by_key("voice-orb");
     assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
-    assert!(
-        elements.iter().all(|e| !e.text.as_deref().is_some_and(|text| text.contains("release build"))),
-        "the call shows no transcript"
-    );
+    assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
+        "a settled caption appears once in the call conversation");
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Did the build pass?")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
     let [sx, sy, sw, sh] = by_key("voice-strip").rect;
     let inside_strip = |rect: [f32; 4]| {
@@ -4931,15 +4935,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
             && rect[1] >= sy - 0.5
             && rect[1] + rect[3] <= sy + sh + 0.5
     };
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Live Voice")));
-    assert!(
-        elements
-            .iter()
-            .filter(|e| inside_strip(e.rect))
-            .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
-    );
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-interrupt")), "talking interrupts Tot");
-    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-mute", "voice-end"] {
+    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"] {
         let rect = by_key(key).rect;
         assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
     }

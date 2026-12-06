@@ -204,23 +204,29 @@ struct LiveVoiceCallScreen: View {
                     }
                 } else if voice.isSnoozed && voice.resultReady {
                     Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                } else if let caption = voice.caption {
-                    VStack(spacing: 5) {
-                        Text(caption.fromTot ? store.nickname : "You")
-                            .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
-                        ScrollView {
-                            Text(caption.text)
-                                .font(.tot(.callout)).foregroundStyle(theme.foreground)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                } else if !voice.transcript.isEmpty || voice.caption != nil {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(voice.transcript) { turn in
+                                transcriptLine("You", turn.caller)
+                                if let response = turn.tot { transcriptLine(store.nickname, response) }
+                            }
+                            if let caption = voice.caption,
+                               caption.text != (caption.fromTot ? voice.transcript.last?.tot : voice.transcript.last?.caller) {
+                                transcriptLine(caption.fromTot ? store.nickname : "You", caption.text)
+                            }
                         }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .scrollIndicators(.hidden)
-                        .defaultScrollAnchor(.bottom)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .defaultScrollAnchor(.bottom)
                     .accessibilityIdentifier("tot.voice.caption")
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
                     .onDisappear { captionFrame = .null }
+                } else {
+                    Text("This call stays separate. An overview goes to Main when you end it.")
+                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                        .multilineTextAlignment(.center)
                 }
             }
             .frame(maxWidth: 440)
@@ -251,6 +257,15 @@ struct LiveVoiceCallScreen: View {
             minimize()
         })
         .accessibilityAction(.escape, minimize)
+    }
+
+    private func transcriptLine(_ speaker: String, _ words: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(speaker).font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+            Text(words).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func callControl(_ label: String, icon: TotIcon, id: String,
