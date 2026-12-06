@@ -343,7 +343,7 @@ const tools = [
         checksNotApplicable: {
           type: "string",
           description:
-            "Only when checks do not apply: explain why. Otherwise executed passing checks are required before review or completion.",
+            "Use a concrete reason when no command check applies, such as a reversible copy-only edit verified by inspecting the diff. Do not use for explicit user checks, required repository gates or behavior that needs an executed check. Otherwise include passing command evidence for review or completion.",
         },
         readOnly: {
           type: "boolean",

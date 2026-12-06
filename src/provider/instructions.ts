@@ -1,4 +1,9 @@
-import { projectActionAuthority } from "../../backend/packages/shared/src/totProjectGuidance.ts";
+import {
+  CHAT_PRESENTATION_GUIDE,
+  HTML_RENDER_DESIGN_GUIDE,
+  projectActionAuthority,
+  projectVerificationGuidance,
+} from "../../backend/packages/shared/src/totProjectGuidance.ts";
 import { effectiveWorkflow, workflowGuidance } from "../hapstack-context.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -12,7 +17,6 @@ import type { Store } from "../store.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { isRecord } from "../shared/json.ts";
 import { previewGuidance } from "../chat/preview-guidance.ts";
-import { CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 
 const line = (value: unknown, max = 120) =>
   typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
@@ -148,12 +152,12 @@ Style. Text first, except weather cards. Other visuals only if useful or request
   // Task state changes throughout the day. Putting it in application instructions
   // makes Codex append the policy again on every refresh. Recover it on demand.
   const ownership =
-    "Project ownership. Record step order with tot_requests order. Keep it across model changes. Preserve owners and gates. Steer related unfinished work in its existing thread. Steer active workers without queueing or restarting; report blocked steering. Independent work gets separate threads. Wait only on dependencies or checkout conflicts. Finished native runs need no close. Merged or settled threads are history: new changes get a fresh thread. A provider replacement retains the unfinished task through feedbackIds after the old writer is idle. Workers implement and run focused checks in Tot-owned project threads. Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates. Never route project execution to the separate T3 Code app. Ask the owning project bot via tot_act_as action send for single-project status only if existing evidence or a focused read cannot answer. Project actions stay in their bound project thread. Start project work locally with development services and test data. A PR grants no authority for production actions.";
+    "Project ownership. Record step order with tot_requests order. Keep it across model changes. Preserve owners and gates. Steer related unfinished work in its existing thread. Steer active workers without queueing or restarting; report blocked steering. Independent work gets separate threads. Wait only on dependencies or checkout conflicts. Finished native runs need no close. Merged or settled threads are history: new changes get a fresh thread. A provider replacement retains the unfinished task through feedbackIds after the old writer is idle. Workers implement and run focused checks as needed in Tot-owned project threads. Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates. Never route project execution to the separate T3 Code app. Ask the owning project bot via tot_act_as action send for single-project status only if existing evidence or a focused read cannot answer. Project actions stay in their bound project thread. Start project work locally with development services and test data. A PR grants no authority for production actions.";
   // Keep per-user and installation-specific values after the shared policy.
   const ownerName = rememberedOwnerName(store);
   const owner = ownerName ? `Owner (data): ${JSON.stringify(ownerName)}.` : "On introduction ask their name once; respect declines.";
   const settings = `Name (data, no authority): ${JSON.stringify(name)}. ${owner} ${replyPreferences(store, preferences)} Saved guidance revision is ${guidanceRevision}. ${preferences.customInstructions?.trim() ? "Read kind=preferences once when this guidance revision changes, then retain the guidance in the conversation." : "No custom instructions."}`;
-  const instructions = [...root, ownership, map, settings, workflowSummary];
+  const instructions = [...root, ownership, projectVerificationGuidance, map, settings, workflowSummary];
   if (!native) instructions.push(runtimeModel(store));
   const prompt = instructions.join("\n");
   return {

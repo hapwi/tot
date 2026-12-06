@@ -7,6 +7,7 @@ import {
   localGitHandoffGuidance,
   projectActionAuthority,
   projectBuildStorageGuidance,
+  projectVerificationGuidance,
   workerUiGuidance,
 } from "../../../shared/src/totProjectGuidance.ts";
 import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
@@ -175,6 +176,8 @@ ${LOCAL_DEVELOPMENT} When setup is part of an approved implementation, dispatch 
 
 Give one worker the full authorized outcome, from implementation and focused checks through any explicitly authorized source integration. Pass the exact PR or target branch, focused checks, and any authorized merge or deployment scope. Preserve setup and rollout limits in the user's own words. Carry forward only facts that still apply. Saved release notes and earlier exceptions do not grant authority. If the user only asks to open or update a PR, leave it open. Source integration never authorizes publication, deployment, installation or restart. Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker. For authorized local integration, tot_project_apply_worker can fast-forward the registered checkout directly to that owner's verified commit. Preserve a dirty, busy or advanced checkout.
 
+${projectVerificationGuidance}
+
 New Git implementation workers default to isolated worktrees at local HEAD. When the user names a different base, set worktreeBase on delegate_task. Use type origin with the remote branch name, or type local with a local branch or exact commit. Do not substitute local HEAD for a requested base. Use integrationTaskIds only to combine multiple independent, completed, isolated workers' committed results. The integration worker preserves their ancestry, resolves conflicts in its own checkout and runs affected checks. For distinct dependent work, or an authorized replacement when the owner is genuinely unavailable, use predecessorTaskId for the exact completed committed result. Never start a replacement to bypass a stop, pending approval or hold. A normal handoff or a completed turn does not make the owner unavailable.
 
 For explicitly requested independent checks, isolated evaluations, or separate judges, use the built-in delegate_task with role research, test, or review, and use worktrees only when clean Git isolation was requested. For a named model, use orchestrator_capabilities before dispatching. Do not add optional provider or coding-session helper subagents on your own. Keep the exact taskId and report the actual routing error if dispatch fails.
@@ -218,12 +221,12 @@ ${workerUiGuidance}`;
     // Native delegate_task also creates project workers with this ID prefix. The bound project
     // checkout, not the ID, determines whether local implementation handoff guidance applies.
     const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
-      ? ` ${LOCAL_DEVELOPMENT} ${localGitHandoffGuidance}`
+      ? ` ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${localGitHandoffGuidance}`
       : "";
     return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with available tools. Do not delegate again unless this assignment explicitly requests it. Try the bounded authorized shell step before calling it blocked. Follow applicable skills and repository rules. Preserve permissions, stops and scope. Verify results before reporting.${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
-    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
+    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
   const path = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
   if (!path) throw new Error("Tot Chat requires its bounded identity instructions.");
   const text = readFileSync(path, "utf8");
