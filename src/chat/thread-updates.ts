@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { writeEvent } from "../event-stream.ts";
 import type { T3ChatClient } from "./t3-client.ts";
+import { scopedHistoryFrame, scopedHistoryPage } from "./thread-history-delta.ts";
 
 const changed = "event: thread-changed\ndata: threads\n\n";
 const interval = 150;
@@ -10,7 +11,14 @@ const maxContentBytes = 128 * 1024;
 type Reader = {
   response: ServerResponse;
   authorized: () => boolean;
-  content?: { load: () => Promise<unknown>; pending?: number; loading?: boolean; digest?: string };
+  content?: {
+    load: () => Promise<unknown>;
+    compact?: boolean;
+    base?: NonNullable<Parameters<typeof scopedHistoryFrame>[0]>;
+    pending?: number;
+    loading?: boolean;
+    digest?: string;
+  };
 };
 type Subscription = {
   readers: Set<Reader>;
@@ -24,6 +32,7 @@ type Subscription = {
 // history view can supply content. Reconnect starts with a replacement history window.
 export class ThreadUpdates {
   private subscriptions = new Map<string, Subscription>();
+  private compactReaders = new Set<Reader>();
   private rpc: Pick<T3ChatClient, "request">;
 
   constructor(rpc: Pick<T3ChatClient, "request">) {
@@ -51,7 +60,10 @@ export class ThreadUpdates {
     }
     const current = subscription;
     current.readers.add(reader);
+    if (reader.content?.compact && this.compactReaders.size < 32) this.compactReaders.add(reader);
     reader.response.once("close", () => {
+      this.compactReaders.delete(reader);
+      if (reader.content) reader.content.base = undefined;
       current.readers.delete(reader);
       if (!current.readers.size) this.closeSubscription(key, current);
     });
@@ -104,17 +116,31 @@ export class ThreadUpdates {
           const data = page == null ? null : JSON.stringify(page);
           if (!data || Buffer.byteLength(data) > maxContentBytes) {
             content.digest = undefined;
+            content.base = undefined;
             writeEvent(reader.response, changed);
             continue;
           }
           const digest = createHash("sha256").update(data).digest("hex");
           if (digest === content.digest) continue;
           content.digest = digest;
+          if (this.compactReaders.has(reader)) {
+            const validPage = scopedHistoryPage(page);
+            if (validPage) {
+              const payload = scopedHistoryFrame(content.base, id, validPage);
+              if (Buffer.byteLength(payload) <= maxContentBytes) {
+                if (writeEvent(reader.response, `id: ${id}\nevent: thread-history-v1\ndata: ${payload}\n\n`))
+                  content.base = { sequence: id, page: validPage };
+                continue;
+              }
+            }
+            content.base = undefined;
+          }
           writeEvent(reader.response, `id: ${id}\nevent: thread-history\ndata: ${data}\n\n`);
         }
       } catch {
         // Projection unavailable. Let the existing history reader classify the failure.
         content.digest = undefined;
+        content.base = undefined;
         this.write(reader, changed);
       } finally {
         content.loading = false;

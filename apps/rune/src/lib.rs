@@ -1903,14 +1903,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.refresh_catalog();
     }
     let worker_page = s.worker_history.take(|| Err(HistoryError::Other("The conversation read could not start.".into())));
-    let fetched = worker_page.or_else(|| s.history.take());
-    let streamed = s.thread_updates.as_ref()
+    let mut fetched = worker_page.or_else(|| s.history.take());
+    let (streamed, reset) = s.thread_updates.as_ref()
         .filter(|(scope, _)| *scope == s.target() && workspace_view::conversation_shown(s))
-        .and_then(|(_, feed)| feed.history());
-    let streamed = if streamed.is_some() && (fetched.is_some() || s.history_pending()) {
-        s.reply_changed = true;
-        None
-    } else { streamed };
+        .map(|(_, feed)| feed.history()).unwrap_or_default();
+    let streamed = match (streamed, reset) {
+        _ if matches!(fetched, Some(Err(HistoryError::ThreadAccessLost))) => None,
+        (page, true) => {
+            s.reply_changed |= fetched.take().is_some() || s.history_pending() || page.is_none();
+            s.history.cancel();
+            s.worker_history.cancel();
+            let target = s.target();
+            s.recent.retain(|slot| slot.target != target);
+            s.forget_earlier();
+            s.messages.clear();
+            s.history_loaded = false;
+            changed = true;
+            page
+        }
+        (Some(_), false) if fetched.is_some() || s.history_pending() => {
+            s.reply_changed = true;
+            None
+        }
+        (page, false) => page,
+    };
     if let Some(result) = fetched.or_else(|| streamed.map(Ok)) {
         match result {
             Ok(page) => {

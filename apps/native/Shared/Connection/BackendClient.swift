@@ -8,6 +8,7 @@ final class BackendClient {
         case thread
         case threadChanged = "thread-changed"
         case threadHistory = "thread-history"
+        case threadHistoryV1 = "thread-history-v1"
         case userMessage = "user-message"
         case hostUpdate = "host-update"
     }
@@ -252,33 +253,84 @@ final class BackendClient {
     }
 
     enum ThreadUpdate: Sendable {
-        case history(WorkerTranscript.Page)
-        case reload
+        case history(WorkerTranscript.Page, reset: UUID?)
+        case reload(reset: UUID?)
+    }
+
+    struct ScopedHistory {
+        private struct Header: Decodable {
+            let v: Int
+            let sequence: Int
+            let base: Int?
+            let drop: Int?
+            let keep: Int?
+            let reset: Bool?
+        }
+
+        private var sequence: Int?
+        private var page: [String: Any] = [:]
+
+        mutating func apply(_ bytes: Data) throws -> (Data, Bool)? {
+            let invalid = TotError.message("Thread history changed. Reconnecting…")
+            let header = try JSONDecoder().decode(Header.self, from: bytes)
+            guard header.v == 1, header.sequence >= 0,
+                  let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw invalid }
+            if let sequence, header.sequence <= sequence { return nil }
+            var next: [String: Any]
+            if let base = header.base {
+                guard sequence == base, header.reset != true, body["page"] == nil,
+                      let old = page["items"] as? [Any], let replacement = body["items"] as? [Any],
+                      let drop = header.drop, drop >= 0, drop <= old.count,
+                      let keep = header.keep, keep >= 0, keep <= old.count - drop else { throw invalid }
+                if let meta = body["meta"] {
+                    guard let fields = meta as? [String: Any], fields["items"] == nil else { throw invalid }
+                    next = fields
+                } else { next = page }
+                next["items"] = Array(old.dropFirst(drop).prefix(keep)) + replacement
+            } else {
+                guard let full = body["page"] as? [String: Any], full["items"] is [Any] else { throw invalid }
+                next = full
+            }
+            let data = try JSONSerialization.data(withJSONObject: next)
+            guard data.count <= 128 * 1024 else { throw invalid }
+            page = next
+            sequence = header.sequence
+            return (data, header.reset == true)
+        }
     }
 
     func threadRefreshes(query: String, working: @escaping @MainActor () -> Bool)
         -> (updates: AsyncStream<ThreadUpdate>, stop: () -> Void) {
         let (updates, wake) = AsyncStream<ThreadUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var live = false
+        var resetID: UUID?
         let subscription = Task {
             var delay = 1
             while !Task.isCancelled {
+                var compact = ScopedHistory()
                 do {
-                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent") { event, data in
-                        guard event == .threadChanged || event == .threadHistory else { return }
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent&delta=1") { event, data in
+                        guard event == .threadChanged || event == .threadHistory || event == .threadHistoryV1 else { return }
                         live = true
                         delay = 1
+                        if event == .threadHistoryV1 {
+                            if let (window, reset) = try compact.apply(data) {
+                                let page = try await Self.decode(WorkerTranscript.Page.self, from: window)
+                                if reset { resetID = UUID() }
+                                wake.yield(.history(page, reset: resetID))
+                            }
+                            return
+                        }
+                        compact = ScopedHistory()
                         if event == .threadHistory,
                            let page = try? await Self.decode(WorkerTranscript.Page.self, from: data) {
-                            wake.yield(.history(page))
-                        } else {
-                            wake.yield(.reload)
-                        }
+                            wake.yield(.history(page, reset: resetID))
+                        } else { wake.yield(.reload(reset: resetID)) }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
                     live = false
-                    wake.yield(.reload)
+                    wake.yield(.reload(reset: resetID))
                     // Older hosts can return history JSON, while external workers have no
                     // Tot-owned stream. Keep the history fallback without probing those hosts.
                     if case .http(let status, _) = error as? TotError, [401, 403, 404, 501].contains(status) { return }
@@ -293,7 +345,7 @@ final class BackendClient {
                 // Live updates drive the hot path. Periodic reads also repair status or
                 // history changes that don't produce a native thread event.
                 do { try await Task.sleep(for: .seconds(live ? 20 : working() ? 1 : 5)) } catch { return }
-                wake.yield(.reload)
+                wake.yield(.reload(reset: resetID))
             }
         }
         wake.onTermination = { _ in subscription.cancel(); recovery.cancel() }

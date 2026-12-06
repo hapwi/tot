@@ -5,13 +5,24 @@ private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let query = request.url?.query ?? ""
-        let supported = query == "threadId=project&environmentId=native&updates=1&content=recent"
+        let compact = query == "threadId=compact&updates=1&content=recent&delta=1"
+        let supported = compact || query == "threadId=project&environmentId=native&updates=1&content=recent&delta=1"
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         precondition(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
         let response = HTTPURLResponse(url: request.url!, statusCode: supported ? 200 : 501,
             httpVersion: nil, headerFields: ["X-Tot-Instance": "fixture",
                 "Content-Type": supported ? "text/event-stream" : "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if compact {
+            for frame in [
+                #"{"v":1,"sequence":8,"page":{"items":[{"itemId":"first","position":4}]}}"#,
+                #"{"v":1,"sequence":9,"base":8,"drop":0,"keep":1,"items":[{"itemId":"second","position":5}]}"#,
+                #"{"v":1,"sequence":12,"base":9,"drop":0,"keep":2,"items":[{"itemId":"third","position":6}]}"#,
+            ] {
+                client?.urlProtocol(self, didLoad: Data("event: thread-history-v1\ndata: \(frame)\n\n".utf8))
+            }
+            return
+        }
         if supported {
             client?.urlProtocol(self, didLoad: Data("event: thread-history\ndata: {\"items\":[{\"itemId\":\"reply\",\"position\":4}]}\n\n".utf8))
         }
@@ -82,7 +93,7 @@ struct ProtocolChecks {
         let start = ContinuousClock.now
         let live = api.threadRefreshes(query: "project&environmentId=native", working: { false })
         var signals = live.updates.makeAsyncIterator()
-        if case .history(let page)? = await signals.next() {
+        if case .history(let page, nil)? = await signals.next() {
             check(page.items.first?.id == "reply" && page.items.first?.position == 4)
         } else { check(false, "The authorized event carries the history window") }
         check(start.duration(to: .now) < .seconds(3), "Live updates must not wait on the idle poll")
@@ -90,6 +101,19 @@ struct ProtocolChecks {
         check(await signals.next() != nil)
         live.stop()
         check(await signals.next() == nil)
+
+        let ordered = api.threadRefreshes(query: "compact", working: { false })
+        defer { ordered.stop() }
+        var final = false
+        for await update in ordered.updates {
+            guard case .history(let page, nil) = update else { break }
+            if page.items.count == 3 {
+                check(page.items.map(\.id) == ["first", "second", "third"])
+                final = true
+                break
+            }
+        }
+        check(final, "Dependent patches must be applied before the latest window reaches the view")
 
         let fallback = api.threadRefreshes(query: "external", working: { true })
         var polling = fallback.updates.makeAsyncIterator()
@@ -109,6 +133,28 @@ struct ProtocolChecks {
         let stuck = try JSONDecoder().decode(WorkerTranscript.Page.self,
             from: Data(#"{"items":[],"nextPosition":49,"hasMore":true}"#.utf8))
         check(stuck.continueAfter(49) == nil, "A repeated cursor must not loop")
+        var compact = BackendClient.ScopedHistory()
+        func frame(_ payload: String) throws -> (WorkerTranscript.Page, Bool)? {
+            guard let (page, reset) = try compact.apply(Data(payload.utf8)) else { return nil }
+            return (try JSONDecoder().decode(WorkerTranscript.Page.self, from: page), reset)
+        }
+        let initial = try frame(#"{"v":1,"sequence":8,"page":{"items":[{"itemId":"a","position":1},{"itemId":"b","position":2}],"historyBefore":1}}"#)!
+        check(initial.0.items.map(\.id) == ["a", "b"])
+        _ = try frame(#"{"v":1,"sequence":9,"base":8,"drop":1,"keep":1,"items":[{"itemId":"c","position":3}],"meta":{"nextPosition":3}}"#)
+        let composed = try frame(#"{"v":1,"sequence":11,"base":9,"drop":0,"keep":2,"items":[{"itemId":"d","position":4}]}"#)!
+        check(composed.0.items.map(\.id) == ["b", "c", "d"] && composed.0.historyBefore == nil)
+        let duplicate = try frame(#"{"v":1,"sequence":11,"base":9,"drop":0,"keep":0,"items":[]}"#)
+        check(duplicate == nil)
+        do {
+            _ = try frame(#"{"v":1,"sequence":12,"base":10,"drop":0,"keep":0,"items":[]}"#)
+            check(false, "A missing base must request full history")
+        } catch {}
+        do {
+            _ = try frame(#"{"v":2,"sequence":12,"page":{"items":[]}}"#)
+            check(false, "An unsupported version must request full history")
+        } catch {}
+        let rolledBack = try frame(#"{"v":1,"sequence":13,"reset":true,"page":{"items":[{"itemId":"b","position":2}]}}"#)!
+        check(rolledBack.1 && rolledBack.0.replacesTimeline(composed.0.items))
         print("Scoped thread events: immediate wake, EOF recovery, cancellation, fallback and forward cursor boundaries.")
     }
 

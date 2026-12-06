@@ -3663,7 +3663,7 @@ const server = createServer(async (req, res) => {
         if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
         if (!threadUpdates.open(nativeEnvironment, threadId, {
           response: res, authorized,
-          ...(direct ? { content: { load: async () => {
+          ...(direct ? { content: { compact: url.searchParams.get("delta") === "1", load: async () => {
             const page = await read({ recent: true });
             if (!page || res.destroyed || !authorized() ||
                 page.thread.threadId !== threadId || page.thread.projectId !== thread.projectId)
