@@ -68,6 +68,7 @@ const TRANSCRIPT_TRAILING: f32 = 18.;
 const TRANSCRIPT_BOTTOM_FADE: f32 = 32.;
 const ACTIVITY_CARD_HEIGHT: f32 = 28.;
 const ACTIVITY_CARD_INSET: f32 = 4.;
+const ACTIVITY_CARD_SLOT: f32 = ACTIVITY_CARD_HEIGHT + 2. * ACTIVITY_CARD_INSET;
 
 /// The 52pt desktop top bar gives the native traffic lights and toolbar the same centreline.
 /// Keep the native button inset in sync with the T3 desktop reference (16pt from the left,
@@ -2580,7 +2581,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = header.child(header_col);
 
     let activity = if compact || in_worker { None } else { composer_activity_card(s, &c, column) };
-    let activity_clearance = if activity.is_some() { ACTIVITY_CARD_HEIGHT + 2. * ACTIVITY_CARD_INSET } else { 0. };
+    let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
+    let activity_clearance = if reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
@@ -3331,7 +3333,9 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> Option<El> {
         (None, None) => return None,
     };
 
-    let mut card = well(row().key("composer-activity").max_w(column).h(ACTIVITY_CARD_HEIGHT).px(9.).gap(6.).items_center(), c, 8.);
+    let mut card = row().key("composer-activity").max_w(column).h(ACTIVITY_CARD_HEIGHT)
+        .px(9.).gap(6.).items_center().radius(8.).continuous_corners()
+        .fill(c.composer.alpha(0.76)).border(1., c.edge_soft);
     if activity.spinning() {
         card = card.child(activity::working_glyph(&s.activity, 14., 15., "Work in progress").a11y_hidden());
     }
@@ -3366,7 +3370,7 @@ fn composer_activity_card(s: &State, c: &Colors, column: f32) -> Option<El> {
             let project = matches!(s.page, Page::Project(_));
             let action = if project { "Open project team" } else { "Inspect work in flight" };
             card = card.role("button").label(format!("{status}. {action}"))
-                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover.alpha(0.86))
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     if project {
                         open_team(s, tx);

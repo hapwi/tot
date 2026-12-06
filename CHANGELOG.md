@@ -4,7 +4,7 @@
 
 ### Desktop
 
-- Messages in Main and project chats fade into the composer instead of cutting off above the worker activity card.
+- Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
 
 ### Development and packaging
 
