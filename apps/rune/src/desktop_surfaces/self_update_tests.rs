@@ -42,6 +42,56 @@ struct HarnessState {
     surfaces: DesktopSurfacesState,
 }
 
+#[test]
+fn cross_project_host_update_review_opens_the_exact_decision_thread() {
+    let scratch = ScratchDir::new("update-decision");
+    let (server, _) = spawn_fleet_http_server(|_| (404, "Not Found", vec![], b"{}".to_vec()));
+    let mut state = crate::tests::state(&server, false);
+    let client = state.surfaces.client.clone();
+    state.surfaces = DesktopSurfacesState::with_stores(
+        client, AppearanceStore::new(Some(scratch.path().join("appearance.json"))),
+        fleet_test_env(scratch.path().join("work"), "0.80.0"),
+    );
+    state.catalog = serde_json::from_value(json!({
+        "environmentId":"owned",
+        "projectBots":[
+            {"id":"other-bot", "name":"Other", "projectId":"other", "threadId":"other-lead"},
+            {"id":"bbp-bot", "name":"BBP", "projectId":"bbp", "threadId":"bbp-lead"}
+        ]
+    })).unwrap();
+    state.page = crate::Page::Project("other-bot".into());
+    state.surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(serde_json::from_value(json!({
+            "request":{"id":"update-attempt", "phase":"error"},
+            "blockingDecision":{
+                "environmentId":"owned", "projectId":"bbp", "botId":"bbp-bot", "projectTitle":"BBP",
+                "threadId":"bbp-worker", "threadTitle":"Check the roster", "requestId":"bbp-live-question",
+                "kind":"user_input"
+            }
+        })).unwrap()),
+        release_check: None,
+    });
+    let mut rt = Runtime::new(state, |s: &crate::State, cx| {
+        let colors = s.surfaces.colors(cx.system_dark());
+        super::settings_system::host_update_decision(&s.surfaces, |s: &mut crate::State| &mut s.surfaces, &colors)
+            .expect("authorized host update has a review route")
+    }, (500., 300.), Env::new(false, 1.));
+    rt.frame(1. / 60.);
+    let button = rt.elements().into_iter().find(|el|
+        el.key.as_deref() == Some("host-update-review-decision")).unwrap();
+    let [x, y, w, h] = button.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| {
+        let decision = s.surfaces.review_update_decision.take().expect("button requested review");
+        s.review_host_update_decision(decision);
+        assert!(matches!(&s.page, crate::Page::Worker { project, thread }
+            if project == "bbp-bot" && thread == "bbp-worker"));
+        assert_eq!(s.update_decision_focus.as_ref().unwrap().request_id, "bbp-live-question");
+    });
+}
+
 fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
     let elem = rt
         .elements()

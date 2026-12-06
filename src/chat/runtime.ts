@@ -1,6 +1,6 @@
 import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
-import { updatePauseRuns } from "./update-pause.ts";
+import { blockingUpdateDecision, updateDecisionError, updatePauseRuns } from "./update-pause.ts";
 import { sourceIdentity } from "../source-identity.ts";
 import {
   serviceFile,
@@ -559,12 +559,9 @@ export class TotChatRuntime {
             return projection;
           }),
         );
-        if (retainScheduledReceipt && projections[0]!.runtimeRequests.some(
-          (request) => request.status === "pending" &&
-            request.kind !== "dynamic_tool_call" &&
-            !(request.kind === "user_input" && request.responseCapability.type === "message"),
-        ))
-          throw new HostUpdateBusyError("Waiting for Tot's pending provider decision before updating.");
+        const main = projections[0]!;
+        const decision = retainScheduledReceipt && main.runtimeRequests.find(blockingUpdateDecision);
+        if (decision) throw updateDecisionError(main, session.environmentId, decision);
         const runs = updatePauseRuns(this.store, projections, config);
         const receipt = {
           phase: "prepared" as const,
