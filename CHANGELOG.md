@@ -2,28 +2,14 @@
 
 ## Unreleased
 
-Candidate: 1.19.1
-
 ### Desktop
 
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
-- Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
-- On Linux, the Wayland Work browser skips idle redraws and an unused full-frame graphics copy. Tot’s decorative avatar pauses while a web page is visible. The browser has square lower edges, and web pages show through Mini Chat’s rounded corners.
-- Use the refresh icon in the Project changes popover and in Settings → Projects.
-- Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
-- Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.
-- When both desktop versions support host handoff, the verified new local host keeps running as Tot reopens. Interrupted work no longer has to resume twice.
 
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
-
-### Chat and work
-
-- Tot retries when worker status stops loading and shows when that status is unavailable. This does not pause or restart workers.
-- Project chat shows your message immediately without a delivery caption under it. Queued and held messages have a small status icon, and unconfirmed sends still offer Retry and Edit.
-- Open project chats avoid repeat history reads while their live feed is current. Read-only send checks no longer wait on the SQLite writer when a reader is available.
 
 ### iPhone development build
 
@@ -81,6 +67,29 @@ Candidate: 1.19.1
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.19.1 - 2026-12-06
+
+### Chat and work
+
+- Tot retries when worker status stops loading and shows when that status is unavailable. This does not pause or restart workers.
+- Project chat shows your message immediately without a delivery caption under it. Queued and held messages have a small status icon, and unconfirmed sends still offer Retry and Edit.
+- Open project chats avoid repeat history reads while their live feed is current. Read-only send checks no longer wait on the SQLite writer when a reader is available.
+
+### Desktop
+
+- Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
+- On Linux, the Wayland Work browser skips idle redraws and an unused full-frame graphics copy. Tot’s decorative avatar pauses while a web page is visible. The browser has square lower edges, and web pages show through Mini Chat’s rounded corners.
+- Use the refresh icon in the Project changes popover and in Settings → Projects.
+- Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
+- Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.
+- When both desktop versions support host handoff, the verified new local host keeps running as Tot reopens. Interrupted work no longer has to resume twice.
+
+The first update from 1.19.0 still uses the older restart path. Host handoff requires support in both desktop versions. Linux hosts managed by systemd still use the restart path. This release restores scroll input but does not change how long chats restore a saved position.
+
+<!--
+Verified private Stable release 470902826, source ab3e3b97263952c14ffa27fc588bca2b35245cd0, 12 assets.
+-->
 
 ## 1.19.0 - 2026-12-06
 
