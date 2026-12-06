@@ -130,7 +130,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe(path.join(cwd, "brand", "mark.svg"));
       }),
     );
@@ -145,7 +144,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd, "brand/custom.svg");
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe(path.join(cwd, "brand", "custom.svg"));
       }),
     );
@@ -229,7 +227,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
@@ -254,7 +251,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
@@ -272,7 +268,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
@@ -290,7 +285,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
@@ -308,7 +302,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
@@ -521,7 +514,6 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
     );
