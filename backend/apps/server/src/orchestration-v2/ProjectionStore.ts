@@ -319,6 +319,8 @@ export interface ProjectionRecordFilter {
   readonly subagentResultTargetRunIds?: ReadonlyArray<RunId>;
   /** Status-only reads sort matching rows through the status index, rather than scanning history. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
+  /** Keeps active/queued runs, the newest `recentRunLimit` runs by ordinal, plus any explicit `runIds`. */
+  readonly recentRunLimit?: number;
   readonly runtimeRequestStatuses?: ReadonlyArray<OrchestrationV2ThreadProjection["runtimeRequests"][number]["status"]>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
@@ -441,6 +443,7 @@ export interface ProjectionStoreV2Shape {
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -1974,6 +1977,94 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       END
     `;
 
+    type ProjectConversationEntry = { readonly message_id: string; readonly id: TurnItemId };
+    type ProjectConversationPrefix = {
+      readonly cutoffCreatedAt: string;
+      readonly cutoffItemOrdinal: number;
+      readonly cutoffRunOrdinal: number;
+      readonly index: ReadonlyArray<ProjectConversationEntry>;
+      readonly previous: { readonly runId: string | null; readonly text: string } | undefined;
+      readonly seen: ReadonlySet<string>;
+    };
+    type CachedProjectConversation = {
+      readonly dataVersion: number;
+      readonly totalChanges: number;
+      readonly globalApplyCounter: number;
+      readonly msgCount: number;
+      readonly msgMaxRowid: number | null;
+      readonly itemMaxOrdinal: number | null;
+      readonly runCount: number;
+      readonly rolledBackCount: number;
+      readonly index: ReadonlyArray<ProjectConversationEntry>;
+      readonly prefix: ProjectConversationPrefix | undefined;
+      dirty: boolean;
+      tailSafe: boolean;
+    };
+    const PROJECT_CONVERSATION_CACHE_MAX = 16;
+    const projectConversationCache = new Map<ThreadId, CachedProjectConversation>();
+    let globalProjectConversationApplyCounter = 0;
+
+    const noteProjectConversationEvent = (event: OrchestrationV2DomainEvent) => {
+      globalProjectConversationApplyCounter += 1;
+      const threadId = event.threadId;
+      const cached = projectConversationCache.get(threadId);
+      if (cached === undefined) return;
+      switch (event.type) {
+        case "message.updated": {
+          cached.dirty = true;
+          const prefix = cached.prefix;
+          const createdAt = DateTime.formatIso(event.payload.createdAt);
+          if (prefix === undefined || createdAt < prefix.cutoffCreatedAt) {
+            cached.tailSafe = false;
+          }
+          break;
+        }
+        case "turn-item.updated": {
+          const itemType = event.payload.type;
+          if (
+            itemType !== "user_message" &&
+            itemType !== "assistant_message" &&
+            itemType !== "notification"
+          ) {
+            break;
+          }
+          cached.dirty = true;
+          const prefix = cached.prefix;
+          const startedAt =
+            event.payload.startedAt === null
+              ? undefined
+              : DateTime.formatIso(event.payload.startedAt);
+          if (
+            prefix === undefined ||
+            event.payload.ordinal < prefix.cutoffItemOrdinal ||
+            (startedAt !== undefined && startedAt < prefix.cutoffCreatedAt)
+          ) {
+            cached.tailSafe = false;
+          }
+          break;
+        }
+        case "run.created":
+        case "run.updated": {
+          cached.dirty = true;
+          const prefix = cached.prefix;
+          if (
+            prefix === undefined ||
+            event.payload.status === "rolled_back" ||
+            event.payload.ordinal < prefix.cutoffRunOrdinal
+          ) {
+            cached.tailSafe = false;
+          }
+          break;
+        }
+        case "thread.created":
+        case "thread.deleted":
+          projectConversationCache.delete(threadId);
+          break;
+        default:
+          break;
+      }
+    };
+
     const apply: ProjectionStoreV2Shape["apply"] = (event) =>
       Effect.gen(function* () {
         switch (event.type) {
@@ -2862,6 +2953,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE thread_id = ${event.threadId}
           `;
         }
+        noteProjectConversationEvent(event);
       }).pipe(
         Effect.mapError(
           (cause) =>
@@ -2904,6 +2996,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND status <> 'queued'
               AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
             ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC
+            LIMIT 1
+          )
+          UNION
+          SELECT run_id FROM (
+            SELECT run_id
+            FROM orchestration_v2_projection_runs
+              INDEXED BY orchestration_v2_projection_runs_thread_status_ordinal_idx
+            WHERE thread_id = ${threadId} AND status = 'completed'
+            ORDER BY ordinal DESC
+            LIMIT 1
+          )
+          UNION
+          SELECT run_id FROM (
+            SELECT run_id
+            FROM orchestration_v2_projection_runs
+              INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+            WHERE thread_id = ${threadId} AND status IN ('completed', 'failed', 'interrupted')
+            ORDER BY ordinal DESC
             LIMIT 1
           )
           UNION
@@ -3317,11 +3427,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           fields !== undefined && !fields.includes("runs")
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.recentRunLimit !== undefined && filter?.runStatuses === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
-              ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
+              AND run_id IN (
+                SELECT run_id
+                FROM orchestration_v2_projection_runs
+                  INDEXED BY orchestration_v2_projection_runs_recovery_idx
+                WHERE thread_id = ${threadId}
+                  AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                UNION
+                SELECT run_id FROM (
+                  SELECT run_id
+                  FROM orchestration_v2_projection_runs
+                    INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+                  WHERE thread_id = ${threadId}
+                  ORDER BY ordinal DESC
+                  LIMIT ${Math.max(1, filter.recentRunLimit)}
+                )
+                ${
+                  filter.runIds?.length
+                    ? sql`UNION SELECT value FROM json_each(${encodeIdList(filter.runIds)})`
+                    : sql``
+                }
+              )
+            ORDER BY ordinal ASC
+          `
+                : sql<PayloadRow>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId}
+              ${
+                filter?.runIds !== undefined
+                  ? sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`
+                  : filter?.runStatuses === undefined && recentRunIds !== null
+                    ? sql`AND run_id IN (SELECT value FROM json_each(${recentRunIds}))`
+                    : sql``
+              }
               ${filter?.runStatuses === undefined
                 ? sql`ORDER BY ordinal ASC`
                 : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)})) ORDER BY +ordinal ASC`}
@@ -5244,6 +5388,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(threadId)),
       );
+    const getRunCount: ProjectionStoreV2Shape["getRunCount"] = (threadId) =>
+      sql<{
+        count: number;
+      }>`SELECT COUNT(*) AS count FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows[0]?.count ?? 0),
+        Effect.mapError(controlReadError(threadId)),
+      );
     const getNextTurnItemOrdinal: ProjectionStoreV2Shape["getNextTurnItemOrdinal"] = (threadId) =>
       sql<{ ordinal: number | null }>`SELECT MAX(ordinal) AS ordinal
         FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`.pipe(
@@ -5844,134 +5996,388 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       options: ProjectionTimelinePageOptions,
     ) =>
       Effect.gen(function* () {
-        const [messages, turnItems] = yield* Effect.all([
+        type ProjectMessageRow = {
+          message_id: string;
+          run_id: string | null;
+          run_ordinal: number | null;
+          run_status: OrchestrationV2Run["status"] | null;
+          created_at: string;
+          insertion: number;
+          queued_input: number;
+          reply_text: string | null;
+          has_attachments: number | null;
+          streaming: number | null;
+        };
+        type ProjectTurnItemRow = {
+          message_id: string;
+          turn_item_id: string;
+          input_intent: string | null;
+          type: string;
+          ordinal: number;
+          assistant_started_at: string | null;
+        };
+        const startGlobalApplyCounter = globalProjectConversationApplyCounter;
+        const [metaRows, dvRows] = yield* Effect.all([
           sql<{
-            message_id: string;
-            run_id: string | null;
-            run_ordinal: number | null;
-            run_status: OrchestrationV2Run["status"] | null;
-            created_at: string;
-            insertion: number;
-            queued_input: number;
-            reply_text: string | null;
-            has_attachments: number | null;
-            streaming: number | null;
+            msg_count: number;
+            msg_max_rowid: number | null;
+            item_max_ordinal: number | null;
+            run_count: number;
+            rolled_back_count: number;
+            tc: number;
           }>`
-            WITH message_sources AS (
-              SELECT message_id, run_id, role, created_at, rowid AS insertion, payload_json, 0 AS partial
-              FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}
-              UNION ALL
-              SELECT json_extract(i.payload_json, '$.messageId'), i.run_id, 'assistant',
-                COALESCE(json_extract(i.payload_json, '$.startedAt'), json_extract(i.payload_json, '$.updatedAt')),
-                i.rowid, i.payload_json, 1
-              FROM orchestration_v2_projection_turn_items i
-              WHERE i.thread_id = ${threadId} AND i.type = 'assistant_message'
-                AND json_valid(i.payload_json)
-                AND length(trim(json_extract(i.payload_json, '$.text'))) > 0
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_messages stored
-                  WHERE stored.thread_id = i.thread_id
-                    AND stored.message_id = json_extract(i.payload_json, '$.messageId')
-                )
-            ), project_messages AS (
-              SELECT m.message_id, m.run_id, m.role, m.created_at, m.insertion, m.payload_json,
-                r.ordinal AS run_ordinal, r.status AS run_status,
-                m.partial,
-                CASE WHEN m.role = 'assistant'
-                  AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
-                  AND json_extract(origin.payload_json, '$.creationSource') = 'server'
-                  AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
-                  AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
-                  THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
-              FROM message_sources m
-              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-              LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = ${threadId}
-                AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
-                AND m.role = 'assistant'
-              WHERE (r.status IS NULL OR r.status <> 'rolled_back')
-                AND NOT (m.role = 'user'
-                  AND json_extract(m.payload_json, '$.creationSource') IS 'server'
-                  AND json_type(m.payload_json, '$.context.totProjectHandoff') IS 'object')
-                AND NOT (m.run_id IS NULL AND m.role = 'user'
-                  AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
-                  AND json_extract(m.payload_json, '$.creationSource') IS 'server'
-                  AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
-            )
-            SELECT m.message_id, m.run_id, m.run_ordinal, m.run_status, m.created_at, m.insertion,
-              CASE WHEN m.run_status = 'queued' AND m.role = 'user'
-                AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
-              CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
-              CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
-              CASE WHEN m.partial = 1 OR m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
-            FROM project_messages m
-            WHERE m.project_update IS NOT 'coordination'
-              OR json_array_length(m.payload_json, '$.attachments') > 0
-              OR substr(json_extract(m.payload_json, '$.text'), 1, ${PROJECT_UPDATE_PREFIX.length}) = ${PROJECT_UPDATE_PREFIX}
-              OR EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_messages steer
-                WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
-                  AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
-              )
-            ORDER BY m.created_at, m.insertion`,
-          sql<{ message_id: string; turn_item_id: string; input_intent: string | null; type: string;
-            ordinal: number; assistant_started_at: string | null }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type, ordinal,
-              CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.startedAt') END AS assistant_started_at,
-              CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId}
-              AND type IN ('user_message', 'assistant_message', 'notification')
-              AND json_valid(payload_json)
-              AND (type <> 'notification' OR (
-                json_extract(payload_json, '$.outcome') = 'completed'
-                AND json_extract(payload_json, '$.source.kind') IN ('delegated_task', 'monitor')
-              ))
-            ORDER BY ordinal, turn_item_id`,
+            SELECT
+              (SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}) AS msg_count,
+              (SELECT MAX(rowid) FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}) AS msg_max_rowid,
+              (SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}) AS item_max_ordinal,
+              (SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}) AS run_count,
+              (SELECT COUNT(*) FROM orchestration_v2_projection_runs
+                INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE thread_id = ${threadId} AND status = 'rolled_back') AS rolled_back_count,
+              (SELECT total_changes()) AS tc`,
+          sql<{ data_version: number }>`PRAGMA data_version`,
         ]);
-        const itemsByMessage = new Map<string, (typeof turnItems)[number]>();
-        for (const item of turnItems)
-          if (item.type !== "notification" && !itemsByMessage.has(item.message_id))
-            itemsByMessage.set(item.message_id, item);
-        const notificationIds = new Set(turnItems.filter((item) => item.type === "notification")
-          .map((item) => item.turn_item_id));
-        const index: { message_id: string; id: TurnItemId }[] = [];
-        let previous: { runId: string | null; text: string } | undefined;
-        const ordered = messages.map((message) => {
-          const item = itemsByMessage.get(message.message_id);
-          // A provider's persisted final message can carry a different timestamp from its first item.
-          return { message, item, at: item?.assistant_started_at ?? message.created_at };
-        }).sort((a, b) => a.at.localeCompare(b.at) ||
-          (a.message.run_ordinal ?? 0) - (b.message.run_ordinal ?? 0) ||
-          (a.item?.ordinal ?? 0) - (b.item?.ordinal ?? 0) ||
-          a.message.insertion - b.message.insertion);
-        const seen = new Set<string>();
-        for (const { message, item } of ordered) {
-          if (seen.has(message.message_id)) continue;
-          seen.add(message.message_id);
-          if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
-            const text = stripProjectUpdatePrefix(message.reply_text ?? "", Boolean(message.streaming)).trim();
-            if (text && !message.has_attachments && previous && previous.runId === message.run_id &&
-                (previous.text === text || (message.streaming && previous.text.startsWith(text)))) continue;
-            previous = text && !message.has_attachments && !message.streaming ? { runId: message.run_id, text } : undefined;
-            index.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) });
-            continue;
+        const meta = metaRows[0]!;
+        const dataVersion = dvRows[0]?.data_version ?? 0;
+        const cached = projectConversationCache.get(threadId);
+        const dbUnchangedOutsideApply =
+          cached !== undefined &&
+          ((cached.dataVersion === dataVersion && cached.totalChanges === meta.tc) ||
+            cached.globalApplyCounter !== startGlobalApplyCounter);
+        const countsMatch =
+          cached !== undefined &&
+          cached.msgCount === meta.msg_count &&
+          cached.msgMaxRowid === meta.msg_max_rowid &&
+          cached.itemMaxOrdinal === meta.item_max_ordinal &&
+          cached.runCount === meta.run_count &&
+          cached.rolledBackCount === meta.rolled_back_count;
+
+        let index: ReadonlyArray<ProjectConversationEntry>;
+        if (
+          cached !== undefined &&
+          !cached.dirty &&
+          dbUnchangedOutsideApply &&
+          countsMatch
+        ) {
+          projectConversationCache.delete(threadId);
+          projectConversationCache.set(threadId, cached);
+          index = cached.index;
+        } else {
+          const useTailPrefix =
+            cached !== undefined &&
+            cached.prefix !== undefined &&
+            cached.tailSafe &&
+            dbUnchangedOutsideApply &&
+            cached.rolledBackCount === meta.rolled_back_count;
+          const prefix = useTailPrefix ? cached.prefix : undefined;
+          const [storedMessages, turnItems] = yield* Effect.all([
+            sql<ProjectMessageRow>`
+              WITH project_messages AS (
+                SELECT m.message_id, m.run_id, m.role, m.created_at, m.rowid AS insertion, m.payload_json,
+                  r.ordinal AS run_ordinal, r.status AS run_status,
+                  CASE WHEN m.role = 'assistant'
+                    AND json_extract(origin.payload_json, '$.createdBy') = 'agent'
+                    AND json_extract(origin.payload_json, '$.creationSource') = 'server'
+                    AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
+                    AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
+                    THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
+                FROM orchestration_v2_projection_messages m
+                LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+                LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = ${threadId}
+                  AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  AND m.role = 'assistant'
+                WHERE m.thread_id = ${threadId}
+                  ${prefix === undefined ? sql`` : sql`AND m.created_at >= ${prefix.cutoffCreatedAt}`}
+                  AND (r.status IS NULL OR r.status <> 'rolled_back')
+                  AND NOT (m.role = 'user'
+                    AND json_extract(m.payload_json, '$.creationSource') IS 'server'
+                    AND json_type(m.payload_json, '$.context.totProjectHandoff') IS 'object')
+                  AND NOT (m.run_id IS NULL AND m.role = 'user'
+                    AND json_extract(m.payload_json, '$.createdBy') IS 'agent'
+                    AND json_extract(m.payload_json, '$.creationSource') IS 'server'
+                    AND json_extract(m.payload_json, '$.notification.projectUpdate') IS 'note')
+              )
+              SELECT m.message_id, m.run_id, m.run_ordinal, m.run_status, m.created_at, m.insertion,
+                CASE WHEN m.run_status = 'queued' AND m.role = 'user'
+                  AND json_extract(m.payload_json, '$.createdBy') = 'user' THEN 1 ELSE 0 END AS queued_input,
+                CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.text') END AS reply_text,
+                CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
+                CASE WHEN m.project_update IS NOT NULL THEN json_extract(m.payload_json, '$.streaming') END AS streaming
+              FROM project_messages m
+              WHERE m.project_update IS NOT 'coordination'
+                OR json_array_length(m.payload_json, '$.attachments') > 0
+                OR substr(json_extract(m.payload_json, '$.text'), 1, ${PROJECT_UPDATE_PREFIX.length}) = ${PROJECT_UPDATE_PREFIX}
+                OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages steer
+                  WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
+                    AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+                )
+              ORDER BY m.created_at, m.insertion`,
+            sql<ProjectTurnItemRow>`
+              SELECT json_extract(payload_json, '$.messageId') AS message_id, turn_item_id, type, ordinal,
+                CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.startedAt') END AS assistant_started_at,
+                CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId}
+                ${prefix === undefined ? sql`` : sql`AND ordinal >= ${prefix.cutoffItemOrdinal}`}
+                AND type IN ('user_message', 'assistant_message', 'notification')
+                AND json_valid(payload_json)
+                AND (type <> 'notification' OR (
+                  json_extract(payload_json, '$.outcome') = 'completed'
+                  AND json_extract(payload_json, '$.source.kind') IN ('delegated_task', 'monitor')
+                ))
+              ORDER BY ordinal, turn_item_id`,
+          ]);
+
+          const storedIds = new Set(storedMessages.map((m) => m.message_id));
+          const partialCandidateIds: string[] = [];
+          const itemsByMessage = new Map<string, ProjectTurnItemRow>();
+          const notificationIds = new Set<string>();
+          for (const item of turnItems) {
+            if (item.type === "notification") {
+              notificationIds.add(item.turn_item_id);
+              continue;
+            }
+            if (!itemsByMessage.has(item.message_id)) itemsByMessage.set(item.message_id, item);
+            if (
+              item.type === "assistant_message" &&
+              item.message_id &&
+              !storedIds.has(item.message_id) &&
+              !prefix?.seen.has(item.message_id)
+            ) {
+              partialCandidateIds.push(item.turn_item_id);
+            }
           }
-          if (message.queued_input !== 1 && notificationIds.size === 0) continue;
-          const id = deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) });
-          if (message.queued_input !== 1 && !notificationIds.has(id)) continue;
-          previous = undefined;
-          index.push({ message_id: message.message_id, id });
+          const partialMessages: ReadonlyArray<ProjectMessageRow> =
+            partialCandidateIds.length === 0
+              ? []
+              : yield* sql<ProjectMessageRow>`
+                WITH partial_sources AS (
+                  SELECT json_extract(i.payload_json, '$.messageId') AS message_id, i.run_id, 'assistant' AS role,
+                    COALESCE(json_extract(i.payload_json, '$.startedAt'), json_extract(i.payload_json, '$.updatedAt')) AS created_at,
+                    i.rowid AS insertion, i.payload_json,
+                    r.ordinal AS run_ordinal, r.status AS run_status,
+                    CASE WHEN json_extract(origin.payload_json, '$.createdBy') = 'agent'
+                      AND json_extract(origin.payload_json, '$.creationSource') = 'server'
+                      AND json_extract(origin.payload_json, '$.notification.source.kind') = 'delegated_task'
+                      AND json_extract(origin.payload_json, '$.notification.outcome') = 'updated'
+                      THEN json_extract(origin.payload_json, '$.notification.projectUpdate') END AS project_update
+                  FROM orchestration_v2_projection_turn_items i
+                  LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
+                  LEFT JOIN orchestration_v2_projection_messages origin ON origin.thread_id = ${threadId}
+                    AND origin.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  WHERE i.turn_item_id IN (SELECT value FROM json_each(${encodeIdList(partialCandidateIds)}))
+                    AND i.thread_id = ${threadId}
+                    AND (r.status IS NULL OR r.status <> 'rolled_back')
+                    AND length(trim(json_extract(i.payload_json, '$.text'))) > 0
+                    AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_messages stored
+                      WHERE stored.thread_id = i.thread_id
+                        AND stored.message_id = json_extract(i.payload_json, '$.messageId')
+                    )
+                )
+                SELECT m.message_id, m.run_id, m.run_ordinal, m.run_status, m.created_at, m.insertion,
+                  0 AS queued_input,
+                  json_extract(m.payload_json, '$.text') AS reply_text,
+                  CASE WHEN m.project_update IS NOT NULL THEN json_array_length(m.payload_json, '$.attachments') END AS has_attachments,
+                  json_extract(m.payload_json, '$.streaming') AS streaming
+                FROM partial_sources m
+                WHERE m.project_update IS NOT 'coordination'
+                  OR json_array_length(m.payload_json, '$.attachments') > 0
+                  OR substr(json_extract(m.payload_json, '$.text'), 1, ${PROJECT_UPDATE_PREFIX.length}) = ${PROJECT_UPDATE_PREFIX}
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_messages steer
+                    WHERE steer.thread_id = ${threadId} AND steer.run_id = m.run_id AND steer.role = 'user'
+                      AND steer.created_at <= m.created_at AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+                  )`;
+
+          const combinedMessages =
+            partialMessages.length === 0 ? storedMessages : [...storedMessages, ...partialMessages];
+          const ordered = combinedMessages
+            .map((message) => {
+              const item = itemsByMessage.get(message.message_id);
+              // A provider's persisted final message can carry a different timestamp from its first item.
+              return { message, item, at: item?.assistant_started_at ?? message.created_at };
+            })
+            .sort(
+              (a, b) =>
+                (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) ||
+                (a.message.run_ordinal ?? 0) - (b.message.run_ordinal ?? 0) ||
+                (a.item?.ordinal ?? 0) - (b.item?.ordinal ?? 0) ||
+                a.message.insertion - b.message.insertion,
+            );
+
+          const built: ProjectConversationEntry[] = prefix ? [...prefix.index] : [];
+          let previous: { runId: string | null; text: string } | undefined = prefix?.previous;
+          const seen = new Set<string>(prefix?.seen);
+
+          // On a full build of a long thread, compute an immutable prefix boundary strictly
+          // before active runs and a tail guard so live streaming refreshes only scan the tail.
+          let nextPrefix: ProjectConversationPrefix | undefined = prefix;
+          let splitAfterOrderedIdx = -1;
+          let splitCutoffCreatedAt = "";
+          let splitCutoffItemOrdinal = Number.POSITIVE_INFINITY;
+          let splitCutoffRunOrdinal = Number.POSITIVE_INFINITY;
+          if (prefix === undefined && ordered.length > 32) {
+            let minActiveRunOrdinal = Number.POSITIVE_INFINITY;
+            for (const entry of ordered) {
+              if (
+                entry.message.run_status !== null &&
+                activeRunStatuses.has(entry.message.run_status) &&
+                entry.message.run_ordinal !== null &&
+                entry.message.run_ordinal < minActiveRunOrdinal
+              ) {
+                minActiveRunOrdinal = entry.message.run_ordinal;
+              }
+            }
+            const candidateLimit = ordered.length - 16;
+            const suffixMinCreatedAt = new Array<string>(ordered.length);
+            const suffixMinAt = new Array<string>(ordered.length);
+            const suffixMinItemOrd = new Array<number>(ordered.length);
+            const suffixMinRunOrd = new Array<number>(ordered.length);
+            for (let i = ordered.length - 1; i >= 0; i--) {
+              const e = ordered[i]!;
+              const cAt = e.message.created_at;
+              const at = e.at;
+              const iOrd = e.item?.ordinal ?? Number.POSITIVE_INFINITY;
+              const rOrd = e.message.run_ordinal ?? Number.POSITIVE_INFINITY;
+              if (i === ordered.length - 1) {
+                suffixMinCreatedAt[i] = cAt;
+                suffixMinAt[i] = at;
+                suffixMinItemOrd[i] = iOrd;
+                suffixMinRunOrd[i] = rOrd;
+              } else {
+                suffixMinCreatedAt[i] =
+                  cAt < suffixMinCreatedAt[i + 1]! ? cAt : suffixMinCreatedAt[i + 1]!;
+                suffixMinAt[i] = at < suffixMinAt[i + 1]! ? at : suffixMinAt[i + 1]!;
+                suffixMinItemOrd[i] = Math.min(iOrd, suffixMinItemOrd[i + 1]!);
+                suffixMinRunOrd[i] = Math.min(rOrd, suffixMinRunOrd[i + 1]!);
+              }
+            }
+            let prefixMaxCreatedAt = "";
+            let prefixMaxItemOrd = -1;
+            let prefixMaxRunOrd = -1;
+            for (let i = 0; i < candidateLimit; i++) {
+              const e = ordered[i]!;
+              if (e.message.created_at > prefixMaxCreatedAt) prefixMaxCreatedAt = e.message.created_at;
+              if (e.item !== undefined && e.item.ordinal > prefixMaxItemOrd) {
+                prefixMaxItemOrd = e.item.ordinal;
+              }
+              if (e.message.run_ordinal !== null && e.message.run_ordinal > prefixMaxRunOrd) {
+                prefixMaxRunOrd = e.message.run_ordinal;
+              }
+              const nextCreatedAt = suffixMinCreatedAt[i + 1]!;
+              const nextAt = suffixMinAt[i + 1]!;
+              const nextItemOrd = suffixMinItemOrd[i + 1]!;
+              const nextRunOrd = Math.min(suffixMinRunOrd[i + 1]!, minActiveRunOrdinal);
+              if (
+                prefixMaxCreatedAt < nextCreatedAt &&
+                e.at < nextAt &&
+                Number.isFinite(nextItemOrd) &&
+                prefixMaxItemOrd < nextItemOrd &&
+                Number.isFinite(nextRunOrd) &&
+                prefixMaxRunOrd < nextRunOrd
+              ) {
+                splitAfterOrderedIdx = i;
+                splitCutoffCreatedAt = nextCreatedAt;
+                splitCutoffItemOrdinal = nextItemOrd;
+                splitCutoffRunOrdinal = nextRunOrd;
+              }
+            }
+          }
+
+          for (let i = 0; i < ordered.length; i++) {
+            const { message, item } = ordered[i]!;
+            if (!seen.has(message.message_id)) {
+              seen.add(message.message_id);
+              if (item && !(message.run_status === "cancelled" && item.input_intent === "queued_turn")) {
+                const text = stripProjectUpdatePrefix(message.reply_text ?? "", Boolean(message.streaming)).trim();
+                if (
+                  !(
+                    text &&
+                    !message.has_attachments &&
+                    previous &&
+                    previous.runId === message.run_id &&
+                    (previous.text === text || (message.streaming && previous.text.startsWith(text)))
+                  )
+                ) {
+                  previous =
+                    text && !message.has_attachments && !message.streaming
+                      ? { runId: message.run_id, text }
+                      : undefined;
+                  built.push({ message_id: message.message_id, id: TurnItemId.make(item.turn_item_id) });
+                }
+              } else if (message.queued_input === 1 || notificationIds.size > 0) {
+                const id = deriveId.userTurnItem({ messageId: MessageId.make(message.message_id) });
+                if (message.queued_input === 1 || notificationIds.has(id)) {
+                  previous = undefined;
+                  built.push({ message_id: message.message_id, id });
+                }
+              }
+            }
+            if (i === splitAfterOrderedIdx) {
+              nextPrefix = {
+                cutoffCreatedAt: splitCutoffCreatedAt,
+                cutoffItemOrdinal: splitCutoffItemOrdinal,
+                cutoffRunOrdinal: splitCutoffRunOrdinal,
+                index: built.slice(),
+                previous,
+                seen: new Set(seen),
+              };
+            }
+          }
+
+          index = built;
+          if (globalProjectConversationApplyCounter === startGlobalApplyCounter) {
+            if (projectConversationCache.has(threadId)) projectConversationCache.delete(threadId);
+            else if (projectConversationCache.size >= PROJECT_CONVERSATION_CACHE_MAX) {
+              const oldest = projectConversationCache.keys().next().value;
+              if (oldest !== undefined) projectConversationCache.delete(oldest);
+            }
+            projectConversationCache.set(threadId, {
+              dataVersion,
+              totalChanges: meta.tc,
+              globalApplyCounter: startGlobalApplyCounter,
+              msgCount: meta.msg_count,
+              msgMaxRowid: meta.msg_max_rowid,
+              itemMaxOrdinal: meta.item_max_ordinal,
+              runCount: meta.run_count,
+              rolledBackCount: meta.rolled_back_count,
+              index,
+              prefix: nextPrefix,
+              dirty: false,
+              tailSafe: nextPrefix !== undefined,
+            });
+          }
         }
+
         const anchor = options.beforeItemId === undefined ? undefined :
           index.findIndex((row) => row.id === options.beforeItemId);
         if (anchor === -1) return yield* new ProjectionStoreReadError({ threadId });
         const before = anchor ?? options.beforePosition;
-        const matching = index.map((row, position) => ({ ...row, position }))
-          .filter((row) => options.itemId !== undefined
-            ? row.id === options.itemId
-            : row.position > (options.afterPosition ?? -1) &&
-              (before === undefined || row.position < before));
-        const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
+        let page: ReadonlyArray<{ readonly message_id: string; readonly id: TurnItemId; readonly position: number }>;
+        let hasMore: boolean;
+        if (options.itemId !== undefined) {
+          const found: Array<{ readonly message_id: string; readonly id: TurnItemId; readonly position: number }> = [];
+          for (let position = 0; position < index.length; position++) {
+            const row = index[position]!;
+            if (row.id === options.itemId) found.push({ ...row, position });
+          }
+          page = options.recent ? found.slice(-options.limit) : found.slice(0, options.limit);
+          hasMore = found.length > page.length;
+        } else {
+          const start = Math.max(0, (options.afterPosition ?? -1) + 1);
+          const end = Math.min(index.length, before ?? index.length);
+          const matchCount = Math.max(0, end - start);
+          const sliceStart = options.recent ? Math.max(start, end - options.limit) : start;
+          const sliceEnd = options.recent ? end : Math.min(end, start + options.limit);
+          const sliced: Array<{ readonly message_id: string; readonly id: TurnItemId; readonly position: number }> = [];
+          for (let position = sliceStart; position < sliceEnd; position++) {
+            sliced.push({ ...index[position]!, position });
+          }
+          page = sliced;
+          hasMore = matchCount > page.length;
+        }
         const sources = yield* encodeTimelineSources(page.map((row) => ({ threadId, id: row.id })));
         const itemPayloads = yield* readTimelinePayloads(sources);
         const byId = new Map(itemPayloads.map((row) => [row.turn_item_id, row.payload_json]));
@@ -5988,7 +6394,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 : item };
           }),
         );
-        return { items, totalItems: index.length, hasMore: matching.length > page.length };
+        return { items, totalItems: index.length, hasMore };
       });
 
     const queuedProjectConversationItem = (
@@ -6390,19 +6796,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan,
-              -- Count per run on the covering (thread_id, run_id) index, then
-              -- look up each run once, instead of one run lookup per item.
+              -- Subtract rolled-back runs via the status index instead of joining every run.
               (
-                SELECT COALESCE(SUM(per_run.item_count), 0)
-                FROM (
-                  SELECT i.run_id, COUNT(*) AS item_count
+                (
+                  SELECT COUNT(*)
                   FROM orchestration_v2_projection_turn_items i
                   WHERE i.thread_id = t.thread_id
-                  GROUP BY i.run_id
-                ) per_run
-                LEFT JOIN orchestration_v2_projection_runs r
-                  ON r.run_id = per_run.run_id
-                WHERE per_run.run_id IS NULL OR r.status <> 'rolled_back'
+                ) - (
+                  SELECT COUNT(*)
+                  FROM orchestration_v2_projection_runs r
+                    INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                  CROSS JOIN orchestration_v2_projection_turn_items i
+                    INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+                    ON i.thread_id = r.thread_id AND i.run_id = r.run_id
+                  WHERE r.thread_id = t.thread_id
+                    AND r.status = 'rolled_back'
+                )
               ) AS item_count,
               (
                 SELECT COUNT(*)
@@ -7095,6 +7504,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       hasUnpairedRunInterruptRequest,
       isNodeStored,
       getMessageCount,
+      getRunCount,
       getNextTurnItemOrdinal,
       getTurnItem,
       getNativeFailureEvidence,
@@ -7400,6 +7810,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
         Ref.get(replayState).pipe(
           Effect.map((state) => state.projections.get(threadId)?.messages.length ?? 0),
         ),
+      getRunCount: (threadId) =>
+        Ref.get(replayState).pipe(
+          Effect.map((state) => state.projections.get(threadId)?.runs.length ?? 0),
+        ),
       getNextTurnItemOrdinal: (threadId) =>
         Ref.get(replayState).pipe(
           Effect.map(
@@ -7483,9 +7897,28 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(513, filter.messageLimit))),
             runtimeRequests: projection.runtimeRequests.filter(row =>
               filter?.runtimeRequestStatuses?.includes(row.status) ?? true),
-            runs: projection.runs.filter(row =>
-              (membership.runIds === undefined || membership.runIds.has(row.id)) &&
-              (membership.runStatuses === undefined || membership.runStatuses.has(row.status))),
+            runs:
+              filter?.recentRunLimit !== undefined && membership.runStatuses === undefined
+                ? (() => {
+                    const topIds = new Set(
+                      projection.runs
+                        .toSorted((left, right) => right.ordinal - left.ordinal)
+                        .slice(0, Math.max(1, filter.recentRunLimit))
+                        .map((run) => run.id),
+                    );
+                    return projection.runs.filter(
+                      (row) =>
+                        activeRunStatuses.has(row.status) ||
+                        topIds.has(row.id) ||
+                        membership.runIds?.has(row.id) === true,
+                    );
+                  })()
+                : projection.runs.filter(
+                    (row) =>
+                      (membership.runIds === undefined || membership.runIds.has(row.id)) &&
+                      (membership.runStatuses === undefined ||
+                        membership.runStatuses.has(row.status)),
+                  ),
             subagents: projection.subagents.filter(row =>
               membership.subagentIds === undefined || membership.subagentIds.has(row.id)),
             contextTransfers: projection.contextTransfers.filter(row =>

@@ -3694,9 +3694,17 @@ const server = createServer(async (req, res) => {
         if (detailRequested) return json(res, 400, { error: "Read an exact activity item." });
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
-        const identity = workerMessages ? await read({ recent: true }) : await client.call("t3_thread_read", {
-          threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
-        });
+        const identity = workerMessages
+          ? await client.call("t3_thread_read", {
+              threadId, view: "worker-messages", recent: true, limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            }).catch((error: unknown) => {
+              if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+              if (!(error instanceof TotProjectBackendUnavailable)) throw error;
+              return null;
+            })
+          : await client.call("t3_thread_read", {
+              threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            });
         if (res.destroyed) return;
         if (!identity) return json(res, identity === false ? 404 : 503, { error: "This conversation is unavailable." });
         const { thread } = identity;

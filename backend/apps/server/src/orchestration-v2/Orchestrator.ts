@@ -334,6 +334,7 @@ export interface OrchestratorV2Shape {
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, OrchestratorProjectionError>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, OrchestratorV2Error>;
+  readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, OrchestratorV2Error>;
   readonly getNativeAttemptObservations: (
     threadId: ThreadId,
     runId: RunId,
@@ -404,7 +405,7 @@ export class OrchestratorV2 extends Context.Service<OrchestratorV2, Orchestrator
 ) {}
 
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
-  return projection.runs.length + 1;
+  return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), 0) + 1;
 }
 
 /**
@@ -4682,9 +4683,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     startupSteer?: StartupSteer,
   ) =>
     Effect.gen(function* () {
-      // A compacted thread reads every run and turn item, but attempts, nodes, messages and
-      // provider turns only for its recent runs and the runs this command names. This read runs
-      // inside the write transaction, so a long conversation's history delays every send.
+      // Command dispatch reads only active, latest, handoff-anchor, and explicitly named runs plus
+      // their records inside the write transaction, keeping send latency O(1) as history grows.
       let recent: ProjectionRecordFilter["sinceLastCompaction"] = {
         keepRunIds: [
           command.manualContinuationOfRunId,
@@ -4742,7 +4742,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               const { node, item } = yield* projectionStore
                 .getRuntimeResponseContext(command.threadId, request.id)
                 .pipe(mapDispatchError(command));
-              if (isSupersededWorkerQuestion(request, projection.runs, latest, node?.runId ?? item?.runId))
+              const ownerRunId = node?.runId ?? item?.runId;
+              const questionRuns =
+                ownerRunId != null && !projection.runs.some((run) => run.id === ownerRunId)
+                  ? (
+                      yield* projectionStore
+                        .getThreadRecords(command.threadId, ["runs"], { runIds: [ownerRunId] })
+                        .pipe(mapDispatchError(command))
+                    ).runs
+                  : projection.runs;
+              if (isSupersededWorkerQuestion(request, questionRuns, latest, ownerRunId))
                 continue;
             }
             return true;
@@ -4767,12 +4776,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const activeProviderInstanceId = projection.providerThreads.find(
         (candidate) => candidate.id === projection.thread.activeProviderThreadId,
       )?.providerInstanceId;
+      const latestHandoffInstanceId = projection.runs.findLast(isHandoffSourceRun)?.providerInstanceId;
+      const requestedInstanceId = (command.modelSelection ?? projection.thread.modelSelection).instanceId;
       // Another provider is handed what ran since it last saw the thread, which can be older than
       // the compaction, so a provider switch reads the whole history.
       if (
-        activeProviderInstanceId !== undefined &&
-        activeProviderInstanceId !==
-          (command.modelSelection ?? projection.thread.modelSelection).instanceId
+        (activeProviderInstanceId !== undefined && activeProviderInstanceId !== requestedInstanceId) ||
+        (latestHandoffInstanceId !== undefined && latestHandoffInstanceId !== requestedInstanceId)
       ) {
         recent = undefined;
         projection = yield* getProjectionWithPendingEvents(command.threadId, events);
@@ -12212,6 +12222,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projectionStore
         .getMessageCount(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+    getRunCount: (threadId) =>
+      projectionStore
+        .getRunCount(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
     getNativeAttemptObservations: (threadId, runId) =>
       projectionStore.getNativeAttemptObservations(threadId, runId).pipe(
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
@@ -12352,6 +12366,7 @@ const layerUnavailable: Layer.Layer<OrchestratorV2> = Layer.succeed(
     getThreadHistoryPage: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getTimelinePage: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getMessageCount: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
+    getRunCount: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getNativeAttemptObservations: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getTurnItem: ({ threadId }) => Effect.fail(new OrchestratorProjectionError({ threadId })),
     getThreadRecords: (threadId) => Effect.fail(new OrchestratorProjectionError({ threadId })),

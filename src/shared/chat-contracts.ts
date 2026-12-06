@@ -3795,6 +3795,7 @@ type ChatRecord233 = {
   requestCompletionMarker?: boolean;
   acceptBoundedSnapshot?: boolean;
   acceptCompactTurnItems?: boolean;
+  acceptMinimalSnapshot?: boolean;
 };
 type ChatRecord234 = {
   [key: string]: unknown;
