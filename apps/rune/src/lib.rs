@@ -2095,14 +2095,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
                     && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
-                    s.capture_live_unread(previous_worker_reply.clone());
-                    if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
-                        && let Some(previous) = previous_worker_reply
-                        && let Some((index, anchor)) = s.older_messages.iter().chain(&s.messages).enumerate()
-                            .find(|(_, row)| s.matches_read_boundary(row, &previous))
-                    {
-                        tx.keep_on_screen(workspace_view::entry_key(anchor, index));
-                    }
+                    s.capture_live_unread(previous_worker_reply);
                 }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
@@ -2158,7 +2151,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
         .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
         .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
-    if let Some(result) = s.worker_log.poll() {
+    let activity_result = {
+        let row = s.transcript_row.borrow();
+        let reading = row.as_ref().filter(|_| s.away_from_latest)
+            .and_then(|(key, _)| key.strip_prefix("entry/"));
+        let expanded = &s.expanded_messages;
+        s.worker_log.poll(|message| workspace_view::message_row_id(message).is_some_and(|id|
+            reading == Some(id) || expanded.iter().any(|key| key
+                .strip_prefix(workspace_view::WORKER_ACTIVITY_DISCLOSURE_PREFIX)
+                .and_then(|key| key.strip_prefix("entry/")) == Some(id))))
+    };
+    if let Some(result) = activity_result {
         if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
         if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
             tx.keep_on_screen(row.as_str());
