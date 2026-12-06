@@ -426,17 +426,81 @@ fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
     assert!(rt.state.transcript_scroll.get().unwrap().at_end());
     rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
     drive(&mut rt, start, "load earlier control", |rt| visible(rt, "load-earlier"));
-    let before = find(&rt, "entry/reply-0").unwrap()[1];
+    super::tests::settle(&mut rt);
+    let reply_y = |rt: &Runtime<State>| {
+        find(rt, "entry/reply-0").unwrap()[1] - find(rt, "transcript").unwrap()[1]
+    };
+    let before = reply_y(&rt);
     press(&mut rt, "load-earlier");
     drive(&mut rt, start, "earlier project page", |rt| rt.state.older_messages.len() == 10);
     super::tests::settle(&mut rt);
-    let after = find(&rt, "entry/reply-0").unwrap()[1];
+    let after = reply_y(&rt);
+    println!("Project reply offset: {before} -> {after}");
     assert!((after - before).abs() <= 2., "loading older replies moved the reader from {before} to {after}");
     let mut snapshots = None;
     project_switch_snapshot(&mut rt, &mut snapshots, "earlier-page", (1120, 734));
     rt.update(|s, tx| s.jump_to_latest(tx));
     drive(&mut rt, start, "jump to last project reply", |rt| visible(rt, "entry/reply-49"));
     project_switch_snapshot(&mut rt, &mut snapshots, "latest", (1120, 734));
+}
+
+#[test]
+fn windowed_main_prepend_keeps_reply_text_in_place_when_the_sender_heading_moves() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") && path.contains("before=earlier-page") {
+            let mut messages: Vec<_> = (0..10).map(|index| json!({
+                "role": "assistant", "id": format!("earlier-{index}"),
+                "text": format!("Earlier fixture reply {index}.")
+            })).collect();
+            messages.push(json!({"role": "assistant", "id": "reply-0", "text": "Duplicate overlap."}));
+            return ("200 OK", json!({"messages": messages}).to_string());
+        }
+        let (status, payload) = fixture_response(path);
+        if path.starts_with("/api/messages?") {
+            let mut value: Value = serde_json::from_str(&payload).unwrap();
+            value["hasOlder"] = json!(true);
+            value["cursor"] = json!("earlier-page");
+            return (status, value.to_string());
+        }
+        (status, payload)
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, start, "windowed Main at the latest reply", |rt| {
+        rt.state.catalog_loaded && rt.state.transcript_opening.is_none()
+            && rt.state.transcript_windowed == Some(true)
+            && rt.state.transcript_scroll.get().is_some_and(TranscriptScroll::at_end)
+    });
+    assert!(find(&rt, "entry/reply-0").is_none());
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
+    super::tests::settle(&mut rt);
+    let reply_y = |rt: &Runtime<State>| {
+        let viewport_y = find(rt, "transcript").unwrap()[1];
+        rt.elements().into_iter().find_map(|el| {
+            (el.text.as_deref() == Some("Fixture reply 0.") && !el.exiting && el.visible[3] > 1.)
+                .then_some(el.rect[1] - viewport_y)
+        }).unwrap()
+    };
+    let before = reply_y(&rt);
+    assert!(find(&rt, "entry/reply-0/sender").is_some());
+    press(&mut rt, "load-earlier");
+    drive(&mut rt, start, "earlier Main page", |rt| rt.state.older.is_none());
+    super::tests::settle(&mut rt);
+    assert!(find(&rt, "entry/reply-0/sender").is_none());
+    assert!(find(&rt, "entry/reply-49").is_none(), "paging should keep distant replies unmounted");
+    let ids = rt.state.older_messages.iter().chain(&rt.state.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect::<Vec<_>>();
+    let expected = (0..10).map(|i| format!("earlier-{i}"))
+        .chain((0..50).map(|i| format!("reply-{i}"))).collect::<Vec<_>>();
+    assert_eq!(ids, expected);
+    let after = reply_y(&rt);
+    println!("Main reply text offset: {before} -> {after}");
+    assert!((after - before).abs() <= 2., "prepending moved visible reply text from {before} to {after}");
 }
 
 #[test]

@@ -171,6 +171,10 @@ impl TranscriptScroll {
     fn at_end(self) -> bool { self.offset + 1. >= self.end }
 }
 
+fn reply_body_key(row: &str) -> String {
+    format!("result/{row}/")
+}
+
 struct State {
     local_startup: Option<local_startup::Startup>,
     host_quit: Option<host_quit::HostQuit>,
@@ -544,16 +548,21 @@ impl State {
         }
         changed
     }
-    /// An earlier page goes above the shown history, keeping the first shown row in place.
+    /// An earlier page goes above the shown history without moving the reader's reply.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
-        if let Some(first) = self.older_messages.first().or(self.messages.first()) {
-            if self.transcript_opening.is_none() {
-                tx.keep_on_screen(workspace_view::entry_key(first, 0));
-            }
+        if self.transcript_opening.is_none()
+            && self.transcript_scroll.get().is_some_and(|scroll| !scroll.at_end())
+            && let Some((row, _)) = self.transcript_row.borrow().as_ref()
+        {
+            tx.keep_on_screen(row.as_str());
+            // Hold the body itself so a regrouped sender heading cannot move the text.
+            tx.keep_on_screen(reply_body_key(row));
+        }
+        if let Some(first) = self.older_messages.first().or(self.messages.first())
+            && first.worker_activity.is_some() && let Some(id) = &first.id
+        {
             // An earlier group from the same run must not steal the mounted group's key.
-            if first.worker_activity.is_some() && let Some(id) = &first.id {
-                self.worker_page_seams.insert(id.clone());
-            }
+            self.worker_page_seams.insert(id.clone());
         }
         let mut shown: HashSet<_> = self
             .older_messages
