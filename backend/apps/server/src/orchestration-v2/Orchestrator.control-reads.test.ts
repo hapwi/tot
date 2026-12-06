@@ -1729,7 +1729,7 @@ it.effect("a receipt committed after the initial read belongs only to its origin
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a signed local voice cue commits the exact exchange once, without starting a run", () =>
+it.effect("signed Main acknowledgment and voice cue facts commit once without reading history or starting runs", () =>
   Effect.scoped(Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1749,6 +1749,7 @@ it.effect("a signed local voice cue commits the exact exchange once, without sta
       }),
     );
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
     const threadId = ThreadId.make("tot-chat:voice-cue");
     const projectId = ProjectId.make("project:voice-cue");
@@ -1769,19 +1770,44 @@ it.effect("a signed local voice cue commits the exact exchange once, without sta
     yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("forged-voice-cue"),
       context: { ...claim.context, totVoiceCue: "Someone else." },
     }).pipe(Effect.flip);
-    const accepted = yield* orchestrator.dispatch(command);
+    const acknowledgment = {
+      threadId, messageId: MessageId.make("act-as-handoff:fixture"),
+      text: "Sent to the Calendar project bot.",
+    };
+    const handoffCommand = {
+      ...acknowledgment, type: "tot.fact.record" as const, commandId: CommandId.make("handoff-fact"),
+      proof: totFactProof(acknowledgment, key),
+    };
+    const reads = vi.spyOn(projections, "getThreadRecords");
+    const accepted = yield* Effect.gen(function* () {
+      const voice = yield* orchestrator.dispatch(command);
+      yield* orchestrator.dispatch(handoffCommand);
+      return voice;
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        const selected = reads.mock.calls.filter(([id]) => id === threadId);
+        reads.mockRestore();
+        assert.isFalse(selected.some(([, fields, filter]) =>
+          fields.some((field) => field !== "messages") || !filter?.messageIds?.length,
+        ), "appending a public fact must not read unrelated history");
+      })),
+    );
     assert.deepEqual(accepted.storedEvents.map(({ event }) => event.type),
       ["message.updated", "turn-item.updated", "message.updated", "turn-item.updated"]);
     yield* orchestrator.dispatch(command);
     const replay = yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("voice-fact-new-receipt") });
     assert.lengthOf(replay.storedEvents, 0);
+    const handoffReplay = yield* orchestrator.dispatch({
+      ...handoffCommand, commandId: CommandId.make("handoff-fact-new-receipt"),
+    });
+    assert.lengthOf(handoffReplay.storedEvents, 0);
     const projection = yield* orchestrator.getThreadProjection(threadId);
     assert.lengthOf(projection.runs, 0);
-    assert.deepEqual(projection.turnItems.map((item) => item.type), ["user_message", "assistant_message"]);
+    assert.deepEqual(projection.turnItems.map((item) => item.type), ["user_message", "assistant_message", "assistant_message"]);
     assert.equal(projection.turnItems[1]!.ordinal, projection.turnItems[0]!.ordinal + 1);
     const { messages } = yield* readMainPublicFacts(sql, { threadId, after: null });
     assert.deepEqual(messages.map(({ text, role, runId }) => [role, runId, text]),
-      [["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
-    assert.equal(messages[0]?.context?.totVoiceCue, undefined);
+      [["assistant", null, acknowledgment.text], ["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
+    assert.equal(messages.find(({ id }) => id === claim.messageId)?.context?.totVoiceCue, undefined);
   })).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
 );

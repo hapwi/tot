@@ -1885,10 +1885,10 @@ impl DesktopSurfacesState {
 
         self.confirm_client_update_install();
 
-        // If `confirm_client_update_install` failed synchronously (e.g. start_update_helper Err),
+        // If confirmation failed before restart (for example, the stage was lost),
         // reflect it immediately and remove the saved run file so it won't fire on a future launch.
         if let ClientUpdatePhase::Error {
-            context: ErrorContext::Install,
+            context: ErrorContext::Download | ErrorContext::Install,
             message,
             ..
         } = &self.client_update_phase
@@ -2732,6 +2732,7 @@ fn sidebar_offer_card<S: 'static>(
     if lifecycle_visible && ready_desktop.is_none() {
         details = details.child(super::settings_system::desktop_update_status(s, c));
     }
+    details = details.children(super::settings_system::host_update_decision(s, write, c));
 
     let mut rows = col().w_full().gap(10.).padding(10.);
     let mut row_count = 0;
@@ -2995,6 +2996,12 @@ fn sidebar_run_card<S: 'static>(
     }
 
     details = details.child(well_box(rows, c, 8.));
+    if run.connected_host.as_ref().is_some_and(|host| host.status.is_failed())
+        || run.desktop.as_ref().is_some_and(|desktop|
+            desktop.coordinates_local_host && desktop.status.is_failed())
+    {
+        details = details.children(super::settings_system::host_update_decision(s, write, c));
+    }
     let offer = s.desktop_offer_for_notes()
         .filter(|offer| run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version));
     let notes = offer.and_then(|offer| {
@@ -3179,7 +3186,11 @@ impl DesktopClient {
         self.get_json("/api/linked-host-updates")
     }
     pub(super) fn update_status(&self) -> Result<HostUpdateView, String> {
-        self.get_json("/api/host-app-update")
+        let status: HostUpdateView = self.get_json("/api/host-app-update")?;
+        if self.scopes().can_manage_limits && status.request.as_ref().is_some_and(|r| r.phase == "error") {
+            return Ok(self.get_json("/api/host-app-update?reviewDecision=1").unwrap_or(status));
+        }
+        Ok(status)
     }
     fn install_fleet_target(&self, target: &Target, prepared: Option<&str>) -> Result<HostUpdateView, String> {
         if let Some(id) = prepared {

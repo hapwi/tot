@@ -213,6 +213,8 @@ export interface PersonaDelivery {
       fromTot?: boolean;
       assignment?: ProjectBotAssignment;
       mayDispatch?: (projection?: ChatProjection) => boolean;
+      projectConversation?: boolean;
+      voiceReadback?: boolean;
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
@@ -607,6 +609,9 @@ export class ActAs {
         evidence.length <= 4_000 && matchesUserLines(originalRequest, evidence)
         ? evidence
         : undefined;
+      const mainHandoff = Boolean(persona.projectBot && sourceWorkId && !continuationId);
+      const voiceHandoff = mainHandoff &&
+        this.store.get(`chat-draft-context:${sourceWorkId}`)?.totVoice === true;
       const delivery = this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
@@ -622,14 +627,12 @@ export class ActAs {
           newThread: args.newThread === true,
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
+          acknowledgeInMain: mainHandoff && !voiceHandoff,
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
           ...(workerBriefEvidence ? { workerBriefEvidence } : {}),
         },
       );
-      if (
-        persona.projectBot && sourceWorkId && !continuationId &&
-        this.store.get(`chat-draft-context:${sourceWorkId}`)?.totVoice === true
-      )
+      if (voiceHandoff)
         return delivery.then((receipt) => {
           if (
             !isRecord(receipt) || receipt.delivered !== true ||

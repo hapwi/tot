@@ -1,49 +1,86 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
-import type { ChatProviderSession } from "../shared/settings.ts";
+import type { ChatProjection } from "../chat/contracts.ts";
+import type { VoiceCallThreads } from "./call-thread.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
+import { safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import { projectIdentity } from "../chat/specialist-routing.ts";
-import type { VoiceChat, VoiceExchange, VoiceHandoff, VoicePending } from "./live-voice.ts";
+import { WORKING, type VoiceChat, type VoiceHandoff, type VoiceReply } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 import { spokenProjectName, spokenProjectRequest } from "./project-request.ts";
 
-const liveHistory = new WeakMap<T3ChatCoordinator, {
-  session: Pick<ChatProviderSession, "id" | "epoch" | "environmentId" | "threadId">;
-  startedAt?: number;
-  exchanges: SavedExchange[];
-}>();
+const lastStart = new WeakMap<T3ChatCoordinator, { threadId: string; epoch: string; at: number }>();
 
-type SavedExchange = VoiceExchange & { id: string; at: number };
-const RECENT_EXCHANGES = 3;
-
-export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
+export function mainVoiceChat(
+  chat: T3ChatCoordinator,
+  threads: VoiceCallThreads,
+  emit: Parameters<VoiceCallThreads["open"]>[1],
+  mayUseDevice: () => boolean,
+): VoiceChat | null {
   const session = chat.session();
-  if (!chat.active() || !session?.threadId.startsWith("tot-chat:")) return null;
+  if (!chat.active() || !session?.threadId.startsWith("tot-chat:") || !mayUseDevice()) return null;
   const { id, epoch, environmentId, threadId } = session;
   const current = () => {
     const live = chat.session();
-    return chat.active() && live?.id === id && live.epoch === epoch &&
+    return chat.active() && mayUseDevice() && live?.id === id && live.epoch === epoch &&
       live.environmentId === environmentId && live.threadId === threadId;
   };
+  let ended = false;
   const assertCurrent = () => {
-    if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+    if (ended || !current()) throw new Error("The call is no longer connected to Tot.");
   };
-  const history = () => {
-    const saved = liveHistory.get(chat);
-    if (saved?.session.id === id && saved.session.epoch === epoch &&
-        saved.session.environmentId === environmentId && saved.session.threadId === threadId)
-      return saved;
-    const next = { session: { id, epoch, environmentId, threadId }, exchanges: [] };
-    liveHistory.set(chat, next);
-    return liveHistory.get(chat)!;
+  const call = threads.open({ id, epoch, environmentId, threadId }, emit, () => assertHandoffAllowed(() => true));
+  let nativeThread: Promise<unknown> | undefined;
+  const scoped = new Map<string, { text: string; accepted?: true; reply?: VoiceReply }>();
+  const listeners = new Set<() => void>();
+  let refreshing = false;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  const hasPendingLookup = () => [...scoped.values()].some((entry) => !entry.reply || WORKING.has(entry.reply.status));
+  const runReply = (projection: ChatProjection, messageId: string): VoiceReply | undefined => {
+    const run = projection.runs.findLast((candidate) => candidate.userMessageId === messageId);
+    if (!run) return;
+    const messages = projection.messages.filter((msg) => msg.runId === run.id &&
+      msg.role === "assistant").map((msg) => ({ text: msg.text, done: !msg.streaming }));
+    const needsInput = run.status === "waiting" && projection.runtimeRequests.some(
+      (request) => request.status === "pending",
+    );
+    if (needsInput) void chat.command({
+      type: "run.interrupt", commandId: `voice-lookup-input:${run.id}`,
+      threadId: call.id, runId: run.id, holdQueue: false,
+    }).catch(() => {});
+    return { status: needsInput ? "failed" : run.status, messages: needsInput
+      ? [{ text: "That lookup needs input or approval. Continue it explicitly in Main.", done: true }]
+      : messages };
   };
-  const remember = (messageId: string, caller: string, tot?: string) => {
-    if (!current()) return;
-    const latest = history();
-    latest.exchanges = [...latest.exchanges.filter((entry) => entry.id !== messageId), {
-      id: messageId, caller: caller.slice(-320), ...(tot ? { tot: tot.slice(0, 320) } : {}), at: Date.now(),
-    }].slice(-RECENT_EXCHANGES);
+  const refresh = async () => {
+    if (refreshing || !nativeThread || ended || !current() || !hasPendingLookup()) return;
+    refreshing = true;
+    try {
+      const projection = await chat.rpc.request("orchestration.getThreadProjection", { threadId: call.id });
+      if (ended || !current() || projection.thread.id !== call.id) return;
+      for (const [messageId, entry] of scoped) {
+        if (entry.reply && !WORKING.has(entry.reply.status)) continue;
+        const reply = runReply(projection, messageId);
+        if (!reply) continue;
+        entry.reply = reply;
+        if (!WORKING.has(reply.status)) {
+          const text = reply.messages.filter((msg) => msg.done)
+            .flatMap((msg) => speechUnits(msg.text, true)).join(" ");
+          call.put({ id: messageId, caller: entry.text, tot: text, notable: true,
+            status: reply.status === "completed" ? (text ? "" : "No text result.") : "Lookup did not complete." });
+        }
+      }
+      if (!hasPendingLookup() && ticker) {
+        clearInterval(ticker);
+        ticker = undefined;
+      }
+      for (const listener of listeners) listener();
+    } catch {
+      // Readback uses the exact saved thread. Nothing is dispatched again by polling.
+    } finally {
+      refreshing = false;
+    }
   };
   const assertHandoffAllowed = (mayDispatch: () => boolean) => {
     assertCurrent();
@@ -60,17 +97,8 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       throw new Error("Tot is reconnecting. I couldn’t send that to the project yet.");
     return true;
   };
-  const direct = new Map<string, { error?: string }>();
-  const ours = (workId: string | null) => {
-    const source = workId ? chat.store.get(`work-source:${workId}`) : null;
-    return source?.sessionId === id && source.epoch === epoch &&
-      source.environmentId === environmentId && source.threadId === threadId;
-  };
-  /**
-   * Project bot handoffs the bot accepted for this exact voice request, with each final reply once
-   * it is posted to the chat. Only the request's own delivery receipts are read; a refused or held
-   * handoff has no receipt.
-   */
+  const direct = new Map<string, { text: string; error?: string }>();
+  // Only this caller’s accepted delivery and final project reply are eligible for readback.
   const voiceReceipts = chat.store.db.prepare(
     "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
   );
@@ -102,16 +130,41 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
         }];
       });
   };
-  const finished = (messageId: string) =>
-    chat.store.get<{ streaming?: boolean }>(`message-source:${messageId}`)?.streaming !== true;
+  const updateProject = (workId: string, project: { text: string; error?: string }): VoiceReply => {
+    const accepted = handoffs(workId);
+    const result = accepted.findLast((handoff) => handoff.result !== null)?.result;
+    if (accepted.length) {
+      call.put({ id: workId, caller: project.text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
+        notable: true, status: result ? "" : `Accepted by ${accepted[0]!.bot || "the project bot"}. Follow in Channels.` });
+      return { status: "waiting_for_workers", messages: [], handoffs: accepted };
+    }
+    call.put({ id: workId, caller: project.text, ...(project.error ? { tot: project.error } : {}),
+      notable: true, status: "Project delivery was not confirmed." });
+    return { status: "failed", messages: project.error ? [{ text: project.error, done: true }] : [] };
+  };
   return {
-    lastLiveStart: () => current() ? history().startedAt : undefined,
+    observe(entry) { if (current()) call.put(entry); },
+    async record(exchange) { assertCurrent(); call.put(exchange); },
+    end(interrupted) {
+      ended = true;
+      if (ticker) clearInterval(ticker);
+      if (nativeThread && current() && hasPendingLookup())
+        void nativeThread.then(() => current() && chat.command({
+          type: "thread.stop", commandId: `stop:${call.id}`, threadId: call.id,
+        })).catch(() => {});
+      return call.end(interrupted);
+    },
+    lastLiveStart: () => {
+      const last = lastStart.get(chat);
+      return last?.threadId === threadId && last.epoch === epoch ? last.at : undefined;
+    },
     liveStarted(at) {
-      if (current()) history().startedAt = at;
+      if (current()) lastStart.set(chat, { threadId, epoch, at });
     },
     projectRequest(text, messageId, mayDispatch) {
       const request = spokenProjectRequest(text);
       if (!request) return null;
+      if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
       if (direct.has(messageId)) return Promise.resolve({ id: messageId });
       const registry = chat.store.get("connection");
       const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
@@ -148,24 +201,18 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
       return (async () => {
         const assertAllowed = () => assertHandoffAllowed(mayDispatch);
-        let callerSaved = false;
         try {
-          assertAllowed();
-          if (!await chat.recordFact({ messageId, text, attempt: 1, role: "user" }, assertAllowed))
-            throw new Error("I couldn’t save the request in Tot chat. Nothing was sent to the project.");
-          callerSaved = true;
-          remember(messageId, text);
           assertAllowed();
         } catch (error) {
-          return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project.",
-            ...(callerSaved ? { saved: true as const } : {}) };
+          return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project." };
         }
         const sourceMessageId = `project-bot:${messageId}:${bot.id}`;
-        const entry: { error?: string } = {};
+        const entry: { text: string; error?: string } = { text };
         direct.set(messageId, entry);
+        call.put({ id: messageId, caller: text, notable: true, status: "Project delivery not yet confirmed." });
         try {
           await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
-            fromTot: true, mayDispatch: assertAllowed,
+            fromTot: true, projectConversation: true, voiceReadback: true, mayDispatch: assertAllowed,
           });
           if (!handoffs(messageId).length) entry.error = `I couldn’t confirm that ${bot.name} got the request.`;
         } catch (error) {
@@ -176,11 +223,12 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
             ? `I couldn’t confirm that ${bot.name} got the request. Check the project chat before trying again.`
             : message || `I couldn’t send the request to ${bot.name}.`;
         }
+        if (!ended && current()) updateProject(messageId, entry);
         return { id: messageId };
       })();
     },
     async runningWork(projectName) {
-      if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
+      assertCurrent();
       const view = await chat.readProjectWork(session);
       if (!view) return "The host is reconnecting. I don’t have a current activity list yet.";
       const { snapshot, live } = view;
@@ -220,99 +268,53 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       const task = running.length === 1 ? running[0]?.title?.trim().slice(0, 110) : undefined;
       return `${count} running in ${projectsSpoken}.${task ? ` The task is ${task}.` : ""}`;
     },
-    async submit(text, messageId) {
-      if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
-      return chat.submit(text, messageId, [], null, {
-        version: 1, records: [], totVoice: true,
+    async submit(text, messageId, mayDispatch = () => true) {
+      if (!safeMemoryText(text)) throw new Error("I won’t send a lookup that may contain a credential.");
+      const allowed = () => assertHandoffAllowed(mayDispatch);
+      allowed();
+      const live = chat.requireSession();
+      const entry = scoped.get(messageId) ?? { text };
+      if (entry.text !== text) throw new Error("This lookup ID belongs to different speech.");
+      if (entry.accepted) return { id: messageId };
+      scoped.set(messageId, entry);
+      call.put({ id: messageId, caller: text, notable: true, status: "Lookup requested." });
+      nativeThread ??= chat.command({
+        type: "thread.create", commandId: `create:${call.id}`, threadId: call.id,
+        projectId: session.projectId, title: "Live voice lookup",
+        modelSelection: chat.modelSelection(live.selection),
+        runtimeMode: "approval-required", interactionMode: "plan",
+        branch: null, worktreePath: null, createdBy: "system", creationSource: "server",
+      }).catch((error) => { nativeThread = undefined; throw error; });
+      await nativeThread;
+      allowed();
+      await chat.command({
+        type: "message.dispatch", commandId: `voice-lookup:${messageId}`,
+        threadId: call.id, messageId, text, attachments: [],
+        context: { version: 1, records: [], totVoice: true },
+        createdBy: "user", creationSource: "server",
+        dispatchMode: { type: "queue_after_active" },
       });
-    },
-    async record({ id: recordId, caller, tot, cue }) {
-      assertCurrent();
-      const saved = await chat.recordFact({
-        messageId: `${recordId}:caller`, text: caller, attempt: 1, role: "user",
-        ...(cue && tot ? { context: { version: 1, records: [], totVoice: true, totVoiceCue: tot } } : {}),
-      }, assertCurrent);
-      if (!saved) throw new Error("Tot chat isn’t available.");
-      if (!cue && tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
-        throw new Error("Tot chat isn’t available.");
-      remember(recordId, caller, tot);
-    },
-    recent() {
-      if (!current()) return [];
-      const asked = chat.store
-        .all("messages", "project_id='__workspace__' AND role='user' ORDER BY created_at DESC, rowid DESC LIMIT 20")
-        .filter((message) => message.text.trim() && ours(message.work_id))
-        .slice(0, RECENT_EXCHANGES);
-      const typed = asked.toReversed().map((question): SavedExchange => {
-        const answer = chat.store
-          .all("messages", "work_id=? AND role='assistant'", question.work_id)
-          .filter((message) => finished(message.id))
-          .sort((a, b) => a.created_at.localeCompare(b.created_at))
-          .at(-1);
-        const tot = answer ? speechUnits(answer.text, true).join(" ").slice(0, 320) : "";
-        return {
-          id: question.id, caller: question.text.slice(-320), ...(tot ? { tot } : {}),
-          at: Date.parse(question.created_at),
-        };
-      });
-      return [...new Map([...typed, ...history().exchanges].map((entry) => [entry.id, entry])).values()]
-        .sort((a, b) => a.at - b.at)
-        .slice(-RECENT_EXCHANGES)
-        .map(({ id: messageId, caller, tot, at }) => {
-          const workId = asked.find((question) => question.id === messageId)?.work_id ?? messageId;
-          const delivered = handoffs(workId).findLast((handoff) => handoff.result !== null);
-          const answer = delivered?.result ? speechUnits(delivered.result, true).join(" ").slice(0, 320) : tot;
-          return { caller, ...(answer ? { tot: answer } : {}), at };
-        });
+      entry.accepted = true;
+      if (!ended && !ticker) {
+        ticker = setInterval(() => void refresh(), 1_000);
+        ticker.unref();
+      }
+      void refresh();
+      return { id: messageId };
     },
     reply(workId) {
-      if (!current()) return null;
+      if (!current() || ended) return null;
       const project = direct.get(workId);
-      if (project) {
-        const accepted = handoffs(workId);
-        return accepted.length
-          ? { status: "waiting_for_workers", messages: [], handoffs: accepted }
-          : { status: "failed", messages: project.error ? [{ text: project.error, done: true }] : [] };
-      }
-      const source = chat.store.get(`work-source:${workId}`);
-      const work = chat.work(workId);
-      if (!work || !chat.owns(work) || source?.sessionId !== id || source.epoch !== epoch ||
-          source.environmentId !== environmentId || source.threadId !== threadId ||
-          chat.store.get(`chat-draft-context:${workId}`)?.totVoice !== true)
-        return null;
-      const messages = chat.store
-        .all("messages", "work_id=? AND role='assistant'", workId)
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .map((message) => ({
-          text: message.text,
-          done: finished(message.id),
-        }));
-      // A request holds this turn only while its run is the session's active run.
-      const live = chat.session();
-      const pending: VoicePending[] = work.status === "waiting" && work.run_id &&
-        live?.activeRunId === work.run_id
-        ? chat.pending()
-          .filter((request) => request.status === "pending" && request.sessionId === id)
-          .map((request) => ({
-            kind: request.kind === "question" ? "question" : "permission",
-            prompt: request.questions?.[0]?.question ?? request.summary,
-            // A question answered by message can be answered aloud; approvals stay in the chat.
-            voice: request.kind === "question" && !request.blocking,
-          }))
-        : [];
-      const accepted = handoffs(workId);
-      return {
-        status: work.status,
-        messages,
-        ...(pending.length ? { pending } : {}),
-        ...(accepted.length ? { handoffs: accepted } : {}),
-      };
+      if (!project) return scoped.get(workId)?.reply ?? null;
+      return updateProject(workId, project);
     },
-    subscribe: (listener) =>
-      chat.store.subscribe((table, key) => {
-        if (table === "messages" || table === "work" || key?.startsWith("message-source:") ||
-            key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:"))
+    subscribe(listener) {
+      listeners.add(listener);
+      const unsubscribe = chat.store.subscribe((_table, key) => {
+        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:"))
           listener();
-      }),
+      });
+      return () => { listeners.delete(listener); unsubscribe(); };
+    },
   };
 }

@@ -334,7 +334,7 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
     }
     if s.media.pending_thumbnail.is_some() { return false; }
     let drafts = s.attachments.entries(&s.page).iter().filter_map(|item| {
-        if let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
+        if !item.has_local_thumbnail() && let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
     });
     let outgoing = s.outbox.entries(&s.page).iter().rev().flat_map(|entry| &entry.attachments);
     let history = s.older_messages.iter().chain(&s.messages).rev().flat_map(|m| &m.photos);

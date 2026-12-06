@@ -73,6 +73,9 @@ export type Selection = {
   runtimeMode?: string;
   scope?: "workspace";
 };
+export type ProjectBotModel = Pick<Selection, "providerId" | "modelId"> & {
+  options?: Record<string, string>;
+};
 export type { Appearance, CompanionColor } from "../../../src/shared/companion.ts";
 export type Theme = "system" | "light" | "dark";
 export type { AppThemeId } from "../../../src/shared/app-themes.ts";
@@ -95,7 +98,7 @@ export type Preferences = {
   /** Offer the predicted next message in an empty composer after Tot replies. */
   promptSuggestions: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
-  projectBotModel?: { providerId: string; modelId: string } | null;
+  projectBotModel?: ProjectBotModel | null;
   /** Shared custom style from the host. */
   themeCss?: string;
   themeCssCanUndo?: boolean;

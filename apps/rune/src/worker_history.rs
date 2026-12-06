@@ -130,13 +130,15 @@ impl<T: Send + 'static> ForegroundRead<T> {
 
 use crate::{
     host::{HistoryCursor, HistoryError, HistoryPage, Host},
-    transcript::Message,
+    transcript::{Message, WorkerDetail},
 };
 
 pub(crate) struct ActivitySegment {
     pub rows: Vec<Message>,
     pub older: Option<HistoryCursor>,
 }
+
+const ACTIVITY_PAGE_SIZE: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct WorkerLog {
@@ -146,13 +148,26 @@ pub(crate) struct WorkerLog {
     pub before: Option<HistoryCursor>,
     pub initialized: bool,
     pub running: bool,
+    pub next_refresh: f64,
+    pub detail: Option<ActivityDetail>,
+    detail_read: ForegroundRead<Result<WorkerDetail, HistoryError>>,
     retained_rows: usize,
     read: ForegroundRead<Result<HistoryPage, HistoryError>>,
+}
+
+pub(crate) struct ActivityDetail {
+    pub id: String,
+    pub content: Option<WorkerDetail>,
+    pub failed: bool,
+    observed_active: bool,
+    next_read: f64,
 }
 
 impl WorkerLog {
     pub fn close(&mut self) {
         self.read.cancel();
+        self.close_detail();
+        self.next_refresh = 0.;
         self.segments.clear();
         self.initialized = false;
         self.running = false;
@@ -176,17 +191,68 @@ impl WorkerLog {
         }, wake);
     }
 
-    pub fn poll(&mut self) -> Option<Result<(), HistoryError>> {
+    pub fn poll(&mut self, pinned: impl Fn(&Message) -> bool) -> Option<Result<(), HistoryError>> {
         let result = self.read.take(|| Err(HistoryError::Other("Could not start the activity read.".into())))?;
         self.initialized = true;
         Some(match result {
-            Ok(page) => { self.insert(page); Ok(()) }
+            Ok(page) => { self.insert(page, pinned); Ok(()) }
             Err(error @ HistoryError::ThreadAccessLost) => Err(error),
             Err(error) => { self.error = Some(error.message()); Ok(()) }
         })
     }
 
-    fn insert(&mut self, page: HistoryPage) {
+    pub fn toggle_detail(&mut self, id: &str) {
+        let close = self.detail.as_ref().is_some_and(|detail| detail.id == id);
+        self.close_detail();
+        if !close {
+            self.detail = Some(ActivityDetail {
+                id: id.to_owned(), content: None, failed: false, observed_active: false, next_read: 0.,
+            });
+        }
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_read.cancel();
+        self.detail = None;
+    }
+
+    pub fn update_detail(&mut self, host: &Host, thread: &str, active: bool, now: f64, wake: Option<Waker>) {
+        let Some(detail) = self.detail.as_mut() else { return };
+        if self.detail_read.is_pending() { return; }
+        let settled = detail.observed_active && !active;
+        if !settled && (now < detail.next_read || !active && !detail.failed && detail.content.is_some()) {
+            return;
+        }
+        detail.observed_active = active;
+        detail.next_read = now + if detail.failed { 5. } else { 1. };
+        let (host, thread, id) = (host.clone(), thread.to_owned(), detail.id.clone());
+        self.detail_read.request_async(async move { host.read_worker_detail(&thread, &id).await }, wake);
+    }
+
+    pub fn poll_detail(&mut self) -> Option<Result<bool, HistoryError>> {
+        let result = self.detail_read.take(|| Err(HistoryError::BackendUnavailable))?;
+        let detail = self.detail.as_mut()?;
+        Some(match result {
+            Ok(content) => {
+                let changed = detail.failed || detail.content.as_ref() != Some(&content);
+                detail.content = Some(content);
+                detail.failed = false;
+                Ok(changed)
+            }
+            Err(error @ HistoryError::ThreadAccessLost) => Err(error),
+            Err(_) => Ok(!std::mem::replace(&mut detail.failed, true)),
+        })
+    }
+
+    pub fn detail_is_active(&self, messages: &[Message], earlier: &[Message]) -> Option<bool> {
+        let target = &self.detail.as_ref()?.id;
+        self.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev())
+            .chain(messages.iter().rev()).chain(earlier.iter().rev())
+            .filter_map(|row| row.worker_activity.as_ref())
+            .find(|step| &step.id == target).map(|step| step.active)
+    }
+
+    fn insert(&mut self, page: HistoryPage, pinned: impl Fn(&Message) -> bool) {
         if page.messages.iter().any(|message| message.worker_order().is_none()) {
             // These hosts do not provide a common ordering key for the two views.
             self.error = Some("This Tot host can’t place activity in the transcript.".into());
@@ -233,25 +299,54 @@ impl WorkerLog {
         segment.rows = prefix;
         self.segments.insert(at, segment);
         if self.before.is_none() {
-            self.trim_tail();
+            self.trim_tail(pinned);
         }
     }
 
-    fn trim_tail(&mut self) {
-        // A running worker must not accumulate a log in memory. Only explicitly
-        // requested older rows increase the amount of history we keep mounted.
+    fn trim_tail(&mut self, pinned: impl Fn(&Message) -> bool) {
         let count = self.segments.iter().map(|segment| segment.rows.len()).sum::<usize>();
-        let mut excess = count.saturating_sub(50 + self.retained_rows);
-        while excess > 0 {
-            let segment = &mut self.segments[0];
-            if excess >= segment.rows.len() {
-                excess -= self.segments.remove(0).rows.len();
-            } else {
-                let Some(position) = segment.rows[excess].worker_position() else { break };
-                segment.older = Some(HistoryCursor::Thread(position));
-                segment.rows.drain(..excess);
-                break;
+        let mut excess = count.saturating_sub(ACTIVITY_PAGE_SIZE + self.retained_rows);
+        if excess == 0 { return; }
+        let detail = self.detail.as_ref().map(|detail| detail.id.as_str());
+        for segment in std::mem::take(&mut self.segments) {
+            let trim = excess.min(segment.rows.len());
+            excess -= trim;
+            if trim == 0 || segment.rows.iter().any(|row| row.worker_position().is_none()) {
+                self.segments.push(segment);
+                continue;
             }
+
+            // Keep at most one extra page around each reading or disclosure anchor.
+            let mut keep = vec![false; trim];
+            let half = ACTIVITY_PAGE_SIZE / 2;
+            for (index, row) in segment.rows.iter().take(trim + half).enumerate() {
+                if pinned(row) || detail.is_some_and(|id| row.id.as_deref() == Some(id)) {
+                    keep[index.saturating_sub(half)..(index + half).min(trim)].fill(true);
+                }
+            }
+            if keep.iter().all(|keep| *keep) {
+                self.segments.push(segment);
+                continue;
+            }
+
+            let mut shown = ActivitySegment { rows: Vec::new(), older: segment.older };
+            let mut gap = false;
+            for (index, row) in segment.rows.into_iter().enumerate() {
+                if !keep.get(index).copied().unwrap_or(true) {
+                    gap = true;
+                    continue;
+                }
+                if gap {
+                    if !shown.rows.is_empty() { self.segments.push(shown); }
+                    shown = ActivitySegment {
+                        rows: Vec::new(),
+                        older: row.worker_position().map(HistoryCursor::Thread),
+                    };
+                    gap = false;
+                }
+                shown.rows.push(row);
+            }
+            if !shown.rows.is_empty() { self.segments.push(shown); }
         }
     }
 }

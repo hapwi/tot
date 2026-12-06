@@ -1,6 +1,7 @@
 use super::{Host, Message, ThreadItem};
-use reqwest::StatusCode;
-use serde::Deserialize;
+use reqwest::{Response, StatusCode, header};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::io::Read;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryCursor {
@@ -38,6 +39,7 @@ pub enum SendPhase {
     Queued,
     Starting,
     Working,
+    Unconfirmed,
     #[serde(other)]
     Unknown,
 }
@@ -76,9 +78,24 @@ struct ThreadWindow {
 }
 
 impl HistoryPage {
-    pub(super) fn from_thread_event(data: &str, project: bool) -> serde_json::Result<Self> {
+    pub(crate) fn from_thread_event(data: &str, project: bool) -> serde_json::Result<Self> {
         serde_json::from_str::<ThreadWindow>(data).map(|window| window.present(project))
     }
+}
+
+async fn history_json<T: DeserializeOwned>(response: Response) -> Result<T, HistoryError> {
+    let gzip = response.headers().get(header::CONTENT_ENCODING)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    let unreadable = || HistoryError::Other("The host returned an unreadable response.".into());
+    let bytes = response.bytes().await.map_err(|_| unreadable())?;
+    let mut decoded = Vec::new();
+    let json = if gzip {
+        flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded).map_err(|_| unreadable())?;
+        decoded.as_slice()
+    } else {
+        bytes.as_ref()
+    };
+    serde_json::from_slice(json).map_err(|_| unreadable())
 }
 
 impl ThreadWindow {
@@ -159,12 +176,39 @@ impl Host {
         }
         Ok(page)
     }
+    pub(crate) async fn read_worker_detail(
+        &self, thread: &str, item: &str,
+    ) -> Result<crate::transcript::WorkerDetail, HistoryError> {
+        #[derive(Deserialize)]
+        struct Response { detail: Option<crate::transcript::WorkerDetail> }
+
+        let mut request = self.history_client.get(self.origin.join("/api/worker-activity").unwrap())
+            .header("accept", "application/json").header("origin", &self.request_origin)
+            .query(&[("threadId", thread), ("itemId", item)]);
+        if !self.token.is_empty() { request = request.bearer_auth(&self.token); }
+        if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
+        let response = request.send().await.map_err(|_| HistoryError::BackendUnavailable)?;
+        let status = response.status();
+        let instance_matches = self.instance.is_empty() || response.headers().get("x-tot-instance")
+            .and_then(|value| value.to_str().ok()) == Some(self.instance.as_str());
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            || status.is_success() && !instance_matches {
+            return Err(HistoryError::ThreadAccessLost);
+        }
+        if status == StatusCode::NOT_FOUND { return Ok(Default::default()); }
+        if !status.is_success() { return Err(HistoryError::BackendUnavailable); }
+        let body: Response = response.json().await
+            .map_err(|_| HistoryError::Other("The host returned unreadable activity details.".into()))?;
+        Ok(body.detail.unwrap_or_default())
+    }
+
     pub(crate) async fn read_thread(
         &self, id: &str, project: bool, before: Option<&HistoryCursor>,
         environment: Option<&str>, message_id: Option<&str>, messages_first: bool,
     ) -> Result<HistoryPage, HistoryError> {
         let mut request = self.history_client.get(self.origin.join("/api/agent").unwrap())
-            .header("accept", "application/json").header("origin", &self.request_origin)
+            .header("accept", "application/json").header(header::ACCEPT_ENCODING, "gzip")
+            .header("origin", &self.request_origin)
             .query(&[("threadId", id)]);
         if !self.token.is_empty() { request = request.bearer_auth(&self.token); }
         if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
@@ -192,7 +236,7 @@ impl Host {
             return Err(HistoryError::ThreadAccessLost);
         }
         if !status.is_success() {
-            let body = response.json::<serde_json::Value>().await.ok();
+            let body = history_json::<serde_json::Value>(response).await.ok();
             if status == StatusCode::SERVICE_UNAVAILABLE && instance_matches
                 && body.as_ref().is_some_and(|body| body["code"] == "conversation-backend-unavailable") {
                 return Err(HistoryError::BackendUnavailable);
@@ -204,8 +248,7 @@ impl Host {
                 });
             return Err(detail.unwrap_or_else(|| format!("The host returned {status}.")).into());
         }
-        let window: ThreadWindow = response.json().await
-            .map_err(|_| "The host returned an unreadable response.".to_owned())?;
+        let window: ThreadWindow = history_json(response).await?;
         let page = window.present(project);
         if before.is_some() && before == page.older.as_ref() {
             return Err("The host returned the same history page. Try again.".to_owned().into());

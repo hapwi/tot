@@ -905,10 +905,11 @@ pub struct ModelSettingChoice {
 impl ModelSetting {
     /// The provider's reasoning choice, including the ACP thought-level option.
     pub fn is_reasoning(&self) -> bool {
-        let name = format!("{} {}", self.id, self.label).to_lowercase();
+        let name = format!("{} {}", self.id, self.label).to_lowercase().replace(['_', '-'], " ");
         self.kind == "select" && !self.options.is_empty()
             && (name.contains("effort") || name.contains("reason")
-                || matches!(self.id.as_str(), "thought_level" | "thinkingLevel" | "thinking_level"))
+                || ["thought level", "thinking level", "thoughtlevel", "thinkinglevel"]
+                    .iter().any(|pattern| name.contains(pattern)))
     }
 
     pub fn choice_label(&self, value: &Value) -> Option<&str> {
@@ -1641,6 +1642,21 @@ pub struct HostUpdateView {
     pub reason: Option<String>,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
+    #[serde(default)]
+    pub(crate) blocking_decision: Option<HostUpdateDecision>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostUpdateDecision {
+    pub environment_id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub bot_id: String,
+    pub thread_id: String,
+    pub thread_title: String,
+    pub request_id: String,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -655,6 +655,7 @@ export interface T3Tools {
       runLimit?: number | null;
       textOffset?: number | null;
       threadId: string;
+      workerDetail?: true;
       view?: "messages" | "activity" | "project-conversation" | "worker-progress" | "worker-messages" | null;
     };
     output: {
@@ -701,6 +702,17 @@ export interface T3Tools {
           preview?: string;
           detail?: string;
           outcome?: "no_matches" | "recovered" | "declined";
+          inputHidden?: true;
+          command?: true;
+          thought?: "summary" | "thinking";
+        };
+        workerDetail?: {
+          label: string;
+          state: "visible" | "hidden" | "empty" | "unavailable" | "waiting";
+          text?: string;
+          truncated?: boolean;
+          redacted?: boolean;
+          live?: true;
         };
         visibility: "local" | "inherited" | "synthetic";
         [key: string]: unknown;

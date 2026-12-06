@@ -1,4 +1,3 @@
-import { groupTool } from "./groups.ts";
 import { projectWorkerDetails } from "../shared/project-worker-details.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
@@ -233,11 +232,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionUnsubscribe;
   nativeMcp;
   personaCollaboration;
-  createGroup?: (id: string, text: string, input: Record<string, unknown>) => unknown;
   personaTot;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
   projectWorkFeed?: ProjectWorkFeed;
+  voiceLookupAllowed?: (threadId: string) => boolean;
   private projectWorkRead: { environment: string; attempt: Promise<ProjectWorkView | null> } | null = null;
   hostFleet?: TotHostFleet;
   /** Delivers a /command message to its Act As persona's own thread. */
@@ -3915,6 +3914,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const held = this.store.get(`stop:${id}`) ||
       (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
       (stopTarget && this.store.get(`stopped-run:${stopTarget}`));
+    if (!held && work.status === "recovering" && input?.phase === "uncertain" && !runId)
+      return { id, working: false, phase: "unconfirmed" };
     const working = ["sending", "running"].includes(work.status) && !held &&
       !["terminal", "rejected"].includes(input?.phase ?? "") &&
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
@@ -3922,7 +3923,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // A proposed steer target is not this message's run until native intake binds it.
     const phase = run?.status === "running" ? "working"
       : run?.status === "starting" || run?.status === "preparing" ? "starting"
-      : run?.status === "queued" || (!input && intake?.delivery === "pending") ? "queued"
+      : run?.status === "queued" || (intake?.delivery === "pending" && (!input || input.delivery === "queue")) ? "queued"
       : "received";
     return { id, working, phase };
   }
@@ -4347,6 +4348,30 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
       const child = claims.threadId !== session.threadId;
+      if (claims.threadId.startsWith("tot-voice-call:") &&
+          (body.method === "tools/list" || body.method === "tools/call")) {
+        const guard = this.nativeMcp.invocationGuard(claims);
+        const assertVoice = () => {
+          guard();
+          if (!this.voiceLookupAllowed?.(claims.threadId))
+            throw new Error("The voice call ended or its lookup permissions changed.");
+        };
+        assertVoice();
+        const names = new Set(["t3_project_list"]);
+        if (body.method === "tools/list") {
+          const tools = (await this.nativeMcp.catalog(claims)).filter((tool) => names.has(tool.name));
+          assertVoice();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools } });
+        }
+        const { name, arguments: args } = body.params ?? {};
+        if (!name || !names.has(name) || (args != null && !isRecord(args)))
+          throw new Error("Live voice lookup tools are read-only. Continue other actions explicitly in Main.");
+        const projection = await this.nativeMcp.childScope(claims, true);
+        const result = await this.nativeMcp.childCall(claims, name, args ?? {}, {
+          claims, projection, assertCurrent: assertVoice,
+        });
+        return reply(200, { jsonrpc: "2.0", id: body.id, result });
+      }
       const invocationInput =
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)
@@ -4533,7 +4558,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .map(projectTool),
                   requestTool,
                   projectEvidenceTool,
-                  ...(this.createGroup ? [groupTool] : []),
                   projectWorkerControlTool,
                   ...threadWatchTools,
                   ...hostTools,
@@ -4952,18 +4976,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             sourceWorkId: work.id,
             coordinatorRunId: run.id,
           };
-          if (params.name === groupTool.name && this.createGroup) {
-            assertInvocation();
-            if (input.kind !== "user" || input.runId !== run.id ||
-                !isRecord(params.arguments))
-              throw new Error("A current user-authored request must authorize creating a group.");
-            this.source(binding).assertCurrent();
-            const value = this.createGroup(work.id, work.request, params.arguments);
-            return reply(200, {
-              jsonrpc: "2.0", id: body.id,
-              result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },
-            });
-          }
           if (
             params.name !== "task_status" &&
             this.store.get(`work-kind:${work.id}`) === "request-control"

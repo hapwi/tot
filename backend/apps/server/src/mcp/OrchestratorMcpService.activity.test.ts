@@ -279,6 +279,10 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
                 ? (projection.thread as unknown as OrchestrationV2ThreadShell)
                 : null,
             ),
+          getRunCount: (threadId) =>
+            threadId === parentThreadId
+              ? Effect.succeed(projection.runs.length)
+              : Effect.die(`unexpected thread ${threadId}`),
           getProjectThreadRecords: (input) =>
             input.threadId === parentThreadId
               ? Effect.succeed(projection)
@@ -355,6 +359,10 @@ it("readThread prefers waiting activity status over a newer cancelled queued run
                 ? (projection.thread as unknown as OrchestrationV2ThreadShell)
                 : null,
             ),
+          getRunCount: (threadId) =>
+            threadId === parentThreadId
+              ? Effect.succeed(projection.runs.length)
+              : Effect.die(`unexpected thread ${threadId}`),
           getProjectThreadRecords: (input) =>
             input.threadId === parentThreadId
               ? Effect.succeed(projection)
@@ -471,6 +479,11 @@ it("taskStatus returns task.providerInstanceId rather than the driver kind", asy
           getThreadRecords: (threadId) => {
             if (threadId === parentThreadId) return Effect.succeed(parentProjection);
             if (threadId === childThreadId) return Effect.succeed(childProjection);
+            return Effect.die(`unexpected thread ${threadId}`);
+          },
+          getRunCount: (threadId) => {
+            if (threadId === parentThreadId) return Effect.succeed(parentProjection.runs.length);
+            if (threadId === childThreadId) return Effect.succeed(childProjection.runs.length);
             return Effect.die(`unexpected thread ${threadId}`);
           },
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
@@ -598,10 +611,25 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                     startedAt: now, completedAt: now, updatedAt: now,
                   },
                 },
-              ] : foreignProjection(threadId).visibleTurnItems,
+                {
+                  position: 2, visibility: "local" as const, sourceThreadId: threadId,
+                  sourceItemId: TurnItemId.make("safe-check"),
+                  item: {
+                    type: "command_execution" as const, id: TurnItemId.make("safe-check"), threadId,
+                    runId: null, ordinal: 2, status: "failed" as const, nodeId: null, nativeItemRef: null,
+                    providerThreadId: null, providerTurnId: null, parentItemId: null,
+                    title: "SECRET_TITLE", input: "cargo test --locked", output: "tests failed\nAPI_TOKEN=fixture-private",
+                    exitCode: 101, startedAt: now, completedAt: now, updatedAt: now,
+                  },
+                },
+              ].filter((row) => !options.itemId || row.sourceItemId === options.itemId) : foreignProjection(threadId).visibleTurnItems,
               totalItems: 1,
               hasMore: false,
             }),
+          getRunCount: (threadId) =>
+            threadId === foreignThreadId || threadId === projectBotId
+              ? Effect.succeed(foreignProjection(threadId).runs.length)
+              : Effect.succeed(0),
           getProjectThreadRecords: (input) =>
             (input.threadId === foreignThreadId || input.threadId === projectBotId) &&
             input.projectId === foreignProjectId
@@ -652,13 +680,28 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     expect(foreign.thread.projectId).toBe(foreignProjectId);
     expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
     const progress = yield* service.readThread(makeScope(), { threadId: foreignThreadId, view: "worker-progress" });
-    expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1"]);
+    expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1", "Exit code 101"]);
     expect(progress.items[1]).toMatchObject({
       title: "Run script", workerProgress: true, status: "failed",
-      workerContext: { preview: "node --test worker.test.ts …" },
+      workerContext: { preview: "node --test test/worker.test.ts …" },
     });
     expect(JSON.stringify(progress)).not.toContain("SECRET_");
     expect(foreign.items.every((item) => item.workerContext === undefined)).toBe(true);
+    expect(progress.items.every((item) => item.workerDetail === undefined)).toBe(true);
+    const detail = {
+      threadId: foreignThreadId, view: "worker-progress" as const, workerDetail: true as const,
+      itemId: TurnItemId.make("safe-check"),
+    };
+    const denied = yield* service.readThread(makeScope(), detail).pipe(Effect.flip);
+    expect(denied.code).toBe("invalid_request");
+    const client = { ...makeScope(), thread: undefined };
+    const exact = yield* service.readThread(client, detail);
+    expect(exact.items).toHaveLength(1);
+    expect(exact.items[0]?.workerDetail).toEqual({
+      label: "Output", state: "visible", text: "tests failed\nAPI_TOKEN=[redacted]", truncated: false, redacted: true,
+    });
+    const hidden = yield* service.readThread(client, { ...detail, itemId: TurnItemId.make("command-1") });
+    expect(hidden.items[0]?.workerDetail).toEqual({ label: "Output", state: "hidden" });
     const conversation = yield* service.readThread(makeScope(), {
       threadId: projectBotId, view: "worker-progress",
     }).pipe(Effect.flip);

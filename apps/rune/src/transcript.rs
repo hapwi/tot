@@ -132,18 +132,30 @@ pub fn size_label(bytes: u64) -> String {
 pub(crate) struct WorkerActivity {
     pub id: String,
     pub title: &'static str,
+    pub kind: WorkerActivityKind,
     pub status: &'static str,
     pub active: bool,
     pub exit_code: Option<i32>,
     pub context: WorkerContext,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkerActivityKind { Command, Tool, Web, File, Thought, Error, Event }
+
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct WorkerContext {
     pub preview: Option<String>,
     pub detail: Option<String>,
+    pub input_hidden: Option<bool>,
+    command: Option<bool>,
+    thought: Option<WorkerThought>,
     outcome: Option<WorkerOutcome>,
 }
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum WorkerThought { Summary, Thinking, #[serde(other)] Unknown }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -155,9 +167,42 @@ enum WorkerOutcome {
     Unknown,
 }
 
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkerDetailState {
+    Visible, Hidden, Empty, Waiting,
+    #[default]
+    Unavailable,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+pub(crate) struct WorkerDetail {
+    pub label: Option<String>,
+    #[serde(default)]
+    pub state: WorkerDetailState,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub redacted: bool,
+}
+
 impl WorkerActivity {
     fn from_item(item: &ThreadItem) -> Option<Self> {
         if !item.worker_progress { return None; }
+        let context = item.worker_context.clone().unwrap_or_default();
+        let kind = match item.kind.as_deref()? {
+            "command_execution" => WorkerActivityKind::Command,
+            "dynamic_tool" if context.command == Some(true) => WorkerActivityKind::Command,
+            "dynamic_tool" => WorkerActivityKind::Tool,
+            "web_search" => WorkerActivityKind::Web,
+            "file_search" | "file_change" => WorkerActivityKind::File,
+            "reasoning" => WorkerActivityKind::Thought,
+            "error" => WorkerActivityKind::Error,
+            _ => WorkerActivityKind::Event,
+        };
         let title = match (item.kind.as_deref()?, item.title.as_deref()?) {
             ("command_execution" | "dynamic_tool", "Command") => "Command",
             ("command_execution" | "dynamic_tool", "Git command") => "Git command",
@@ -178,9 +223,22 @@ impl WorkerActivity {
             ("error", "Provider error") => "Provider error",
             ("subagent", "Subagent") => "Subagent",
             ("todo_list" | "proposed_plan", "Plan update") => "Plan update",
+            ("reasoning", "Reasoning summary") if context.thought == Some(WorkerThought::Summary) => "Reasoning summary",
+            ("reasoning", "Thinking") if context.thought == Some(WorkerThought::Thinking) => "Thinking",
+            ("approval_request", _) => "Approval request",
+            ("user_input_request", _) => "Question",
+            ("checkpoint", _) => "Checkpoint",
+            ("run_interrupt_request", _) => "Stop requested",
+            ("run_interrupt_result", _) => "Stop result",
+            ("system_notice", _) => "System notice",
+            ("notification", _) => "Notification",
+            ("compaction", _) => "Context compacted",
+            ("handoff", _) => "Handoff",
+            ("fork", _) => "Thread forked",
+            ("thread_created", _) => "Thread created",
+            ("secret_request", _) => "Secret requested",
             _ => return None,
         };
-        let context = item.worker_context.clone().unwrap_or_default();
         let (status, active) = match (item.status.as_deref(), &context.outcome) {
             (Some("running"), _) => ("Running", true),
             (Some("pending"), _) => ("Pending", true),
@@ -198,7 +256,7 @@ impl WorkerActivity {
             item.text.as_deref()?.strip_prefix("Exit code ")?.parse().ok()
         }).flatten();
         let id = item.item_id.as_ref().and_then(Value::as_str).unwrap_or_default().into();
-        Some(Self { id, title, status, active, exit_code, context })
+        Some(Self { id, title, kind, status, active, exit_code, context })
     }
 }
 

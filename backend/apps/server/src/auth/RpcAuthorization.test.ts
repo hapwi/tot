@@ -223,7 +223,7 @@ it("requires operate permission for tool updates even alongside a read-only chec
 });
 
 describe("RPC scope middleware", () => {
-  it.effect("requires Groups access for isolated group reply projections", () =>
+  it.effect("keeps retired shared conversation projections inaccessible", () =>
     Effect.gen(function* () {
       const method = ORCHESTRATION_V2_WS_METHODS.getThreadProjection;
       const group = WsRpcGroup.omit(...[...WsRpcGroup.requests.keys()].filter(
@@ -234,7 +234,7 @@ describe("RPC scope middleware", () => {
         RpcAuthorization.layer([AuthOrchestrationReadScope], true),
       )));
       const rejected = yield* client[method]({ threadId: ThreadId.make("tot-group:fixture") }).pipe(Effect.flip);
-      expect(rejected).toMatchObject({ message: "Open this conversation through Groups in Tot." });
+      expect(rejected).toMatchObject({ message: "This conversation is unavailable." });
     }),
   );
 

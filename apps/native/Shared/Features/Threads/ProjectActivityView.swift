@@ -93,6 +93,7 @@ struct ActivityDrawerRow<Content: View>: View {
 struct ProjectActivityView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.conversationTheme) private var theme
+    @State private var settledWorkers: [PersonaActivity.SettledWorker]?
     @Environment(TotStore.self) private var store
     let group: ProjectActivity
     var openChannel: ((TotStore.PhoneChannel) -> Void)? = nil
@@ -107,8 +108,10 @@ struct ProjectActivityView: View {
         let main = bot?.mainProjectThread
         let channel = bot.flatMap { store.phoneChannel(forProjectBot: $0.id) }
         let known = Set(threads.map(\.id) + shown.agents.map(\.threadId))
-        let retained = bot?.workers.filter { !known.contains($0.id) } ?? []
-        let tracked = known.union(retained.map(\.id))
+        let snoozed = bot?.workers.filter { $0.snooze != nil } ?? []
+        let snoozedIds = Set(snoozed.map(\.id))
+        let retained = bot?.workers.filter { !known.contains($0.id) && !snoozedIds.contains($0.id) } ?? []
+        let tracked = known.union(retained.map(\.id)).union(snoozedIds)
         let extraWorkers = channel.map { store.composerActivity(channel: $0).workers.filter {
             $0.environmentId == shown.environmentId && !tracked.contains($0.threadId)
         } } ?? []
@@ -116,6 +119,7 @@ struct ProjectActivityView: View {
             threads.map { $0.reference(title: $0.title ?? shown.project ?? "Project bot", environment: environment) }
         } ?? []
         let references = botReferences + shown.agents.map { reference($0, in: shown) } + extraWorkers
+        let history = settledWorkers?.filter { !tracked.contains($0.id) } ?? []
         ActivityDrawerContent {
             ActivityDrawerCard {
                 if let bot {
@@ -144,7 +148,7 @@ struct ProjectActivityView: View {
                         }
                     }
                 }
-                ForEach(shown.agents) { agent in
+                ForEach(shown.agents.filter { !snoozedIds.contains($0.threadId) }) { agent in
                     NavigationLink(value: reference(agent, in: shown)) {
                         ActivityDrawerRow { ProjectWorkerRow(agent) }
                     }.buttonStyle(.plain)
@@ -173,7 +177,28 @@ struct ProjectActivityView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if team && shown.agents.isEmpty && retained.isEmpty && extraWorkers.isEmpty {
+            if let environment = shown.environmentId, !snoozed.isEmpty {
+                ActivityDrawerCard {
+                    SnoozedWorkerHeading()
+                    ForEach(snoozed) { worker in
+                        NavigationLink(value: worker.reference(environment: environment, project: shown.project)) {
+                            ActivityDrawerRow { ProjectWorkerRow(worker) }
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            if team, let environment = shown.environmentId, !history.isEmpty {
+                ActivityDrawerCard {
+                    DisclosureGroup("Settled \(history.count)") {
+                        ForEach(history) { worker in
+                            NavigationLink(value: worker.reference(environment: environment, project: shown.project)) {
+                                ActivityDrawerRow { ProjectWorkerRow(worker) }
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 10).padding(.vertical, 8)
+                }
+            }
+            if team && shown.agents.isEmpty && retained.isEmpty && extraWorkers.isEmpty && snoozed.isEmpty && history.isEmpty {
                 Text("No project workers")
                     .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
             } else if current == nil && !team {
@@ -182,6 +207,12 @@ struct ProjectActivityView: View {
             }
         }
         .navigationTitle(team ? "Project team" : group.project ?? "Project activity").inlineNavigationTitle()
+        .task(id: team ? bot?.id : nil) {
+            settledWorkers = nil
+            if team, let bot, let environment = shown.environmentId {
+                settledWorkers = await store.phoneSettledWorkers(botId: bot.id, environment: environment)
+            }
+        }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .workerActionDialog(action: $action)
@@ -207,6 +238,7 @@ struct ProjectWorkerRow: View {
     let driver, model, reasoning: String?
     let running: Bool
     let started, ended: Date?
+    let snoozeDetail: String?
 
     init(_ agent: Agent) {
         title = agent.title
@@ -217,6 +249,7 @@ struct ProjectWorkerRow: View {
         running = agent.isExecuting && agent.attention == nil
         started = Self.date(agent.startedAt)
         ended = nil
+        snoozeDetail = nil
     }
 
     init(_ worker: PersonaActivity.Worker) {
@@ -229,6 +262,7 @@ struct ProjectWorkerRow: View {
             && worker.attention == nil && worker.paused != true
         started = worker.timing.map { Date(timeIntervalSince1970: $0.startMs / 1000) } ?? Self.date(worker.startedAt)
         ended = worker.timing?.endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+        snoozeDetail = worker.snooze?.detail
     }
 
     init(_ worker: WorkerReference) {
@@ -240,6 +274,19 @@ struct ProjectWorkerRow: View {
         reasoning = worker.reasoningLabel
         started = nil
         ended = nil
+        snoozeDetail = nil
+    }
+
+    init(_ worker: PersonaActivity.SettledWorker) {
+        title = worker.title
+        status = worker.statusLabel
+        driver = worker.driverKind
+        model = worker.model
+        reasoning = nil
+        running = false
+        started = nil
+        ended = nil
+        snoozeDetail = nil
     }
 
     private static func date(_ value: String?) -> Date? {
@@ -269,6 +316,9 @@ struct ProjectWorkerRow: View {
                         .frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(status)
                 }.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                if let snoozeDetail {
+                    Text(snoozeDetail).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                }
             }
             Spacer(minLength: 4)
             if let started, let ended {
@@ -284,6 +334,18 @@ struct ProjectWorkerRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct SnoozedWorkerHeading: View {
+    @Environment(\.conversationTheme) private var theme
+
+    var body: some View {
+        Text("Snoozed").font(.tot(.footnote, weight: .medium))
+            .foregroundStyle(theme.mutedForeground)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

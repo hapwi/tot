@@ -1,4 +1,4 @@
-import { isWorkerProgressItem, workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
+import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
@@ -747,6 +747,7 @@ function threadDetail(
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  runCount = projection.runs.length,
 ): OrchestratorMcpThreadDetail {
   const latest = ThreadManagementService.latestRun(projection);
   const active = ThreadManagementService.latestActiveRun(projection);
@@ -776,7 +777,7 @@ function threadDetail(
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
-    runCount: projection.runs.length,
+    runCount,
     itemCount,
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
@@ -884,6 +885,7 @@ function senderTitle(text: string | null) {
 
 function timelineItem(input: {
   readonly workerProgress?: boolean;
+  readonly workerDetail?: boolean;
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
@@ -907,6 +909,8 @@ function timelineItem(input: {
   const item = input.row.item;
   const senderId = item.type === "user_message" ? recordedSender(message) : undefined;
   const progress = input.workerProgress && workerProgressDescription(item);
+  const detail = progress && input.workerDetail && input.row.visibility === "local"
+    ? workerProgressDetail(item) : undefined;
   const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(item);
   const explicitProjectReply = item.type === "assistant_message" && input.projectCoordination &&
     raw?.startsWith(PROJECT_UPDATE_PREFIX);
@@ -940,6 +944,7 @@ function timelineItem(input: {
     status: progress ? progress.status : item.status,
     title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
     ...(progress ? { workerProgress: true as const, ...(progress.context ? { workerContext: progress.context } : {}) } : {}),
+    ...(detail ? { workerDetail: detail } : {}),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
@@ -1237,7 +1242,14 @@ const make = Effect.gen(function* () {
       : Effect.void;
   };
 
-  const loadReadableThread = (scope: McpInvocationScope, threadId: ThreadId, workerMessages = false) =>
+  const loadReadableThread = (
+    scope: McpInvocationScope,
+    threadId: ThreadId,
+    options?: {
+      readonly recentRunLimit?: number;
+      readonly keepRunIds?: ReadonlyArray<RunId>;
+    },
+  ) =>
     Effect.gen(function* () {
       const { parent } = yield* loadCaller(scope);
       const shell = yield* threadManagement
@@ -1246,13 +1258,31 @@ const make = Effect.gen(function* () {
       if (shell === null || shell.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} is no longer available.`);
       }
-      const compact = workerMessages && parent === undefined;
-      const target = yield* threadManagement
-        .getProjectThreadRecords({ projectId: shell.projectId, threadId },
-          compact ? ["runs", "runtimeRequests"] : ["runs", "runtimeRequests", "contextTransfers"],
-          compact ? { runtimeRequestStatuses: ["pending"] } : undefined)
-        .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target: compact ? { ...target, contextTransfers: [] } : target, shell } as const;
+      const recentRunLimit = options?.recentRunLimit;
+      const [target, runCount] = yield* Effect.all([
+        threadManagement
+          .getProjectThreadRecords(
+            { projectId: shell.projectId, threadId },
+            ["runs", "runtimeRequests"],
+            {
+              runtimeRequestStatuses: ["pending"],
+              ...(recentRunLimit === undefined ? {} : { recentRunLimit }),
+              ...(options?.keepRunIds?.length ? { runIds: options.keepRunIds } : {}),
+            },
+          )
+          .pipe(Effect.mapError(threadManagementFailure)),
+        recentRunLimit === undefined
+          ? Effect.succeed<number | undefined>(undefined)
+          : threadManagement
+              .getRunCount(threadId)
+              .pipe(Effect.mapError(threadManagementFailure)),
+      ]);
+      return {
+        parent,
+        target: { ...target, contextTransfers: [] as ReadonlyArray<OrchestrationV2ContextTransfer> },
+        shell,
+        runCount: runCount ?? target.runs.length,
+      } as const;
     });
 
   const loadProviders = providerRegistry.getProviders;
@@ -2696,7 +2726,18 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const view = input.view ?? "messages";
         const workerView = view === "worker-progress" || view === "worker-messages";
-        const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId, view === "worker-messages");
+        if (input.workerDetail && (scope.thread !== undefined || view !== "worker-progress" ||
+            input.itemId === undefined || input.attemptRunId !== undefined))
+          return yield* failure("invalid_request", "Choose one worker activity item in the client.");
+        const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
+        const { parent, target, shell, runCount } = yield* loadReadableThread(
+          scope,
+          input.threadId,
+          {
+            recentRunLimit: Math.max(runLimit, 1),
+            ...(input.attemptRunId === undefined ? {} : { keepRunIds: [input.attemptRunId] }),
+          },
+        );
         const attemptRun = input.attemptRunId === undefined ? undefined :
           target.runs.find((candidate) => candidate.id === input.attemptRunId);
         if (input.attemptRunId !== undefined && attemptRun === undefined)
@@ -2726,10 +2767,13 @@ const make = Effect.gen(function* () {
             ...(input.beforeItemId === undefined ? {} : { beforeItemId: input.beforeItemId }),
             limit,
             view,
+            ...(input.workerDetail ? { workerDetail: true as const } : {}),
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
           })
           .pipe(Effect.mapError(threadManagementFailure));
-        const page = view === "worker-progress" ? timeline.items.filter(isWorkerProgressItem) : timeline.items;
+        const page = view === "worker-progress" ? timeline.items.filter((row) =>
+          isWorkerProgressItem(row) && (!input.workerDetail || row.visibility === "local" &&
+            row.sourceThreadId === input.threadId && workerProgressDescription(row.item) !== null)) : timeline.items;
         const mergeNotices = view === "project-conversation"
           ? page.flatMap(({ item }) => isMergeNotice(item) ? [item] : [])
           : [];
@@ -2747,7 +2791,25 @@ const make = Effect.gen(function* () {
           ),
           { concurrency: 4 },
         ).pipe(Effect.map((rows) => rows.flat())));
-        const runsById = new Map(mergeNotices.length ? target.runs.map((run) => [run.id, run]) : []);
+        const loadedRunsById = new Map(target.runs.map((run) => [run.id, run]));
+        const ensureRunsLoaded = (ids: ReadonlyArray<RunId>) => {
+          const missing = [...new Set(ids.filter((id) => !loadedRunsById.has(id)))];
+          if (missing.length === 0) return Effect.succeed(loadedRunsById);
+          return threadManagement
+            .getThreadRecords(target.thread.id, ["runs"], { runIds: missing })
+            .pipe(
+              Effect.mapError(threadManagementFailure),
+              Effect.map(({ runs }) => {
+                for (const run of runs) loadedRunsById.set(run.id, run);
+                return loadedRunsById;
+              }),
+            );
+        };
+        const runsById = mergeNotices.length
+          ? yield* ensureRunsLoaded(
+              mergeNotices.flatMap((notice) => (notice.runId === null ? [] : [notice.runId])),
+            )
+          : loadedRunsById;
         const mergesByItem = new Map(mergeNotices.flatMap((notice) => {
           const pulls = mergedPullRequests(notice, shell, mergeTasks, mergeWorkers);
           if (!pulls.length) return [];
@@ -2826,9 +2888,9 @@ const make = Effect.gen(function* () {
             const { messages } = yield* threadManagement.getThreadRecords(target.thread.id, ["messages"], {
               messageRunIds: replyRuns, messageRoles: ["user"],
             }).pipe(Effect.mapError(threadManagementFailure));
-            const origins = new Map(target.runs.map((run) => [run.id, run.userMessageId]));
+            const replyRunMap = yield* ensureRunsLoaded(replyRuns);
             for (const message of messages)
-              if (message.runId !== null && message.id === origins.get(message.runId) &&
+              if (message.runId !== null && message.id === replyRunMap.get(message.runId)?.userMessageId &&
                   projectWorkerUpdateKind(message) === "coordination")
                 projectInputs.set(message.runId, { firstUserAt: Infinity });
             for (const message of messages) {
@@ -2839,15 +2901,22 @@ const make = Effect.gen(function* () {
           }
         }
         const taskIds = new Set<NodeId>();
+        let targetWithPageRuns = target;
         if (
           parent !== undefined &&
           target.thread.lineage.parentThreadId === parent.thread.id &&
           target.thread.lineage.relationshipToParent === "subagent"
         ) {
+          const pageRunMap = yield* ensureRunsLoaded(
+            [...returnedRunIds].filter((id): id is RunId => id !== null),
+          );
+          if (pageRunMap.size > target.runs.length) {
+            targetWithPageRuns = { ...target, runs: [...pageRunMap.values()] };
+          }
           const originalId = target.thread.forkedFrom?.type === "node"
             ? target.thread.forkedFrom.nodeId
             : undefined;
-          for (const run of target.runs) {
+          for (const run of targetWithPageRuns.runs) {
             if (!returnedRunIds.has(run.id)) continue;
             const taskId = run.delegatedTaskId ?? originalId;
             if (taskId !== undefined) taskIds.add(taskId);
@@ -2856,7 +2925,7 @@ const make = Effect.gen(function* () {
         const tasks = parent === undefined || taskIds.size === 0
           ? []
           : directAppOwnedChildTasks(
-              yield* loadTasks(parent.thread.id, [...taskIds]), target, returnedRunIds,
+              yield* loadTasks(parent.thread.id, [...taskIds]), targetWithPageRuns, returnedRunIds,
             );
         if (
           parent !== undefined &&
@@ -2865,9 +2934,13 @@ const make = Effect.gen(function* () {
           input.attemptRunId === undefined &&
           (input.textOffset ?? 0) === 0
         ) {
+          const { contextTransfers } = yield* threadManagement
+            .getThreadRecords(target.thread.id, ["contextTransfers"])
+            .pipe(Effect.mapError(threadManagementFailure));
+          const targetWithTransfers = { ...targetWithPageRuns, contextTransfers };
           for (const task of tasks) {
-            const transfer = taskResultTransfer(parent.thread.id, target, task);
-            const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
+            const transfer = taskResultTransfer(parent.thread.id, targetWithTransfers, task);
+            const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(targetWithTransfers, task)?.id;
             const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
             const resultRecords = yield* threadManagement
               .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
@@ -2882,7 +2955,7 @@ const make = Effect.gen(function* () {
                 parentThreadId: parent.thread.id,
                 page,
                 task,
-                target: { ...target, ...resultRecords },
+                target: { ...targetWithTransfers, ...resultRecords },
                 maxChars,
               })
             ) {
@@ -2898,10 +2971,10 @@ const make = Effect.gen(function* () {
         }
         return {
           ...(nativeAttemptReceipts ? { nativeAttemptReceipts } : {}),
-          thread: threadDetail(target, timeline.totalItems, shell, yield* Clock.currentTimeMillis),
+          thread: threadDetail(target, timeline.totalItems, shell, yield* Clock.currentTimeMillis, runCount),
           recentRuns: target.runs
             .toSorted((left, right) => right.ordinal - left.ordinal)
-            .slice(0, input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT)
+            .slice(0, runLimit)
             .map(threadRun),
           ...(timeline.earlierConversation && {
             earlierConversation: timelineItem({
@@ -2914,6 +2987,7 @@ const make = Effect.gen(function* () {
             return timelineItem({
               row,
               workerProgress: workerView,
+              ...(input.workerDetail ? { workerDetail: true } : {}),
               ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,

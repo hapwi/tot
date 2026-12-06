@@ -207,7 +207,13 @@ impl Controller {
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .status()
-                    .map_err(|_| "Could not open the verified AppImage.")?;
+                    .map_err(|error| {
+                        if !staged.staged_payload.exists() {
+                            "The verified AppImage is no longer available. Prepare the update again.".into()
+                        } else {
+                            format!("Could not open the verified AppImage ({error}).")
+                        }
+                    })?;
                 if !status.success() {
                     return Err("Could not extract the verified host files.".into());
                 }

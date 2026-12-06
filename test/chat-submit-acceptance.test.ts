@@ -75,6 +75,14 @@ test("Main Tot reports the exact send phase while an unrelated turn is running",
   store.set(`chat-run:${session.id}:${previous}`, { ...running, status: "completed" });
   assert.equal(receipt()?.phase, "received", "the previous run does not settle this request");
 
+  store.set(`provider-input:${id}`, { ...input, delivery: "queue" });
+  store.set(`chat-intake:${id}`, { delivery: "pending" });
+  assert.equal(receipt()?.phase, "queued", "an explicit queue admission remains queued while dispatching");
+  store.set(`provider-input:${id}`, { ...input, phase: "uncertain" });
+  store.put("work", { ...work, status: "recovering" });
+  assert.deepEqual(receipt(), { id, working: false, phase: "unconfirmed" });
+  store.put("work", work);
+
   store.set(`provider-input:${id}`, { ...input, phase: "accepted", runId });
   for (const [status, phase] of [
     ["queued", "queued"], ["preparing", "starting"], ["starting", "starting"],

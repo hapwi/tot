@@ -1,6 +1,6 @@
 import { ownerRequestId } from "../request-owner.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
-import type { ChatProjection } from "./contracts.ts";
+import type { ChatProjection, ChatRuntimeRequest } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { Store } from "../store.ts";
 
@@ -16,6 +16,23 @@ export type UpdatePause = {
   observedAt: string;
   runs: { threadId: string; runId: string }[];
 };
+
+export function blockingUpdateDecision(request: ChatRuntimeRequest) {
+  return request.status === "pending" &&
+    request.kind !== "dynamic_tool_call" &&
+    !(request.kind === "user_input" && request.responseCapability.type === "message");
+}
+
+export function updateDecisionError(
+  projection: ChatProjection,
+  environmentId: string,
+  request: ChatRuntimeRequest,
+) {
+  return new HostUpdateBusyError(
+    "Waiting for a pending provider decision in an active thread before updating.",
+    { environmentId, projectId: projection.thread.projectId, threadId: projection.thread.id, requestId: request.id },
+  );
+}
 
 /** A shutdown may continue only work the native runtime can durably recover. */
 export function updatePauseRuns(
@@ -46,17 +63,13 @@ export function updatePauseRuns(
       thread.archivedAt ||
       thread.deletedAt ||
       thread.settledOverride === "settled" ||
-      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
-      projection.runtimeRequests.some(
-        (request) =>
-          request.status === "pending" &&
-          request.kind !== "dynamic_tool_call" &&
-          !(request.kind === "user_input" && request.responseCapability.type === "message"),
-      )
+      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now())
     )
       throw new HostUpdateBusyError(
-        "Waiting for an active thread's hold or provider decision before updating.",
+        "Waiting for an active thread to reach its hold before updating.",
       );
+    const decision = projection.runtimeRequests.find(blockingUpdateDecision);
+    if (decision) throw updateDecisionError(projection, config.environment.environmentId, decision);
     for (const work of store.all("work")) {
       const source = store.get(`work-source:${work.id}`);
       const belongs =

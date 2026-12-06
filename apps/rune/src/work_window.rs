@@ -273,7 +273,7 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
         return s.surfaces.observe_project_removal(id);
     }
     if matches!(surface, Surface::Conversation) {
-        if s.page != Page::Main || (s.work_area && s.work_area_state.bench.expanded) || s.in_flight || s.surfaces.active().is_some() {
+        if s.page != Page::Main || (s.work_area && s.work_area_state.bench.expanded) || s.surfaces.active().is_some() {
             return Err(moved());
         }
         return Ok(Some(

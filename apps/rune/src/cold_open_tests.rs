@@ -56,6 +56,14 @@ fn serve_with(
     catalog_delay: Duration,
     response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
 ) -> (String, mpsc::Receiver<Observation>) {
+    serve_history_fixture(catalog_delay, None, response)
+}
+
+fn serve_history_fixture(
+    catalog_delay: Duration,
+    bytes_per_ms: Option<usize>,
+    response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
+) -> (String, mpsc::Receiver<Observation>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, observed) = mpsc::channel();
@@ -70,10 +78,14 @@ fn serve_with(
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
                 let path = request.split_whitespace().nth(1).unwrap_or("");
-                while let Ok(line) = reader.read_until(b'\n', &mut Vec::new()) {
-                    if line <= 2 {
+                let mut accepts_gzip = false;
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 {
                         break;
                     }
+                    accepts_gzip |= line.trim().eq_ignore_ascii_case("accept-encoding: gzip");
+                    line.clear();
                 }
                 let received = Instant::now();
                 let family = if path.starts_with("/api/act-as") {
@@ -87,7 +99,32 @@ fn serve_with(
                     "other"
                 };
                 let (status, body) = response(path);
-                if write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).is_ok() && status == "200 OK" {
+                let rate = bytes_per_ms.filter(|_| family == "project");
+                let mut body = body.into_bytes();
+                let mut encoding = "";
+                if rate.is_some() && accepts_gzip && body.len() >= 1024 {
+                    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    gzip.write_all(&body).unwrap();
+                    let encoded = gzip.finish().unwrap();
+                    if encoded.len() < body.len() {
+                        body = encoded;
+                        encoding = "Content-Encoding: gzip\r\n";
+                    }
+                }
+                let wrote = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    .and_then(|()| {
+                        let started = Instant::now();
+                        let shaped = rate.filter(|&rate| rate > 0);
+                        for (index, chunk) in body.chunks(shaped.map_or(body.len().max(1), |rate| rate * 4)).enumerate() {
+                            if shaped.is_some() {
+                                let due = started + Duration::from_millis(4 * (index as u64 + 1));
+                                thread::sleep(due.saturating_duration_since(Instant::now()));
+                            }
+                            stream.write_all(chunk)?;
+                        }
+                        Ok(())
+                    });
+                if wrote.is_ok() && status == "200 OK" {
                     let _ = sent.send((family, received, Instant::now(), body.len()));
                 }
             });
@@ -391,6 +428,81 @@ fn windowed_main_restores_the_same_rows_after_project_switch() {
 }
 
 #[test]
+fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
+    for size in [(992, 696), (1120, 734)] {
+        assert_stable_main_return(size);
+    }
+}
+
+fn assert_stable_main_return(size: (u32, u32)) {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") {
+            let messages = (0..50).map(|index| {
+                let text = match index {
+                    47 => (0..30).map(|p| format!("Earlier section {p}: details and **decisions**.\n\n")).collect(),
+                    48 => "An earlier prompt for Main.".into(),
+                    49 => "The latest answer in Main.\n\n".repeat(5),
+                    _ => format!("Earlier Main message {index}."),
+                };
+                json!({"role": if index == 48 { "user" } else { "assistant" },
+                    "id": format!("main-{index}"), "text": text})
+            }).collect::<Vec<_>>();
+            return ("200 OK", json!({"messages": messages}).to_string());
+        }
+        if path.starts_with("/api/agent?threadId=bot-thread&") {
+            thread::sleep(Duration::from_millis(350));
+            return ("200 OK", json!({"items": [{
+                "type": "assistant_message", "itemId": "project-tail",
+                "text": "Field Notes has a short transcript."
+            }]}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (size.0 as f32, size.1 as f32), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, Instant::now(), "Main history", |rt| find(rt, "entry/main-49").is_some());
+    super::tests::settle(&mut rt);
+    let ink = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|el| {
+        let words = el.text?;
+        (el.visible[3] > 1. && el.opacity > 0.1
+            && (words.starts_with("Earlier section ") || words.starts_with("The latest answer in Main.")))
+            .then_some((words, el.visible[1]))
+    }).collect::<Vec<_>>();
+    let expected = ink(&rt);
+    assert!(expected.iter().any(|(words, _)| words.starts_with("Earlier section ")));
+    assert!(expected.iter().any(|(words, _)| words.starts_with("The latest answer in Main.")));
+    let mut snapshots = None;
+    project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-before-switch-{}", size.0), size);
+    press(&mut rt, "project/project");
+    drive(&mut rt, Instant::now(), "short project history", |rt| find(rt, "entry/project-tail").is_some());
+    super::tests::settle(&mut rt);
+    press(&mut rt, "main");
+    let mut drift = Vec::new();
+    for frame in 0..30 {
+        let actual = ink(&rt);
+        let stable = actual.len() == expected.len() && actual.iter().zip(&expected)
+            .all(|((text, y), (before, before_y))| text == before && (y - before_y).abs() <= 2.);
+        if !stable {
+            drift.push((frame, actual.first().cloned(), actual.len()));
+        }
+        if frame == 0 {
+            project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-first-return-frame-{}", size.0), size);
+        }
+        assert!(!rt.elements().iter().any(|el|
+            matches!(el.key.as_deref(), Some("conversation-header" | "jump-latest"))
+                && el.opacity > 0.1 && el.visible[3] > 1.),
+            "Project header or Jump to latest remained visible after returning to Main at {size:?}, frame {frame}");
+        rt.frame(1. / 60.);
+    }
+    assert!(drift.is_empty(), "Main text moved on warm return at {size:?}. Expected first line {:?}, {} text elements. Different frames: {drift:?}",
+        expected.first(), expected.len());
+}
+
+#[test]
 fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
         if path.contains("beforePosition=100") {
@@ -544,6 +656,75 @@ fn empty_cache_open_stage_timings() {
             press(&mut rt, "project/project");
             measure(&mut rt, click, "first-project-click");
         }
+    }
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn cold_project_transfer_timings() {
+    let words = ["alignment", "backend", "candidate", "delivery", "evidence", "fixture", "geometry",
+        "history", "intersection", "journal", "keyboard", "latency", "message", "navigation", "observer",
+        "projection", "query", "renderer", "snapshot", "transfer", "upload", "viewport", "worker"];
+    for (paragraphs, bytes_per_ms) in [(2, 1_000), (20, 1_000), (20, 0)] {
+        let mut seed = 17u32;
+        let items: Vec<_> = (1750..1800).map(|index| {
+            let mut body = format!("**Readable project note {index}.**");
+            for _ in 0..paragraphs {
+                body.push_str("\n\n");
+                for _ in 0..18 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    body.push_str(words[(seed >> 16) as usize % words.len()]);
+                    body.push(' ');
+                }
+            }
+            body.push_str(&format!("\n\nVerified the project changes in note {index}."));
+            json!({"type":"assistant_message", "itemId":format!("project-{index}"), "position":index,
+                "messageId":format!("message-{index}"), "runId":format!("run-{index}"), "status":"completed",
+                "sourceThreadId":"bot-thread", "visibility":"local", "text":body,
+                "createdAt":"2026-06-01T12:30:00Z", "updatedAt":"2026-06-01T12:30:03Z"})
+        }).collect();
+        let runs: Vec<_> = (1750..1800).map(|n| json!({"runId":format!("run-{n}"),"ordinal":n,
+            "model":"fixture-model","status":"completed","providerInstanceId":"fixture-provider",
+            "requestedAt":"2026-06-01T12:29:00Z","startedAt":"2026-06-01T12:29:03Z","completedAt":"2026-06-01T12:30:03Z"})).collect();
+        let payload = json!({"items":items,"historyBefore":1750,"recentRuns":runs,"thread":{"threadId":"bot-thread","itemCount":1800}}).to_string();
+        let json_bytes = payload.len();
+        let mut parse_us = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            let page = host::HistoryPage::from_thread_event(&payload, true).unwrap();
+            parse_us.push(start.elapsed().as_micros());
+            assert_eq!(page.messages.len(), 50);
+        }
+        parse_us.sort_unstable();
+        let (endpoint, served) = serve_history_fixture(Duration::ZERO, Some(bytes_per_ms), move |path| {
+            if path.starts_with("/api/agent?threadId=bot-thread&") && path.contains("window=recent") {
+                return ("200 OK", payload.clone());
+            }
+            fixture_response(path)
+        });
+        let mut s = state(&endpoint, false);
+        let mut catalog = fixture_catalog();
+        catalog["projectBots"][0]["latestReplyId"] = json!("project-1799");
+        s.refreshed(Ok(serde_json::from_value(catalog).unwrap()));
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        assert!(rt.state.recent.is_empty());
+        let click = Instant::now();
+        press(&mut rt, "project/project");
+        let readable = drive(&mut rt, click, "readable project text", |rt| rt.elements().iter().any(|el| {
+            el.text.as_deref().is_some_and(|text| text.contains("Verified the project changes in note 1799."))
+                && !el.exiting && el.opacity > 0. && el.visible[2] > 0. && el.visible[3] > 0.
+        }));
+        let (_, requested, sent, wire_bytes) = served.try_iter().find(|(family, ..)| *family == "project").unwrap();
+        assert_eq!(rt.state.messages.iter().filter_map(|row| row.id.clone()).collect::<Vec<_>>(),
+            (1750..1800).map(|index| format!("project-{index}")).collect::<Vec<_>>());
+        assert_eq!(rt.state.older, Some(host::HistoryCursor::Project { position: 1750, item_id: "project-1750".into() }));
+        println!("{}", json!({"paragraphsPerRow":paragraphs,"bytesPerMs":bytes_per_ms,"jsonBytes":json_bytes,"bodyWireBytes":wire_bytes,
+            "parseUs":parse_us[5],"requestThroughBodyMs":sent.duration_since(requested).as_millis(),
+            "clickToReadableMs":readable.duration_since(click).as_millis()}));
     }
 }
 
