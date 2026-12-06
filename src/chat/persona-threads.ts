@@ -1,5 +1,7 @@
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
+import { effortOption } from "../shared/reasoning-effort.ts";
+import type { ProjectBotModel } from "../../web/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -649,24 +651,35 @@ export class PersonaThreads {
   setProjectModel(id: unknown, model: unknown) {
     const bot = this.actAs.recipient(id);
     if (!bot.projectBot) throw new Error("Choose a registered project bot.");
-    let selection: ReturnType<PersonaThreads["projectModel"]> = null;
-    if (model !== null) {
-      if (!isRecord(model) ||
-          typeof model.providerId !== "string" || typeof model.modelId !== "string" ||
-          !this.projectModelAvailable(model.providerId, model.modelId))
-        throw new Error("Choose an available project bot model or Follow Tot.");
-      selection = { providerId: model.providerId, modelId: model.modelId };
-    }
+    const selection = this.validateProjectModel(model);
     this.main.store.set(`project-bot-model:${bot.id}`, { selection });
     this.actAs.changed();
     return { model: selection };
   }
 
-  private projectModelAvailable(providerId: string, modelId: string) {
-    return this.main.composerCatalog()?.providers.some((provider) =>
-      provider.canRunChildTask && provider.providerInstanceId === providerId &&
-      provider.models.some((model) => model.id === modelId),
-    ) === true;
+  validateProjectModel(model: unknown): ProjectBotModel | null {
+    if (model === null) return null;
+    if (!isRecord(model) || typeof model.providerId !== "string" || typeof model.modelId !== "string")
+      throw new Error("Choose an available project bot model or Follow Tot.");
+    const available = this.availableProjectModel(model.providerId, model.modelId);
+    if (!available) throw new Error("Choose an available project bot model or Follow Tot.");
+    const selection: ProjectBotModel = { providerId: model.providerId, modelId: model.modelId };
+    if (model.options === undefined) return selection;
+    if (!isRecord(model.options)) throw new Error("Choose a reasoning level advertised by this model.");
+    const advertised = effortOption(available);
+    for (const [id, value] of Object.entries(model.options)) {
+      if (!advertised || id !== advertised.id || typeof value !== "string" ||
+          !advertised.options.some((choice) => choice.id === value))
+        throw new Error("Choose a reasoning level advertised by this model.");
+      selection.options = { [id]: value };
+    }
+    return selection;
+  }
+
+  private availableProjectModel(providerId: string, modelId: string) {
+    return this.main.composerCatalog()?.providers
+      .find((provider) => provider.canRunChildTask && provider.providerInstanceId === providerId)
+      ?.models.find((model) => model.id === modelId);
   }
 
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
@@ -674,11 +687,15 @@ export class PersonaThreads {
     if (persona.projectBot) {
       const saved = this.projectModel(persona.id);
       if (saved) {
-        if (!this.projectModelAvailable(saved.providerId, saved.modelId))
+        if (!this.availableProjectModel(saved.providerId, saved.modelId))
           throw new Error(
             "The saved project bot model is unavailable. Choose another model or Follow Tot in the project chat.",
           );
-        return { instanceId: saved.providerId, model: saved.modelId, options: [] };
+        return {
+          instanceId: saved.providerId,
+          model: saved.modelId,
+          options: Object.entries(saved.options ?? {}).map(([id, value]) => ({ id, value })),
+        };
       }
     }
     return persona.provider

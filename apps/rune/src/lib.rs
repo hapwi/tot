@@ -263,7 +263,7 @@ struct State {
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
     attention: in_flight::Attention,
-    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
+    project_model_save: Latest<(String, bool, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,

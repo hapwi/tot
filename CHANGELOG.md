@@ -5,6 +5,7 @@
 ### Chat
 
 - Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+- Project bots can use a model’s advertised reasoning or thinking level, including Antigravity models that report one. Follow Tot still inherits the lead model and its settings.
 
 ### Desktop
 
