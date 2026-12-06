@@ -86,6 +86,8 @@ impl Channel {
 pub struct ProjectModel {
     pub provider_id: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub options: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]

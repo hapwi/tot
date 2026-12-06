@@ -2398,20 +2398,9 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
-        const projectBotModel = p.projectBotModel ?? null;
-        if (
-          input.projectBotModel != null &&
-          (!isRecord(projectBotModel) ||
-            !chatProvider
-              .composerCatalog()
-              ?.providers.some(
-                (provider) =>
-                  provider.canRunChildTask &&
-                  provider.providerInstanceId === projectBotModel.providerId &&
-                  provider.models.some((model) => model.id === projectBotModel.modelId),
-              ))
-        )
-          throw new Error("Choose an available project bot model or Follow Tot.");
+        const projectBotModel = input.projectBotModel === undefined
+          ? p.projectBotModel ?? null
+          : personaThreads.validateProjectModel(input.projectBotModel);
         if (
           !Array.isArray(favoriteModels) ||
           favoriteModels.length > 100 ||

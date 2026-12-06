@@ -26,6 +26,7 @@ mod usage;
 
 pub use client::{AccessScopes, DesktopClient};
 pub use models::DesktopSurface;
+pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
 
