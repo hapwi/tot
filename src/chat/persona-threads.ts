@@ -126,7 +126,7 @@ const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Ru
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
@@ -426,7 +426,7 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title }) => ({ threadId, title }));
+      .map(({ threadId, title, model, status, driverKind, settled }) => ({ threadId, title, model, status, driverKind, settled }));
   }
 
   activity(id: string) {
@@ -1433,8 +1433,8 @@ export class PersonaThreads {
   private liveProjectWorker(thread: ShellThread, state: WorkspaceWorker | null, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>): LiveProjectWorker | undefined {
     if (!state || !state.parent.startsWith("tot-project-bot:")) return;
     const { parent: parentThreadId, run } = state;
-    const { status, attention, paused, heldQueueCount } = run;
-    if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused)) return;
+    const { status, attention, paused, heldQueueCount, snooze } = run;
+    if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused && !snooze)) return;
     const owner = ownerOf(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
     return {
@@ -1448,7 +1448,8 @@ export class PersonaThreads {
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),
       ...(heldQueueCount ? { heldQueueCount } : {}),
-      runId: thread.activeRunId ?? (paused ? thread.latestRunId : null),
+      ...(snooze ? { snooze } : {}),
+      runId: thread.activeRunId ?? (paused || snooze ? thread.latestRunId : null),
       startedAt: run.startedAt,
       driverKind: run.driverKind ?? this.main.store.get("chat-catalog")?.providers.find(
         (provider) => provider.instanceId === thread.providerInstanceId,
@@ -1527,7 +1528,7 @@ export class PersonaThreads {
         observeBrowser(thread);
         const state = workspaceWorkerState(this.main.store, thread);
         if (state) this.workspaceWorkers.set(thread.id, state);
-        const settled = settledWorkerShell(thread);
+        const settled = settledWorkerShell(thread, this.main.store, state?.run);
         if (settled) this.settledWorkerShells.set(thread.id, settled);
         const worker = this.liveProjectWorker(thread, state, ownerOf);
         if (worker) workers.set(worker.threadId, worker);
@@ -1551,7 +1552,9 @@ export class PersonaThreads {
       const state = item.location === "active" ? workspaceWorkerState(this.main.store, item.thread) : null;
       const prior = this.workspaceWorkers?.get(item.thread.id);
       const changedWorker = JSON.stringify(prior ?? null) !== JSON.stringify(state);
-      const settled = item.location === "active" ? settledWorkerShell(item.thread) : null;
+      const settled = item.location === "active"
+        ? settledWorkerShell(item.thread, this.main.store, state?.run)
+        : null;
       const changedSettled = JSON.stringify(this.settledWorkerShells.get(item.thread.id) ?? null) !== JSON.stringify(settled);
       if (changedSettled) {
         if (settled) this.settledWorkerShells.set(item.thread.id, settled);
