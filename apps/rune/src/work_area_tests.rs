@@ -1093,10 +1093,14 @@ fn agent_terminals_show_running_worker_and_its_output() {
     };
     click_app(&mut rt, "chrome-agent-terminals");
     wait_for_text(&mut rt, "Web preview");
-    assert!(visible_text(&rt, "worktree-demo · Build demo"));
-    assert!(visible_text(&rt, "Running"));
+    assert!(!visible_text(&rt, "worktree-demo · Build demo"));
+    assert!(!visible_text(&rt, "Running"));
     click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
     wait_for_text(&mut rt, "Worker server listening");
+    assert!(on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
+    click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
+    assert!(!on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
+    assert!(on(&rt, "stop-agent-terminal/delegated-worker/worker-preview"));
 }
 
 fn settle_app(rt: &mut Runtime<crate::State>) {
