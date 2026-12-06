@@ -1,33 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { resolve, join } from "node:path";
-import { createServer } from "vite";
-import react from "@vitejs/plugin-react";
+import { clearPluginDetails, loadPluginDetail } from "../web/src/lib/plugin-details.ts";
 
 test("plugin details share pending reads, recover from failure, and recheck after installation", async (t) => {
-  const cacheDir = await mkdtemp(join(tmpdir(), "tot-plugin-detail-ui-"));
-  const root = resolve(import.meta.dirname, "..");
-  const server = await createServer({
-    configFile: false,
-    root,
-    cacheDir,
-    plugins: [react()],
-    resolve: { alias: { "@": resolve(root, "web/src") } },
-    server: { middlewareMode: true, watch: null, ws: false },
-  });
-  t.after(async () => {
-    await server.close();
-    await rm(cacheDir, { recursive: true, force: true });
-  });
   const nativeFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = nativeFetch;
+    clearPluginDetails();
   });
-  const { loadPluginDetail, clearPluginDetails } = await server.ssrLoadModule(
-    "/web/src/lib/plugin-details.ts",
-  );
   let reads = 0;
   let answer: (response: Response) => void = () => {};
   globalThis.fetch = async (_url, init) => {
