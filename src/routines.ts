@@ -555,6 +555,12 @@ export class RoutineScheduler {
       return this.applyCommand(args, sourceWorkId, target);
     };
     if (!["create", "update", "resume"].includes(String(args.action))) return commit();
+    if (
+      args.action === "update" &&
+      args.title !== undefined &&
+      Object.keys(args).every((key) => ["action", "id", "title", "evidence", "clientRequestId"].includes(key))
+    )
+      return commit();
     const id = args.projectId === undefined ? prior?.projectId : args.projectId;
     const persona = args.actAs === undefined ? prior?.actAs : args.actAs;
     if (id && persona)
@@ -941,6 +947,9 @@ export class RoutineScheduler {
         !routine.enabled ||
         trigger.type !== "event" ||
         (routineId && routine.id !== routineId) ||
+        (routine.projectId &&
+          (routine.projectId !== event.project?.projectId ||
+            routine.projectTarget?.environmentId !== event.project?.environmentId)) ||
         !this.matches(trigger, event)
       )
         continue;

@@ -956,8 +956,8 @@ export class AutonomousCoordination {
             JSON.stringify(previous[kind]) !== JSON.stringify(current[kind]) ||
             (kind === "checks" && previous.headCommit !== current.headCommit),
         );
-        const wake = this.store.transaction(() => {
-          const response = observeTaskEvents(
+        const { wake, reactKinds } = this.store.transaction(() => {
+          const { reactKinds } = observeTaskEvents(
             this.store,
             link.workId!,
             card.id,
@@ -965,22 +965,22 @@ export class AutonomousCoordination {
             request.reason,
             this.clock(),
           );
-          const scheduled = response.react
+          const wake = reactKinds.length
             ? this.schedule(
                 owner ? { ...request, threadId: owner.threadId, runId: owner.runId } : request,
               )
             : null;
           this.store.set(key, { identity, revision, snapshot: current });
-          return scheduled;
+          return { wake, reactKinds };
         });
         if (wake && wake.phase !== "held" && card.repository) {
           const events = [
-            ...(kinds.includes("checks") && (card.checks?.failed ?? 0) > 0
+            ...(reactKinds.includes("checks") && (card.checks?.failed ?? 0) > 0
               ? ["ci-failed" as const]
               : []),
-            ...(kinds.includes("review") && card.review ? ["review-changed" as const] : []),
-            ...(kinds.includes("conflict") && conflict ? ["conflict" as const] : []),
-            ...(kinds.includes("state") ? ["pr-state" as const] : []),
+            ...(reactKinds.includes("review") && card.review ? ["review-changed" as const] : []),
+            ...(reactKinds.includes("conflict") && conflict ? ["conflict" as const] : []),
+            ...(reactKinds.includes("state") ? ["pr-state" as const] : []),
           ];
           for (const kind of events)
             this.onPullRequestEvent?.({
@@ -989,6 +989,9 @@ export class AutonomousCoordination {
               repository: card.repository,
               branch: card.headBranch ?? undefined,
               taskId: canonicalTaskId(this.store, link.workId),
+              ...(owner
+                ? { project: { projectId: owner.projectId, environmentId: owner.environmentId } }
+                : {}),
               prUrl: card.url,
               data: current,
             });

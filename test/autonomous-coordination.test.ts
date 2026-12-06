@@ -18,6 +18,7 @@ import type {
   FocusedScope,
   WorkspaceBinding,
 } from "../src/autonomous-coordination.ts";
+import type { RoutineEvent } from "../src/routine-events.ts";
 
 const instant = Date.parse("2026-10-20T15:00:00Z");
 
@@ -65,6 +66,44 @@ test("PR event controls keep review context, recognize a new head and bound repe
     () => instant + 86400000,
   ).pump();
   assert.equal(wakes(), 2);
+});
+
+test("a mixed pull-request observation emits only waking fields for the linked worker's project", (t) => {
+  const f = fixture(t);
+  configureTaskEvents(f.store, "task", {
+    responses: { checks: "react", review: "context", conflict: "ignore", state: "context" },
+    maxReactionsPerDay: 2,
+  });
+  const events: RoutineEvent[] = [];
+  f.service.onPullRequestEvent = (event) => events.push(event);
+  const card = {
+    id: "github.com/owner/repo#1",
+    repository: "owner/repo",
+    workId: "task",
+    linkedThreadId: "thread-task",
+    linkedEnvironmentId: "regular",
+    state: "open",
+    checks: { total: 1, passed: 0, failed: 1, pending: 0 },
+    review: "CHANGES_REQUESTED",
+    mergeState: "DIRTY",
+  };
+  f.store.set("pull-request-cards", [card] as never);
+  f.service.pump();
+  f.service.pump();
+  assert.deepEqual(events.map(({ kind, project, taskId }) => [kind, project, taskId]), [
+    ["ci-failed", { projectId: "tot", environmentId: "regular" }, "task"],
+  ]);
+  assert.equal(
+    taskEventSettings(f.store, "task").observations.find(({ kind }) => kind === "review")?.response,
+    "context",
+  );
+  configureTaskEvents(f.store, "task", {
+    responses: { checks: "react", review: "react", conflict: "ignore", state: "context" },
+    maxReactionsPerDay: 2,
+  });
+  f.store.set("pull-request-cards", [{ ...card, review: "APPROVED" }] as never);
+  f.service.pump();
+  assert.deepEqual(events.map(({ kind }) => kind), ["ci-failed", "review-changed"]);
 });
 for (const [name, finish] of [
   [
