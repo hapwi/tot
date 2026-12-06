@@ -481,6 +481,11 @@ it("taskStatus returns task.providerInstanceId rather than the driver kind", asy
             if (threadId === childThreadId) return Effect.succeed(childProjection);
             return Effect.die(`unexpected thread ${threadId}`);
           },
+          getRunCount: (threadId) => {
+            if (threadId === parentThreadId) return Effect.succeed(parentProjection.runs.length);
+            if (threadId === childThreadId) return Effect.succeed(childProjection.runs.length);
+            return Effect.die(`unexpected thread ${threadId}`);
+          },
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
