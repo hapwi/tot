@@ -58,6 +58,7 @@ type PersonaSendResult = {
 };
 type ThreadOptions = {
   projectConversation?: boolean;
+  voiceReadback?: boolean;
   fromTot?: boolean;
   acknowledgeInMain?: boolean;
   threadId?: string;
@@ -75,6 +76,7 @@ type ThreadOptions = {
 type Pending = {
   observedRunId?: string;
   projectConversation?: boolean;
+  voiceReadback?: boolean;
   threadId: string;
   messageId: string;
   personaName?: string;
@@ -1207,6 +1209,7 @@ export class PersonaThreads {
       const pending: Pending = previous ?? {
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
+        ...(options.voiceReadback ? { voiceReadback: true } : {}),
         threadId,
         messageId,
         personaName: persona.name,
@@ -1899,7 +1902,19 @@ export class PersonaThreads {
             // Replies, progress, files and images are already present in the project transcript.
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
+            const text = pending.voiceReadback
+              ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
+                .at(-1)?.text.trim()
+              : undefined;
             this.main.store.transaction(() => {
+              if (pending.voiceReadback)
+                this.main.store.set(`act-as-result:${pending.messageId}`, {
+                  text: (text && safeMemoryText(text) ? text.slice(0, 2000) : undefined) ??
+                    (outcome.status === "completed" ? "The result is in the project conversation." : `The project reply ended as ${outcome.status}.`),
+                  delivered: true,
+                  runId: outcome.id,
+                  messageId: pending.messageId,
+                });
               this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status);
               this.main.store.set(`act-as-pending:${id}`,
                 this.pending(id).filter((entry) => entry.messageId !== pending.messageId));

@@ -39,6 +39,7 @@ pub enum SendPhase {
     Queued,
     Starting,
     Working,
+    Unconfirmed,
     #[serde(other)]
     Unknown,
 }

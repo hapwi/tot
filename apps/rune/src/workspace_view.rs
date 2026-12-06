@@ -3186,7 +3186,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .center()
                     .role("button")
                     .label(if !ready && sending {
-                        "Message pending"
+                        if s.page == Page::Main { "Sending message" } else { "Message pending" }
                     } else {
                         "Send message"
                     })
@@ -3458,7 +3458,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         let status = if reply == "Working" { format!("{title} is working") } else { reply.to_owned() };
         let mut bot = surface("composer-bot-activity").shrink().min_w(0.)
             .role("status").label(status.clone());
-        if reply != "Queued" {
+        if !matches!(reply, "Queued" | "Delivery unconfirmed") {
             bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
         }
         let key = if reply == "Working" { "working-indicator" } else { "composer-send-status" };

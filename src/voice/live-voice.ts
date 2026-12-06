@@ -15,6 +15,8 @@ import { LiveVoiceUsage } from "./usage.ts";
  * handles short conversational cues, submits finished transcripts to Tot Chat in spoken order,
  * and relays new results. Clients render the state snapshots below.
  */
+import type { OverviewDelivery } from "./call-thread.ts";
+
 export const VOICE_PROTOCOL = "tot-voice-v1";
 export const VOICE_SOCKET_PATH = "/api/voice/socket";
 const BYTES_PER_SECOND = 24_000 * 2;
@@ -141,7 +143,9 @@ export type VoiceLatency = {
 };
 /** The Tot Chat operations a call needs. `submit` must be idempotent for a repeated ID. */
 export type VoiceChat = {
-  submit(text: string, id: string): Promise<{ id: string }>;
+  submit(text: string, id: string, mayDispatch?: () => boolean): Promise<{ id: string }>;
+  observe?(entry: { id: string; caller: string; tot?: string; status?: string; notable?: boolean }): void;
+  end?(interrupted: boolean): Promise<OverviewDelivery>;
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
@@ -153,11 +157,36 @@ export type VoiceChat = {
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
   /**
-   * Saves one caller bubble, and Tot's own spoken answer when there is one, to the same chat
-   * without starting a Main Tot run. Must be idempotent for a repeated ID.
+   * Records one settled exchange in this call. Must be idempotent for a repeated ID.
    */
   record?(exchange: { id: string; caller: string; tot?: string; cue?: true }): Promise<void>;
 };
+export function finishVoiceClient(
+  client: WebSocket,
+  reason: string | null,
+  overview: Promise<OverviewDelivery> | undefined,
+  onClose?: () => void,
+) {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const complete = (status: OverviewDelivery) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({ type: "ended", reason: reason ??
+        (status === "queued" ? "The call ended. Tot will retry posting its overview to Main." : null) }));
+      client.close(1000);
+    } else if (client.readyState === WebSocket.CONNECTING) client.terminate();
+    onClose?.();
+  };
+  if (!overview) return complete("none");
+  // Audio has stopped already. Give the passive fact a chance to land before Main is shown.
+  timer = setTimeout(() => complete("queued"), 2_000);
+  timer.unref();
+  void overview.then(complete, () => complete("queued"));
+}
+
 /** A running call of either engine. */
 export type VoiceSession = { end(reason: string | null): void };
 type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number; bargeMs: number; acknowledgeMs: number; now: () => number };
@@ -295,6 +324,7 @@ export function pendingSpeech(pending: VoicePending) {
 }
 
 export class VoiceCall {
+  private interrupted = false;
   private phase: "connecting" | "open" | "closing" | "closed" = "connecting";
   private hearing = false;
   private awaitingCommit = false;
@@ -382,7 +412,7 @@ export class VoiceCall {
     );
     client.on("message", (data, binary) => this.clientMessage(data, binary));
     client.on("error", () => client.terminate());
-    client.on("close", () => this.finish());
+    client.on("close", () => this.finish(true));
     this.emit();
   }
 
@@ -406,14 +436,14 @@ export class VoiceCall {
       return;
     }
     if (bytes.length > 1024) return;
-    let command: unknown;
+    let command: { type?: unknown; interrupted?: unknown } | null;
     try {
       command = JSON.parse(bytes.toString("utf8"));
     } catch {
       return;
     }
-    const type = (command as { type?: unknown } | null)?.type;
-    if (type === "end") this.finish();
+    const type = command?.type;
+    if (type === "end") this.finish(command?.interrupted === true);
     else if (type === "desktop-barge") this.desktopBarge = true;
     else if (type === "interrupt") {
       // The desktop app stops Tot when it hears the caller talk over it. The caller's words
@@ -568,6 +598,8 @@ export class VoiceCall {
       answeredAt: null,
       measured: false,
     };
+    this.chat.observe?.({ id: turn.id, caller: text });
+    if (this.phase === "closing" && this.chat.observe) return;
     this.turns.push(turn);
     this.recentTurns.push(turn);
     if (this.recentTurns.length > CONTEXT_TURNS) this.recentTurns.shift();
@@ -601,7 +633,7 @@ export class VoiceCall {
     }
     for (let attempt = 0; ; attempt++) {
       try {
-        const { id: workId } = await this.chat.submit(turn.text, turn.id);
+        const { id: workId } = await this.chat.submit(turn.text, turn.id, () => this.phase === "open");
         turn.delivery = { type: "sent", workId };
         break;
       } catch (error) {
@@ -883,8 +915,9 @@ export class VoiceCall {
     if (!bySpeech) this.queueAdvance();
   }
 
-  private finish() {
+  private finish(interrupted = false) {
     if (this.phase === "closing" || this.phase === "closed") return;
+    this.interrupted = interrupted;
     if (this.phase === "connecting") return this.close(null);
     this.phase = "closing";
     this.interrupt(true);
@@ -910,12 +943,10 @@ export class VoiceCall {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.unsubscribe();
-    this.clientSend({ type: "ended", reason });
-    if (this.client.readyState === WebSocket.OPEN) this.client.close(1000);
-    else if (this.client.readyState === WebSocket.CONNECTING) this.client.terminate();
+    const overview = this.chat.end?.(this.interrupted || reason !== null);
     if (this.upstream.readyState === WebSocket.OPEN) this.upstream.close(1000);
     else this.upstream.terminate();
-    this.onClose?.();
+    finishVoiceClient(this.client, reason, overview, this.onClose);
   }
 
   private resetIdle() {
