@@ -6,7 +6,7 @@ import {
   type Publication,
 } from "./build-cleanup.ts";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,27 @@ export function validateLocalProof(
     );
 }
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+export async function buildLocalPackages(
+  target: string,
+  run: (script: string, ...args: string[]) => Promise<void>,
+) {
+  const packageTarget = async () => {
+    await run("scripts/desktop-build.ts", target);
+    if (target === "linux-x64") await run("scripts/release-build.ts");
+  };
+  if (target !== "linux-x64") return packageTarget();
+
+  // Keep the release lock until both lanes exit, even if one fails first.
+  const results = await Promise.allSettled([run("scripts/check-local.ts"), packageTarget()]);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length)
+    throw new AggregateError(failures, "The Linux release build and harness failed.");
+}
+
 export async function localRelease(
   action: string,
   version: string,
@@ -141,7 +162,14 @@ export async function localRelease(
     TOT_BUILD_CHANNEL: "release",
   };
   const node = (script: string, ...args: string[]) =>
-    execFileSync(process.execPath, [script, ...args], { env: environment, stdio: "inherit" });
+    new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, [script, ...args], { env: environment, stdio: "inherit" });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`${script} failed (${signal ?? `exit ${code}`}).`));
+      });
+    });
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
   const draft = () => {
     if (!releaseId || !/^[1-9]\d*$/.test(releaseId))
@@ -187,19 +215,17 @@ export async function localRelease(
       if (
         !native ||
         native.sourceCommit !== sha ||
+        native.sourceDirty !== false ||
         native.version !== version ||
         native.platform !== process.platform ||
         native.arch !== process.arch ||
         !existsSync(native.entry)
       )
-        node("scripts/tot-chat-build.ts");
+        await node("scripts/tot-chat-build.ts");
       execFileSync("npm", ["run", "build"], { env: environment, stdio: "inherit" });
-      // The focused harness imports native backend code and needs its frozen dependencies.
-      if (target === "linux-x64") node("scripts/check-local.ts");
-      node("scripts/desktop-build.ts", target);
-      if (target === "linux-x64") node("scripts/release-build.ts");
-      node("scripts/release-verify.ts", target);
-      node("scripts/release-smoke.ts", target, "--local");
+      await buildLocalPackages(target, node);
+      await node("scripts/release-verify.ts", target);
+      await node("scripts/release-smoke.ts", target, "--local");
       const directory = join("out/install", target);
       const receipt: Proof = {
         format: 1,
