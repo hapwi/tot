@@ -6,6 +6,7 @@
 
 - Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
 - Use the refresh icon in the Project changes popover and in Settings → Projects.
+- Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
 - Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.
 
 ### Development and packaging

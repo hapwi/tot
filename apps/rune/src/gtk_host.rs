@@ -10,7 +10,7 @@ use std::{
 
 use gtk::{
     OverlaySignals, gdk, glib,
-    glib::translate::{from_glib, from_glib_none},
+    glib::translate::{from_glib_borrow, from_glib_none},
     prelude::*,
 };
 use rune::raw_window_handle::{
@@ -38,10 +38,7 @@ unsafe extern "C" {
             *mut c_void,
             f64,
             f64,
-            f64,
-            f64,
-            i32,
-            gdk::ffi::GdkModifierType,
+            *mut gdk::ffi::GdkEvent,
         ) -> i32,
         touch: unsafe extern "C" fn(*mut c_void, usize, i32, f64, f64) -> i32,
         gesture: unsafe extern "C" fn(*mut c_void, usize, i32, i32, f64, f64, f64, f64) -> i32,
@@ -551,6 +548,7 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
         gdk::EventMask::BUTTON_PRESS_MASK
             | gdk::EventMask::BUTTON_RELEASE_MASK
             | gdk::EventMask::POINTER_MOTION_MASK
+            | gdk::EventMask::SMOOTH_SCROLL_MASK
             | gdk::EventMask::FOCUS_CHANGE_MASK,
     );
     crate::browser_engine::gtk_begin(
@@ -1207,19 +1205,20 @@ unsafe extern "C" fn route_scroll(
     data: *mut c_void,
     x: f64,
     y: f64,
-    dx: f64,
-    dy: f64,
-    precise: i32,
-    modifiers: gdk::ffi::GdkModifierType,
+    event: *mut gdk::ffi::GdkEvent,
 ) -> i32 {
     let route = unsafe { &*data.cast::<ScrollRoute>() };
     if route.exposed(x, y) {
         return 0;
     }
-    if let Some(canvas) = route.canvas.upgrade()
+    let event = unsafe { from_glib_borrow::<_, gdk::Event>(event) };
+    // Wayland GDK emits an emulated discrete event alongside the smooth wheel delta.
+    if let Some((dx, dy)) = event.scroll_deltas()
+        && (dx != 0. || dy != 0.)
+        && let Some(canvas) = route.canvas.upgrade()
         && let Ok(mut input) = route.input.try_borrow_mut()
     {
-        let modifiers: gdk::ModifierType = unsafe { from_glib(modifiers) };
+        let modifiers = event.state().unwrap_or_else(gdk::ModifierType::empty);
         let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let mods = Mods {
             cmd: ctrl,
@@ -1228,13 +1227,16 @@ unsafe extern "C" fn route_scroll(
             alt: modifiers.contains(gdk::ModifierType::MOD1_MASK),
             logo: modifiers.contains(gdk::ModifierType::SUPER_MASK),
         };
-        let pixels = if precise != 0 { 40.0 } else { 120.0 };
+        let notch = event
+            .source_device()
+            .is_some_and(|device| device.source() == gdk::InputSource::Mouse);
+        let points = if notch { 120. } else { 40. };
         input.push(Input::Wheel(
-            WheelEvent::new(dx as f32 * pixels, dy as f32 * pixels)
+            WheelEvent::new(-dx as f32 * points, -dy as f32 * points)
                 .at(x as f32, y as f32)
                 .mods(mods)
-                .precise(precise != 0)
-                .notch(precise == 0),
+                .precise(!notch)
+                .notch(notch),
         ));
         canvas.queue_draw();
     }
