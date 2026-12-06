@@ -8,7 +8,7 @@
 
 ### Chat and work
 
-- New messages arrive sooner in open project, persona, and worker chats on desktop and iPhone, especially on slower connections.
+- Open project, persona, and worker chats on desktop and iPhone receive smaller updates, so new messages arrive sooner on slow connections.
 
 ### Usage
 

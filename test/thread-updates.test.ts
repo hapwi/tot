@@ -144,7 +144,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
         beforePosition?: number;
       },
     ) {
-      const items = (rows.get(input.threadId) ?? []).map((row, position) => ({ ...row, position }));
+      const items = (rows.get(input.threadId) ?? []).map((row, position) => ({ ...row, itemId: row.id, position }));
       const from = (input.afterPosition ?? -1) + 1;
       const end = input.beforePosition ?? items.length;
       const first = input.recent ? Math.max(from, end - input.limit) : from;
@@ -220,7 +220,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
               pairing.active(
                 pairing.devices().find((device) => device.deviceId === access.device?.deviceId),
               ),
-            ...(content ? { content: { load: async () => {
+            ...(content ? { content: { compact: url.searchParams.has("delta"), load: async () => {
               if (stallPeer && access.device?.deviceId === "peer") {
                 loading.resolve();
                 await blocked.promise;
@@ -463,21 +463,48 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
     await replacement.close();
   }
   const workerPath = "/api/agent?threadId=worker&updates=1&content=recent";
-  const revoked = await subscribe(peer(workerPath));
+  const compactPath = workerPath + "&delta=1";
+  const revoked = await subscribe(peer(compactPath));
   const healthy = await subscribe(ios(workerPath));
-  readDirect(await revoked.next());
+  const compactFrame = (frame: string | null) => {
+    assert.ok(frame);
+    assert.match(frame, /^id: \d+\nevent: thread-history-v1\ndata: /);
+    assert.doesNotMatch(frame, /never on SSE/);
+    return JSON.parse(frame.split("\n")[2].slice(6));
+  };
+  const base = compactFrame(await revoked.next());
+  assert.equal(base.v, 1);
+  assert.equal(base.page.items.length, 50);
   readDirect(await healthy.next());
-  stallPeer = true;
   const workerRows = rows.get("worker")!;
+  let sequence = workerRows.length;
+  workerRows.push({ id: "compact-reply", role: "assistant" });
+  emit("worker", ++sequence);
+  const patch = compactFrame(await revoked.next());
+  assert.equal(patch.base, base.sequence);
+  assert.equal(patch.items.at(-1)?.itemId, "compact-reply");
+  assert.equal(patch.drop, 1);
+  assert.equal(patch.keep, 49);
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, "compact-reply");
+  workerRows.pop();
+  emit("worker", ++sequence);
+  const rolledBack = compactFrame(await revoked.next());
+  assert.equal(rolledBack.reset, true);
+  assert.equal(rolledBack.page.items.at(-1).itemId, "offline-54");
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, "offline-54");
+  const reconnected = await subscribe(desktop(compactPath));
+  assert.equal(compactFrame(await reconnected.next()).base, undefined);
+  await reconnected.close();
+  stallPeer = true;
   workerRows.push({ id: "never-delivered-to-revoked-peer", role: "assistant" });
-  emit("worker", workerRows.length);
+  emit("worker", ++sequence);
   await loading.promise;
   assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, workerRows.at(-1)?.id);
   pairing.revoke("peer");
   blocked.resolve();
   await assert.rejects(revoked.next(), /terminated/);
   workerRows.push({ id: "x".repeat(130 * 1024), role: "assistant" });
-  emit("worker", workerRows.length);
+  emit("worker", ++sequence);
   assert.equal(await healthy.next(), dirty, "oversized history falls back to the same authorized GET");
   const fallbackPage = await (await ios("/api/agent?threadId=worker&window=recent")).json();
   assert.equal(fallbackPage.items.at(-1)?.id, workerRows.at(-1)?.id);

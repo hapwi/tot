@@ -156,6 +156,20 @@ enum WorkerTranscript {
             return nextPosition
         }
 
+        func replacesTimeline(_ current: [Item]) -> Bool {
+            guard let prior = current.last?.position else { return false }
+            guard let first = items.first?.position, let last = items.last?.position else { return items.isEmpty }
+            if last < prior { return true }
+            let positions = Dictionary(items.compactMap { item in item.position.map { ($0, item.id) } },
+                uniquingKeysWith: { _, last in last })
+            for item in current.reversed() {
+                guard let position = item.position else { continue }
+                if position < first { break }
+                if position <= last && positions[position] != item.id { return true }
+            }
+            return false
+        }
+
         @MainActor
         static func forward(from position: Int, load: (Int) async throws -> Page) async throws -> Page {
             var cursor = position

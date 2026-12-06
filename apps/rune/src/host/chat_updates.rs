@@ -1,6 +1,6 @@
-// Tiny invalidations from the authenticated host. History and catalog reads still own
-// message contents and permissions. A missed event is repaired by normal reconciliation.
 use super::{Host, HistoryPage};
+use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::{
     io::{BufRead, BufReader, Read},
     sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}},
@@ -15,10 +15,78 @@ pub(crate) const ACTIVITY: u8 = 8;
 #[derive(Default)]
 struct Pending {
     flags: AtomicU8,
-    history: Mutex<Option<HistoryPage>>,
+    history: Mutex<(Option<HistoryPage>, bool)>,
 }
 
 pub(crate) struct ChatUpdates(Arc<Pending>);
+
+#[derive(Deserialize)]
+struct HistoryFrame {
+    v: u8,
+    sequence: u64,
+    base: Option<u64>,
+    drop: Option<usize>,
+    keep: Option<usize>,
+    page: Option<Map<String, Value>>,
+    items: Option<Vec<Value>>,
+    meta: Option<Map<String, Value>>,
+    #[serde(default)]
+    reset: bool,
+}
+
+#[derive(Default)]
+struct ScopedHistory {
+    base: Option<(u64, Map<String, Value>)>,
+}
+
+impl ScopedHistory {
+    fn apply(&mut self, data: &str) -> Result<Option<(String, bool)>, ()> {
+        let frame: HistoryFrame = serde_json::from_str(data).map_err(|_| ())?;
+        if frame.v != 1 { return Err(()); }
+        if self.base.as_ref().is_some_and(|(sequence, _)| *sequence >= frame.sequence) { return Ok(None); }
+        let page = if let Some(base) = frame.base {
+            let (_, prior) = self.base.as_ref().filter(|(sequence, _)| *sequence == base).ok_or(())?;
+            if frame.reset || frame.page.is_some() { return Err(()); }
+            let items = prior.get("items").and_then(Value::as_array).ok_or(())?;
+            let drop = frame.drop.ok_or(())?;
+            let end = drop.checked_add(frame.keep.ok_or(())?).ok_or(())?;
+            let mut replacement = items.get(drop..end).ok_or(())?.to_vec();
+            replacement.extend(frame.items.ok_or(())?);
+            let mut page = if let Some(meta) = frame.meta {
+                if meta.contains_key("items") { return Err(()); }
+                meta
+            } else {
+                prior.iter().filter(|(key, _)| key.as_str() != "items")
+                    .map(|(key, value)| (key.clone(), value.clone())).collect()
+            };
+            page.insert("items".into(), Value::Array(replacement));
+            page
+        } else {
+            let page = frame.page.ok_or(())?;
+            page.get("items").and_then(Value::as_array).ok_or(())?;
+            page
+        };
+        let data = serde_json::to_string(&page).map_err(|_| ())?;
+        if data.len() > 128 * 1024 { return Err(()); }
+        self.base = Some((frame.sequence, page));
+        Ok(Some((data, frame.reset)))
+    }
+
+    fn identities(&self) -> Vec<(u64, String)> {
+        self.base.as_ref().and_then(|(_, page)| page.get("items")).and_then(Value::as_array)
+            .into_iter().flatten().filter_map(|item| {
+                Some((item["position"].as_u64()?, item["itemId"].as_str()?.to_owned()))
+            }).collect()
+    }
+}
+
+fn replaces_history(previous: &[(u64, String)], current: &[(u64, String)]) -> bool {
+    let Some((end, _)) = previous.last() else { return false };
+    let Some((first, _)) = current.first() else { return true };
+    let Some((last, _)) = current.last() else { return true };
+    last < end || previous.iter().filter(|(position, _)| position >= first && position <= last)
+        .any(|row| current.binary_search_by_key(&row.0, |item| item.0).ok().is_none_or(|index| current[index] != *row))
+}
 
 impl ChatUpdates {
     pub(crate) fn start(host: Host, wake: rune::Waker) -> Option<Self> {
@@ -34,6 +102,7 @@ impl ChatUpdates {
         let owner = Arc::downgrade(&pending);
         std::thread::Builder::new().name("tot-chat-updates".into()).spawn(move || {
             let mut retry = 1;
+            let mut observed = Vec::new();
             while owner.strong_count() > 0 {
                 let mut request = if let Some((thread, environment, project)) = &scope {
                     let request = host.client.get(host.origin.join("/api/agent").unwrap())
@@ -41,7 +110,7 @@ impl ChatUpdates {
                     if let Some(environment) = environment {
                         request.query(&[("environmentId", environment)])
                     } else {
-                        request.query(&[("content", "recent"), ("view", if *project { "messages" } else { "worker-progress" })])
+                        request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
                     host.client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
@@ -52,32 +121,47 @@ impl ChatUpdates {
                     && response.headers().get("content-type").is_some_and(|value| value == "text/event-stream") {
                     let mut reader = BufReader::new(response);
                     let mut line = String::new();
-                    let mut wants_history = false;
+                    let mut history_event = None;
+                    let mut compact = ScopedHistory::default();
                     let mut history_data = None;
                     loop {
                         line.clear();
                         if !matches!(reader.by_ref().take(132_000).read_line(&mut line), Ok(1..=131_999)) { break; }
                         let Some(pending) = owner.upgrade() else { return };
                         let line = line.trim_end_matches(['\n', '\r']);
-                        if wants_history && let Some(data) = line.strip_prefix("data: ") {
-                            history_data = scope.as_ref().and_then(|(_, env, project)| {
-                                env.is_none().then(|| HistoryPage::from_thread_event(data, *project).ok()).flatten()
-                            });
+                        if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
+                            history_data = Some(data.to_owned());
                             continue;
                         }
-                        if line == "event: thread-history" {
-                            wants_history = true;
+                        if matches!(line, "event: thread-history" | "event: thread-history-v1") {
+                            history_event = Some(line == "event: thread-history-v1");
                             history_data = None;
                             continue;
                         }
-                        if line.is_empty() && std::mem::take(&mut wants_history) {
-                            if let Some(page) = history_data.take() {
-                                *pending.history.lock().unwrap() = Some(page);
-                                retry = 1;
-                                wake();
-                                continue;
-                            }
-                            pending.flags.fetch_or(THREADS, Ordering::AcqRel);
+                        if line.is_empty() && let Some(versioned) = history_event.take() {
+                            let Some((_, None, project)) = &scope else { break };
+                            let Some(data) = history_data.take() else { break };
+                            let (data, reset) = if versioned {
+                                match compact.apply(&data) {
+                                    Ok(Some((window, reset))) => {
+                                        let identity = compact.identities();
+                                        let replaced = replaces_history(&observed, &identity);
+                                        observed = identity;
+                                        (window, reset || replaced)
+                                    }
+                                    Ok(None) => continue,
+                                    Err(()) => break,
+                                }
+                            } else {
+                                compact = ScopedHistory::default();
+                                (data, false)
+                            };
+                            let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break };
+                            let mut latest = pending.history.lock().unwrap();
+                            latest.0 = Some(page);
+                            latest.1 |= reset;
+                            drop(latest);
+                            retry = 1;
                             wake();
                             continue;
                         }
@@ -90,12 +174,16 @@ impl ChatUpdates {
                             "data: both" => MAIN | PROJECTS | THREADS,
                             _ => continue,
                         };
+                        if line == "data: threads" {
+                            compact = ScopedHistory::default();
+                            pending.history.lock().unwrap().0 = None;
+                        }
                         retry = 1;
                         if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
                     }
                 }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
-                    *pending.history.lock().unwrap() = None;
+                    pending.history.lock().unwrap().0 = None;
                     if pending.flags.fetch_or(THREADS, Ordering::AcqRel) & THREADS == 0 { wake(); }
                 }
                 if owner.strong_count() == 0 { break; }
@@ -109,7 +197,7 @@ impl ChatUpdates {
     pub(crate) fn take(&self, flag: u8) -> bool {
         self.0.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
     }
-    pub(crate) fn history(&self) -> Option<HistoryPage> { self.0.history.lock().unwrap().take() }
+    pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
     pub(crate) fn pending(&self) -> bool {
         self.0.flags.load(Ordering::Acquire) != 0
     }

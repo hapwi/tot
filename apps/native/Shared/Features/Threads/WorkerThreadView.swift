@@ -54,6 +54,7 @@ struct WorkerThreadView: View {
     @State private var fresh = false
     @State private var openedFromProjectCache = false
     @State private var historyAccessLost = false
+    @State private var appliedHistoryReset: UUID?
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
@@ -192,10 +193,14 @@ struct WorkerThreadView: View {
             let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
             defer { feed.stop() }
             for await update in feed.updates {
-                if case .history(let page) = update, !reading, store.api === api {
-                    await read(delivered: page)
-                } else {
-                    await reconcileUpdate(from: api)
+                if case .history(let page, let reset) = update, store.api === api {
+                    if reading {
+                        let replacement = reset ?? (page.replacesTimeline(items) ? UUID() : nil)
+                        await reconcileUpdate(from: api, reset: replacement)
+                    }
+                    else { await read(delivered: page, reset: reset) }
+                } else if case .reload(let reset) = update {
+                    await reconcileUpdate(from: api, reset: reset)
                 }
             }
         }
@@ -205,13 +210,13 @@ struct WorkerThreadView: View {
         }
     }
 
-    private func reconcileUpdate(from api: BackendClient) async {
+    private func reconcileUpdate(from api: BackendClient, reset: UUID? = nil) async {
         // Keep the dirty signal until a first read, earlier page, or expanded item finishes.
         while reading, !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !Task.isCancelled, store.api === api else { return }
-        await read()
+        await read(reset: reset)
     }
 
     // Rows are measured while hidden, then shown at the final offset in one paint.
@@ -569,14 +574,16 @@ struct WorkerThreadView: View {
 
     /// The first read takes the recent window; later reads continue after the last position seen, so
     /// polls never leave a gap and never drop older pages or text the reader already expanded.
-    private func read(older: Bool = false, delivered eventPage: WorkerTranscript.Page? = nil) async {
+    private func read(older: Bool = false, delivered eventPage: WorkerTranscript.Page? = nil, reset: UUID? = nil) async {
         guard !reading else { return }
         reading = true; defer { reading = false }
         if older { readingOlder = true }
         defer { if older { readingOlder = false } }
         let key = cacheKey
         let api = store.api
-        let window = WorkerTranscript.ReadWindow(older: older, fresh: fresh,
+        let replacing = (reset != nil && reset != appliedHistoryReset) ||
+            (eventPage?.replacesTimeline(items) == true)
+        let window = replacing ? .recent : WorkerTranscript.ReadWindow(older: older, fresh: fresh,
             keepReadingPosition: loaded && (!following || userScrolling), before: before, after: after)
         guard let api else {
             if !loaded, let cached = await WorkerThreadCache.restore(key),
@@ -600,6 +607,17 @@ struct WorkerThreadView: View {
             try Task.checkCancellation()
             guard store.api === api else { return }
             historyAccessLost = false
+            if replacing || (window == .recent && fresh && next.replacesTimeline(items)) {
+                let replacement = WorkerThreadCache.Entry.opening(next, cached: nil)
+                appliedHistoryReset = reset
+                firstDisplayedID = nil
+                historyAnchor = nil
+                fresh = true
+                error = nil
+                restore(replacement)
+                WorkerThreadCache.store(replacement, key: key, verifiedBy: api)
+                return
+            }
             if window == .recent && !fresh {
                 let cached = loaded ? cacheEntry : await WorkerThreadCache.restore(key)
                 try Task.checkCancellation()

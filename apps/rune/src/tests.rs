@@ -3045,6 +3045,38 @@ fn scoped_chat_events_apply_content_without_a_history_get() {
 }
 
 #[test]
+fn scoped_chat_events_apply_patches_before_coalescing_and_replace_rolled_back_rows() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost { scoped_events: Some(receive), ..Default::default() }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.page = Page::Project("project".into());
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.wake = Some(Arc::new(|| {}));
+    let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":8,"page":{"items":[{"type":"assistant_message","itemId":"a","position":4,"text":"First"}]}}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":9,"base":8,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"b","position":5,"text":"Second"}]}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":12,"base":9,"drop":0,"keep":2,"items":[{"type":"assistant_message","itemId":"c","position":6,"text":"Third"}]}"#)).unwrap();
+    pump(&mut rt, "dependent patches", |s| s.messages.len() == 3);
+    assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["First", "Second", "Third"]);
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":13,"reset":true,"page":{"items":[{"type":"assistant_message","itemId":"a","position":4,"text":"First"}]}}"#)).unwrap();
+    pump(&mut rt, "rollback", |s| s.messages.len() == 1);
+    assert_eq!(rt.state.messages[0].text, "First");
+    fixture.lock().unwrap().worker_history.push(json!({"type":"assistant_message", "itemId":"safe", "text":"Authorized HTTP fallback"}));
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":14,"base":10,"drop":0,"keep":0,"items":[]}"#)).unwrap();
+    pump(&mut rt, "lost base fallback", |s| s.messages.iter().any(|m| m.text == "Authorized HTTP fallback"));
+}
+
+#[test]
 fn project_team_refreshes_settled_history_from_events_and_reconnects() {
     use std::sync::{Arc, Mutex, mpsc};
     let (send, receive) = mpsc::channel();

@@ -11,13 +11,13 @@ import { ThreadUpdates } from "../src/chat/thread-updates.ts";
 import { readThreadWindow } from "../src/thread-window.ts";
 import { nativeProjection } from "../test/fixtures/native-projection.ts";
 
-const arms = ["invalidation", "content", "delta-floor"] as const;
+const arms = ["invalidation", "content", "compact", "delta-floor"] as const;
 type Arm = (typeof arms)[number];
 const count = Number(process.env.TOT_DELIVERY_SAMPLES ?? 35);
 const size = Number(process.env.TOT_DELIVERY_TEXT_BYTES ?? 512);
 assert.ok(Number.isSafeInteger(count) && count >= 7 && Number.isSafeInteger(size) && size > 0);
 const threadId = "fixture";
-const row = (position: number) => ({ id: `reply-${position}`, role: "assistant", position, text: "x".repeat(size) });
+const row = (position: number) => ({ id: `reply-${position}`, itemId: `reply-${position}`, role: "assistant", position, text: "x".repeat(size) });
 const checkerPath = process.env.TOT_DELIVERY_T3_STATE;
 const checker = checkerPath ? await import(pathToFileURL(resolve(checkerPath)).href) : null;
 const timestamp = "2026-10-20T00:00:00Z";
@@ -56,14 +56,14 @@ const host = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await snapshot()));
     return;
   }
-  if (req.url !== "/content" && req.url !== "/invalidation") {
+  if (req.url !== "/content" && req.url !== "/invalidation" && req.url !== "/compact") {
     res.writeHead(404).end();
     return;
   }
   assert.ok(feed.open("fixture", threadId, {
     response: res,
     authorized: () => true,
-    ...(req.url === "/content" ? { content: { load: snapshot } } : {}),
+    ...(req.url !== "/invalidation" ? { content: { load: snapshot, compact: req.url === "/compact" } } : {}),
   }));
 });
 const ws = new WebSocketServer({ server: host, path: "/delta-floor" });
@@ -109,6 +109,8 @@ const proxyPort = await listen(proxy);
 const http = `http://127.0.0.1:${proxyPort}`;
 const signal = AbortSignal.timeout(120_000);
 let checkerState = checker?.initialThreadStreamState;
+const exact = (frame: string) => JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
+let compactPage: { sequence: number; page: { items: ReturnType<typeof row>[] } };
 const subscribe = async (arm: Arm) => {
   if (arm === "delta-floor") {
     const peer = new WebSocket(`ws://127.0.0.1:${proxyPort}/${arm}`);
@@ -138,10 +140,13 @@ const subscribe = async (arm: Arm) => {
     return frame;
   };
   const opening = await next();
-  assert.match(opening, arm === "content" ? /event: thread-history/ : /event: thread-changed/);
+  assert.match(opening, arm === "compact" ? /event: thread-history-v1/ : arm === "content" ? /event: thread-history/ : /event: thread-changed/);
+  if (arm === "compact") {
+    compactPage = exact(opening);
+    assert.equal(compactPage.page.items.length, 50);
+  }
   return { next, close: () => reader.cancel() };
 };
-const exact = (frame: string) => JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
 try {
   for (const [lag, rate] of [[0, 0], [25, 0], [75, 0], [75, 50_000]]) {
     oneWay = lag;
@@ -161,7 +166,7 @@ try {
       const before = historyReads;
       projectionMs = 0;
       const started = performance.now();
-      const deliveries = [...arms.slice(index % 3), ...arms.slice(0, index % 3)].map(async (arm) => {
+      const deliveries = [...arms.slice(index % arms.length), ...arms.slice(0, index % arms.length)].map(async (arm) => {
         const frame = await readers[arm].next();
         const arrived = performance.now();
         let received;
@@ -173,11 +178,21 @@ try {
           bytes += Buffer.byteLength(JSON.stringify(page));
         } else if (arm === "content") {
           received = exact(frame).items.at(-1);
+        } else if (arm === "compact") {
+          const delta = exact(frame);
+          assert.equal(delta.v, 1);
+          assert.equal(delta.base, compactPage.sequence);
+          assert.ok(delta.sequence > delta.base && !delta.reset);
+          const { items: old, ...meta } = compactPage.page;
+          const items = [...old.slice(delta.drop, delta.drop + delta.keep), ...delta.items];
+          assert.deepEqual(items, rows.slice(-50));
+          compactPage = { sequence: delta.sequence, page: { ...(delta.meta ?? meta), items } };
+          received = items.at(-1);
         } else if (checker) {
           checkerState = checker.applyThreadStreamItem(checkerState, JSON.parse(frame).values[0]);
           assert.equal(checkerState.sequence, message.position + 1);
-          const { id, role, position, text } = checkerState.projection.messages.at(-1);
-          received = { id, role, position, text };
+          const { id, itemId, role, position, text } = checkerState.projection.messages.at(-1);
+          received = { id, itemId, role, position, text };
         } else {
           received = JSON.parse(frame);
         }
@@ -192,7 +207,7 @@ try {
       } }) : JSON.stringify(message);
       for (const peer of ws.clients) peer.send(update);
       const delivery = await Promise.all(deliveries);
-      assert.equal(historyReads - before, 2, "one projection for each Tot arm, none for delta floor");
+      assert.equal(historyReads - before, 3, "one projection for each Tot arm, none for the checker");
       if (index >= 3) samples.push({ delivery, projectionMs });
     }
     console.log(JSON.stringify({ oneWayMs: lag, bytesPerSecond: rate, count, textBytes: size,
