@@ -2,26 +2,10 @@
 
 ## Unreleased
 
-Candidate: 1.18.0
-
-- Eligible Project Team workers move to Settled when their last follow-up finishes. Automatic settlement leaves queued messages and unanswered questions in place.
-- Open Groups to keep people, Main Tot, project bots, and personas in one shared conversation. Mention the bots you want to reply, and add participants as the work grows.
-- Tot chat keeps quiet project bot follow-through out of the conversation and preserves earlier answers when a worker finishes silently.
-- Unanswered coordination questions from earlier completed worker runs no longer block project bot follow-ups. Current questions and approvals still apply.
-- Project bots can still follow up with their own workers and read or answer pending worker questions if native tool discovery fails. Stops, holds, and approval requests still apply.
-
-- Agent terminals show who started a dev server, its status, and its output.
-- Project workers can start named dev servers in Tot terminals. Live pages finds verified HTTP previews bound to the host’s Tailnet address.
-
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
-
-### Desktop
-
-- The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. On native Wayland, the separate Tot Browser window fits narrower layouts.
-- Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
 
 ### iPhone development build
 
@@ -79,6 +63,30 @@ Candidate: 1.18.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.18.0 - 2026-12-06
+
+### Chat and project work
+
+- Open Groups to keep people, Main Tot, project bots, and personas in one shared conversation. Mention the bots you want to reply, and add participants as the work grows.
+- Unanswered coordination questions from earlier completed worker runs no longer block project bot follow-ups. Current questions and approvals still apply.
+- Project bots can still follow up with their own workers and read or answer pending worker questions if native tool discovery fails. Stops, holds, and approval requests still apply.
+- Eligible Project Team workers move to Settled when their last follow-up finishes. Automatic settlement leaves queued messages and unanswered questions in place.
+- Tot chat keeps quiet project bot follow-through out of the conversation and preserves earlier answers when a worker finishes silently.
+
+### Desktop
+
+- The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. On native Wayland, the separate Tot Browser window fits narrower layouts.
+- Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
+
+### Developer tools
+
+- Agent terminals show who started a dev server, its status, and its output.
+- Project workers can start named dev servers in Tot terminals. Live pages finds verified HTTP previews bound to the host’s Tailnet address.
+
+<!--
+Verified private Stable release 470772781, source 93670bfe420a89ea435335969db1b0f15c0e5446, 12 assets.
+-->
 
 ## 1.17.0 - 2026-12-05
 
