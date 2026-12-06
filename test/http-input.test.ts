@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
+import { stopIsolatedHost } from "./fixtures/stop-isolated-host.ts";
 import {
   toolInput,
   routeInput,
@@ -144,11 +145,7 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
     errors += String(bytes);
   });
   t.after(async () => {
-    if (child.exitCode === null) {
-      const exited = once(child, "exit");
-      child.kill("SIGTERM");
-      await exited;
-    }
+    await stopIsolatedHost(child);
     rmSync(directory, { recursive: true, force: true });
   });
   await new Promise<void>((resolve, reject) => {

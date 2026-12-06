@@ -14,6 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
 import { RoutineScheduler } from "../src/routines.ts";
 import { readHostUpdateNotice } from "../src/shared/host-update.ts";
+import { stopIsolatedHost } from "./fixtures/stop-isolated-host.ts";
 
 const frontend = "https://approved.example";
 
@@ -185,11 +186,7 @@ async function instance(directory: string, name: string) {
     endpoint,
     directory,
     child,
-    close: () =>
-      new Promise<void>((resolve) => {
-        child.once("exit", () => resolve());
-        child.kill("SIGTERM");
-      }),
+    close: () => stopIsolatedHost(child),
   };
 }
 type Instance = Awaited<ReturnType<typeof instance>>;

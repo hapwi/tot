@@ -89,24 +89,39 @@ test("a service that ignores SIGTERM is killed after the grace period", async (t
   assert.ok(Date.now() - started >= 1900);
 });
 
-test("an orphan left by a crashed app is stopped before the service starts again", async (t) => {
-  const { directory, supervisor } = await setup(t, "sleep 30; echo unique-orphan-marker");
+test("an orphan left by a crashed app is stopped before the service starts again", { timeout: 5000 }, async (t) => {
+  const script = "setInterval(() => {}, 30000); // unique-orphan-marker";
+  const { directory, supervisor } = await setup(t, "", {
+    args: [process.execPath, "-e", script],
+  });
   const { spawn } = await import("node:child_process");
-  const orphan = spawn("/bin/sh", ["-c", "sleep 30; echo unique-orphan-marker"], {
+  const orphan = spawn(process.execPath, ["-e", script], {
     stdio: "ignore",
   });
-  const unrelated = spawn("/bin/sh", ["-c", "sleep 30; echo something-else"], { stdio: "ignore" });
-  t.after(() => unrelated.kill());
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 30000); // unrelated"], {
+    stdio: "ignore",
+  });
+  t.after(() => {
+    orphan.kill();
+    unrelated.kill();
+  });
   await Promise.all([orphan, unrelated].map((child) => new Promise((r) => child.once("spawn", r))));
-  const exited = new Promise((resolve) => orphan.once("exit", resolve));
+  const exited = new Promise<NodeJS.Signals | null>((resolve) =>
+    orphan.once("exit", (_code, signal) => resolve(signal)),
+  );
   await writeFile(join(directory, "tot-chat.service.pid"), String(unrelated.pid));
   await supervisor.start("tot-chat.service");
   assert.equal(unrelated.exitCode, null, "a reused pid running something else is left alone");
+  assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
   await supervisor.stop("tot-chat.service");
-  await writeFile(join(directory, "tot-chat.service.pid"), String(orphan.pid));
-  await supervisor.start("tot-chat.service");
-  await exited;
-  assert.equal(supervisor.status("tot-chat.service"), "active");
+  await writeFile(
+    join(directory, "orphan.service.json"),
+    await readFile(join(directory, "tot-chat.service.json")),
+  );
+  await writeFile(join(directory, "orphan.service.pid"), String(orphan.pid));
+  await supervisor.start("orphan.service");
+  assert.equal(await exited, "SIGTERM");
+  assert.equal(supervisor.status("orphan.service"), "active");
 });
 
 test("an invalid spec is refused", async (t) => {
