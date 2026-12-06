@@ -551,7 +551,6 @@ const voiceThreads = new VoiceCallThreads(
   },
   permitsVoice,
 );
-chatProvider.voiceLookupAllowed = (threadId) => voiceThreads.allowsLookup(threadId);
 const voiceKey = new VoiceKey(dataDir);
 function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
   const id = input.browserClientId;

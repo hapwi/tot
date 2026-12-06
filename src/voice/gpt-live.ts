@@ -18,6 +18,7 @@ import {
 } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 import { isProjectInventoryQuestion, spokenMainRequest } from "./project-request.ts";
+import { clockContext, clockQuestion, hostTimeZone } from "./clock.ts";
 import { LiveVoiceUsage } from "./usage.ts";
 
 /**
@@ -119,8 +120,9 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
     `When the caller asks who you are, answer directly on the call without delegating. For example: ${voiceIntroduction(assistant)} A simple question about your name only needs your name.`,
     "Answer directly when you already have enough information: ordinary conversation, explanations from stable general knowledge, brainstorming, and follow-ups grounded in the call or the recent context below. Give enough substance to answer the question. Don't delegate these.",
     "Stay silent while the caller speaks, including brief thinking pauses. No 'mm-hmm', 'yeah', filler, or other listening sounds. Wait until they have finished the thought, then respond naturally.",
-    "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Delegate questions about registered projects too. The host can look up its project list and route explicitly addressed requests. Never delegate conversational examples or a hypothetical send. Never guess a project, result, status, progress or approval.",
-    "When the caller explicitly asks you to ask Main Tot to do something, or asks to show an answer in chat, use client delegation for their complete request. Main can do authorized work and sends verified updates back. Say something was sent or posted only after host confirmation. If they want a change but have not clearly authorized it, ask whether they want Main to handle it. Ask one short question when the actual request or project is unclear. Never treat the call's earlier discussion as approval.",
+    "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Project questions use Main Tot’s authorized tools. The caller does not have to say ‘ask Main’ or switch to chat. Treat a feasibility question as a question, not permission to implement. Never delegate conversational examples or a hypothetical send.",
+    "Delegate questions about the current date or time. Wait for the host’s verified answer without guessing or asking the caller for the date. A city or time zone stated by the caller is part of the request. Do not assume the host is in the caller’s time zone.",
+    "For requests to show an answer in chat or do authorized work, delegate the complete request. Say something was sent or posted only after host confirmation. Ask one short question when the actual request or project is unclear. Never treat earlier discussion as approval. Do not infer authentication problems, missing access, or a result when the host has not verified it.",
     "The microphone stream doesn't include the phone's location. Ask for a city if none is known. Never claim you saw GPS or can grant iOS location access from this call.",
     "Delegate questions about what is running or whether work finished. Wait for the verified status before making any status claim aloud. Earlier chat and pending voice requests are not evidence of project activity.",
     "If the caller interrupts, answer what they just said first. Then finish any important point you were cut off from saying, briefly and without restarting the whole reply. Don't repeat a point the caller already heard.",
@@ -156,6 +158,8 @@ export function liveSessionStart(options: {
   resume?: LiveResume;
   greet?: boolean;
   safetyIdentifier?: string;
+  now?: number;
+  timeZone?: string;
 }) {
   const caller = options.identity?.caller?.trim();
   const greeting = caller && caller.length <= CALLER_NAME_LIMIT
@@ -169,13 +173,12 @@ export function liveSessionStart(options: {
     session: {
       model: options.model,
       instructions: liveInstructions(options.identity, options.recent, options.resume),
-      ...(opening ? {
-        input: [{
+      input: [...(opening ? [opening] : []), clockContext(options.now ?? Date.now(), options.timeZone ?? hostTimeZone())]
+        .map((text) => ({
           type: "message",
           role: "developer",
-          content: [{ type: "input_text", text: opening }],
-        }],
-      } : {}),
+          content: [{ type: "input_text", text }],
+        })),
       audio: {
         format: { type: "audio/pcm", rate: 24_000 },
         output: { voice: GPT_LIVE_VOICE },
@@ -548,6 +551,7 @@ export class LiveVoiceCall {
   private readonly onClose?: () => void;
   /** The call's clock. Tests pass a fake one to cover minutes of quiet. */
   private readonly now: () => number;
+  private readonly timeZone: string;
 
   /** Settles once every bubble and dispatch from the call has been written or given up. */
   get delivered() {
@@ -565,9 +569,11 @@ export class LiveVoiceCall {
       safetyIdentifier?: string;
       onClose?: () => void;
       now?: () => number;
+      timeZone?: string;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.timeZone = options.timeZone ?? hostTimeZone();
     this.lastMeaningful = this.now();
     this.client = client;
     this.openUpstream = openUpstream;
@@ -640,6 +646,8 @@ export class LiveVoiceCall {
       identity: this.identity,
       recent: recent.filter((entry) => isRecent(entry.at, this.now())),
       greet,
+      now: this.now(),
+      timeZone: this.timeZone,
       ...(resume ? { resume } : {}),
       ...(this.safetyIdentifier ? { safetyIdentifier: this.safetyIdentifier } : {}),
     });
@@ -989,6 +997,8 @@ export class LiveVoiceCall {
   }
 
   private async deliver(dispatch: Dispatch) {
+    const clock = clockQuestion(dispatch.text, this.timeZone);
+    if (clock) return this.localAnswer(dispatch, clock(this.now()));
     const status = directWorkStatus(this.chat, dispatch.text);
     if (status) return this.localAnswer(dispatch, await status);
     const project = this.chat.projectRequest?.(dispatch.text, dispatch.id,
@@ -1014,7 +1024,7 @@ export class LiveVoiceCall {
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";
           dispatch.delivery = { type: "failed", reason: this.notice };
-          this.chat.observe?.({ id: dispatch.id, caller: dispatch.text, status: "Lookup not confirmed." });
+          this.chat.observe?.({ id: dispatch.id, caller: dispatch.text, status: this.notice });
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
@@ -1063,12 +1073,13 @@ export class LiveVoiceCall {
   }
 
   private isHostRead(text: string) {
-    return Boolean((this.chat.runningWork && isWorkStatusQuestion(text)) ||
+    return Boolean(clockQuestion(text, this.timeZone) ||
+      (this.chat.runningWork && isWorkStatusQuestion(text)) ||
       (this.chat.projectRequest && isProjectInventoryQuestion(text)));
   }
 
   private commit(mode: "live" | "snooze" | "end" = "live") {
-    if (mode === "live" && (this.chat.runningWork || this.chat.projectRequest))
+    if (mode === "live")
       this.transcript.sealHostRead(this.now(), Math.max(this.timing.settleMs, this.timing.gapMs), (text) => this.isHostRead(text));
     const groups = this.transcript.take(this.now(), mode !== "live");
     if (groups.length) this.emit();

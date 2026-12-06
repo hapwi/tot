@@ -82,7 +82,6 @@ const failure = (call: CallEnd, reason: string): Receipt => ({
 });
 
 export class VoiceCallThreads {
-  private readonly active = new Map<string, () => boolean>();
   private readonly pending = new Map<string, Receipt>();
   private delivery: Promise<void> | undefined;
 
@@ -119,14 +118,6 @@ export class VoiceCallThreads {
     }
   }
 
-  allowsLookup(id: string) {
-    try {
-      return this.active.get(id)?.() === true;
-    } catch {
-      return false;
-    }
-  }
-
   private save(id: string, receipt: Receipt) {
     this.pending.set(id, receipt);
     try { this.store.set(receiptPrefix + id, receipt); }
@@ -137,15 +128,13 @@ export class VoiceCallThreads {
     return !call.device || this.permits(call.device);
   }
 
-  open(binding: VoiceCallBinding, emit: (turns: CallTurn[]) => void, mayLookup: () => boolean = () => false,
+  open(binding: VoiceCallBinding, emit: (turns: CallTurn[]) => void,
     now = Date.now, device?: VoiceDeviceGrant) {
     const id = `tot-voice-call:${randomUUID()}`;
-    this.active.set(id, mayLookup);
     const turns = new Map<string, Entry>();
     let startedAt = now();
     let ending: Promise<OverviewDelivery> | undefined;
     const end = async (interrupted: boolean, maySynthesize: () => boolean): Promise<OverviewDelivery> => {
-      this.active.delete(id);
       const call = { binding, device, seconds: Math.max(0, Math.floor((now() - startedAt) / 1000)), interrupted };
       const source = summarySource(turns.values());
       turns.clear();
@@ -178,7 +167,7 @@ export class VoiceCallThreads {
         return index < 0 ? ordered.at(-1) : ordered[index - 1];
       },
       put: (entry: Entry) => {
-        if (!this.active.has(id) || !entry.caller.trim()) return;
+        if (ending || !entry.caller.trim()) return;
         const next = { ...turns.get(entry.id), caller: bounded(entry.caller, 1600),
           ...(entry.tot === undefined ? {} : { tot: bounded(entry.tot, 2000) }),
           ...(entry.status === undefined ? {} : { status: entry.status }), id: entry.id };

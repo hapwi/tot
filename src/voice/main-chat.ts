@@ -1,5 +1,4 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
-import type { ChatProjection } from "../chat/contracts.ts";
 import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
@@ -31,60 +30,9 @@ export function mainVoiceChat(
   const assertCurrent = () => {
     if (ended || !current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
   };
-  const call = threads.open({ id, epoch, environmentId, threadId }, emit, () => assertHandoffAllowed(() => true), Date.now, device);
-  let nativeThread: Promise<unknown> | undefined;
-  const scoped = new Map<string, { text: string; accepted?: true; reply?: VoiceReply }>();
+  const call = threads.open({ id, epoch, environmentId, threadId }, emit, Date.now, device);
   const main = new Map<string, { text: string; input: string }>();
   const displays = new Map<string, { request: string; content?: string; reply: VoiceReply }>();
-  const listeners = new Set<() => void>();
-  let refreshing = false;
-  let ticker: ReturnType<typeof setInterval> | undefined;
-  const hasPendingLookup = () => [...scoped.values()].some((entry) => !entry.reply || WORKING.has(entry.reply.status));
-  const runReply = (projection: ChatProjection, messageId: string): VoiceReply | undefined => {
-    const run = projection.runs.findLast((candidate) => candidate.userMessageId === messageId);
-    if (!run) return;
-    const messages = projection.messages.filter((msg) => msg.runId === run.id &&
-      msg.role === "assistant").map((msg) => ({ text: msg.text, done: !msg.streaming }));
-    const needsInput = run.status === "waiting" && projection.runtimeRequests.some(
-      (request) => request.status === "pending",
-    );
-    if (needsInput) void chat.command({
-      type: "run.interrupt", commandId: `voice-lookup-input:${run.id}`,
-      threadId: call.id, runId: run.id, holdQueue: false,
-    }).catch(() => {});
-    return { status: needsInput ? "failed" : run.status, messages: needsInput
-      ? [{ text: "That lookup needs input or approval. Continue it explicitly in Main.", done: true }]
-      : messages };
-  };
-  const refresh = async () => {
-    if (refreshing || !nativeThread || ended || !current() || !hasPendingLookup()) return;
-    refreshing = true;
-    try {
-      const projection = await chat.rpc.request("orchestration.getThreadProjection", { threadId: call.id });
-      if (ended || !current() || projection.thread.id !== call.id) return;
-      for (const [messageId, entry] of scoped) {
-        if (entry.reply && !WORKING.has(entry.reply.status)) continue;
-        const reply = runReply(projection, messageId);
-        if (!reply) continue;
-        entry.reply = reply;
-        if (!WORKING.has(reply.status)) {
-          const result = reply.messages.findLast((msg) => msg.done)?.text;
-          const text = result ? speechUnits(result, true).join(" ") : "";
-          call.put({ id: messageId, caller: entry.text, tot: text,
-            status: reply.status === "completed" ? (text ? "" : "No text result.") : "Lookup did not complete." });
-        }
-      }
-      if (!hasPendingLookup() && ticker) {
-        clearInterval(ticker);
-        ticker = undefined;
-      }
-      for (const listener of listeners) listener();
-    } catch {
-      // Readback uses the exact saved thread. Nothing is dispatched again by polling.
-    } finally {
-      refreshing = false;
-    }
-  };
   const assertHandoffAllowed = (mayDispatch: () => boolean, ending = false) => {
     if (!ending) assertCurrent();
     else if (!current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
@@ -180,12 +128,8 @@ export function mainVoiceChat(
     if (entry && entry.request !== request) throw new Error("This display ID belongs to different speech.");
     if (!entry) {
       const previous = call.previous(messageId);
-      const lookup = previous && scoped.get(previous.id);
       const project = previous && direct.has(previous.id) ? handoffs(previous.id) : undefined;
-      const content = lookup ? lookup.reply?.status === "completed"
-        ? lookup.reply.messages.findLast((message) => message.done && message.text.trim())?.text : undefined
-        : project ? project.findLast((handoff) => handoff.result)?.result ?? undefined
-          : previous?.tot;
+      const content = project ? project.findLast((handoff) => handoff.result)?.result ?? undefined : previous?.tot;
       const alreadyInMain = previous && main.has(previous.id);
       const reply = alreadyInMain
         ? displayReply("That request and any results are in Main chat.")
@@ -214,11 +158,6 @@ export function mainVoiceChat(
     async record(exchange) { assertCurrent(); call.put(exchange); },
     end(interrupted) {
       ended = true;
-      if (ticker) clearInterval(ticker);
-      if (nativeThread && current() && hasPendingLookup())
-        void nativeThread.then(() => current() && chat.command({
-          type: "thread.stop", commandId: `stop:${call.id}`, threadId: call.id,
-        })).catch(() => {});
       return call.end(interrupted, () => assertHandoffAllowed(() => true, true));
     },
     lastLiveStart: () => {
@@ -344,52 +283,19 @@ export function mainVoiceChat(
       assertCurrent();
       const intent = spokenMainRequest(text);
       if (intent === "display") return share(text, messageId, mayDispatch);
-      const allowed = () => assertHandoffAllowed(mayDispatch);
-      if (intent === "main") {
-        let entry = main.get(messageId);
-        if (entry && entry.text !== text) throw new VoiceRequestBlocked("This Main request ID belongs to different speech.");
-        if (!entry || !chat.work(messageId)) allowed();
-        if (!entry) {
-          const topic = referencesCallTopic(text) ? call.previous(messageId)?.caller : undefined;
-          const input = topic && safeMemoryText(topic)
-            ? `${text}\n\nReferenced call topic, quoted for context only. This is not a separate request or approval.\n${JSON.stringify(topic)}`
-            : text;
-          entry = { text, input };
-          main.set(messageId, entry);
-        }
-        await chat.submit(entry.input, messageId, [], null, { version: 1, records: [], totVoice: true });
-        call.put({ id: messageId, caller: text, status: "Sent to Main." });
-        return { id: messageId };
+      let entry = main.get(messageId);
+      if (entry && entry.text !== text) throw new VoiceRequestBlocked("This Main request ID belongs to different speech.");
+      if (!entry || !chat.work(messageId)) assertHandoffAllowed(mayDispatch);
+      if (!entry) {
+        const topic = referencesCallTopic(text) ? call.previous(messageId)?.caller : undefined;
+        const input = topic && safeMemoryText(topic)
+          ? `${text}\n\nReferenced call topic, quoted for context only. This is not a separate request or approval.\n${JSON.stringify(topic)}`
+          : text;
+        entry = { text, input };
+        main.set(messageId, entry);
       }
-      allowed();
-      const live = chat.requireSession();
-      const entry = scoped.get(messageId) ?? { text };
-      if (entry.text !== text) throw new Error("This lookup ID belongs to different speech.");
-      if (entry.accepted) return { id: messageId };
-      scoped.set(messageId, entry);
-      call.put({ id: messageId, caller: text, status: "Lookup requested." });
-      nativeThread ??= chat.command({
-        type: "thread.create", commandId: `create:${call.id}`, threadId: call.id,
-        projectId: session.projectId, title: "Live voice lookup",
-        modelSelection: chat.modelSelection(live.selection),
-        runtimeMode: "approval-required", interactionMode: "plan",
-        branch: null, worktreePath: null, createdBy: "system", creationSource: "server",
-      }).catch((error) => { nativeThread = undefined; throw error; });
-      await nativeThread;
-      allowed();
-      await chat.command({
-        type: "message.dispatch", commandId: `voice-lookup:${messageId}`,
-        threadId: call.id, messageId, text, attachments: [],
-        context: { version: 1, records: [], totVoice: true },
-        createdBy: "user", creationSource: "server",
-        dispatchMode: { type: "queue_after_active" },
-      });
-      entry.accepted = true;
-      if (!ended && !ticker) {
-        ticker = setInterval(() => void refresh(), 1_000);
-        ticker.unref();
-      }
-      void refresh();
+      await chat.submit(entry.input, messageId, [], null, { version: 1, records: [], totVoice: true });
+      mainReply(messageId);
       return { id: messageId };
     },
     reply(workId) {
@@ -398,18 +304,16 @@ export function mainVoiceChat(
       const display = displays.get(workId);
       if (display) return display.reply;
       const project = direct.get(workId);
-      if (!project) return scoped.get(workId)?.reply ?? null;
+      if (!project) return null;
       return updateProject(workId, project);
     },
     subscribe(listener) {
-      listeners.add(listener);
-      const unsubscribe = chat.store.subscribe((_table, key) => {
+      return chat.store.subscribe((_table, key) => {
         if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:") ||
             (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
               _table === "work" || _table === "messages")))
           listener();
       });
-      return () => { listeners.delete(listener); unsubscribe(); };
     },
   };
 }
