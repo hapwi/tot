@@ -707,7 +707,13 @@ describe("CodexAdapterV2 runtime policy", () => {
 
 describe("CodexAdapterV2 process spawning", () => {
   it("treats only the verified Tot gateway as native, including personas", () => {
-    for (const id of ["tot-chat:test", "tot-background:test", "tot-persona:test", "project-worker"]) {
+    for (const id of [
+      "tot-chat:test",
+      "tot-background:test",
+      "tot-persona:test",
+      "tot-project-bot:test",
+      "project-worker",
+    ]) {
       const session = {
         environmentId: EnvironmentId.make("tot-environment"),
         threadId: ThreadId.make(id),
@@ -723,6 +729,7 @@ describe("CodexAdapterV2 process spawning", () => {
         tot: {
           url: session.endpoint,
           tool_timeout_sec: 3900,
+          ...(id.startsWith("tot-chat:") ? { required: true } : {}),
           default_tools_approval_mode: "approve",
           omit_tools_from: ["code_mode", "deferred"],
           http_headers: { Authorization: session.authorizationHeader },
@@ -739,6 +746,11 @@ describe("CodexAdapterV2 process spawning", () => {
         },
       });
     }
+    const disabled = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("tot-chat:test"),
+      mcpSession: undefined,
+    });
+    assert.equal(disabled.config.mcp_servers, undefined);
   });
 
   it("injects cwd, model, and MCP authorization into thread-scoped params", () => {
