@@ -1,5 +1,9 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand, makeSweep } from "./UsageLimitRecoveryWorker.ts";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { projectRecoveryProof, type ProjectRecoveryClaim } from "../totProjectRecovery.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -5257,6 +5261,123 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 });
 
 it.layer(layerTest)("usage-limit recovery", (it) => {
+  it.effect.each(["reset", "pause", "no-reset", "authority-reconnect"] as const)(
+    "sweeps an owned worker from persisted run state after %s",
+    (scenario) => Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make(`project:sweep:${scenario}`);
+      const parentThreadId = ThreadId.make(`tot-project-bot:sweep:${scenario}`);
+      const threadId = ThreadId.make(`project-worker:sweep:${scenario}`);
+      const taskId = NodeId.make(`node:sweep:${scenario}`);
+      yield* seedProject({
+        projectId, title: "Owned recovery fixture", workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection, createdAt: DateTime.formatIso(now),
+      });
+      for (const id of [parentThreadId, threadId]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create", commandId: CommandId.make(`create:${id}`),
+          threadId: id, projectId, title: id, modelSelection, runtimeMode: "full-access",
+          interactionMode: "default", branch: null, worktreePath: null, createdBy: "agent", creationSource: "server",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch", commandId: CommandId.make(`dispatch:${id}`),
+          threadId: id, messageId: MessageId.make(`message:${id}`), text: "Continue the assigned work.",
+          attachments: [], dispatchMode: { type: "defer_start" }, createdBy: "agent", creationSource: "server",
+        });
+      }
+      const parent = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      const child = yield* orchestrator.getThreadProjection(threadId);
+      const source = child.runs[0]!;
+      const provider = child.providerThreads.find((row) => row.id === source.providerThreadId)!;
+      const end = yield* DateTime.now;
+      const reset = scenario === "no-reset" ? null : DateTime.formatIso(DateTime.add(end, { minutes: 1 }));
+      const scope = { threadId, occurredAt: end, providerInstanceId: modelSelection.instanceId };
+      yield* events.write({ events: [
+        { ...scope, id: EventId.make(`owner:${threadId}`), type: "thread.metadata-updated", payload: {
+          ...child.thread, activeProviderThreadId: provider.id,
+          lineage: { parentThreadId, rootThreadId: parentThreadId, relationshipToParent: "subagent" },
+          forkedFrom: { type: "node", nodeId: taskId },
+        } },
+        { ...scope, id: EventId.make(`provider:${threadId}`), type: "provider-thread.updated", payload: {
+          ...provider, nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
+        } },
+        { ...scope, id: EventId.make(`failed:${threadId}`), type: "run.updated",
+          payload: { ...source, status: "failed", startedAt: now, completedAt: end, delegatedTaskId: taskId } },
+        { ...scope, id: EventId.make(`limit:${threadId}`), type: "turn-item.updated", payload: {
+          id: TurnItemId.make(`limit:${threadId}`), type: "error", threadId, runId: source.id, nodeId: source.rootNodeId,
+          providerThreadId: provider.id, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+          ordinal: 2, status: "failed", title: "Usage limit reached", startedAt: end, completedAt: end, updatedAt: end,
+          failure: { class: "usage_limit", message: "Limit reached", code: "usageLimitExceeded", retryable: null, resetAt: reset },
+        } },
+        { id: EventId.make(`task:${threadId}`), type: "subagent.updated", threadId: parentThreadId,
+          occurredAt: end, runId: parent.id, nodeId: taskId, payload: {
+            id: taskId, threadId: parentThreadId, runId: parent.id, parentNodeId: parent.rootNodeId,
+            origin: "app_owned", createdBy: "agent", driver, providerInstanceId: modelSelection.instanceId,
+            providerThreadId: null, childThreadId: threadId, nativeTaskRef: null, prompt: "Assigned work",
+            title: null, model: modelSelection.model, completionWake: "always", status: "failed", result: null,
+            startedAt: now, completedAt: end, updatedAt: end,
+          } },
+      ] });
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "tot-recovery-fixture-"))),
+        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+      );
+      const key = join(dir, "key");
+      yield* Effect.promise(() => writeFile(key, "fixture-key"));
+      let held = false;
+      let unavailable = false;
+      const calls: ProjectRecoveryClaim[] = [];
+      yield* Effect.acquireRelease(Effect.sync(() => {
+        vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://127.0.0.1:1/chat/mcp");
+        vi.stubEnv("TOT_CHAT_GATEWAY_SECRET_FILE", key);
+        vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+          assert.equal(url.pathname, "/chat/project-limit-recovery");
+          assert.equal((init.headers as Record<string, string>).authorization,
+            `Bearer ${projectRecoveryProof("fixture-key", init.body as string)}`);
+          calls.push(JSON.parse(init.body as string) as ProjectRecoveryClaim);
+          if (unavailable) throw new Error("Fixture host unavailable");
+          return Response.json({ allowed: !held });
+        });
+      }), () => Effect.sync(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }));
+
+      const beforeRestart = yield* makeSweep;
+      yield* beforeRestart();
+      const armed = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(armed.thread.limitRecovery?.resetAt ?? null, reset);
+      assert.equal(armed.thread.snoozedUntil === null ? null : DateTime.formatIso(armed.thread.snoozedUntil), reset);
+      assert.lengthOf(armed.runs, 1);
+      held = scenario === "pause";
+      unavailable = scenario === "authority-reconnect";
+      yield* TestClock.adjust("2 minutes");
+      const reconnected = yield* makeSweep;
+      yield* reconnected();
+      if (unavailable) {
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+        unavailable = false;
+      }
+      yield* reconnected();
+      yield* reconnected();
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const resumed = scenario === "reset" || scenario === "authority-reconnect";
+      assert.lengthOf(after.runs, resumed ? 2 : 1);
+      if (resumed) {
+        assert.equal(after.runs[1]?.usageLimitContinuationOfRunId, source.id);
+        assert.deepEqual(after.runs[1]?.modelSelection, source.modelSelection);
+        assert.equal(after.runs[1]?.providerThreadId, provider.id);
+      }
+      assert.deepEqual(calls[0] ?? null, reset === null ? null : {
+        projectId, parentThreadId, threadId, runIds: [source.id], originalTaskId: taskId,
+      });
+      assert.lengthOf(calls, scenario === "reset" ? 2 : scenario === "pause" ? 4 :
+        scenario === "authority-reconnect" ? 3 : 0);
+      if (scenario === "pause") yield* orchestrator.dispatch({
+        type: "thread.archive", commandId: CommandId.make(`archive:${threadId}`), threadId,
+      });
+    }).pipe(Effect.provide(ServerSettings.layerTest())),
+  );
+
   it.effect.each(["interrupted", "cancelled", "usage_limit"] as const)(
     "manually resumes an %s run ahead of its queued message only once",
     (reason) =>
@@ -5806,6 +5927,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           commandId: CommandId.make("recovery:stop"),
           threadId,
         });
+        assert.isFalse((yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume);
         const rearm = yield* orchestrator.dispatch({
           type: "thread.metadata.update",
           commandId: CommandId.make("recovery:rearm-after-stop"),

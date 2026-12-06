@@ -39,6 +39,7 @@ type Tab = DesktopBrowserKey & {
   controlRevision?: number;
   observationRequired?: boolean;
 };
+type ResumeBrowserOwner = (ownerId: string) => boolean;
 type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
 type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit"; hosting?: true };
 const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
@@ -70,7 +71,7 @@ function nativeViewport(args: Record<string, unknown>) {
   throw new Error("Invalid browser viewport.");
 }
 const DEVICE_TAB_LIMIT = 128;
-const WORKER_TAB_HANDOFF_MS = 12000;
+const SETTLED_TAB_CLEANUP_MS = 12000;
 /** Application-level liveness, so a device notices a path the host already dropped. */
 const SOCKET_HEARTBEAT_MS = 15000;
 function ready(socket: WebSocket) {
@@ -118,18 +119,6 @@ function tabSite(value: string) {
     // Omit local addresses and private page content from inventory.
   }
   return "local or blank page";
-}
-function devOrigin(value: unknown) {
-  if (typeof value !== "string") return;
-  try {
-    const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol)) return;
-    if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
-        (url.hostname.endsWith(".ts.net") && url.port))
-      return url.origin;
-  } catch {
-    return;
-  }
 }
 type PageStatus = { navStatus?: { _tag?: string; url?: string } };
 const address = (page: PageStatus) => page.navStatus?.url;
@@ -228,18 +217,38 @@ export class DesktopBrowsers {
       });
   }
   ownsCreatedTab(clientId: string | null, threadId: string, tabId: string, ownerId: string) {
+    return this.createdTabOwner(clientId, threadId, tabId) === ownerId;
+  }
+  private createdTabOwner(clientId: string | null, threadId: string, tabId: string) {
     const key = desktopBrowserKey({ threadId, tabId });
-    if (!clientId) return this.hostOwners.get(key) === ownerId;
+    if (!clientId) return this.hostOwners.get(key);
     const tab = this.tabs.get(key);
     return (
       tab?.clientId === clientId &&
-      (tab.ownerId ?? tab.threadId) === ownerId &&
       tab.agentCreated === true &&
       tab.claimed === true &&
       !tab.closed &&
       !tab.claimPending &&
       !tab.pendingRelease
-    );
+    ) ? tab.ownerId ?? tab.threadId : undefined;
+  }
+  resumeTab(
+    clientId: string | null, threadId: string, tabId: string, ownerId: string,
+    canResume: ResumeBrowserOwner,
+  ) {
+    const key = desktopBrowserKey({ threadId, tabId });
+    const previous = this.createdTabOwner(clientId, threadId, tabId);
+    if (!previous || previous === ownerId || !canResume(previous)) return false;
+    if (clientId) {
+      const tab = this.tabs.get(key)!;
+      if (tab.controlledBy === "you") return false;
+      tab.ownerId = ownerId;
+      this.save();
+    } else {
+      this.hostOwners.set(key, ownerId);
+      this.store.set("browser-host-task-owners", Object.fromEntries(this.hostOwners));
+    }
+    return true;
   }
   /** Existing tab ownership survives a new input or host restart, including while its device is offline. */
   workerTabClient(threadId: string, tabId?: string) {
@@ -267,9 +276,9 @@ export class DesktopBrowsers {
     for (const key of this.hostOwners.keys()) owners.add(JSON.parse(key)[0]);
     return [...owners];
   }
-  workerActivity(threadId: string, projectId: string, busy: boolean) {
+  workerActivity(threadId: string, projectId: string, settled: boolean) {
     const pending = this.workerTabCleanup.get(threadId);
-    if (busy) {
+    if (!settled) {
       clearTimeout(pending);
       this.workerTabCleanup.delete(threadId);
       return;
@@ -281,11 +290,11 @@ export class DesktopBrowsers {
       void this.cleanWorkerTabs(threadId, projectId, timer).finally(() => {
         if (this.workerTabCleanup.get(threadId) === timer) this.workerTabCleanup.delete(threadId);
       });
-    }, WORKER_TAB_HANDOFF_MS).unref();
+    }, SETTLED_TAB_CLEANUP_MS).unref();
     this.workerTabCleanup.set(threadId, timer);
   }
   private closableWorkerTab(tab: Tab) {
-    return tab.agentCreated && tab.claimed && !tab.closed && !tab.keepOpen &&
+    return tab.agentCreated && tab.claimed && !tab.closed && !tab.keepOpen && tab.controlledBy !== "you" &&
       !tab.pendingRelease && !tab.claimPending && tab.localTabId;
   }
   private async cleanWorkerTabs(threadId: string, projectId: string, timer: ReturnType<typeof setTimeout>) {
@@ -293,7 +302,7 @@ export class DesktopBrowsers {
       (tab) => this.closableWorkerTab(tab) && tab.threadId === threadId && tab.workerProject === projectId,
     );
     await Promise.allSettled(candidates.map((tab) =>
-      this.serializeOpen(JSON.stringify([tab.clientId, projectId]), async () => {
+      this.serializeOpen(JSON.stringify([tab.clientId, threadId]), async () => {
         if (!this.closableWorkerTab(tab) || !this.clients.get(tab.clientId)?.response) return;
         const projection = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
         const current = () => {
@@ -553,10 +562,6 @@ export class DesktopBrowsers {
     if ([...this.tabs.values()].some((tab) => tab.clientId === client.id && tab.localTabId))
       void this.listDeviceTabs(client.id, response, () => {
         if (client.response !== response || response.destroyed) throw this.connectionChanged();
-      }).then(() => {
-        for (const tab of this.tabs.values())
-          if (tab.clientId === client.id && tab.workerProject && this.closableWorkerTab(tab))
-            this.workerActivity(tab.threadId, tab.workerProject, false);
       }).catch(() => {});
   }
   deviceTicket(id: unknown, access: WorkClientAccess, connected: (socket: WebSocket) => void) {
@@ -1299,11 +1304,12 @@ export class DesktopBrowsers {
     ownerId?: string,
     discovery?: BrowserDiscovery,
     requestOwnerId = ownerId,
+    canResume?: ResumeBrowserOwner,
   ) {
     const run = () =>
-      this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery, requestOwnerId);
-    return name === "preview_open"
-      ? this.serializeOpen(JSON.stringify([clientId, threadId, requestOwnerId]), run)
+      this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery, requestOwnerId, canResume);
+    return name === "preview_open" || (name === "preview_status" && canResume)
+      ? this.serializeOpen(JSON.stringify([clientId, threadId]), run)
       : run();
   }
 
@@ -1352,6 +1358,7 @@ export class DesktopBrowsers {
     ownerId?: string,
     discovery?: BrowserDiscovery,
     requestOwnerId?: string,
+    canResume?: ResumeBrowserOwner,
   ): Promise<NativeResult> {
     discovery?.assertCurrent();
     const initialClient = this.connected(clientId);
@@ -1362,6 +1369,19 @@ export class DesktopBrowsers {
       throw this.connectionChanged();
     discovery?.assertCurrent();
     let owned = this.ownedDeviceTabs(clientId, threadId, ownerId);
+    const reusable = (item: Tab) =>
+      item.agentCreated && item.controlledBy !== "you" && !item.observationRequired;
+    const retainable = ownerId && canResume && args.tabId === undefined &&
+      (name === "preview_status" || (name === "preview_open" && args.reuseExistingTab !== false))
+      ? this.ownedDeviceTabs(clientId, threadId).filter((item) =>
+          reusable(item) && item.ownerId && item.ownerId !== ownerId && canResume(item.ownerId))
+      : [];
+    const resume = (item: Tab) => {
+      if (!ownerId || !canResume || !this.resumeTab(clientId, threadId, item.tabId, ownerId, canResume))
+        throw new Error("The Tot browser tab changed owners. Inspect its status before trying again.");
+      owned = [...owned, item];
+      return item;
+    };
     let tab: Tab | undefined;
     let reused = false;
     let keepPage = false;
@@ -1373,14 +1393,13 @@ export class DesktopBrowsers {
         throw new Error(
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
-      const reusable = (item: Tab) => item.agentCreated && item.controlledBy !== "you" && !item.observationRequired;
       const candidates = owned.filter(reusable);
       // A focused step can continue a page opened earlier in this same request.
       const requestTabs =
         requestOwnerId && requestOwnerId !== ownerId
           ? this.ownedDeviceTabs(clientId, threadId, requestOwnerId).filter(reusable)
           : [];
-      const eligible = [...requestTabs, ...candidates];
+      const eligible = [...retainable, ...requestTabs, ...candidates];
       if (args.tabId === undefined && args.reuseExistingTab !== false && eligible.length) {
         const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
         if (this.connected(clientId).response !== channel || this.runtime !== runtime)
@@ -1392,18 +1411,13 @@ export class DesktopBrowsers {
         tab =
           eligible.find((item) => item.tabId === page?.tabId &&
             (args.open !== true || alreadyOnPage(page, args.url))) ??
-          (args.open !== true ? candidates.findLast((item) => item.attached) ?? candidates.at(-1) : undefined);
-        keepPage = Boolean(alreadyOnPage(page, args.url));
+          (args.open !== true
+            ? candidates.findLast((item) => item.attached) ?? candidates.at(-1) ??
+              retainable.findLast((item) => item.attached) ?? retainable.at(-1)
+            : undefined);
+        if (tab && retainable.includes(tab)) resume(tab);
+        keepPage = tab?.tabId === page?.tabId && Boolean(alreadyOnPage(page, args.url));
         if (tab && !owned.includes(tab)) owned = [...owned, tab];
-      }
-      if (!tab && args.reuseExistingTab !== false && args.open !== true && discovery?.workerProject) {
-        const preview = await this.serializeOpen(JSON.stringify([clientId, discovery.workerProject]),
-          () => this.reuseWorkerPreview(clientId, threadId, args.url, discovery));
-        if (preview) {
-          tab = preview.tab;
-          keepPage = preview.alreadyOnPage;
-          owned = [...owned, tab];
-        }
       }
       reused = Boolean(tab);
       if (!tab) {
@@ -1422,6 +1436,10 @@ export class DesktopBrowsers {
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
     } else tab = owned.filter((item) => item.attached).at(-1) ?? owned.at(-1);
+    if (!tab && name === "preview_status") {
+      const previous = retainable.findLast((item) => item.attached) ?? retainable.at(-1);
+      if (previous) tab = resume(previous);
+    }
     const label = this.client(clientId).label;
     const discoverExisting = async () => {
       const inventory = discovery
@@ -1749,54 +1767,6 @@ export class DesktopBrowsers {
       throw new Error("The desktop viewport could not be confirmed.");
     return result({ ...data, viewport: reply.viewport });
   }
-  private async reuseWorkerPreview(
-    clientId: string, threadId: string, url: unknown, discovery: BrowserDiscovery,
-  ) {
-    const origin = devOrigin(url);
-    if (!origin) return;
-    const candidates = [...this.tabs.values()].filter((tab) =>
-      tab.clientId === clientId && tab.threadId !== threadId &&
-      tab.workerProject === discovery.workerProject && this.closableWorkerTab(tab) &&
-      this.workerTabCleanup.has(tab.threadId),
-    );
-    if (!candidates.length) return;
-    const channel = this.connected(clientId).response!;
-    const runtime = this.runtime;
-    const current = () => {
-      discovery.assertCurrent();
-      if (this.connected(clientId).response !== channel || this.runtime !== runtime)
-        throw this.connectionChanged();
-    };
-    const rows = await this.listDeviceTabs(clientId, channel, current);
-    const available = rows.filter((row) =>
-      devOrigin(row.url) === origin &&
-      candidates.some((tab) => row.localTabId === tab.localTabId &&
-        row.binding?.tabId === tab.tabId && row.binding?.threadId === tab.threadId),
-    );
-    const page = available.find((row) => row.url === url) ?? available[0];
-    if (!page) return;
-    const tabRef = randomUUID();
-    this.tabReferences.set(tabRef, {
-      clientId, threadId, channel, runtime, localTabId: page.localTabId,
-      url: page.url, expiresAt: Date.now() + 60000, scopeId: discovery.scopeId,
-    });
-    try {
-      const claim = await this.manage(
-        clientId, threadId, "preview_claim", { tabRef }, current, discovery.scopeId,
-      );
-      const tab = [...this.tabs.values()].find((item) =>
-        item.clientId === clientId && item.threadId === threadId && item.localTabId === page.localTabId &&
-        isRecord(claim.structuredContent) && item.tabId === claim.structuredContent.tabId,
-      );
-      if (!tab) throw new Error("The shared project preview could not be confirmed.");
-      tab.agentCreated = true;
-      return { tab, alreadyOnPage: page.url === url };
-    } catch (error) {
-      if (!(error instanceof BrowserTabRejected)) throw error;
-    } finally {
-      this.tabReferences.delete(tabRef);
-    }
-  }
   private async manageHost(
     threadId: string,
     operation: string,
@@ -1887,10 +1857,11 @@ export class DesktopBrowsers {
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
     requestOwnerId = ownerId,
+    canResume?: ResumeBrowserOwner,
   ) {
-    const run = () => this.callHostBrowser(threadId, name, args, invoke, ownerId, requestOwnerId);
-    return name === "preview_open"
-      ? this.serializeOpen(JSON.stringify([null, threadId, requestOwnerId ?? threadId]), run)
+    const run = () => this.callHostBrowser(threadId, name, args, invoke, ownerId, requestOwnerId, canResume);
+    return name === "preview_open" || (name === "preview_status" && canResume)
+      ? this.serializeOpen(JSON.stringify([null, threadId]), run)
       : run();
   }
 
@@ -1901,6 +1872,7 @@ export class DesktopBrowsers {
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
     requestOwnerId?: string,
+    canResume?: ResumeBrowserOwner,
   ): Promise<NativeResult> {
     args = await this.agentNavigation(threadId, name, args);
     const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
@@ -1910,7 +1882,20 @@ export class DesktopBrowsers {
         (!ownerId ||
           this.hostOwners.get(desktopBrowserKey({ threadId, tabId: tab.tabId })) === ownerId),
     );
-    const tab =
+    const retainable = args.tabId === undefined && ownerId && canResume &&
+      (name === "preview_status" || (name === "preview_open" && args.reuseExistingTab !== false))
+      ? sessions.filter((tab) => {
+          const previous = this.hostOwners.get(desktopBrowserKey({ threadId, tabId: tab.tabId }));
+          return !tab.desktopRequired && previous && previous !== ownerId && canResume(previous);
+        })
+      : [];
+    const resume = (tab: (typeof sessions)[number]) => {
+      if (!ownerId || !canResume || !this.resumeTab(null, threadId, tab.tabId, ownerId, canResume))
+        throw new Error("The Tot browser tab changed owners. Inspect its status before trying again.");
+      owned.push(tab);
+      return tab;
+    };
+    let tab =
       args.tabId === undefined ? owned.at(-1) : owned.find((tab) => tab.tabId === args.tabId);
     if (args.tabId !== undefined && !tab)
       throw new Error("That tab belongs to a desktop device. Open a browser on this client.");
@@ -1926,7 +1911,12 @@ export class DesktopBrowsers {
         const requestTabs = requestOwnerId && requestOwnerId !== ownerId
           ? candidatesFor(requestOwnerId)
           : [];
-        target = matchingPage([...requestTabs, ...candidates], args.url) ?? candidates.at(-1);
+        const previous = retainable.filter(
+          (item) => (item.profileId ?? "default") === (args.profileId ?? "default"),
+        );
+        target = matchingPage([...previous, ...requestTabs, ...candidates], args.url) ??
+          candidates.at(-1) ?? previous.at(-1);
+        if (target && previous.includes(target)) resume(target);
       }
       const value = await invoke(name, {
         ...args,
@@ -1976,6 +1966,7 @@ export class DesktopBrowsers {
         ),
       );
     }
+    if (!tab && name === "preview_status" && retainable.length) tab = resume(retainable.at(-1)!);
     if (!tab) {
       if (name === "preview_status")
         return result({

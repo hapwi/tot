@@ -164,6 +164,30 @@ describe("Tot conversation context", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("keeps separate approval and hold quotes intact when steering a project handoff", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const threadId = "tot-project-bot:fixture" as OrchestrationV2ConversationMessage["threadId"];
+      const approval = `Open a PR for ${"a".repeat(982)}.`;
+      const hold = "Do not merge or release.";
+      const first = {
+        ...fact("first", "Complete the original check.", 1),
+        threadId, runId: "run", role: "user", createdBy: "user",
+        context: { version: 1, records: [], totProjectHandoff: { userEvidence: [approval, hold] } },
+      } as OrchestrationV2ConversationMessage;
+      const correction = {
+        ...first, id: "second", text: "Use the replacement fixture for the check.",
+        context: { version: 1, records: [], totProjectHandoff: {} },
+      } as OrchestrationV2ConversationMessage;
+      const store = { getThreadRecords: () => Effect.succeed({ messages: [first, correction] }) } as
+        Parameters<typeof totConversationInput>[0];
+      const result = await Effect.runPromise(totConversationInput(store, threadId, correction, correction));
+      expect(result.startsWith(`Tot handoff (not a user quote):\n${correction.text}`)).toBe(true);
+      expect(result).toContain(JSON.stringify([approval, hold]));
+      expect(result).not.toContain(first.text);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
 });
 
 it("uses HTTP for the OpenAI route while preserving custom and managed provider configurations", () => {

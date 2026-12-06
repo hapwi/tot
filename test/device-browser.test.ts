@@ -1507,7 +1507,7 @@ test("routine cleanup closes only an agent-created page still owned by this exac
   assert.equal(browsers.tabs.size, 0);
 });
 
-test("idle project workers hand off one same-origin development page and close it after use", async (t) => {
+test("idle project workers keep their own development tabs across turns", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const device = connect("desktop");
   t.after(() => browsers.close());
@@ -1570,22 +1570,100 @@ test("idle project workers hand off one same-origin development page and close i
     undefined, { workerProject: projectId, scopeId: threadId, assertCurrent() {} },
   );
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  await browse("worker-one");
-  const samePage = [...pages.keys()][0];
+  const first = (await browse("worker-one")).structuredContent?.tabId;
+  const samePage = [...pages.keys()][0]!;
   browsers.workerActivity("worker-one", projectId, false);
-  await browse("worker-two");
-  assert.deepEqual([...pages.keys()], [samePage]);
-  assert.equal(pages.get(samePage!)?.binding.threadId, "worker-two");
-  assert.deepEqual(calls, ["preview_status", "preview_status"]);
-  assert.equal(requests.filter((request) => request.name === "preview.open").length, 2, "one page with two bindings");
+  const second = (await browse("worker-two")).structuredContent?.tabId;
+  assert.notEqual(second, first);
+  assert.equal(pages.get(samePage)?.binding.threadId, "worker-one", "an idle worker's tab is still owned");
+  t.mock.timers.tick(12000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pages.get(samePage)?.binding.tabId, first);
+  assert.equal((await browse("worker-one")).structuredContent?.tabId, first);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 2);
+  assert.deepEqual(calls, ["preview_status", "preview_status", "preview_status"]);
   assert.deepEqual(revealed, []);
   await browse("worker-two", { url, reuseExistingTab: false, open: true });
   assert.deepEqual(revealed, [[...pages.keys()].at(-1)]);
-  browsers.workerActivity("worker-two", projectId, false);
+  browsers.workerActivity("worker-two", projectId, true);
   t.mock.timers.tick(12000);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(pages.has(samePage!), false);
-  assert.equal(pages.size, 1, "the explicitly kept preview stays open");
+  assert.equal(pages.get(samePage)?.binding.tabId, first);
+  assert.equal(pages.size, 2, "settlement closes only that worker's temporary tab");
+});
+
+test("Main Tot finds its finished turn's tab without borrowing a live task or user tab", async (t) => {
+  for (const route of ["device", "host"] as const) {
+    const { browsers, connect, store, sessions } = fixture(t);
+    const threadId = "tot";
+    const url = "https://fixture.example/start";
+    const device = route === "device" ? connect("desktop") : null;
+    const open = browsers.open.bind(browsers);
+    if (device) {
+      const user = await open(device.clientId, threadId, { localTabId: "user-tab", url });
+      await browsers.event(device.clientId, device.auth, { type: "attached", ...user });
+      t.mock.method(browsers, "manage", async () => ({ structuredContent: { tabs: [] } }));
+      t.mock.method(browsers, "open", async (...args: Parameters<typeof open>) => {
+        const tab = await open(...args);
+        await browsers.event(device.clientId, device.auth, { type: "attached", ...tab, localTabId: `local-${tab.tabId}` });
+        return tab;
+      });
+    } else {
+      sessions.push({ tabId: "user-tab", navStatus: { _tag: "Success", url } });
+      t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: sessions.slice() }));
+    }
+    const native = new NativeMcp({
+      store,
+      requireSession: () => ({ threadId }),
+      source: () => ({ assertCurrent() {}, verify: async () => {} }),
+    } as unknown as T3ChatCoordinator);
+    native.browsers = browsers;
+    t.mock.method(native, "tools", async () => ["preview_open", "preview_status"].map((name) => ({ name })) as never);
+    t.mock.method(native, "client", () => ({
+      rpc: async (_method: string, { arguments: args }: { arguments: Record<string, unknown> }) => {
+        const tabId = typeof args.tabId === "string" ? args.tabId : randomUUID();
+        const session = sessions.find((row) => row.tabId === tabId);
+        if (typeof args.url === "string") {
+          const navStatus = { _tag: "Success" as const, url: args.url };
+          if (session) session.navStatus = navStatus;
+          else sessions.push({ tabId, navStatus });
+        }
+        return { structuredContent: { tabId, tabs: sessions.map((row) => ({ tabId: row.tabId })) } };
+      },
+    }));
+    const work = (id: string, status: string) => {
+      store.put("work", {
+        id, status, thread_id: threadId, run_id: `run-${id}`, project_id: "", coordinator_id: "",
+        request: "", prompt: "", message_id: null, credential_id: null, result: null, error: null,
+        activity: "", created_at: "", updated_at: "",
+      });
+      store.set(`work-client:${id}`, device
+        ? { browserClientId: device.clientId, nativePreview: true }
+        : { nativePreview: false });
+    };
+    const call = async (workId: string, name: string, args: Record<string, unknown> = {}) =>
+      (await native.call({ workId, coordinatorRunId: `run-${workId}` }, {}, name, args)).structuredContent as
+        { tabId: string; tabs: { tabId: string }[] };
+    work("first", "running");
+    const original = await call("first", "tot_browser_open", { url });
+    work("other", "running");
+    const protectedTab = await call("other", "tot_browser_open", { url });
+    assert.notEqual(protectedTab.tabId, original.tabId);
+    work("first", "completed");
+    work("next", "running");
+    if (!device) native.browsers = new DesktopBrowsers(store, browsers.chat);
+    assert.equal((await call("next", "tot_browser_status")).tabId, original.tabId, `${route} status on a new turn`);
+    await assert.rejects(call("next", "tot_browser_status", { tabId: protectedTab.tabId }));
+    assert.equal((await call("next", "tot_browser_open", { url: "https://elsewhere.example/" })).tabId, original.tabId);
+    work("next", "completed");
+    work("follow-up", "running");
+    assert.equal((await call("follow-up", "tot_browser_open", { url: "https://elsewhere.example/next" })).tabId, original.tabId);
+    assert.equal((await call("follow-up", "tot_browser_status", { tabId: original.tabId })).tabId, original.tabId);
+    assert.notEqual((await call("follow-up", "tot_browser_open", { url, reuseExistingTab: false })).tabId, original.tabId);
+    assert.equal(sessions.find((row) => row.tabId === protectedTab.tabId)?.navStatus?.url, url);
+    assert.equal(sessions[0]?.navStatus?.url, url, "the user's tab has not been navigated");
+    assert.equal(sessions.length, 4, "only the user page, two task tabs and the explicit new tab exist");
+  }
 });
 
 test("independent jobs in Tot's same conversation never borrow or implicitly navigate each other's tabs", async (t) => {

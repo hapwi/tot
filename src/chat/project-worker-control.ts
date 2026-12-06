@@ -11,6 +11,7 @@ import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { projectRecoveryOwner, recoveryRunIds } from "./project-limit-recovery.ts";
 import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, latestExecutedRun, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
@@ -58,7 +59,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. A settled run is read-only. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -119,10 +120,13 @@ export function workerOwner(
   runId: string | null,
   botThreadId?: string,
   inspectSettled = false,
+  runs: readonly ChatRun[] = [],
 ) {
   const { store } = chat;
   const target = { environmentId, threadId: thread.id };
-  const owner = (runId ? actingFor(store, { ...target, runId }) : null) ?? actingFor(store, target);
+  const owner = runId
+    ? projectRecoveryOwner(store, environmentId, thread.id, recoveryRunIds(runs, runId))
+    : actingFor(store, target);
   const parent = thread.lineage.parentThreadId;
   if (
     thread.archivedAt ||
@@ -158,7 +162,7 @@ export async function projectWorkerQuestions(
       rpc.runtime().environmentId !== environmentId || projection.thread.id !== threadId)
     return null;
   const run = projection.runs.findLast((candidate) => candidate.status !== "queued");
-  const owner = run && workerOwner(chat, environmentId, projection.thread, run.id);
+  const owner = run && workerOwner(chat, environmentId, projection.thread, run.id, undefined, false, projection.runs);
   if (!run || !owner || owner.route !== "child" || owner.stopped ||
       store.get(`stopped-run:${run.id}`) || continuationGate(store, owner.originId) ||
       (owner.taskId && continuationGate(store, owner.taskId)) ||
@@ -264,7 +268,7 @@ export async function controlProjectWorker(
   const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
   const inspectSettled = Boolean(botThreadId && (exactRead || (action === "resume" && run?.id === runId)));
   const target = { environmentId, threadId };
-  const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId, inspectSettled);
+  const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId, inspectSettled, runs);
   if (thread.id !== threadId || !owner || !run)
     throw new Error("Choose a live, queued or paused worker in this Tot project.");
   const stop = store.get(`stopped-run:${run.id}`);
@@ -319,7 +323,7 @@ export async function controlProjectWorker(
   if (authorizeChange) {
     pauseOriginId = await authorizeChange(run.id === runId && (paused || run.status === "completed" || active));
     current();
-    const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId);
+    const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId, false, runs);
     if (!currentOwner || currentOwner.stopped || currentOwner.dispatch !== owner.dispatch ||
         currentOwner.originId !== owner.originId ||
         JSON.stringify(store.get(`stopped-run:${run.id}`)) !== JSON.stringify(stop))
@@ -646,7 +650,7 @@ export async function controlProjectWorker(
     const pause = store.get(`stopped-run:${runId}`);
     current();
     if (latest.thread.id !== threadId || latest.runs.findLast((item) => item.status !== "queued")?.id !== runId ||
-        workerOwner(chat, environmentId, latest.thread, runId, botThreadId)?.stopped !== false ||
+        workerOwner(chat, environmentId, latest.thread, runId, botThreadId, false, latest.runs)?.stopped !== false ||
         typeof pause !== "object" || pause?.stopMode !== "pause" || pause.effortChangeId !== commandKey ||
         latest.runtimeRequests.some((request) => request.status === "pending"))
       throw new Error("The worker changed while pausing. Read its current state before continuing.");

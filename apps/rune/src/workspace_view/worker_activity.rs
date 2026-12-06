@@ -61,8 +61,9 @@ pub(super) fn group(
     width: f32,
     c: &Colors,
 ) -> El {
-    let key = format!("worker-details/{entry}");
-    let open = s.expanded_messages.contains(&key);
+    let key = format!("{}{entry}", super::WORKER_ACTIVITY_DISCLOSURE_PREFIX);
+    let open = s.expanded_messages.contains(&key) || s.worker_log.detail.as_ref()
+        .is_some_and(|detail| steps.iter().any(|step| step.id == detail.id));
     let active = steps.iter().rev().find(|step| step.active);
     let failed = steps.iter().filter(|step| step.status == "Failed").count();
     let stopped = steps.iter().filter(|step| step.status == "Stopped").count();
@@ -107,7 +108,8 @@ pub(super) fn group(
     let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
     let header = disclosure(s, &key, open, &format!("{action}. {summary}"), c)
         .on_press(move |s: &mut State| {
-            if s.expanded_messages.remove(&key) {
+            if open {
+                s.expanded_messages.remove(&key);
                 if s.worker_log.detail.as_ref().is_some_and(|detail| ids.contains(&detail.id)) {
                     s.worker_log.close_detail();
                 }

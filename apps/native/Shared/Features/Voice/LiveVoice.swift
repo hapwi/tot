@@ -5,7 +5,7 @@ import Foundation
 import Observation
 import UIKit
 
-/// A Live Voice call with the main Tot chat. The Tot host runs the call: it hears the caller
+/// An isolated Live Voice call. The Tot host runs the call: it hears the caller
 /// through OpenAI, hands off requests that need tools and reads the results back. The phone
 /// streams audio and shows the host’s state.
 @MainActor @Observable
@@ -34,6 +34,13 @@ final class LiveVoice {
         let text: String
     }
 
+    struct Turn: Decodable, Equatable, Identifiable {
+        let id: String
+        let caller: String
+        let tot: String?
+    }
+
+    private(set) var transcript: [Turn] = []
     private(set) var active = false
     private(set) var phase = Phase.connecting
     private(set) var caption: Caption?
@@ -68,6 +75,7 @@ final class LiveVoice {
         phase = .connecting
         retryReplyAvailable = false
         caption = nil
+        transcript = []
         notice = nil
         muted = false
         resultReady = false
@@ -154,7 +162,7 @@ final class LiveVoice {
     /// Ends the call at once, for example when the host connection changes.
     func cancel() {
         guard active else { return }
-        send(["type": "end"])
+        send(["type": "end", "interrupted": true])
         stop(reason: nil)
     }
 
@@ -167,7 +175,7 @@ final class LiveVoice {
                 let playback = try? await LiveVoiceAudio.open(capturesMicrophone: false)
                 guard call == id, phase != .closing else { playback?.stop(); return }
                 audio = playback
-                if audio == nil { notice = "Couldn’t play the update. It’s available in Tot chat." }
+                if audio == nil { notice = "Couldn’t play the update. It’s available in this call." }
             }
             audio?.play(pcm)
         case .string(let text):
@@ -212,6 +220,8 @@ final class LiveVoice {
                 } else {
                     stopAudio()
                 }
+            case "transcript":
+                upsertTranscript(event["turns"])
             case "flush":
                 audio?.flush()
             case "ended":
@@ -222,6 +232,14 @@ final class LiveVoice {
         @unknown default:
             break
         }
+    }
+
+    private func upsertTranscript(_ raw: Any?) {
+        guard let rows = raw as? [[String: Any]], rows.count <= 20,
+              let data = try? JSONSerialization.data(withJSONObject: rows),
+              let turns = try? JSONDecoder().decode([Turn].self, from: data),
+              turns.count == Set(turns.map(\.id)).count, transcript != turns else { return }
+        transcript = turns
     }
 
     private func send(_ command: [String: Any]) {
@@ -269,6 +287,7 @@ final class LiveVoice {
         connected = false
         active = false
         caption = nil
+        transcript = []
         notice = nil
         endedReason = reason
     }
@@ -307,7 +326,7 @@ final class LiveVoice {
 
     private func interrupted(_ reason: String) {
         guard active else { return }
-        send(["type": "end"])
+        send(["type": "end", "interrupted": true])
         stop(reason: reason)
     }
 

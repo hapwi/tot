@@ -138,6 +138,8 @@ pub(crate) struct ActivitySegment {
     pub older: Option<HistoryCursor>,
 }
 
+const ACTIVITY_PAGE_SIZE: usize = 50;
+
 #[derive(Default)]
 pub(crate) struct WorkerLog {
     pub segments: Vec<ActivitySegment>,
@@ -189,11 +191,11 @@ impl WorkerLog {
         }, wake);
     }
 
-    pub fn poll(&mut self) -> Option<Result<(), HistoryError>> {
+    pub fn poll(&mut self, pinned: impl Fn(&Message) -> bool) -> Option<Result<(), HistoryError>> {
         let result = self.read.take(|| Err(HistoryError::Other("Could not start the activity read.".into())))?;
         self.initialized = true;
         Some(match result {
-            Ok(page) => { self.insert(page); Ok(()) }
+            Ok(page) => { self.insert(page, pinned); Ok(()) }
             Err(error @ HistoryError::ThreadAccessLost) => Err(error),
             Err(error) => { self.error = Some(error.message()); Ok(()) }
         })
@@ -250,7 +252,7 @@ impl WorkerLog {
             .find(|step| &step.id == target).map(|step| step.active)
     }
 
-    fn insert(&mut self, page: HistoryPage) {
+    fn insert(&mut self, page: HistoryPage, pinned: impl Fn(&Message) -> bool) {
         if page.messages.iter().any(|message| message.worker_order().is_none()) {
             // These hosts do not provide a common ordering key for the two views.
             self.error = Some("This Tot host can’t place activity in the transcript.".into());
@@ -297,25 +299,54 @@ impl WorkerLog {
         segment.rows = prefix;
         self.segments.insert(at, segment);
         if self.before.is_none() {
-            self.trim_tail();
+            self.trim_tail(pinned);
         }
     }
 
-    fn trim_tail(&mut self) {
-        // A running worker must not accumulate a log in memory. Only explicitly
-        // requested older rows increase the amount of history we keep mounted.
+    fn trim_tail(&mut self, pinned: impl Fn(&Message) -> bool) {
         let count = self.segments.iter().map(|segment| segment.rows.len()).sum::<usize>();
-        let mut excess = count.saturating_sub(50 + self.retained_rows);
-        while excess > 0 {
-            let segment = &mut self.segments[0];
-            if excess >= segment.rows.len() {
-                excess -= self.segments.remove(0).rows.len();
-            } else {
-                let Some(position) = segment.rows[excess].worker_position() else { break };
-                segment.older = Some(HistoryCursor::Thread(position));
-                segment.rows.drain(..excess);
-                break;
+        let mut excess = count.saturating_sub(ACTIVITY_PAGE_SIZE + self.retained_rows);
+        if excess == 0 { return; }
+        let detail = self.detail.as_ref().map(|detail| detail.id.as_str());
+        for segment in std::mem::take(&mut self.segments) {
+            let trim = excess.min(segment.rows.len());
+            excess -= trim;
+            if trim == 0 || segment.rows.iter().any(|row| row.worker_position().is_none()) {
+                self.segments.push(segment);
+                continue;
             }
+
+            // Keep at most one extra page around each reading or disclosure anchor.
+            let mut keep = vec![false; trim];
+            let half = ACTIVITY_PAGE_SIZE / 2;
+            for (index, row) in segment.rows.iter().take(trim + half).enumerate() {
+                if pinned(row) || detail.is_some_and(|id| row.id.as_deref() == Some(id)) {
+                    keep[index.saturating_sub(half)..(index + half).min(trim)].fill(true);
+                }
+            }
+            if keep.iter().all(|keep| *keep) {
+                self.segments.push(segment);
+                continue;
+            }
+
+            let mut shown = ActivitySegment { rows: Vec::new(), older: segment.older };
+            let mut gap = false;
+            for (index, row) in segment.rows.into_iter().enumerate() {
+                if !keep.get(index).copied().unwrap_or(true) {
+                    gap = true;
+                    continue;
+                }
+                if gap {
+                    if !shown.rows.is_empty() { self.segments.push(shown); }
+                    shown = ActivitySegment {
+                        rows: Vec::new(),
+                        older: row.worker_position().map(HistoryCursor::Thread),
+                    };
+                    gap = false;
+                }
+                shown.rows.push(row);
+            }
+            if !shown.rows.is_empty() { self.segments.push(shown); }
         }
     }
 }

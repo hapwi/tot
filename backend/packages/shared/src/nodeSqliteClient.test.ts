@@ -873,3 +873,32 @@ it.effect("does not warn when the client stops its checkpoint worker", () => {
     assert.lengthOf(warnings, 0);
   }).pipe(Effect.provide(logs));
 });
+
+it.effect("serves concurrent read-only transactions without head-of-line blocking", () =>
+  withReaderClient((sql) =>
+    Effect.gen(function* () {
+      // Confirm reader slot 0 is ready first.
+      assert.equal(yield* countEntries(sql).pipe(SqliteClient.readOnly), 1);
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* Effect.forkChild(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              assert.equal(yield* countEntries(sql), 1);
+              yield* Deferred.succeed(held, undefined);
+              yield* Deferred.await(release);
+            }),
+          )
+          .pipe(SqliteClient.readOnly),
+      );
+      yield* Deferred.await(held);
+      // A second concurrent read-only transaction must complete on another reader
+      // worker while the first reader transaction is still open.
+      const concurrent = yield* sql.withTransaction(countEntries(sql)).pipe(SqliteClient.readOnly);
+      assert.equal(concurrent, 1);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+    }),
+  ),
+);

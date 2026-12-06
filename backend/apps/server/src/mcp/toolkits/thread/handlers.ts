@@ -52,16 +52,40 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
 });
 
 const pendingQuestions = Effect.fn("mcp.pendingQuestions")(function* (threadId?: ThreadId) {
-  const context = yield* readThread(threadId, ["runs", "runtimeRequests", "turnItems"]);
-  const { projection } = context;
-  const latest = isProjectWorkerThread(projection.thread) ? latestExecutedRun(projection.runs) : null;
-  const items = new Map(projection.turnItems.flatMap((item) =>
+  const context = yield* readThread(threadId, ["runtimeRequests"], {
+    runtimeRequestStatuses: ["pending"],
+  });
+  const pendingUserInputs = context.projection.runtimeRequests.filter(
+    (request) => request.kind === "user_input" && request.status === "pending",
+  );
+  if (pendingUserInputs.length === 0) {
+    return { ...context, questions: [] };
+  }
+  const details = yield* context.threads
+    .getProjectThreadRecords(
+      { projectId: context.projection.thread.projectId, threadId: context.projection.thread.id },
+      ["runs", "turnItems"],
+      { turnItemTypes: ["user_input_request"] },
+    )
+    .pipe(
+      Effect.mapError((error) =>
+        error._tag === "ThreadManagementThreadNotFoundError"
+          ? new OrchestratorMcpFailure({
+              code: "thread_not_found",
+              message: "The thread was not found.",
+            })
+          : unavailable(),
+      ),
+    );
+  const latest = isProjectWorkerThread(context.projection.thread)
+    ? latestExecutedRun(details.runs)
+    : null;
+  const items = new Map(details.turnItems.flatMap((item) =>
     item.type === "user_input_request" ? [[item.requestId, item] as const] : []));
-  const questions = projection.runtimeRequests.flatMap((request) => {
-    if (request.kind !== "user_input" || request.status !== "pending") return [];
+  const questions = pendingUserInputs.flatMap((request) => {
     const item = items.get(request.id);
     if (isSupersededWorkerQuestion(
-      request, projection.runs, latest, item && item.nodeId === request.nodeId ? item.runId : null,
+      request, details.runs, latest, item && item.nodeId === request.nodeId ? item.runId : null,
     )) return [];
     return [{ request, item }];
   });

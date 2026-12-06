@@ -2,18 +2,25 @@
 
 ## Unreleased
 
-### Agent coordination
-
-- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
+Candidate: 2.0.0
 
 ### Chat
 
-- Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
+- Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
+- Removed shared Groups from Tot. Existing group data is retained on the host.
+- Worker activity stays open and your reading position stays put when new activity or messages arrive. If you're at the bottom, the thread continues to follow the latest updates.
+- Live Voice has its own call conversation on desktop and iPhone. Main gets one quiet overview when the call ends, so Tot can pick up the thread without replying to the overview.
+- Project Team shows workers and their models under Working, Snoozed, and Settled, with their actual run outcomes. Open In flight from the Main chat activity card for a larger, scrollable popover. Eligible workers continue in the same thread at a verified provider reset. Unknown resets, pauses, and holds do not start new work.
+- Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
+- Large conversation pages open faster over slower connections to Tot hosts.
+- Pasted images show a preview in the composer without waiting for the upload to finish.
 
 ### Desktop
 
-- Rune worker threads show expandable live activity with clearer command, tool, failure and provider reasoning details where available. Earlier work stays in the timeline.
-- Returning to Tot chat from a project no longer scrolls older text into view as the conversation opens.
+- When a pending decision blocks a host update, the Updates panel shows its project and thread and offers a shortcut to review it.
+- Preparing another Linux update no longer removes the AppImage you already verified. If the files are missing, Settings offers to download them again.
+- Host updates distinguish a pending provider decision from a thread that is still pausing.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -78,6 +85,29 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.22.0 - 2026-12-06
+
+### Chat
+
+- Switching chats, opening worker threads, and sending messages take less time in long conversations and busy projects. Live replies refresh faster.
+- Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+- Project bots can use a model’s advertised reasoning or thinking level, including Antigravity models that report one. Follow Tot still inherits the lead model and its settings.
+
+### Desktop
+
+- The Work browser no longer shows a warning over a loaded page when the page tries to open a blocked address. You still get an explanation if you enter an unsupported address yourself.
+- Queued worker messages use a compact layout with readable previews and accessible Cancel controls.
+- Rune worker threads show expandable live activity with clearer command, tool, failure, and provider reasoning details where available. Earlier work stays in the timeline.
+- Returning to Tot chat from a project no longer scrolls older text into view as the conversation opens.
+
+### Browser
+
+- Tot reuses its own browser tabs across follow-ups. Idle project workers keep their tabs, and other workers open separate tabs even on the same site.
+
+<!--
+Verified private Stable release 471123412, source 915cc412f366939e34a46054d5f5f608c7912906, 12 assets.
+-->
 
 ## 1.21.0 - 2026-12-06
 

@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off - resolves home directories and joins paths; file work goes through the shared home helper.
-import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { prepareIsolatedProviderHome } from "@t3tools/provider-core/server/isolatedProviderHome";
@@ -24,19 +23,8 @@ function resolveSharedHome(configured: string | undefined): string {
 export function prepareCodexCoordinatorHome(input: {
   readonly coordinatorHome: string;
   readonly sharedHome: string | undefined;
-  readonly group?: string;
 }): { home: string; customConfig: boolean } {
   const sharedHome = resolveSharedHome(input.sharedHome);
-  if (input.group) {
-    const isolatedHome = path.join(path.dirname(input.coordinatorHome), "group-codex-home");
-    const home = prepareIsolatedProviderHome({
-      isolatedHome: path.join(isolatedHome, createHash("sha256").update(input.group).digest("hex")),
-      sharedHome,
-      linked: ["auth.json"],
-      loginFiles: ["auth.json"],
-    });
-    return { home, customConfig: false };
-  }
   const home = prepareIsolatedProviderHome({
     isolatedHome: input.coordinatorHome,
     sharedHome,

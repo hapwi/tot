@@ -11,7 +11,6 @@ mod dictation;
 mod desktop_surfaces;
 mod host;
 mod in_flight;
-mod groups;
 mod host_quit;
 mod hugeicons;
 mod icons;
@@ -128,6 +127,7 @@ struct RecentSend {
     run_seen: bool,
     last_receipt: Option<std::time::Instant>,
     receipt_phase: Option<host::SendPhase>,
+    optimistic_until: Option<Instant>,
 }
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
@@ -246,10 +246,8 @@ struct State {
     show_team: bool,
     expanded_settled: HashSet<String>,
     can_operate: bool,
-    in_flight: bool,
     show_flight_inspector: bool,
     show_personas: bool,
-    groups: groups::Groups,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
@@ -263,7 +261,7 @@ struct State {
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
     attention: in_flight::Attention,
-    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
+    project_model_save: Latest<(String, bool, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
@@ -287,6 +285,7 @@ struct State {
     surfaces: desktop_surfaces::DesktopSurfacesState,
     /// Live questions and approvals, shared by the response drawer and In flight.
     decisions: decisions::DecisionState,
+    update_decision_focus: Option<desktop_surfaces::HostUpdateDecision>,
     /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
@@ -359,7 +358,7 @@ impl State {
     fn history_tracking(&self) -> Option<&str> {
         self.send_started.get(&self.page).map(|send| send.id.as_str())
             .or_else(|| {
-                if !matches!(self.page, Page::Project(_)) { return None; }
+                if !matches!(self.page, Page::Main | Page::Project(_)) { return None; }
                 self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
                     .map(|entry| entry.id.as_str())
             })
@@ -452,13 +451,13 @@ impl State {
         self.history_loaded = true;
         changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send.as_ref()
-            && matches!(self.page, Page::Project(_)) {
-            changed |= self.outbox.confirm_project_receipt(&self.page, &receipt.id);
+            && matches!(self.page, Page::Main | Page::Project(_)) {
+            changed |= self.outbox.confirm_receipt(&self.page, &receipt.id);
         }
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
-            if receipt.working {
+            if receipt.working || receipt.phase == Some(host::SendPhase::Unconfirmed) {
                 changed |= send.last_receipt.is_none() || send.receipt_phase != receipt.phase;
                 send.last_receipt = Some(std::time::Instant::now());
                 send.receipt_phase = receipt.phase;
@@ -1232,10 +1231,8 @@ impl State {
         self.pins.close_menu();
         self.sidebar = false;
         self.show_team = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
@@ -1573,9 +1570,13 @@ impl State {
         true
     }
     fn track_send(&mut self, id: String) {
+        let at = Instant::now();
+        let optimistic_until = (self.page == Page::Main && !self.thread_starting()
+            && self.activity.coordinator_session().is_none_or(|session| session.state == "idle"))
+            .then(|| at + Duration::from_secs(15));
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
+            id, at, run_seen: false, last_receipt: None, receipt_phase: None, optimistic_until,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1596,6 +1597,7 @@ impl State {
     }
     fn thread_starting(&self) -> bool {
         let Some(send) = self.send_started.get(&self.page) else { return false };
+        if send.receipt_phase == Some(host::SendPhase::Unconfirmed) { return false; }
         let blocked = match &self.page {
             Page::Main => activity::coordinator_needs_attention(&self.decisions),
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
@@ -1631,6 +1633,9 @@ impl State {
             Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
             _ => {}
         }
+        if send.receipt_phase == Some(SendPhase::Unconfirmed) {
+            return Some(SendPhase::Unconfirmed);
+        }
         if !self.thread_starting() {
             return None;
         }
@@ -1650,6 +1655,14 @@ impl State {
         } else {
             None
         }
+    }
+    fn main_send_optimistically_working(&self) -> bool {
+        let Some(send) = self.send_started.get(&Page::Main) else { return false };
+        send.optimistic_until.is_some_and(|until| Instant::now() < until)
+            && self.activity.coordinator_session().is_none_or(|session| {
+                session.state == "idle" || (session.state == "sending"
+                    && session.active_work_id.as_ref() == Some(&send.id))
+            })
     }
     fn worker_response_status(&self) -> Option<&'static str> {
         let worker = match &self.page {
@@ -1746,6 +1759,24 @@ impl State {
             self.open(page);
         }
     }
+    fn review_host_update_decision(&mut self, decision: desktop_surfaces::HostUpdateDecision) {
+        let project = self.catalog.project_bots.iter().find(|bot|
+            self.catalog.environment_id.as_ref() == Some(&decision.environment_id)
+            && bot.id == decision.bot_id
+            && bot.project_id.as_ref() == Some(&decision.project_id));
+        let Some(project) = project else {
+            self.refresh_catalog();
+            return;
+        };
+        let page = if project.thread_id.as_ref() == Some(&decision.thread_id) {
+            Page::Project(project.id.clone())
+        } else {
+            Page::Worker { project: project.id.clone(), thread: decision.thread_id.clone() }
+        };
+        self.open(page);
+        self.update_decision_focus = Some(decision);
+        self.decisions.refresh_if_idle();
+    }
     /// Shows Settings or Usage in place of the conversation.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
         self.leave_for_surface();
@@ -1768,10 +1799,8 @@ impl State {
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -1861,12 +1890,8 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
-        } else if self.groups.open {
-            self.groups.back();
         } else if self.show_personas {
             self.show_personas = false;
-        } else if self.in_flight {
-            self.in_flight = false;
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
@@ -1907,7 +1932,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && !s.groups.open && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas
+        && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
         return true;
@@ -1981,7 +2007,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut unread_inputs_changed = false;
+    let sends = s.send_started.len();
     s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
+    changed |= s.send_started.len() != sends;
+    if let Some(send) = s.send_started.get_mut(&Page::Main)
+        && send.optimistic_until.is_some_and(|until| Instant::now() >= until) {
+        send.optimistic_until = None;
+        changed |= s.page == Page::Main;
+    }
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -1990,7 +2023,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);
-    changed |= groups::poll(s, now);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2018,6 +2050,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.history_loaded = false;
             changed = true;
             page
+        }
+        (Some(page), false) if matches!(fetched, Some(Err(HistoryError::BackendUnavailable))) && !s.history_pending() => {
+            fetched = None;
+            Some(page)
         }
         (Some(_), false) if fetched.is_some() || s.history_pending() => {
             s.reply_changed = true;
@@ -2048,14 +2084,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
                     && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
-                    s.capture_live_unread(previous_worker_reply.clone());
-                    if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
-                        && let Some(previous) = previous_worker_reply
-                        && let Some((index, anchor)) = s.older_messages.iter().chain(&s.messages).enumerate()
-                            .find(|(_, row)| s.matches_read_boundary(row, &previous))
-                    {
-                        tx.keep_on_screen(workspace_view::entry_key(anchor, index));
-                    }
+                    s.capture_live_unread(previous_worker_reply);
                 }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
@@ -2111,7 +2140,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
         .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
         .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
-    if let Some(result) = s.worker_log.poll() {
+    let activity_result = {
+        let row = s.transcript_row.borrow();
+        let reading = row.as_ref().filter(|_| s.away_from_latest)
+            .and_then(|(key, _)| key.strip_prefix("entry/"));
+        let expanded = &s.expanded_messages;
+        s.worker_log.poll(|message| workspace_view::message_row_id(message).is_some_and(|id|
+            reading == Some(id) || expanded.iter().any(|key| key
+                .strip_prefix(workspace_view::WORKER_ACTIVITY_DISCLOSURE_PREFIX)
+                .and_then(|key| key.strip_prefix("entry/")) == Some(id))))
+    };
+    if let Some(result) = activity_result {
         if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
         if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
             tx.keep_on_screen(row.as_str());
@@ -2169,11 +2208,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.add_project.poll();
     changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
     changed |= s.surfaces.poll(now);
+    if let Some(decision) = s.surfaces.review_update_decision.take() {
+        s.review_host_update_decision(decision);
+        changed = true;
+    }
     if s.surfaces.take_pending_quit() || desktop_surfaces::hosting::relaunch_requested() {
         tx.quit();
         return true;
     }
     changed |= s.decisions.poll(&s.catalog);
+    if let Some(target) = &s.update_decision_focus {
+        if !matches!(s.target(), History::Thread(thread) | History::OwnedWorker { thread, .. }
+            if thread == target.thread_id)
+        {
+            s.update_decision_focus = None;
+        } else if let Some(card) = s.decisions.items.iter().find(|card|
+            card.target.environment_id.as_ref() == Some(&target.environment_id)
+            && card.target.thread_id.as_ref() == Some(&target.thread_id)
+            && card.target.request_id == target.request_id)
+        {
+            s.decisions.focus_decision(&card.id.clone());
+            s.update_decision_focus = None;
+            changed = true;
+        }
+    }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
     if s.work_area_state.take_close_request() {
         s.close_work_area();
@@ -2303,7 +2361,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             && send.id == outcome.id {
             if outcome.ok {
                 send.at = std::time::Instant::now();
-            } else if send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
+            } else if outcome.page != Page::Main && send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
                 .any(|entry| entry.id == outcome.id && entry.is_failed()) {
                 s.send_started.remove(&outcome.page);
             }
@@ -2533,7 +2591,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
-    if let Some(d) = s.groups.wake_delay(now) { next_wake = next_wake.min(d); }
     if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
@@ -2605,7 +2662,6 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.surfaces.set_waker(w.clone());
     s.surfaces.startup_load();
     s.attention.set_waker(w.clone());
-    s.groups.set_waker(w.clone());
     s.decisions.set_waker(w.clone());
     s.decisions.refresh();
     s.activity.set_waker(w.clone());
@@ -2778,10 +2834,8 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
-            in_flight: false,
             show_flight_inspector: false,
             show_personas: false,
-            groups: Default::default(),
             desktop_navigation: false,
             palette: Default::default(),
             visits: HashMap::new(),
@@ -2815,6 +2869,7 @@ impl State {
             next_read: 5.,
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
+            update_decision_focus: None,
             work_area: false,
             work_area_state,
             browser: browser::Browser::new(),

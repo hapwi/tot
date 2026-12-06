@@ -20,6 +20,7 @@ use library::{Library, Page};
 const NO_DISPLAY: &str = "Open Tot from your Linux desktop to use the native browser.";
 pub(crate) const HOME: &str = "about:blank";
 const TAKE_CONTROL_NOTICE: &str = "Take control to navigate this tab.";
+const ADDRESS_PROTOCOL_NOTICE: &str = "Tot didn’t open this address. Enter an HTTP or HTTPS address.";
 const ADDRESS_KEY: &str = "browser-address";
 const START_KEY: &str = "browser-start-search";
 const FIELD: TextStyle = TextStyle::new(13., 400.).lh(18.);
@@ -370,6 +371,9 @@ impl Browser {
         }
     }
     fn sync_address(&mut self) {
+        if self.notice.as_deref() == Some(ADDRESS_PROTOCOL_NOTICE) {
+            self.notice = None;
+        }
         let url = self.tab().map(|t| t.url.clone()).unwrap_or_default();
         let value = if url.eq_ignore_ascii_case(HOME) { "" } else { &url };
         // Avoid recreating an editor (and its focus/caret) for duplicate URI notifications.
@@ -461,12 +465,24 @@ impl Browser {
         }
     }
     pub fn navigate(&mut self, input: &str) {
+        if let Some(tab) = self.tab() {
+            if tab.artifact.is_some() || !self.can_navigate() { return; }
+        }
+        let input = input.trim();
+        let unsupported = reqwest::Url::parse(input).is_ok_and(|url| match url.scheme() {
+            "http" | "https" => false,
+            "about" => !allowed(input),
+            "blob" | "data" | "file" | "ftp" | "javascript" | "mailto" | "tel" => true,
+            scheme => input.get(scheme.len()..).is_some_and(|suffix| suffix.starts_with("://")),
+        });
+        if unsupported {
+            self.notice = Some(ADDRESS_PROTOCOL_NOTICE.into());
+            return;
+        }
         let url = resolve(input);
         if self.tabs.is_empty() {
-            return self.new_tab(&url);
+            return self.insert_tab(next_tab_id(), url);
         }
-        if self.tabs[self.active].artifact.is_some() { return; }
-        if !self.can_navigate() { return; }
         if self.active_blank() { self.park(); }
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
@@ -1432,6 +1448,22 @@ mod tests {
         assert_eq!(resolve(""), "about:blank");
         assert_eq!(resolve("ABOUT:BLANK"), "about:blank");
         assert!(resolve("javascript:alert(1)").starts_with("https://www.google.com/search?q="));
+    }
+
+    #[test]
+    fn address_entry_warns_for_explicit_non_web_addresses_without_leaving_the_page() {
+        let mut browser = super::Browser::new();
+        browser.new_tab("http://preview.example:43129/tot");
+        for input in ["file:///tmp/fixture", "mailto:test@example.test", "example-app://settings"] {
+            browser.navigate(input);
+            assert_eq!(browser.tab().unwrap().url, "http://preview.example:43129/tot");
+            assert_eq!(browser.notice.as_deref(), Some("Tot didn’t open this address. Enter an HTTP or HTTPS address."));
+        }
+        browser.navigate("localhost:43129/next");
+        assert_eq!(browser.tab().unwrap().url, "http://localhost:43129/next");
+        assert!(browser.notice.is_none());
+        browser.navigate("about:blank");
+        assert!(browser.active_blank());
     }
 
     #[test]

@@ -42,6 +42,56 @@ struct HarnessState {
     surfaces: DesktopSurfacesState,
 }
 
+#[test]
+fn cross_project_host_update_review_opens_the_exact_decision_thread() {
+    let scratch = ScratchDir::new("update-decision");
+    let (server, _) = spawn_fleet_http_server(|_| (404, "Not Found", vec![], b"{}".to_vec()));
+    let mut state = crate::tests::state(&server, false);
+    let client = state.surfaces.client.clone();
+    state.surfaces = DesktopSurfacesState::with_stores(
+        client, AppearanceStore::new(Some(scratch.path().join("appearance.json"))),
+        fleet_test_env(scratch.path().join("work"), "0.80.0"),
+    );
+    state.catalog = serde_json::from_value(json!({
+        "environmentId":"owned",
+        "projectBots":[
+            {"id":"other-bot", "name":"Other", "projectId":"other", "threadId":"other-lead"},
+            {"id":"bbp-bot", "name":"BBP", "projectId":"bbp", "threadId":"bbp-lead"}
+        ]
+    })).unwrap();
+    state.page = crate::Page::Project("other-bot".into());
+    state.surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(serde_json::from_value(json!({
+            "request":{"id":"update-attempt", "phase":"error"},
+            "blockingDecision":{
+                "environmentId":"owned", "projectId":"bbp", "botId":"bbp-bot", "projectTitle":"BBP",
+                "threadId":"bbp-worker", "threadTitle":"Check the roster", "requestId":"bbp-live-question",
+                "kind":"user_input"
+            }
+        })).unwrap()),
+        release_check: None,
+    });
+    let mut rt = Runtime::new(state, |s: &crate::State, cx| {
+        let colors = s.surfaces.colors(cx.system_dark());
+        super::settings_system::host_update_decision(&s.surfaces, |s: &mut crate::State| &mut s.surfaces, &colors)
+            .expect("authorized host update has a review route")
+    }, (500., 300.), Env::new(false, 1.));
+    rt.frame(1. / 60.);
+    let button = rt.elements().into_iter().find(|el|
+        el.key.as_deref() == Some("host-update-review-decision")).unwrap();
+    let [x, y, w, h] = button.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| {
+        let decision = s.surfaces.review_update_decision.take().expect("button requested review");
+        s.review_host_update_decision(decision);
+        assert!(matches!(&s.page, crate::Page::Worker { project, thread }
+            if project == "bbp-bot" && thread == "bbp-worker"));
+        assert_eq!(s.update_decision_focus.as_ref().unwrap().request_id, "bbp-live-question");
+    });
+}
+
 fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
     let elem = rt
         .elements()
@@ -1474,7 +1524,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
         ]),
     };
 
-    let run_settings_update = |env: &ClientUpdateEnvironment| -> StagedUpdate {
+    let run_settings_update = |env: &ClientUpdateEnvironment, lose_stage: bool| -> StagedUpdate {
         let client = DesktopClient::new(&host_origin, "inst-42", "", None, None).unwrap();
         let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
         let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, env.clone());
@@ -1499,13 +1549,25 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
                 ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Error { .. }
             )
         });
-        let staged = match &rt.state.surfaces.client_update_phase {
-            ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
-            other => panic!("expected Ready, got {other:?}"),
-        };
+        if lose_stage {
+            let ClientUpdatePhase::Ready { staged, .. } = &rt.state.surfaces.client_update_phase else {
+                panic!("expected a verified AppImage before simulating a missing stage");
+            };
+            fs::remove_dir_all(&staged.stage_dir).unwrap();
+            click_key(&mut rt, "client-updates-install");
+            rt.update(|s, _| s.surfaces.confirm_client_update_install());
+            rt.frame(1. / 60.);
+            assert!(has_key(&rt, "client-updates-retry-download"));
+            assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
+            click_key(&mut rt, "client-updates-retry-download");
+            pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
+        }
         click_key(&mut rt, "client-updates-install");
         assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
-        staged
+        match &rt.state.surfaces.client_update_phase {
+            ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
+            other => panic!("expected Ready, got {other:?}"),
+        }
     };
     let apply = |staged: &StagedUpdate| {
         assert_eq!(staged.staged_payload.parent().unwrap().parent().unwrap(), install_dir);
@@ -1515,7 +1577,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
     };
 
     // A. Failed update: the new image verifies but cannot start, so the old image is restored.
-    let staged = run_settings_update(&env);
+    let staged = run_settings_update(&env, false);
     assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha, "staging must not touch the install");
     apply(&staged);
     let outcome = wait_for_outcome(&work_dir, &install_dir, "failed");
@@ -1544,7 +1606,16 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
 
     // C. Successful update from Settings -> Updates.
     *assets.lock().unwrap() = appimage_release(&fx.good, "0.81.0");
-    let staged = run_settings_update(&env);
+    let staged = run_settings_update(&env, true);
+    // The host controller can prepare its own update while Settings has
+    // verified files waiting for the user's install confirmation.
+    let host_stage = stage_client_update(&client, &env, "0.81.0", &DownloadProgressTracker::default()).unwrap();
+    assert_ne!(staged.stage_dir, host_stage.stage_dir);
+    assert_eq!(
+        sha256_file(&staged.staged_payload).expect("host preparation removed the verified Settings AppImage"),
+        sha256_file(&host_stage.staged_payload).unwrap(),
+    );
+    fs::remove_dir_all(&host_stage.stage_dir).unwrap();
     let _ = fs::remove_file(&marker);
     apply(&staged);
     assert_eq!(wait_for_outcome(&work_dir, &install_dir, "ok").trim(), "ok 0.81.0");
@@ -1970,7 +2041,8 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
 
 fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
     let stage_dir = scratch.join(format!("stage-{version}"));
-    let _ = fs::create_dir_all(&stage_dir);
+    let staged_payload = stage_dir.join("Tot-linux-x64");
+    fs::create_dir_all(&staged_payload).unwrap();
     ClientUpdatePhase::Ready {
         offer: ClientUpdateOffer {
             version: version.into(),
@@ -1983,8 +2055,8 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
             version: version.into(),
             snapshot_commit: None,
             stable_return: None,
-            stage_dir: stage_dir.clone(),
-            staged_payload: stage_dir.join("Tot-linux-x64"),
+            stage_dir,
+            staged_payload,
             payload_is_dir: true,
             verified_summary: "test".into(),
         },

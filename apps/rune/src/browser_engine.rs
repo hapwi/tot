@@ -333,7 +333,7 @@ const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/60
 fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out: &Outbox,
     popup: impl Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse + 'static,
 ) -> wry::WebViewBuilder<'a> {
-    let (load, title, nav) = (out.clone(), out.clone(), out.clone());
+    let (load, title) = (out.clone(), out.clone());
     let base = base.with_user_agent(BROWSER_USER_AGENT);
     let base = if let Some(url) = url { base.with_url(url) } else { base };
     #[cfg(target_os = "linux")]
@@ -354,13 +354,8 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
         .with_focused(false)
         .with_accept_first_mouse(true)
         .with_bounds(bounds(PARKED))
-        .with_navigation_handler(move |url| {
-            let ok = allowed(&url);
-            if !ok {
-                nav.post(Event::Notice("This browser can only open web addresses.".into()));
-            }
-            ok
-        })
+        // Wry supplies only a URL here, including for page-initiated subframe loads.
+        .with_navigation_handler(|url| allowed(&url))
         .with_on_page_load_handler(move |event, url| {
             let loading = matches!(event, wry::PageLoadEvent::Started);
             let has_page = url != "about:blank";

@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
-import { isTotGroupThread } from "../../../shared/src/totGroupThread.ts";
 import {
   briefingGuidance,
   CHAT_PRESENTATION_GUIDE,
@@ -28,22 +27,12 @@ export function isTotConversationWorkspace(workspace?: string | null): boolean {
   }
 }
 
-export function isTotGroupWorkspace(workspace?: string | null): boolean {
-  const file = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
-  if (!file || !workspace || !process.env.TOT_CHAT_GATEWAY_URL) return false;
-  try {
-    return realpathSync(workspace) === resolve(realpathSync(dirname(file)), "group-workspace");
-  } catch {
-    return false;
-  }
-}
-
 export function isTotConversationThread(threadId: string, workspace?: string | null): boolean {
   if (threadId.startsWith("tot-project-bot:")) return true;
   // Reattaching a native provider may omit runtime policy. Stable app-owned IDs retain their
   // coordinator route; ordinary project threads keep native credentials across reattachment.
   return workspace === undefined
-    ? /^(tot-chat|tot-background|tot-persona):/.test(threadId)
+    ? /^(tot-chat|tot-background|tot-persona|tot-voice-call):/.test(threadId)
     : isTotConversationWorkspace(workspace);
 }
 
@@ -54,7 +43,7 @@ export function isTotConversationThread(threadId: string, workspace?: string | n
 export function isTotCoordinatorRuntime(workspace?: string | null, threadId?: string): boolean {
   if (!process.env.TOT_CHAT_GATEWAY_URL || !workspace || !isTotConversationWorkspace(workspace))
     return false;
-  return threadId === undefined || /^(tot-chat|tot-background):/.test(threadId);
+  return threadId === undefined || /^(tot-chat|tot-background|tot-voice-call):/.test(threadId);
 }
 
 /** Project leads use Tot's coordination tools, regardless of their project's checkout. */
@@ -135,8 +124,8 @@ const TOT_FINDINGS =
 const TOT_FAILURE_REPORTING = "Report failed or blocked actions to the owning lead. Name the original request, attempted tool or action, exact observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker. Do not quote secrets or infer a cause. A timeout is an unknown outcome until reconciled. Keep verified recovered attempts in activity unless the recovery changes the result. Keep unresolved errors, access denials, approvals and questions actionable. Do not retry an uncertain write blindly.";
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
-  if (isTotGroupThread(threadId))
-    return "You are a participant in a shared Tot group. Reply using only the supplied group context. You have no authority to access projects, accounts or private conversations, or to perform any action outside this conversation.";
+  if (threadId?.startsWith("tot-voice-call:"))
+    return "Read-only lookup for a live Tot call. Use only available authorized read tools, never change files or settings, and do not start work or ask for approval. Reply briefly for spoken readback.";
   const role = `${totRoleInstructions(workspace, threadId)}\n\n${TOT_FAILURE_REPORTING}`;
   if (!process.env.TOT_CHAT_GATEWAY_URL || isTotProjectLead(threadId)) return role;
   const privateWorker = threadId?.startsWith("thread:delegated-task:");

@@ -44,12 +44,24 @@ export function localMediaPath(source: unknown) {
 
 // A media reference published by the assistant is an allowlist entry, never a general file reader.
 export function rememberMedia(store: Store, messageId: string, text: string) {
-  const sources = [
-    ...String(text).matchAll(/!\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g),
-  ].map((m) => m[1] ?? m[2]);
-  const paths = [...new Set(sources.filter(localMediaPath))];
-  if (JSON.stringify(store.get(`media-message:${messageId}`, [])) !== JSON.stringify(paths))
-    store.set(`media-message:${messageId}`, paths);
+  const raw = String(text);
+  const paths = raw.includes("![")
+    ? [
+        ...new Set(
+          [...raw.matchAll(/!\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g)]
+            .map((m) => m[1] ?? m[2])
+            .filter(localMediaPath),
+        ),
+      ]
+    : [];
+  const key = `media-message:${messageId}`;
+  const existing = store.statement("SELECT value FROM settings WHERE key=?").get(key) as
+    | { value: string }
+    | undefined;
+  const serialized = paths.length ? JSON.stringify(paths) : "[]";
+  if (paths.length === 0 ? !existing || existing.value === "[]" : existing?.value === serialized)
+    return;
+  store.set(key, paths);
 }
 
 export const browserScreenshotDirectory = (dataDir: string) =>

@@ -74,7 +74,7 @@ pub(super) fn paste(s: &mut State, content: &rune::ClipboardContent, _: &mut run
 
 fn paste_image(s: &mut State, image: &rune::ClipboardImage) {
     let page = s.page.clone();
-    s.attachment_note = s.attachments.add_png(page.clone(), "Pasted image.png", image.png().to_vec(), &s.host, s.wake.as_ref())
+    s.attachment_note = s.attachments.add_png(page.clone(), "Pasted image.png", image.png(), &s.host, s.wake.as_ref())
         .map(|note| (page, note));
 }
 
@@ -291,11 +291,11 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
     };
     let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
     if item.is_image() && item.error().is_none() {
-        let preview = match &item.status {
-            DraftStatus::Ready(a) => s.media.preview(a)
-                .map(|im| el().size(DRAFT_TILE, DRAFT_TILE).radius(9.).clip_rounded(9.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+        let preview = item.local_preview().or_else(|| match &item.status {
+            DraftStatus::Ready(a) => s.media.preview(a),
             _ => None,
-        }
+        })
+        .map(|im| el().key("draft-thumbnail").size(DRAFT_TILE, DRAFT_TILE).radius(9.).clip_rounded(9.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill))
         .unwrap_or_else(|| el().size(DRAFT_TILE, DRAFT_TILE).radius(9.).continuous_corners().fill(c.pill).center().child(kind_icon(true, c)));
         let open_id = item.id.clone();
         let help = if detail.is_empty() {

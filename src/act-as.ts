@@ -217,6 +217,8 @@ export interface PersonaDelivery {
       fromTot?: boolean;
       assignment?: ProjectBotAssignment;
       mayDispatch?: (projection?: ChatProjection) => boolean;
+      projectConversation?: boolean;
+      voiceReadback?: boolean;
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;

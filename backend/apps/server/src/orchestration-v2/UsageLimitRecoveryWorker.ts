@@ -6,6 +6,9 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { isProjectWorkerThread } from "@t3tools/shared/projectWorkerQuestion";
+
+const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -33,6 +36,7 @@ export function limitRecoveryCommand(
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
+    if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",
@@ -42,7 +46,8 @@ export function limitRecoveryCommand(
         runId: thread.latestRunId,
         resetAt: thread.usageLimitResetAt,
         autoResume,
-        snooze: snooze && resetMs > nowMs,
+        snooze: snooze && resetMs > nowMs &&
+          (thread.snoozedUntil == null || DateTime.toEpochMillis(thread.snoozedUntil) <= nowMs),
       },
     };
   }
@@ -65,33 +70,37 @@ export function limitRecoveryCommand(
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },
-    createdBy: "user",
+    createdBy: "agent",
     creationSource: "server",
   };
 }
 
-const makeSweep = Effect.gen(function* () {
+export const makeSweep = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const settings = yield* ServerSettings.ServerSettingsService;
   return Effect.fn("UsageLimitRecoveryWorker.sweep")(function* () {
     const preferences = yield* settings.getSettings;
     const now = yield* DateTime.now;
+    const projectWorkers = Boolean(process.env.TOT_CHAT_GATEWAY_URL);
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
+      projectWorkers,
     });
     const nowMs = DateTime.toEpochMillis(now);
     for (const thread of candidates) {
+      const projectWorker = projectWorkers && isProjectWorkerThread(thread);
       const command = limitRecoveryCommand(
         thread,
-        preferences.autoResumeLimitedThreads,
+        projectWorker || preferences.autoResumeLimitedThreads,
         nowMs,
-        preferences.snoozeLimitedThreads,
+        projectWorker || preferences.snoozeLimitedThreads,
       );
       if (command === null) continue;
       yield* threads.dispatch(command).pipe(
+        Effect.catchTag("OrchestratorProjectRecoveryDeferredError", () => Effect.void),
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
             threadId: thread.id,

@@ -2,6 +2,7 @@ import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
+import { authorizeProjectRecovery } from "./chat/project-limit-recovery.ts";
 import { sleeperAvatars } from "./sleeper-avatars.ts";
 import {
   collectLimitAccounts,
@@ -41,6 +42,7 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
+import { sameVoiceCallBinding, VoiceCallThreads } from "./voice/call-thread.ts";
 import {
   gptLiveModel,
   gptLiveUpstream,
@@ -57,6 +59,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { readHostUpdateDecision } from "./chat/update-decision.ts";
 import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
 import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
@@ -95,7 +98,7 @@ import { threadSender } from "./chat/thread-sender.ts";
 import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
-import { Connections, projectAuthorized } from "./connections.ts";
+import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
@@ -148,9 +151,7 @@ import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } fro
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
-import { isTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
-import { Groups, type GroupActor, type GroupParticipant } from "./chat/groups.ts";
-import { groupRuntime } from "./chat/group-runtime.ts";
+import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
@@ -511,36 +512,6 @@ nativeProvider.actAs = chatProvider.actAs = actAs;
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
-const groupHost = (): GroupParticipant => ({
-  id: "person:host", name: rememberedOwnerName(store) ?? "Host", kind: "person",
-});
-const groupDevice = (device: Parameters<Pairing["active"]>[0] & object): GroupParticipant => ({
-  id: `person:${device.deviceId}`, name: device.deviceLabel || device.label, kind: "person",
-});
-const groupPeople = () => [groupHost(), ...pairing.devices()
-  .filter((device) => pairing.active(device) && device.scopes.includes("read")).map(groupDevice)];
-const groups = new Groups(store, () => {
-  const environmentId = store.get("chat-t3-runtime")?.environmentId;
-  return [
-    ...groupPeople(),
-    { id: "tot:main", name: botName(store), kind: "tot", scope: "Main Tot" },
-    ...[...actAs.projectBots(), ...actAs.list()].flatMap((bot): GroupParticipant[] =>
-      bot.projectId && (!environmentId || !projectAuthorized(store, bot.projectId, environmentId)) ? [] : [{
-        id: bot.id,
-        name: bot.name,
-        kind: bot.projectBot ? "project" : "persona",
-        projectId: bot.projectId,
-        scope: bot.projectBot ? bot.name : bot.projectId
-          ? actAs.projectBots().find((project) => project.projectId === bot.projectId)?.name : undefined,
-      }]),
-  ];
-}, groupRuntime(chatProvider, actAs, personaThreads));
-chatProvider.createGroup = (id, text, args) => groups.createFromMain(id, text, args, (personId) =>
-  personId === "person:host" || pairing.devices().some((device) =>
-    `person:${device.deviceId}` === personId && pairing.active(device) &&
-    PAIRING_SCOPES.every((scope) => device.scopes.includes(scope))));
-
-
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
@@ -557,6 +528,13 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
+const voiceBinding = () => chatProvider.active() ? chatProvider.session() : null;
+const voiceThreads = new VoiceCallThreads(store, voiceBinding, (binding, messageId, text) =>
+  chatProvider.recordFact({ messageId, text, attempt: 1 }, () => {
+    if (!sameVoiceCallBinding(voiceBinding(), binding)) throw new Error("The Main conversation changed.");
+  }, binding.threadId),
+);
+chatProvider.voiceLookupAllowed = (threadId) => voiceThreads.allowsLookup(threadId);
 const voiceKey = new VoiceKey(dataDir);
 function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
   const id = input.browserClientId;
@@ -967,6 +945,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/chat/apps-mcp")
       return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req), workerGateway);
+    if (url.pathname === "/chat/project-limit-recovery") {
+      const allowed = await authorizeProjectRecovery(chatProvider, req, await body(req, 40 * 1024));
+      return allowed === null ? json(res, 403, { error: "Invalid recovery authority request." })
+        : json(res, 200, { allowed });
+    }
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
       return;
@@ -1049,33 +1032,6 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
-    if (url.pathname === "/api/groups") {
-      if (!hostControls && !access.device) return json(res, 403, { error: "Use an approved Tot device." });
-      const actor: GroupActor = {
-        person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-      };
-      if (req.method === "GET") {
-        const before = url.searchParams.get("before");
-        if (before !== null && (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before))))
-          return json(res, 400, { error: "Invalid group history cursor." });
-        return json(res, 200, groups.snapshot(
-          actor, url.searchParams.get("id") ?? undefined, before === null ? undefined : Number(before),
-        ));
-      }
-      if (req.method === "POST") {
-        const input = await body(req, 64 * 1024);
-        const current = access.device && pairing.devices().find((item) =>
-          item.deviceId === access.device!.deviceId);
-        if (access.device && (!pairing.active(current) || !current.scopes.includes("chat:write")))
-          return json(res, 403, { error: "This device no longer has chat access." });
-        const result = groups.command({
-          ...actor, manage: current ? PAIRING_SCOPES.every((scope) => current.scopes.includes(scope)) : hostControls,
-        }, input);
-        void groups.pump().catch(() => {});
-        return json(res, 200, result);
-      }
-      return json(res, 405, { error: "Use GET or POST." });
-    }
     if (url.pathname === "/api/workbench/simulator" || url.pathname === "/api/workbench/simulator/media") {
       const deviceId = access.device?.deviceId;
       const simulatorAccess = {
@@ -1351,8 +1307,32 @@ const server = createServer(async (req, res) => {
         }
       })));
     }
-    if (req.method === "GET" && url.pathname === "/api/host-app-update")
-      return json(res, 200, hostAppUpdates.view());
+    if (req.method === "GET" && url.pathname === "/api/host-app-update") {
+      const view = hostAppUpdates.view();
+      if (!deviceControls || view.request?.phase !== "error" ||
+          url.searchParams.get("reviewDecision") !== "1")
+        return json(res, 200, view);
+      res.setHeader("Cache-Control", "no-store");
+      const decision = await readHostUpdateDecision({
+        dataDir,
+        attemptId: view.request.id,
+        canReview: deviceControls,
+        environmentId: store.get("chat-t3-runtime")?.environmentId,
+        project: id => actAs.projectBots().find(bot => bot.projectId === id),
+        projection: threadId => threadUpdateRpc.request("orchestration.getThreadProjection", { threadId }),
+      }).catch(() => null);
+      // The request can change while the native projection is in flight.
+      const live = hostAppUpdates.view();
+      const deviceId = access.device?.deviceId;
+      const device = deviceId ? pairing.devices().find(item => item.deviceId === deviceId) : undefined;
+      const stillAuthorized = hostControls || (pairing.active(device) &&
+        device.tokenHash === access.device?.tokenHash &&
+        PAIRING_SCOPES.every(scope => device.scopes.includes(scope)));
+      return json(res, 200, decision && live.request?.id === view.request.id &&
+        live.request.phase === "error" && stillAuthorized &&
+        decision.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? { ...live, blockingDecision: decision } : live);
+    }
     if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
       return json(res, 200, {
         instanceId: pairing.instanceId,
@@ -1463,8 +1443,8 @@ const server = createServer(async (req, res) => {
           });
         if (store.get("coordinator-backend") === "paused")
           return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
-        const voiceChat = mainVoiceChat(chatProvider);
-        if (!voiceChat)
+        const binding = voiceBinding();
+        if (!binding?.threadId.startsWith("tot-chat:"))
           return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
         let engine: VoiceEngine;
         let liveModel = "";
@@ -1475,7 +1455,25 @@ const server = createServer(async (req, res) => {
           return json(res, 409, { error: (error as Error).message });
         }
         const device = access.device;
+        const mayUseDevice = () => {
+          if (!device) return true;
+          const current = pairing.devices().find((row) => row.deviceId === device.deviceId);
+          return pairing.active(current) && current.tokenHash === device.tokenHash &&
+            current.origin === device.origin && current.scopes.includes("chat:write");
+        };
         const ticket = voiceSockets.ticket((client, closed) => {
+          const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
+            store.get("coordinator-backend") !== "paused"
+            ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
+              if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
+                client.send(JSON.stringify({ type: "transcript", turns }));
+            }, mayUseDevice)
+            : null;
+          if (!voiceChat) {
+            client.close(1008, "Voice access changed");
+            queueMicrotask(closed);
+            return { end: () => client.close() };
+          }
           const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
           const call = engine === "gpt-live"
@@ -2398,20 +2396,9 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
-        const projectBotModel = p.projectBotModel ?? null;
-        if (
-          input.projectBotModel != null &&
-          (!isRecord(projectBotModel) ||
-            !chatProvider
-              .composerCatalog()
-              ?.providers.some(
-                (provider) =>
-                  provider.canRunChildTask &&
-                  provider.providerInstanceId === projectBotModel.providerId &&
-                  provider.models.some((model) => model.id === projectBotModel.modelId),
-              ))
-        )
-          throw new Error("Choose an available project bot model or Follow Tot.");
+        const projectBotModel = input.projectBotModel === undefined
+          ? p.projectBotModel ?? null
+          : personaThreads.validateProjectModel(input.projectBotModel);
         if (
           !Array.isArray(favoriteModels) ||
           favoriteModels.length > 100 ||
@@ -2748,9 +2735,6 @@ const server = createServer(async (req, res) => {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
         bindChatWindow(message.id, input, access);
-        groups.captureMainIntent({
-          person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-        }, message.id, message.text);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {
@@ -3030,9 +3014,9 @@ const server = createServer(async (req, res) => {
       return json(res, 200, workArea.read(url.searchParams.get("requestId")));
     if (url.pathname === "/api/workbench/actions")
       return json(res, 200, workArea.pending(req.headers["x-tot-client"], access));
-    if (isTotGroupThread(url.searchParams.get("threadId")) &&
+    if (isRetiredTotGroupThread(url.searchParams.get("threadId")) &&
         ["/api/workbench/thread", "/api/agent", "/api/worker-activity"].includes(url.pathname))
-      return json(res, 404, { error: "Open this conversation through Groups in Tot." });
+      return json(res, 404, { error: "This conversation is unavailable." });
     if (url.pathname === "/api/workbench/thread")
       return json(
         res,
@@ -3705,9 +3689,17 @@ const server = createServer(async (req, res) => {
         if (detailRequested) return json(res, 400, { error: "Read an exact activity item." });
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
-        const identity = workerMessages ? await read({ recent: true }) : await client.call("t3_thread_read", {
-          threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
-        });
+        const identity = workerMessages
+          ? await client.call("t3_thread_read", {
+              threadId, view: "worker-messages", recent: true, limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            }).catch((error: unknown) => {
+              if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+              if (!(error instanceof TotProjectBackendUnavailable)) throw error;
+              return null;
+            })
+          : await client.call("t3_thread_read", {
+              threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            });
         if (res.destroyed) return;
         if (!identity) return json(res, identity === false ? 404 : 503, { error: "This conversation is unavailable." });
         const { thread } = identity;
@@ -4019,9 +4011,6 @@ const backendReady = (async () => {
 })();
 privateSettlement.start();
 keepIdleConnections(server);
-const groupDeliveryTimer = setInterval(() => void groups.pump().catch(() => {}), 2500);
-groupDeliveryTimer.unref();
-server.once("close", () => clearInterval(groupDeliveryTimer));
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   webhookRelays.online();
@@ -4172,6 +4161,7 @@ const recovery = setInterval(() => {
   if (clients.size && t3.connection()) notify(["discovery"]);
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   tickRoutines();
+  void voiceThreads.flush();
   void deploymentCatchup.tick().catch(() => {});
   environmentStreams.tick();
   void chatProvider.threadWatchHost.tick().catch(() => {});

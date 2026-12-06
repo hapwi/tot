@@ -403,6 +403,24 @@ final class TotStore {
         }
     }
 
+    func phoneSettledWorkers(botId: String, environment: String) async -> [PersonaActivity.SettledWorker]? {
+        struct Catalog: Decodable, Sendable {
+            struct Bot: Decodable, Sendable {
+                let id: String
+                let settledWorkers: [PersonaActivity.SettledWorker]?
+            }
+            let projectBots: [Bot]?
+            let environmentId: String?
+        }
+        guard let api, phase == "Connected", personaEnvironment == environment,
+              let query = botId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-"))) else { return nil }
+        let stream = streamID
+        let catalog: Catalog? = try? await api.get("/api/act-as?settledProject=\(query)")
+        guard self.api === api, streamID == stream, phase == "Connected", !Task.isCancelled,
+              catalog?.environmentId == environment else { return nil }
+        return catalog?.projectBots?.first { $0.id == botId }?.settledWorkers
+    }
+
     var phoneFlightWorkers: [Agent] {
         guard phase == "Connected", !restoredSnapshot, let environment = personaEnvironment else { return [] }
         return agents.filter { agent in

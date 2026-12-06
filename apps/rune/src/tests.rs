@@ -279,13 +279,17 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             press(&mut rt, "sidebar-toggle");
             settle(&mut rt);
         }
-        press(&mut rt, "open-flight");
+        assert!(find(&rt, "open-flight").is_none());
+        rt.state.open(Page::Main);
+        rt.invalidate();
+        settle(&mut rt);
+        press(&mut rt, "composer-activity");
         settle(&mut rt);
         press(&mut rt, "flight-persona/persona-routine");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-routine"));
-        assert!(!rt.state.in_flight);
+        assert!(!rt.state.show_flight_inspector);
     }
 }
 
@@ -459,32 +463,21 @@ fn worker_names_skip_delegation_boilerplate_and_never_use_the_model() {
 }
 
 #[test]
-fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
-    let mut current = state("http://127.0.0.1:1", false);
-    current.catalog.project_bots.push(
-        serde_json::from_value(json!({
-            "id":"idle", "name":"Idle project", "threadId":"idle-thread"
-        }))
-        .unwrap(),
-    );
-    current.page = Page::Project("idle".into());
-    let mut rt = Runtime::new(current, view, (1260., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let tab = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("open-flight"))
-        .unwrap();
-    let [x, y, w, h] = tab.rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    for _ in 0..40 {
-        rt.frame(1. / 60.);
-    }
-    let has = |key| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
-    assert!(rt.state.in_flight && has("flight-project/project") && !has("flight-project/idle"));
-    assert!(!has("message"));
-    assert_eq!(rt.state.page, Page::Project("idle".into()));
+fn main_chat_opens_in_flight_only_from_the_composer() {
+    let mut s = main_activity_fixture();
+    s.catalog.project_bots.push(serde_json::from_value(json!({
+        "id":"idle", "name":"Idle project", "threadId":"idle-thread"
+    })).unwrap());
+    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(find(&rt, "open-flight").is_none());
+    press(&mut rt, "composer-activity");
+    settle(&mut rt);
+    assert!(find(&rt, "flight-inspector").is_some());
+    assert!(find(&rt, "flight-project/project").is_some());
+    assert!(find(&rt, "flight-project/idle").is_none());
+    assert!(find(&rt, "message").is_some());
+    assert_eq!(rt.state.page, Page::Main);
 }
 
 fn main_activity_fixture() -> State {
@@ -633,7 +626,7 @@ fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
         let composer = find(&rt, "composer");
         let assert_chat = |rt: &Runtime<State>| {
             assert_eq!(rt.state.page, Page::Main);
-            assert!(!rt.state.in_flight, "the composer card must not select the sidebar destination");
+            assert!(find(rt, "open-flight").is_none(), "In flight is no longer a sidebar destination");
             assert_eq!(rt.state.editor.text, "Keep this unsent draft");
             assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (9, 9));
         };
@@ -1313,7 +1306,8 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
     settle(&mut phone);
-    let rows = ["main", "open-flight", "open-personas", "phone-usage"]
+    assert!(find(&phone, "open-flight").is_none());
+    let rows = ["main", "open-personas", "phone-usage"]
         .map(|key| find(&phone, key).unwrap()[1]);
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(find(&phone, "work-area").is_none());
@@ -1421,10 +1415,12 @@ fn escape_steps_back_from_overlays_and_workers() {
     rt.on_key = Some(on_key);
     rt.frame(0.);
     let escape = || KeyEvent { key: Key::Escape, mods: Default::default() };
-    press(&mut rt, "open-flight");
+    rt.state.show_flight_inspector = true;
+    rt.invalidate();
+    settle(&mut rt);
     rt.key(escape());
     rt.frame(0.);
-    assert!(!rt.state.in_flight);
+    assert!(!rt.state.show_flight_inspector);
     rt.key(escape());
     rt.frame(0.);
     assert_eq!(rt.state.page, Page::Project("project".into()));
@@ -1762,10 +1758,7 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     check(&rt, "project");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
-    press(&mut rt, "open-flight");
-    settle(&mut rt);
-    assert!(rt.state.in_flight);
-    check(&rt, "in flight");
+    assert!(find(&rt, "open-flight").is_none());
 }
 
 fn timed(mut s: State) -> State {
@@ -1798,7 +1791,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "In flight", "Work area", "Usage"] {
+    for destination in ["Tot chat", "Work area", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -1877,9 +1870,9 @@ fn in_flight_worker_rows_align_with_the_project_and_keep_timers_inside() {
     for width in [390., 480., 720., 1180.] {
         let s = timed(state("http://127.0.0.1:1", false));
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
-        rt.state.in_flight = true;
+        rt.state.show_flight_inspector = true;
         settle(&mut rt);
-        assert!(find(&rt, "flight-heading").is_none(), "{width}: redundant working header");
+        assert!(find(&rt, "flight-heading").is_some(), "{width}: dialog has a persistent heading");
         let lead = find(&rt, "flight-project/project").unwrap();
         let worker = find(&rt, "worker/child").unwrap();
         let group = find(&rt, "flight-group/project").unwrap();
@@ -1912,7 +1905,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
         let mut rt = Runtime::new(s, view, (1280., 760.), Env::new(true, 1.));
         settle(&mut rt);
         for in_flight in [false, true] {
-            rt.state.in_flight = in_flight;
+            rt.state.show_flight_inspector = in_flight;
             rt.invalidate();
             settle(&mut rt);
             let elements = rt.elements();
@@ -1947,9 +1940,9 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
     press(&mut rt, "main");
     settle(&mut rt);
     assert!(rt.state.work_area && find(&rt, "message").is_some());
-    press(&mut rt, "open-flight");
+    press(&mut rt, "composer-activity");
     settle(&mut rt);
-    assert!(rt.state.work_area && rt.state.in_flight && find(&rt, "work-area-page").is_some());
+    assert!(rt.state.work_area && rt.state.show_flight_inspector && find(&rt, "work-area-page").is_some());
 }
 
 #[test]
@@ -2058,13 +2051,18 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.outbox.entries(&page).len(), 1);
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
-    assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
     if persona_thread.is_none() {
-        assert_main_prompt_pending(&rt);
+        assert_composer_bot_status(&rt, Some("Tot is working"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    } else {
+        assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Message pending"));
+    assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
+        "Sending message"
+    } else {
+        "Message pending"
+    }));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -2121,8 +2119,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     if persona_thread.is_none() {
         settle(&mut rt);
-        assert_main_prompt_pending(&rt);
-        assert!(find(&rt, "working-indicator").is_none());
+        assert_composer_bot_status(&rt, None);
     }
 
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
@@ -2151,27 +2148,30 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
     if persona_thread.is_none() {
-        for (receipt_id, phase, label) in [
-            (id1.as_str(), "working", None),
-            (id2.as_str(), "queued", Some("Queued")),
-            (id2.as_str(), "starting", Some("Starting")),
-            (id2.as_str(), "working", Some("Tot is working")),
+        for (receipt_id, phase, working, earlier_running, label) in [
+            (id1.as_str(), "working", true, false, None),
+            (id2.as_str(), "queued", true, true, Some("Queued")),
+            (id2.as_str(), "unconfirmed", false, false, Some("Delivery unconfirmed")),
+            (id2.as_str(), "starting", true, false, Some("Tot is working")),
+            (id2.as_str(), "working", true, false, Some("Tot is working")),
         ] {
+            rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+                state: if earlier_running { "running" } else { "idle" }.into(),
+                executing: Some(earlier_running),
+                active_work_id: earlier_running.then(|| id1.clone()),
+                ..Default::default()
+            }));
             rt.state.recent_loaded(HistoryPage {
                 earlier_conversation: None,
                 tracked_send: Some(serde_json::from_value(json!({
-                    "id": receipt_id, "working": true, "phase": phase,
+                    "id": receipt_id, "working": working, "phase": phase,
                 })).unwrap()),
                 messages: vec![],
                 older: None,
             });
             rt.invalidate();
             settle(&mut rt);
-            if let Some(label) = label {
-                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
-            } else {
-                assert_main_prompt_pending(&rt);
-            }
+            assert_composer_bot_status(&rt, label);
         }
     }
     rt.state.recent_loaded(receipt(&id2, false));
@@ -2179,20 +2179,24 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_none());
+    assert_composer_bot_status(&rt, None);
     server.join().unwrap();
 }
 
-fn assert_main_prompt_pending(rt: &Runtime<State>) {
+fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.exiting || !matches!(
         e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
     )), "routine delivery status must not be visible");
-    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity")).unwrap();
-    assert_eq!(card.label.as_deref(), Some("Message pending"));
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
+    assert_eq!(card.and_then(|card| card.label.as_deref()), expected);
+    if let Some(expected) = expected {
+        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected)));
+    }
 }
 
 #[test]
-fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+fn main_send_feedback_preserves_composer_and_worker_activity_geometry() {
     for width in [390., 1180.] {
         for has_workers in [false, true] {
             let mut s = state("http://127.0.0.1:1", false);
@@ -2254,7 +2258,7 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     press(&mut rt, "close-flight-inspector");
                     settle(&mut rt);
                 }
-                assert_main_prompt_pending(&rt);
+                assert_composer_bot_status(&rt, Some("Tot is working"));
                 assert_eq!(find(&rt, "composer").unwrap(), composer);
                 assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
                 assert_eq!(find(&rt, &key).unwrap(), bubble);
@@ -2851,6 +2855,7 @@ struct AttachmentHost {
     worker_history: Vec<Value>,
     project_history_reads: usize,
     attachment_reads: Vec<String>,
+    hold_upload: Option<std::sync::mpsc::Receiver<()>>,
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     catalog: Option<Value>,
     interrupted_history: usize,
@@ -2960,6 +2965,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 }
                 let hold = (path == "/api/project-chat/message")
                     .then(|| h.hold_project_send.take()).flatten();
+                let hold_upload = (path == "/api/photos").then(|| h.hold_upload.take()).flatten();
                 let reply_after_hold = h.reply_after_project_send_hold;
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
@@ -3041,6 +3047,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 };
                 let reply_delay = h.reply_delay;
                 drop(h);
+                if let Some(wait) = hold_upload { let _ = wait.recv_timeout(Duration::from_secs(6)); }
                 if let Some(wait) = hold {
                     let _ = wait.recv_timeout(Duration::from_secs(5));
                     if !reply_after_hold { return; }
@@ -3671,6 +3678,9 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     assert!(find(&rt, &format!("entry/{id}/files")).is_some());
     pump(&mut rt, "failed send", |s| s.outbox.first_error(&Page::Main).is_some());
     assert!(find(&rt, "retry-send").is_some());
+    assert_composer_bot_status(&rt, None);
+    assert!(rt.elements().iter().any(|e| !e.exiting
+        && e.text.as_deref() == Some("Delivery unconfirmed")));
     settle(&mut rt);
     press(&mut rt, "retry-send");
     assert!(rt.state.outbox.is_sending(&Page::Main));
@@ -3875,11 +3885,15 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 
 #[test]
 fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
-    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let (release_upload, hold_upload) = std::sync::mpsc::channel();
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+        hold_upload: Some(hold_upload), fail_uploads: 1, ..Default::default()
+    }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
     s.next_read = f64::MAX;
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.poll = Some(poll);
     settle(&mut rt);
     rt.update(|s, tx| {
         s.editor = TextEdit::new("pre-old-post");
@@ -3894,14 +3908,80 @@ fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
     assert_eq!(rt.state.editor.text, "pre-new-post");
     assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
     let start = Instant::now();
-    while !rt.state.attachments.all_ready(&Page::Main) {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        rt.state.attachments.poll(&rt.state.host);
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
+        if find(&rt, "draft-thumbnail").is_some() { break; }
+        assert!(start.elapsed() < Duration::from_secs(5), "no local preview while the upload is blocked");
+        thread::sleep(Duration::from_millis(2));
     }
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    release_upload.send(()).unwrap();
+    pump(&mut rt, "upload error", |s| s.attachments.entries(&Page::Main)[0].error().is_some());
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    let id = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus(format!("retry-attachment/{id}"), true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.);
+    pump(&mut rt, "retry acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+    assert!(find(&rt, "draft-thumbnail").is_some());
     let h = fixture.lock().unwrap();
-    assert_eq!(h.uploads[0].1, "Pasted image.png");
-    assert_eq!(h.uploads[0].3, image.png());
+    assert_eq!(h.uploads.len(), 2);
+    for (_, name, mime, bytes) in &h.uploads {
+        assert_eq!(name, "Pasted image.png");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, image.png());
+    }
+    assert!(h.attachment_reads.is_empty(), "the draft preview should not fetch the uploaded image");
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn composer_paste_preview_timings() {
+    for (width, height) in [(800, 600), (1920, 1200)] {
+        let mut seed = 43u32;
+        let rgba: Vec<u8> = (0..width * height * 4).map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 4 == 3 { 255 } else { seed as u8 }
+        }).collect();
+        let image = rune::ClipboardImage::from_rgba(width, height, &rgba).unwrap();
+        let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+            reply_delay: Duration::from_millis(300), ..Default::default()
+        }));
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus("message", false));
+        rt.frame(0.);
+        let content = rune::ClipboardContent::default().with_image(image.clone());
+        let start = Instant::now();
+        rt.paste_content(content);
+        loop {
+            rt.update(|_, tx| tx.request_poll());
+            rt.frame(start.elapsed().as_secs_f64());
+            if rt.elements().iter().any(|el| el.key.as_deref() == Some("draft-thumbnail")
+                && !el.exiting && el.opacity > 0. && el.visible[2] > 0. && el.visible[3] > 0.) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "no image in the composer");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let preview_ms = start.elapsed().as_millis();
+        let uploading = !rt.state.attachments.all_ready(&Page::Main);
+        pump(&mut rt, "upload acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.uploads.len(), 1);
+        assert_eq!(h.uploads[0].3, image.png());
+        println!("{}", json!({"width":width,"height":height,"bytes":image.png().len(),
+            "previewMs":preview_ms,"uploadingAtPreview":uploading,"thumbnailGets":h.attachment_reads.len()}));
+    }
 }
 
 #[test]
@@ -4313,9 +4393,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.catalog.latest_reply_id = Some("reply".into());
     s.history_loaded = true;
     s.messages = serde_json::from_value(json!([{"id":"reply","role":"assistant","text":"Done"}])).unwrap();
-    s.in_flight = true;
+    s.show_flight_inspector = true;
     assert!(!s.mark_visible_reply_read());
-    s.in_flight = false;
+    s.show_flight_inspector = false;
     s.away_from_latest = true;
     assert!(!s.mark_visible_reply_read());
     s.away_from_latest = false;
@@ -4893,6 +4973,11 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
     let mut snapshot = call.snapshot();
+    snapshot.transcript = vec![crate::voice::CallTurn {
+        id: "fixture-call-turn".into(),
+        caller: "Did the build pass?".into(),
+        tot: Some("The release build finished.".into()),
+    }];
     snapshot.caption = Some((true, "The release build finished.".into()));
     s.voice = Some((call, snapshot));
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
@@ -4901,14 +4986,13 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Live call")));
     assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
     let orb = by_key("voice-orb");
     assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
-    assert!(
-        elements.iter().all(|e| !e.text.as_deref().is_some_and(|text| text.contains("release build"))),
-        "the call shows no transcript"
-    );
+    assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
+        "a settled caption appears once in the call conversation");
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Did the build pass?")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
     let [sx, sy, sw, sh] = by_key("voice-strip").rect;
     let inside_strip = |rect: [f32; 4]| {
@@ -4917,15 +5001,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
             && rect[1] >= sy - 0.5
             && rect[1] + rect[3] <= sy + sh + 0.5
     };
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Live Voice")));
-    assert!(
-        elements
-            .iter()
-            .filter(|e| inside_strip(e.rect))
-            .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
-    );
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-interrupt")), "talking interrupts Tot");
-    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-mute", "voice-end"] {
+    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"] {
         let rect = by_key(key).rect;
         assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
     }
@@ -5626,6 +5703,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
+        ..Default::default()
     }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);
