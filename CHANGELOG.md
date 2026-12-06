@@ -2,25 +2,12 @@
 
 ## Unreleased
 
-Candidate: 2.0.0
-
 ### Chat
 
 - Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
-- Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
-- Removed shared Groups from Tot. Existing group data is retained on the host.
-- Worker activity stays open and your reading position stays put when new activity or messages arrive. If you're at the bottom, the thread continues to follow the latest updates.
-- Live Voice has its own call conversation on desktop and iPhone. Main gets one quiet overview when the call ends, so Tot can pick up the thread without replying to the overview.
-- Project Team shows workers and their models under Working, Snoozed, and Settled, with their actual run outcomes. Open In flight from the Main chat activity card for a larger, scrollable popover. Eligible workers continue in the same thread at a verified provider reset. Unknown resets, pauses, and holds do not start new work.
-- Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
-- Large conversation pages open faster over slower connections to Tot hosts.
-- Pasted images show a preview in the composer without waiting for the upload to finish.
 
 ### Desktop
 
-- When a pending decision blocks a host update, the Updates panel shows its project and thread and offers a shortcut to review it.
-- Preparing another Linux update no longer removes the AppImage you already verified. If the files are missing, Settings offers to download them again.
-- Host updates distinguish a pending provider decision from a thread that is still pausing.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -85,6 +72,31 @@ Candidate: 2.0.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.0.0 - 2026-12-06
+
+### Removed
+
+- Shared Groups is no longer available. Existing group data stays on the host.
+
+### Chat
+
+- GPT Live calls have their own conversation. When a call ends, Main receives one overview for the next conversation without starting a reply.
+- Main shows “Tot is working” as soon as a request starts. Queued requests and unconfirmed deliveries have distinct statuses.
+- Expanded worker activity stays open and holds your reading position as messages and activity arrive. At the bottom, the thread still follows the latest updates.
+- Large conversations open faster over slower connections. Pasted images preview in the composer before their upload finishes.
+- Reduced intermittent reconnect banners caused by busy host reads.
+
+### Desktop
+
+- When a pending decision blocks a host update, Updates names the project and thread and lets you open it for review. A worker still pausing is shown separately.
+- Preparing another Linux update keeps an already verified AppImage available. If its files are missing, Settings offers to download them again.
+- Project Team shows workers and their models under Working, Snoozed, and Settled. Eligible workers resume in the same thread at a verified provider reset. Unknown resets, pauses, and holds do not start work.
+- Open In flight from the Main composer activity card. The standalone view is gone, and the card still opens the scrollable popover.
+
+<!--
+Verified private Stable release 471171876, source 9f31bf7f14c655dce66f5f72d8211c06a0206bb7, 12 assets.
+-->
 
 ## 1.22.0 - 2026-12-06
 
