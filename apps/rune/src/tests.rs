@@ -2862,6 +2862,7 @@ struct AttachmentHost {
     worker_history: Vec<Value>,
     project_history_reads: usize,
     attachment_reads: Vec<String>,
+    hold_upload: Option<std::sync::mpsc::Receiver<()>>,
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     catalog: Option<Value>,
     interrupted_history: usize,
@@ -2971,6 +2972,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 }
                 let hold = (path == "/api/project-chat/message")
                     .then(|| h.hold_project_send.take()).flatten();
+                let hold_upload = (path == "/api/photos").then(|| h.hold_upload.take()).flatten();
                 let reply_after_hold = h.reply_after_project_send_hold;
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
@@ -3052,6 +3054,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 };
                 let reply_delay = h.reply_delay;
                 drop(h);
+                if let Some(wait) = hold_upload { let _ = wait.recv_timeout(Duration::from_secs(6)); }
                 if let Some(wait) = hold {
                     let _ = wait.recv_timeout(Duration::from_secs(5));
                     if !reply_after_hold { return; }
@@ -3889,11 +3892,15 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 
 #[test]
 fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
-    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let (release_upload, hold_upload) = std::sync::mpsc::channel();
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+        hold_upload: Some(hold_upload), fail_uploads: 1, ..Default::default()
+    }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
     s.next_read = f64::MAX;
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.poll = Some(poll);
     settle(&mut rt);
     rt.update(|s, tx| {
         s.editor = TextEdit::new("pre-old-post");
@@ -3908,14 +3915,80 @@ fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
     assert_eq!(rt.state.editor.text, "pre-new-post");
     assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
     let start = Instant::now();
-    while !rt.state.attachments.all_ready(&Page::Main) {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        rt.state.attachments.poll(&rt.state.host);
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
+        if find(&rt, "draft-thumbnail").is_some() { break; }
+        assert!(start.elapsed() < Duration::from_secs(5), "no local preview while the upload is blocked");
+        thread::sleep(Duration::from_millis(2));
     }
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    release_upload.send(()).unwrap();
+    pump(&mut rt, "upload error", |s| s.attachments.entries(&Page::Main)[0].error().is_some());
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    let id = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus(format!("retry-attachment/{id}"), true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.);
+    pump(&mut rt, "retry acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+    assert!(find(&rt, "draft-thumbnail").is_some());
     let h = fixture.lock().unwrap();
-    assert_eq!(h.uploads[0].1, "Pasted image.png");
-    assert_eq!(h.uploads[0].3, image.png());
+    assert_eq!(h.uploads.len(), 2);
+    for (_, name, mime, bytes) in &h.uploads {
+        assert_eq!(name, "Pasted image.png");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, image.png());
+    }
+    assert!(h.attachment_reads.is_empty(), "the draft preview should not fetch the uploaded image");
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn composer_paste_preview_timings() {
+    for (width, height) in [(800, 600), (1920, 1200)] {
+        let mut seed = 43u32;
+        let rgba: Vec<u8> = (0..width * height * 4).map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 4 == 3 { 255 } else { seed as u8 }
+        }).collect();
+        let image = rune::ClipboardImage::from_rgba(width, height, &rgba).unwrap();
+        let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+            reply_delay: Duration::from_millis(300), ..Default::default()
+        }));
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus("message", false));
+        rt.frame(0.);
+        let content = rune::ClipboardContent::default().with_image(image.clone());
+        let start = Instant::now();
+        rt.paste_content(content);
+        loop {
+            rt.update(|_, tx| tx.request_poll());
+            rt.frame(start.elapsed().as_secs_f64());
+            if rt.elements().iter().any(|el| el.key.as_deref() == Some("draft-thumbnail")
+                && !el.exiting && el.opacity > 0. && el.visible[2] > 0. && el.visible[3] > 0.) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "no image in the composer");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let preview_ms = start.elapsed().as_millis();
+        let uploading = !rt.state.attachments.all_ready(&Page::Main);
+        pump(&mut rt, "upload acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.uploads.len(), 1);
+        assert_eq!(h.uploads[0].3, image.png());
+        println!("{}", json!({"width":width,"height":height,"bytes":image.png().len(),
+            "previewMs":preview_ms,"uploadingAtPreview":uploading,"thumbnailGets":h.attachment_reads.len()}));
+    }
 }
 
 #[test]
