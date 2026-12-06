@@ -30,6 +30,7 @@ type Running = {
 export class ServiceSupervisor {
   readonly directory: string;
   private running = new Map<string, Running>();
+  private operations = new Map<string, Promise<void>>();
   private restarts = new Map<string, { timer: NodeJS.Timeout; attempt: number }>();
   private attempts = new Map<string, number>();
   private server: Server | null = null;
@@ -84,19 +85,41 @@ export class ServiceSupervisor {
     return this.running.has(unit) ? ("active" as const) : ("inactive" as const);
   }
 
-  async start(unit: string) {
-    if (this.closed) throw new Error("Tot is shutting down.");
+  private async withUnit(unit: string, action: () => Promise<void>) {
+    const previous = this.operations.get(unit) ?? Promise.resolve();
+    const operation = previous.then(action, action);
+    this.operations.set(unit, operation);
+    try {
+      await operation;
+    } finally {
+      if (this.operations.get(unit) === operation) this.operations.delete(unit);
+    }
+  }
+
+  private cancelRestart(unit: string) {
     const pending = this.restarts.get(unit);
     if (pending) {
       clearTimeout(pending.timer);
       this.restarts.delete(unit);
     }
-    if (this.running.has(unit)) return;
-    const spec = supervisorSpec(
-      JSON.parse(await readFile(join(this.directory, `${unit}.json`), "utf8")),
-    );
-    await this.stopStale(unit, spec);
-    this.launch(unit, spec);
+  }
+
+  start(unit: string) {
+    return this.withUnit(unit, async () => {
+      if (this.closed) throw new Error("Tot is shutting down.");
+      const entry = this.running.get(unit);
+      if (entry) {
+        if (entry.child.exitCode === null && entry.child.signalCode === null) return;
+        await entry.exited;
+      }
+      this.cancelRestart(unit);
+      const spec = supervisorSpec(
+        JSON.parse(await readFile(join(this.directory, `${unit}.json`), "utf8")),
+      );
+      await this.stopStale(unit, spec);
+      if (this.closed) throw new Error("Tot is shutting down.");
+      this.launch(unit, spec);
+    });
   }
 
   private async log(unit: string) {
@@ -115,14 +138,18 @@ export class ServiceSupervisor {
     const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
     if (!Number.isSafeInteger(pid) || pid <= 1) return;
     const command = await processCommand(pid);
-    // A launcher may exec into another program, so match the arguments it passes on.
-    const identity = spec.args.length > 1 ? spec.args.slice(1) : spec.args;
-    if (command === null || !identity.every((arg) => command.includes(arg))) return;
-    process.kill(pid, "SIGTERM");
+    if (!command || !matchesUnit(command, spec.args)) return;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
+    }
     for (let waited = 0; waited < this.graceMs; waited += 100) {
-      if ((await processCommand(pid)) === null) return;
+      if ((await processCommand(pid)) !== command) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    if ((await processCommand(pid)) !== command) return;
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
@@ -135,27 +162,22 @@ export class ServiceSupervisor {
       env: spec.environment,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const entry: Running = {
-      child,
-      stopping: false,
-      startedAt: Date.now(),
-      exited: new Promise((resolve) => child.once("close", () => resolve())),
-    };
-    this.running.set(unit, entry);
-    void this.log(unit).then((stream) => {
-      child.stdout?.pipe(stream, { end: false });
-      child.stderr?.pipe(stream, { end: false });
-      void entry.exited.then(() => stream.end());
-    });
+    const pidFile = join(this.directory, `${unit}.pid`);
+    let pidWritten = Promise.resolve();
     child.once("spawn", () => {
       if (child.pid)
-        void writeFile(join(this.directory, `${unit}.pid`), String(child.pid), { mode: 0o600 });
+        pidWritten = writeFile(pidFile, String(child.pid), { mode: 0o600 }).catch((error) => {
+          console.error(`Could not record the PID for ${unit}.`, error);
+        });
     });
     child.once("error", () => {});
-    void entry.exited.then(() => {
-      if (this.running.get(unit) !== entry) return;
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    const exited = closed.then(async () => {
+      await pidWritten;
+      await rm(pidFile, { force: true }).catch((error) => {
+        console.error(`Could not remove the PID file for ${unit}.`, error);
+      });
       this.running.delete(unit);
-      void rm(join(this.directory, `${unit}.pid`), { force: true });
       const failed = child.exitCode !== 0;
       if (entry.stopping || this.closed || !failed || spec.restart === "no") return;
       // Restart=on-failure with backoff; a run that stayed up resets the backoff.
@@ -169,34 +191,54 @@ export class ServiceSupervisor {
       timer.unref();
       this.restarts.set(unit, { timer, attempt });
     });
+    const entry: Running = { child, stopping: false, startedAt: Date.now(), exited };
+    this.running.set(unit, entry);
+    void this.log(unit).then((stream) => {
+      child.stdout?.pipe(stream, { end: false });
+      child.stderr?.pipe(stream, { end: false });
+      void closed.then(() => stream.end());
+    });
   }
 
-  async stop(unit: string) {
-    const pending = this.restarts.get(unit);
-    if (pending) {
-      clearTimeout(pending.timer);
-      this.restarts.delete(unit);
-    }
-    this.attempts.delete(unit);
-    const entry = this.running.get(unit);
-    if (!entry) return;
-    entry.stopping = true;
-    entry.child.kill("SIGTERM");
-    const timer = setTimeout(() => entry.child.kill("SIGKILL"), this.graceMs);
-    await entry.exited;
-    clearTimeout(timer);
+  stop(unit: string) {
+    return this.withUnit(unit, async () => {
+      this.cancelRestart(unit);
+      this.attempts.delete(unit);
+      const entry = this.running.get(unit);
+      if (!entry) return;
+      entry.stopping = true;
+      entry.child.kill("SIGTERM");
+      const timer = setTimeout(() => entry.child.kill("SIGKILL"), this.graceMs);
+      try {
+        await entry.exited;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 
   /** Stops the server before the engine, as the server can restart the engine while it runs. */
   async close(order: readonly string[] = []) {
     this.closed = true;
     for (const unit of order) await this.stop(unit);
-    await Promise.all([...this.running.keys()].map((unit) => this.stop(unit)));
+    const units = new Set([...this.running.keys(), ...this.operations.keys()]);
+    await Promise.all([...units].map((unit) => this.stop(unit)));
     await new Promise<void>((resolve) =>
       this.server ? this.server.close(() => resolve()) : resolve(),
     );
     this.server = null;
   }
+}
+
+function matchesUnit(command: string, args: readonly string[]) {
+  const forwarded = args.slice(1);
+  if (process.platform !== "linux") {
+    return forwarded.length ? command.endsWith(` ${forwarded.join(" ")}`) : command === args[0];
+  }
+  const argv = command.split("\0").slice(0, -1);
+  if (!forwarded.length) return argv.length === 1 && argv[0] === args[0];
+  const offset = argv.length - forwarded.length;
+  return offset > 0 && forwarded.every((arg, index) => argv[offset + index] === arg);
 }
 
 async function processCommand(pid: number): Promise<string | null> {
@@ -206,12 +248,9 @@ async function processCommand(pid: number): Promise<string | null> {
     return null;
   }
   if (process.platform === "linux")
-    return readFile(`/proc/${pid}/cmdline`, "utf8").then(
-      (text) => text.replaceAll("\0", " "),
-      () => null,
-    );
+    return readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => null);
   return new Promise((resolve) => {
-    const ps = spawn("/bin/ps", ["-o", "command=", "-p", String(pid)], {
+    const ps = spawn("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], {
       stdio: ["ignore", "pipe", "ignore"],
     });
     let output = "";
