@@ -11019,13 +11019,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     const now = yield* DateTime.now;
     const event = emit(events, command);
+    const title = command.display ? "Worker progress" : "Worker note";
     const message = {
       id: command.messageId, threadId: command.threadId, runId: null, nodeId: null,
       createdBy: "agent", creationSource: "server", senderThreadId: command.senderThreadId,
       role: "user", text: command.text, attachments: [], streaming: false, createdAt: now, updatedAt: now,
       notification: {
         source: { kind: "delegated_task", taskIds: [command.taskId], childThreadId: command.senderThreadId },
-        outcome: "updated", summary: "Worker note", projectUpdate: "note",
+        outcome: "updated", summary: title, projectUpdate: command.display ? "progress" : "note",
       },
     } satisfies OrchestrationV2ConversationMessage;
     yield* event({ type: "message.updated", threadId: command.threadId, occurredAt: now, payload: message });
@@ -11036,7 +11037,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId, runId: null, nodeId: null,
         providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: [] }),
-        status: "completed", title: "Worker note", startedAt: now, completedAt: now, updatedAt: now,
+        status: "completed", title, startedAt: now, completedAt: now, updatedAt: now,
         type: "user_message", inputIntent: "turn_start", messageId: message.id,
         createdBy: message.createdBy, creationSource: message.creationSource, senderThreadId: message.senderThreadId,
         text: message.text, attachments: message.attachments,
@@ -11116,9 +11117,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
-    if (projection.messages.some((message) => message.id === command.messageId)) {
-      return;
-    }
+
     // Verify the signed wire context before the message schema normalizes its records.
     const context =
       command.context === undefined
@@ -11133,67 +11132,94 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
             ),
           );
+    const cue = context?.totVoiceCue;
+    if (cue !== undefined && (
+      !context?.totVoice || command.role !== "user" || !command.threadId.startsWith("tot-chat:") ||
+      !/^voice-[a-z0-9-]+:caller$/i.test(command.messageId) || context.records.length || command.attachments?.length
+    )) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId, commandType: command.type,
+        cause: "A voice cue must belong to a caller fact in Main.",
+      });
+    }
+    const voiceContext = { version: 1 as const, records: [], totVoice: true as const };
+    const facts = [{
+      id: command.messageId, text: command.text, user: command.role === "user",
+      context: cue === undefined ? context : voiceContext, attachments: command.attachments,
+    }, ...(cue === undefined ? [] : [{
+      id: MessageId.make(command.messageId.replace(/:caller$/, ":tot")),
+      text: cue, user: false, context: voiceContext, attachments: undefined,
+    }])];
+    const { messages } = yield* projectionStore.getThreadRecords(command.threadId, ["messages"], {
+      messageIds: facts.map(({ id }) => id),
+    }).pipe(mapDispatchError(command));
+    const existing = new Set([...messages, ...projection.messages].map(({ id }) => id));
+    const pendingFacts = facts.filter(({ id }) => !existing.has(id));
+    if (!pendingFacts.length) return;
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
-    const user = command.role === "user";
-    yield* emitEvent({
-      type: "message.updated",
-      threadId: command.threadId,
-      occurredAt: now,
-      payload: {
-        createdBy: user ? "user" : "agent",
-        creationSource: "server",
-        id: command.messageId,
+    let ordinal = yield* nextTurnItemOrdinal(projection);
+    for (const fact of pendingFacts) {
+      const { user } = fact;
+      yield* emitEvent({
+        type: "message.updated",
         threadId: command.threadId,
-        runId: null,
-        nodeId: null,
-        role: user ? "user" : "assistant",
-        text: command.text,
-        ...(context === undefined ? {} : { context }),
-        attachments: command.attachments ?? [],
-        streaming: false,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-    yield* emitEvent({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      occurredAt: now,
-      payload: {
-        id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+        occurredAt: now,
+        payload: {
+          createdBy: user ? "user" : "agent",
+          creationSource: "server",
+          id: fact.id,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          role: user ? "user" : "assistant",
+          text: fact.text,
+          ...(fact.context === undefined ? {} : { context: fact.context }),
+          attachments: fact.attachments ?? [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
         threadId: command.threadId,
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal(projection),
-        status: "completed",
-        title: null,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        ...(user
-          ? {
-              type: "user_message" as const,
-              createdBy: "user" as const,
-              creationSource: "server" as const,
-              messageId: command.messageId,
-              inputIntent: "turn_start" as const,
-              text: command.text,
-              attachments: command.attachments ?? [],
-            }
-          : {
-              type: "assistant_message" as const,
-              messageId: command.messageId,
-              text: command.text,
-              ...(command.attachments?.length ? { attachments: command.attachments } : {}),
-              streaming: false,
-            }),
-      },
-    });
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.userTurnItem({ messageId: fact.id }),
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: ordinal++,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          ...(user
+            ? {
+                type: "user_message" as const,
+                createdBy: "user" as const,
+                creationSource: "server" as const,
+                messageId: fact.id,
+                inputIntent: "turn_start" as const,
+                text: fact.text,
+                attachments: fact.attachments ?? [],
+              }
+            : {
+                type: "assistant_message" as const,
+                messageId: fact.id,
+                text: fact.text,
+                ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
+                streaming: false,
+              }),
+        },
+      });
+    }
   });
 
   const dispatchNotificationAccepted = Effect.fn("orchestrationV2.notificationAccepted")(function* (
@@ -11732,6 +11758,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const plan = yield* dispatchOnce(command, startupSteer).pipe(
       Effect.flatMap((planned) =>
         planned.events.length > 0 ||
+        command.type === "tot.fact.record" ||
         command.type === "thread.background-work.settle" ||
         command.type === "thread.stop" ||
         command.type === "subagent.stop"
@@ -11788,8 +11815,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (plan.events.length === 0) {
-      // A settle that ended nothing still records its receipt: a replayed Stop
-      // effect then finds it instead of settling work that appeared since.
+      // Keep a receipt for a no-op so its replay cannot act on later state.
       const sequence = yield* eventSink
         .latestSequence({ threadId: targetThread })
         .pipe(mapDispatchError(command));

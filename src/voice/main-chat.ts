@@ -220,17 +220,20 @@ export function mainVoiceChat(chat: T3ChatCoordinator): VoiceChat | null {
       const task = running.length === 1 ? running[0]?.title?.trim().slice(0, 110) : undefined;
       return `${count} running in ${projectsSpoken}.${task ? ` The task is ${task}.` : ""}`;
     },
-    async submit(text, messageId, cue) {
+    async submit(text, messageId) {
       if (!current()) throw new Error("Tot chat changed. Start a new voice call.");
       return chat.submit(text, messageId, [], null, {
-        version: 1, records: [], totVoice: true, ...(cue ? { totVoiceCue: cue } : {}),
+        version: 1, records: [], totVoice: true,
       });
     },
-    async record({ id: recordId, caller, tot }) {
+    async record({ id: recordId, caller, tot, cue }) {
       assertCurrent();
-      const saved = await chat.recordFact({ messageId: `${recordId}:caller`, text: caller, attempt: 1, role: "user" }, assertCurrent);
+      const saved = await chat.recordFact({
+        messageId: `${recordId}:caller`, text: caller, attempt: 1, role: "user",
+        ...(cue && tot ? { context: { version: 1, records: [], totVoice: true, totVoiceCue: tot } } : {}),
+      }, assertCurrent);
       if (!saved) throw new Error("Tot chat isn’t available.");
-      if (tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
+      if (!cue && tot && !await chat.recordFact({ messageId: `${recordId}:tot`, text: tot, attempt: 1 }, assertCurrent))
         throw new Error("Tot chat isn’t available.");
       remember(recordId, caller, tot);
     },

@@ -1,4 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { totFactProof } from "../totFact.ts";
+import { readMainPublicFacts } from "./MainPublicFacts.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
@@ -963,7 +965,7 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("worker notes are searchable and replayable without creating lead runs", () =>
+it.effect("worker notes and progress are replayable without creating lead runs", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("tot-project-bot:note-fixture");
@@ -1045,6 +1047,23 @@ it.effect("worker notes are searchable and replayable without creating lead runs
     assert.include(activity.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
     const project = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
     assert.notInclude(project.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const progress = (id: string, text: string) => ({
+      ...attempted, display: true as const, commandId: CommandId.make(id), messageId: MessageId.make(id), text,
+    });
+    const first = progress("zz-worker-progress", "Test setup is ready.");
+    const second = progress("aa-worker-progress", "The tests are running.");
+    yield* orchestrator.dispatch(first);
+    yield* orchestrator.dispatch(second);
+    yield* orchestrator.dispatch(first);
+    const afterProgress = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+    assert.lengthOf(afterProgress.runs, 6);
+    const visible = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
+    assert.deepEqual(visible.items.flatMap(({ item }) =>
+      item.type === "user_message" && item.title === "Worker progress"
+        ? [[item.messageId, item.text, item.senderThreadId, item.runId]] : []), [
+      [first.messageId, first.text, senderThreadId, null],
+      [second.messageId, second.text, senderThreadId, null],
+    ]);
     const search = yield* orchestrator.searchThread({ threadId, query: "exact retry returned" });
     assert.equal(search.totalMatches, 1);
     if (process.env.TOT_WAKE_MEASUREMENT) console.log(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
@@ -1618,4 +1637,61 @@ it.effect("a receipt committed after the initial read belongs only to its origin
     assert.ok(shell);
     assert.isNull(shell.autoSettleDisabledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a signed local voice cue commits the exact exchange once, without starting a run", () =>
+  Effect.scoped(Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const folder = yield* fs.makeTempDirectoryScoped();
+    const keyPath = path.join(folder, "gateway.key");
+    const key = "test-gateway-key";
+    yield* fs.writeFileString(keyPath, key);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const before = process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+        process.env.TOT_CHAT_GATEWAY_SECRET_FILE = keyPath;
+        return before;
+      }),
+      (before) => Effect.sync(() => {
+        if (before === undefined) delete process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+        else process.env.TOT_CHAT_GATEWAY_SECRET_FILE = before;
+      }),
+    );
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("tot-chat:voice-cue");
+    const projectId = ProjectId.make("project:voice-cue");
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("voice-thread"), threadId,
+      projectId, modelSelection, title: "Main", runtimeMode: "approval-required",
+      interactionMode: "default", branch: null, worktreePath: null, createdBy: "user", creationSource: "web",
+    });
+    const claim = {
+      threadId, messageId: MessageId.make("voice-fixture:caller"), text: "What's my name?",
+      role: "user" as const,
+      context: { version: 1 as const, records: [], totVoice: true as const, totVoiceCue: "You’re Pete." },
+    };
+    const command = {
+      ...claim, type: "tot.fact.record" as const, commandId: CommandId.make("voice-fact"),
+      proof: totFactProof(claim, key),
+    };
+    yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("forged-voice-cue"),
+      context: { ...claim.context, totVoiceCue: "Someone else." },
+    }).pipe(Effect.flip);
+    const accepted = yield* orchestrator.dispatch(command);
+    assert.deepEqual(accepted.storedEvents.map(({ event }) => event.type),
+      ["message.updated", "turn-item.updated", "message.updated", "turn-item.updated"]);
+    yield* orchestrator.dispatch(command);
+    const replay = yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("voice-fact-new-receipt") });
+    assert.lengthOf(replay.storedEvents, 0);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.lengthOf(projection.runs, 0);
+    assert.deepEqual(projection.turnItems.map((item) => item.type), ["user_message", "assistant_message"]);
+    assert.equal(projection.turnItems[1]!.ordinal, projection.turnItems[0]!.ordinal + 1);
+    const { messages } = yield* readMainPublicFacts(sql, { threadId, after: null });
+    assert.deepEqual(messages.map(({ text, role, runId }) => [role, runId, text]),
+      [["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
+    assert.equal(messages[0]?.context?.totVoiceCue, undefined);
+  })).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
 );

@@ -25,7 +25,7 @@ export function projectWorkerBrief(
   thread: { id: string; projectId: string | null },
   workflow: string | null,
 ) {
-  const reporting = `Use t3_thread_send to ${thread.id}. Flag checkout mismatches before writing. Promptly share material progress, reproducible bugs, failed tests and real blockers. For a failed, blocked or unknown outcome give the request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker. Omit secrets and unverified causes. Where projectUpdate is available, use "report" for these updates, "coordination" for logistics the lead must act on, and "note" for record-only logistics or verified recovery. An unknown outcome still needs a report. Give checks, commit and PR in the final handoff.`;
+  const reporting = `Use t3_thread_send to ${thread.id}. Flag checkout mismatches before writing. Promptly share material progress, reproducible bugs, failed tests and real blockers. For a failed, blocked or unknown outcome give the request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker. Omit secrets and unverified causes. Where projectUpdate is available, use "progress" for display-only updates that need no decision or reply, "report" for decisions, blockers, actionable results and messages that need a reply, "coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery. An unknown outcome still needs a report. Give checks, commit and PR in the final handoff.`;
   const group = thread.projectId?.startsWith("tot-group:")
     ? "Follow each member repository's rules and report its changes, branch and commit separately."
     : null;

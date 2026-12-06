@@ -1124,7 +1124,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
 );
 export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
 
-export const ProjectWorkerUpdate = Schema.Literals(["coordination", "report", "note"]);
+export const ProjectWorkerUpdate = Schema.Literals(["coordination", "report", "note", "progress"]);
 
 export const OrchestrationV2Notification = Schema.Struct({
   source: OrchestrationV2NotificationSource,
@@ -3082,6 +3082,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     messageId: MessageId,
     text: TrimmedNonEmptyString,
+    display: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),

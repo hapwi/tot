@@ -84,7 +84,6 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
-  requestText?: string;
   continuation?: boolean;
   assignment?: ProjectBotAssignment;
   at: string;
@@ -1161,9 +1160,6 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
-        ...(persona.projectBot && sourceMessageId && !options.continuation
-          ? { requestText: text.slice(0, 4000) }
-          : {}),
         ...(options.continuation ? { continuation: true } : {}),
         ...(assignment ? { assignment } : {}),
         at: new Date().toISOString(),
@@ -1182,6 +1178,9 @@ export class PersonaThreads {
               dispatch: `act-as-pending:${id}`,
               ...(projectId ? { projectId } : {}),
             });
+          if (options.continuation && sourceMessageId?.startsWith("persona-continuation:"))
+            this.main.store.set(`persona-continuation-parent:${threadId}:${messageId}`,
+              sourceMessageId.slice("persona-continuation:".length));
           if (options.projectConversation) this.main.store.set(`project-conversation:${messageId}`, true);
           if (assignment) this.main.store.set(`project-assignment-target:${messageId}`, assignment.id);
           if (options.fromTot && session.environmentId)
@@ -2060,25 +2059,6 @@ export class PersonaThreads {
               result.messageId,
             );
           }
-          // Queue an idempotent continuation before clearing the original request. A
-          // restart can retry either the reply or this check with the same identities.
-          if (
-            names.has(id) &&
-            run.status === "completed" &&
-            !silentCompletion && replyRunId === run.id &&
-            this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
-              "routine"
-          )
-            this.main.personaTot?.followThrough({
-              personaId: id,
-              personaName: name,
-              threadId: pending.threadId,
-              runId: run.id,
-              reply,
-              userRequest: Boolean(pending.sourceMessageId) && !pending.continuation,
-              sourceWorkId: pending.sourceWorkId,
-              requestText: pending.requestText,
-            });
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
             if (!silentCompletion) this.main.store.set(resultKey, { ...result, delivered: true });
@@ -2194,22 +2174,6 @@ export class PersonaThreads {
         new Set(projectBotRuns(projection, anchor.id).map((member) => member.id)),
         messageId,
       );
-      if (this.main.store.get(`persona-request-kind:${projection.thread.id}:${source}`) !== "routine") {
-        const sourceWorkId = binding?.originId;
-        const request = sourceWorkId
-          ? this.main.store.all("work", "id=?", sourceWorkId)[0]?.request
-          : undefined;
-        this.main.personaTot?.followThrough({
-          personaId: id,
-          personaName: name,
-          threadId: projection.thread.id,
-          runId: run.id,
-          reply: text,
-          userRequest: false,
-          sourceWorkId,
-          requestText: request?.slice(0, 4000),
-        });
-      }
       this.main.store.set(key, { text, runId: run.id, messageId, delivered: true });
     }
   }

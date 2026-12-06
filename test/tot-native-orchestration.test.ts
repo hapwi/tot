@@ -1134,6 +1134,27 @@ test("explicit Live Voice sends use the registered project bot without starting 
   assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
 });
 
+test("a locally answered voice cue records one signed Main input and never submits a turn", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const facts: unknown[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact, assertCurrent) => {
+    assertCurrent?.();
+    facts.push(fact);
+    return { messageId: fact.messageId };
+  });
+  t.mock.method(f.chat, "submit", () => assert.fail("a spoken cue is not new model input"));
+  const voice = mainVoiceChat(f.chat)!;
+  const exchange = { id: "voice-fixture", caller: "What's my name?", tot: "You’re Pete.", cue: true as const };
+  await voice.record!(exchange);
+  assert.deepEqual(facts, [{
+    messageId: "voice-fixture:caller", text: exchange.caller, attempt: 1, role: "user",
+    context: { version: 1, records: [], totVoice: true, totVoiceCue: exchange.tot },
+  }]);
+  f.store.set("chat-session:session", { ...f.session, epoch: "replacement-epoch" });
+  await assert.rejects(voice.record!(exchange), /Tot chat changed/);
+  assert.equal(facts.length, 1);
+});
+
 test("a new voice adapter resumes only saved exchanges from the exact Main Tot session", async (t) => {
   const f = fixture(t, "tot-chat:session");
   t.mock.method(f.chat, "recordFact", async ({ messageId }: { messageId: string }) => ({ messageId }));

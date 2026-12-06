@@ -1,4 +1,4 @@
-import { totConversationInput } from "../totConversationContext.ts";
+import { prepareTotConversationOutcomes, totConversationInput } from "../totConversationContext.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
@@ -941,14 +941,24 @@ export const layer: Layer.Layer<
       const routableSubagents = projection.subagents.filter((subagent) =>
         RunExecutionService.canRouteRelatedSubagent(subagent.status),
       );
-      const userText = yield* totConversationInput(projectionStore, input.threadId, message);
-      // Delivered once: this run's provider turn marks the work as told. A
-      // restart continuation is prompted by its own text or resumes natively.
+      // A native restart can start a provider turn without sending any prompt.
       const noteContinuation = isRestartNoteContinuation(
         run,
         projection.runs,
         projection.providerTurns,
         projection.attempts,
+      );
+      const outcomes = run.restartContinuationOfRunId !== undefined && !noteContinuation
+        ? undefined
+        : yield* prepareTotConversationOutcomes(
+            projectionStore, input.threadId, runningProviderThread, message,
+          ).pipe(Effect.catch(() =>
+            Effect.logWarning("Failed to read Main conversation outcomes", { threadId: input.threadId }).pipe(
+              Effect.as(undefined),
+            ),
+          ));
+      const userText = yield* totConversationInput(
+        projectionStore, input.threadId, message, undefined, outcomes?.prefix,
       );
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,
@@ -1242,6 +1252,7 @@ export const layer: Layer.Layer<
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
+        ...(outcomes ? { acknowledgeContext: outcomes.acknowledge } : {}),
         message: {
           messageId: message.id,
           text: userText,
