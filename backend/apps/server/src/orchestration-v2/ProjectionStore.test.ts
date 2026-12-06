@@ -42,6 +42,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
+  encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -1136,6 +1137,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const sql = yield* SqlClient.SqlClient;
       const threadId = yield* addRolledBackRecoveryCandidate("history-pages", ThreadId.make("tot-chat:history-fixture"));
+      const hiddenId = "item:history-pages:rolled-back";
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
       const runId = "history-fixture-run";
       const count = Number(process.env.TOT_BOUNDED_HISTORY_ROWS ?? 240);
@@ -1170,6 +1172,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           'createdBy', CASE WHEN role = 'user' THEN 'user' ELSE 'agent' END,
           'creationSource', 'server', 'createdAt', ${stamp}, 'updatedAt', ${stamp}, 'attachments', json('[]')
         ) FROM source`;
+      const anchorPosition = count - 11;
+      const cursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0, sourceThreadId: threadId,
+        sourceItemId: `history-ord-${String(anchorPosition + 1).padStart(8, "0")}`,
+        position: 0,
+      });
       const read = (view: "messages" | "worker-progress" | "project-conversation", recent: boolean,
         position?: number) => store.getTimelinePage(threadId, {
         view, recent, limit: 50,
@@ -1204,7 +1212,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.lengthOf(project.items, 50);
           assert.equal(project.totalItems, count / 3);
           const projectEarlier = yield* timed(`${label} project earlier`, read("project-conversation", true, project.items[0]?.position));
-          const pages = { persona, personaEarlier, workerCatchUp, project, projectEarlier };
+          const history = yield* timed(`${label} generic earlier`, store.getThreadHistoryPage(threadId, cursor));
+          assert.lengthOf(history.items, 75);
+          assert.equal(history.items.at(-1)?.item.ordinal, anchorPosition);
+          const next = yield* store.getThreadHistoryPage(threadId, history.nextCursor!);
+          assert.equal(next.items.at(-1)?.item.ordinal, anchorPosition - 75);
+          const pages = { persona, personaEarlier, workerCatchUp, project, projectEarlier, history, next };
           if (baseline) expected = pages;
           else assert.deepEqual(pages, expected);
         }
@@ -1221,6 +1234,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const other = yield* addRolledBackRecoveryCandidate("not-main");
       const denied = yield* Effect.exit(readMainPublicFacts(sql, { threadId: other, after: null }));
       assert.equal(denied._tag, "Failure");
+      const hiddenRun = "run:history-pages:rolled-back";
+      for (let trial = 0; trial < (process.env.TOT_BOUNDED_HISTORY_ROWS ? 6 : 1); trial++) {
+        let reference: unknown;
+        // Keep the same rolled-back run on both sides. Add an actual hidden item
+        // to exercise the canonical fallback without altering any visible row.
+        for (const hidden of [true, false]) {
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back',
+            payload_json = json_set(payload_json, '$.status', 'rolled_back') WHERE run_id = ${hiddenRun}`;
+          if (hidden) {
+            yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+              (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+              SELECT ${hiddenId}, thread_id, ${hiddenRun}, ordinal, type, status, updated_at,
+                json_set(payload_json, '$.id', ${hiddenId}, '$.runId', ${hiddenRun})
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId} AND turn_item_id = 'history-ord-00000003'`;
+          } else {
+            yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${hiddenId}`;
+          }
+          const label = hidden ? "actual hidden fallback" : "status only";
+          const history = yield* timed(`${label} generic earlier`, store.getThreadHistoryPage(threadId, cursor));
+          const worker = yield* timed(`${label} worker catchup`, read("worker-progress", false, count - 101));
+          assert.equal(history.items.at(-1)?.item.ordinal, anchorPosition);
+          assert.equal(worker.totalItems, count);
+          if (hidden) reference = { history, worker };
+          else assert.deepEqual({ history, worker }, reference);
+        }
+      }
       const largeText = "x".repeat(600_000);
       yield* sql`UPDATE orchestration_v2_projection_messages
         SET payload_json = json_set(payload_json, '$.text', ${largeText})
