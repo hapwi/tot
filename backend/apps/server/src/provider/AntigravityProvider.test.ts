@@ -691,7 +691,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
   );
 
   it.effect(
-    "publishes limits, retains a successful read on failure, and clears them on sign-out",
+    "publishes limits, removes unverified values after a failed refresh, and clears them on sign-out",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -716,15 +716,15 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
             windows: [],
             unavailable: { reason: "probeFailed" },
           });
-          expect((yield* harness.provider.snapshot.refresh).usageLimits).toEqual(limits);
+          expect((yield* harness.provider.snapshot.refresh).usageLimits).toEqual({
+            checkedAt: "2026-10-09T12:01:00.000Z",
+            windows: [],
+            unavailable: { reason: "probeFailed" },
+          });
           yield* harness.provider.onSignedOut;
           expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
-          yield* Ref.set(usage, {
-            checkedAt: "2026-10-09T12:02:00.000Z",
-            windows: [],
-            unavailable: { reason: "unsupported" },
-          });
-          expect((yield* harness.provider.snapshot.refresh).usageLimits?.windows).toEqual([]);
+          yield* Ref.set(usage, limits);
+          expect((yield* harness.provider.snapshot.refresh).usageLimits).toBeUndefined();
         }),
       ),
   );

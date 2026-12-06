@@ -13,6 +13,7 @@ import {
   nodeRuntimeUnavailableMessage,
 } from "@t3tools/shared/nodeRuntime";
 import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -63,6 +64,8 @@ import { makeAntigravityAdapterV2 } from "../../orchestration-v2/Adapters/Antigr
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { readAntigravityCliQuota } from "../antigravityUsageLimits.ts";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -574,9 +577,67 @@ export const AntigravityDriver: ProviderDriver<
         };
       });
 
+      const probeUsage = Effect.gen(function* () {
+        const unavailable = (reason: "unsupported" | "probeFailed", message: string) =>
+          DateTime.now.pipe(
+            Effect.map((at) =>
+              makeUnavailableUsageLimits({ checkedAt: DateTime.formatIso(at), reason, message }),
+            ),
+          );
+        if (auth.authMethod === "oauth-business") {
+          return yield* unavailable(
+            "probeFailed",
+            "Antigravity CLI does not report limits for Tot's Gemini Enterprise sign-in.",
+          );
+        }
+        if (auth.authMethod !== "oauth-personal") {
+          return yield* unavailable("unsupported", "This sign-in has no Antigravity subscription quota.");
+        }
+        // The usage subcommand cannot select an ACP profile. Never substitute the
+        // host keyring's quota for a separate or file-based sign-in.
+        if (
+          instanceId !== DEFAULT_INSTANCE_ID ||
+          processEnvironment.SSH_CONNECTION ||
+          /^(?:1|true)$/i.test(processEnvironment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? "") ||
+          /^(?:1|true)$/i.test(processEnvironment.AGY_ADC_AUTH ?? "") ||
+          (yield* fileSystem.exists(path.join(acpDirectory, "antigravity-oauth-token"))) ||
+          (yield* fileSystem.exists(path.join(acpDirectory, "acp_token.json")))
+        ) {
+          return yield* unavailable(
+            "probeFailed",
+            "Antigravity CLI cannot report limits for this separate sign-in.",
+          );
+        }
+        const executable = yield* installation.acquire(settings.binaryPath, processEnvironment);
+        if (executable.harnessPath !== null) {
+          return yield* unavailable(
+            "probeFailed",
+            "This Antigravity executable cannot report limits. The agy CLI 1.5.22 or later is required.",
+          );
+        }
+        return yield* readAntigravityCliQuota(executable.executablePath, processEnvironment).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.catch(() =>
+          DateTime.now.pipe(
+            Effect.map((at) =>
+              makeUnavailableUsageLimits({
+                checkedAt: DateTime.formatIso(at),
+                reason: "probeFailed",
+                message: "Could not read limits for the configured Antigravity sign-in.",
+              }),
+            ),
+          ),
+        ),
+      );
+
       const provider = yield* makeAntigravityProvider(settings, {
         stampIdentity: classifyModels,
         probe,
+        probeUsage,
         auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
         ...(rememberedMetadata ? { rememberedMetadata } : {}),
         supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(

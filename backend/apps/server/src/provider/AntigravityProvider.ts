@@ -31,7 +31,7 @@ import {
   isCommandMissingCause,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -144,7 +144,6 @@ interface AntigravityProviderOptions {
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
   readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
-  readonly clearUsage?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Last saved values, because the health check does not run a PATH agy and observes neither. */
@@ -214,7 +213,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
     const usageLimits =
-      initialized !== undefined && options.probeUsage ? yield* options.probeUsage : undefined;
+      initialized !== undefined &&
+      before.draft.auth.status !== "unauthenticated" &&
+      options.probeUsage
+        ? yield* options.probeUsage
+        : undefined;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const next = yield* SubscriptionRef.updateAndGet(metadata, (state) => {
       if (state.authRevision !== before.authRevision) return state;
@@ -239,10 +242,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           checkedAt: updatedAt,
           usageLimits: missingInstallation
             ? undefined
-            : resolveUsageLimitsAfterProbe({
-                published: draft.usageLimits,
-                probed: usageLimits ?? draft.usageLimits,
-              }),
+            : usageLimits ??
+              (draft.usageLimits
+                ? makeUnavailableUsageLimits({
+                    checkedAt: updatedAt,
+                    reason: "probeFailed",
+                    message: "Could not refresh Antigravity limits.",
+                  })
+                : undefined),
           ...(missingInstallation
             ? {
                 models: [],
@@ -278,6 +285,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    usageLimitsSource: "snapshot",
     enrichSnapshot: ({ publishSnapshot }) =>
       SubscriptionRef.changes(metadata).pipe(
         Stream.runForEach((state) =>
@@ -296,7 +304,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const usageLimits =
       options.probeUsage && (!before.draft.usageLimits || before.draft.usageLimits.unavailable)
         ? yield* options.probeUsage
-        : before.draft.usageLimits;
+        : undefined;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(metadata, (state) => {
       if (
@@ -321,10 +329,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             label: options.auth?.label ?? "Google account",
           },
           checkedAt: updatedAt,
-          usageLimits: resolveUsageLimitsAfterProbe({
-            published: draft.usageLimits,
-            probed: usageLimits ?? draft.usageLimits,
-          }),
+          usageLimits:
+            draft.usageLimits === before.draft.usageLimits
+              ? usageLimits ?? draft.usageLimits
+              : draft.usageLimits,
           models: buildAntigravityModelsFromSession(started.sessionSetupResult, draft.models),
           supportsTextGeneration,
           ...(cwd
@@ -391,7 +399,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
-    if (options.clearUsage) yield* options.clearUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(

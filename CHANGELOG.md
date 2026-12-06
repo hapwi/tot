@@ -10,6 +10,10 @@
 
 - Open project, persona, and worker conversations pick up the first update after a quiet period sooner on connected devices.
 
+### Usage
+
+- Usage shows the remaining Antigravity quota and reported reset times for the default shared Google sign-in on hosts with a supported Antigravity CLI.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
