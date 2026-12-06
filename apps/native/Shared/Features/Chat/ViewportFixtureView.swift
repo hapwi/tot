@@ -133,6 +133,11 @@ struct ReconnectionFixtureView: View {
 
     var body: some View {
         RootView()
+            .onAppear {
+                if ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_ACTIVITY_FIXTURE"] == "1" {
+                    store.installViewportFixture([], activity: false, activityCount: 0)
+                }
+            }
             .overlay(alignment: .bottom) {
                 Button("Restore fixture host") { store.finishViewportReconnectFixture() }.padding()
             }
@@ -157,6 +162,76 @@ struct AppearanceSyncFixtureView: View {
         }
         .task { try? await store.refresh() }
     }
+}
+
+final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
+    private static let endpoint = "https://activity-drawer.fixture.invalid"
+    private static let instance = "00000000-0000-4000-8000-000000000043"
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var flightReads = 0
+    private nonisolated(unsafe) static var lastFlightRead: TimeInterval?
+    private nonisolated(unsafe) static var earlyFlightRead = false
+
+    @MainActor static let client: BackendClient? = {
+        guard ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1",
+              ProcessInfo.processInfo.environment["TOT_UI_TEAM_HISTORY_DELAY"] != nil ||
+                ProcessInfo.processInfo.environment["TOT_UI_FLIGHT_LIVE_FIXTURE"] == "1" else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ActivityDrawerFixtureHost.self]
+        let record = ConnectionRecord(endpoint: endpoint, instanceId: instance, origin: endpoint,
+            deviceId: "fixture", accessToken: "fixture", expiresAt: nil, scopes: ["read"])
+        return BackendClient(record: record, configuration: config)
+    }()
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "activity-drawer.fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.path == "/api/act-as" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        switch url.query {
+        case "settledProject=fixture-bot": settled(url)
+        case "inFlight=1":
+            let (read, early) = Self.lock.withLock {
+                let now = ProcessInfo.processInfo.systemUptime
+                if let last = Self.lastFlightRead, now - last < 4.5 { Self.earlyFlightRead = true }
+                Self.lastFlightRead = now
+                Self.flightReads += 1
+                return (Self.flightReads, Self.earlyFlightRead)
+            }
+            let work = (1...28).map { index in
+                ["id": "flight-\(index)", "title": index == 1
+                    ? (early ? "Unexpected early refresh" : "Activity poll \(read)") : "In-flight job \(index)",
+                 "status": "blocked", "reason": "Waiting for a fixture decision"]
+            }
+            reply(["personas": [], "unfinishedWork": work], url: url)
+        default: client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+        }
+    }
+
+    private func settled(_ url: URL) {
+        let delay = ProcessInfo.processInfo.environment["TOT_UI_TEAM_HISTORY_DELAY"].flatMap(Double.init) ?? 0
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let workers = (1...55).map { index in
+                ["threadId": "fixture-settled-\(index)", "title": "Finished worker \(index)",
+                 "driverKind": "codex", "model": "gpt-6", "status": "completed"]
+            }
+            reply(["environmentId": "fixture", "projectBots": [["id": "fixture-bot", "settledWorkers": workers]]], url: url)
+        }
+    }
+
+    private func reply(_ body: [String: Any], url: URL) {
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": Self.instance])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {

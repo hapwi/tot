@@ -66,7 +66,6 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
-                        inFlight: { navigateFromChannels(openInFlight) },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },

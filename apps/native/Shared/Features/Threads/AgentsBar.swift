@@ -7,7 +7,7 @@ struct ComposerActivity {
         case unconfirmed = "Delivery unconfirmed"
     }
     enum Work {
-        case running(Int), snoozed(Int), inFlight, unavailable
+        case running(Int), snoozed(Int), inFlight, projectTeam, unavailable
 
         var title: String {
             switch self {
@@ -16,12 +16,12 @@ struct ComposerActivity {
             case .snoozed(1): "1 worker snoozed"
             case .snoozed(let count): "\(count) workers snoozed"
             case .inFlight: "Work in flight"
+            case .projectTeam: "Project team"
             case .unavailable: "Worker status unavailable"
             }
         }
 
         var running: Bool { if case .running = self { return true }; return false }
-        var openable: Bool { if case .unavailable = self { return false }; return true }
     }
     var reply: Reply? = nil
     var waiting: Work? = nil
@@ -69,7 +69,7 @@ struct AgentsBar: View {
     }
 
     @ViewBuilder private func workCard(_ work: ComposerActivity.Work) -> some View {
-        if work.openable, let openActivity {
+        if let openActivity {
             Button(action: openActivity) {
                 card(work.title, running: work.running, worker: true,
                      chevron: channel == nil ? "chevron.up" : "chevron.forward")
