@@ -37,3 +37,22 @@ The SQLite projection fixture has 18,000 synthetic turn items, 6,000 saved conve
 Project numbers compare separate six-run blocks before and after the join change. Indexes alone did not account for the gain. `EXPLAIN QUERY PLAN` showed SQLite putting the whole thread first and then scanning the JSON page IDs for each item. Keeping the page ID list outermost changed the plan to a primary-key seek for each chosen row. The recent projection stayed at 50 rows and 30,844 bytes. This is strong evidence for removing a scan, not a native click-to-frame or remote latency measurement. The original #1589 worker tail also remained indexed in a separate 18,000-item run. Its median was 6.65 ms against 106.89 ms with the exceptional full-index path forced.
 
 Run `node scripts/benchmark-rune-cold-host.ts` for the Main loopback baseline. From `backend/apps/server`, run `TOT_BOUNDED_HISTORY_ROWS=18000 pnpm exec vp test run src/orchestration-v2/ProjectionStore.test.ts -t 'seeks local transcript' --disableConsoleIntercept` for the synthetic projection comparison. Pre-join timing needs the original join order. No test reads production data.
+
+## Follow-up after #1677
+
+The read-only T3 reference at `1d26e2e6fc` seeks older local pages by item identity and resolves earlier turn starts through scoped reads. It derives numeric positions from an index count and known hidden keys. Its full index remains available for inherited rows and unresolved cursor or jump cases. Tot uses the same bounded approach for ordinary local older pages, but keeps its existing visibility rules and cursor fallback.
+
+For a proven local anchor, Tot reads at most 502 timeline metadata rows. This includes the anchor and one older sentinel beyond the 500-row turn budget. The exact fallback rank still requires a covering index count. Prefix probes read the human-input index or seek inputs by run. The first probe can walk a long prefix of non-human inputs. Older interrupt requests are fetched only for runs in the returned page. A rolled-back, cancelled, or superseded status alone no longer forces the whole-index path when it does not hide a row. A real hidden row, a run fork, an unresolved identity, or a targeted jump still uses the canonical path. A numeric exact-item read also retains its existing fallback.
+
+Project bot pages still compute exact totals and numeric positions after joining public messages to provider items and suppressing duplicate updates. A positional seek before that filter can miss visible messages or change the returned positions. Keeping the current metadata scan also preserves queued inputs, private coordination filtering, and partial replies. The selected project payloads already use keyed lookups. This follow-up does not add a persisted visibility rank or cache.
+
+The 18,000-item in-memory fixture alternates six reads on each path. Adding one genuinely hidden row forces canonical fallback without changing visible output. Row identities, positions, payloads, and cursors match. The table reports medians and observed ranges in milliseconds. This measures the projection request through materialization. It does not measure network or first paint.
+
+| Read | Full index median (range) | Bounded median (range) |
+| --- | ---: | ---: |
+| Generic older page | 88.23 (78.32 to 105.41) | 9.25 (7.06 to 13.11) |
+| Worker forward catch-up with a historical exceptional run | 85.92 (80.73 to 88.26) | 5.49 (4.92 to 6.33) |
+
+On the unchanged project path, the six indexed earlier reads had a median of 53.35 ms (47.00 to 62.54). SQLite plans for the generic window show an ordinal and item ID range seek and a covering rank count. The full path walks the entire thread range to read metadata. The fixture's statement shapes and matching outputs support the work reduction independently of machine load.
+
+From `backend/apps/server`, rerun `TOT_BOUNDED_HISTORY_ROWS=18000 vp test run src/orchestration-v2/ProjectionStore.test.ts -t 'seeks local transcript' --disableConsoleIntercept`.
