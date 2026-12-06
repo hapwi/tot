@@ -1026,32 +1026,6 @@ impl Host {
         response.json().map_err(|_| transient("The host returned unreadable attention items.".into()))
     }
 
-    pub(crate) fn group_snapshot(&self, room: Option<&str>, cursor: Option<i64>) -> Result<crate::groups::Snapshot, crate::groups::ReadError> {
-        use crate::groups::ReadError;
-        let mut url = self.origin.join("/api/groups").unwrap();
-        if let Some(room) = room { url.query_pairs_mut().append_pair("id", room); }
-        if let Some(before) = cursor { url.query_pairs_mut().append_pair("before", &before.to_string()); }
-        let request = self.client.get(url).header("accept", "application/json");
-        let response = self.send_request(request).map_err(|message| ReadError { message, revoked: false })?;
-        let revoked = !self.instance_matches(&response) || matches!(response.status().as_u16(), 401 | 403 | 404);
-        let response = self.validate_response(response).map_err(|message| ReadError { message, revoked })?;
-        response.json().map_err(|_| ReadError {
-            message: "Couldn’t read the group snapshot.".into(), revoked: false,
-        })
-    }
-
-    pub(crate) fn group_write(&self, input: Value) -> Result<crate::groups::Receipt, crate::groups::WriteError> {
-        use crate::groups::WriteError;
-        let req = self.client.post(self.origin.join("/api/groups").unwrap())
-            .header("x-tot-request", "1").header("accept", "application/json").json(&input);
-        let response = self.send_request(req).map_err(|message| WriteError { message, uncertain: true })?;
-        let uncertain = !response.status().is_client_error();
-        let response = self.validate_response(response).map_err(|message| WriteError { message, uncertain })?;
-        response.json().map_err(|_| WriteError {
-            message: "Couldn’t confirm the group update.".into(), uncertain: true,
-        })
-    }
-
     pub fn manage_attention(&self, action: &str, id: &str, revision: &str, environment: &str) -> Result<AttentionReceipt, String> {
         self.execute(self.client.post(self.origin.join("/api/in-flight").unwrap())
             .header("x-tot-request", "1")

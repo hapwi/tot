@@ -399,30 +399,6 @@ describe("CodexAdapterV2 assistant message streaming", () => {
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
-  it.effect("keeps group replies read-only and denies escalation even when a runtime asks for full access", () =>
-    Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
-        nativeThreadId: "fixture-group",
-        threadId: "tot-group:fixture",
-        codexInput: [{ type: "text", text: "Respond in the group." }],
-        runtimePolicy: { cwd: "/fixture/neutral", runtimeMode: "full-access", interactionMode: "default" },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-      });
-      assert.equal(params.approvalPolicy, "never");
-      assert.equal(params.sandboxPolicy?.type, "readOnly");
-      assert.deepInclude(params.sandboxPolicy, { networkAccess: false });
-      const thread = CodexAdapterV2.codexThreadRuntimeParams({
-        threadId: "tot-group:fixture", mcpSession: undefined,
-      });
-      assert.equal(thread.config["features.shell_tool"], false);
-      assert.equal(thread.config["features.apps"], false);
-      assert.equal(thread.config["tools.update_plan.enabled"], false);
-      assert.equal(thread.config.project_doc_max_bytes, 0);
-      assert.equal(thread.config.web_search, "disabled");
-      assert.isUndefined(thread.config.mcp_servers);
-    }),
-  );
-
   it.effect("allows sandboxed persona skill reads without weakening its sandbox or explicit policies", () =>
     Effect.gen(function* () {
       const previousGateway = process.env.TOT_CHAT_GATEWAY_URL;

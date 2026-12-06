@@ -255,42 +255,78 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   return { record: pairedClient(await response.json()), exchange };
 }
 
-test("groups API enforces room membership on paired devices and retains history after reconnect", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "tot-group-http-"));
-  const host = await instance(directory, "groups");
+test("retired Groups routes are unavailable and saved group data survives host startup", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-retired-groups-"));
+  let host: Instance | undefined;
   t.after(async () => {
-    await host.close();
+    await host?.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const { record: owner } = await pair(host, "control");
-  const { record: member } = await pair(host, "read");
-  const { record: outsider } = await pair(host, "control");
-  const write = (record: PairedClient, body: Record<string, unknown>) =>
-    call(host, "/api/groups", { record, method: "POST", body });
-  const create = { action: "create", requestId: "fixture-create-group", title: "Shared review", participantIds: [] };
-  assert.equal((await write(member, create)).status, 403);
-  const created = await write(owner, create);
-  assert.equal(created.status, 200);
-  const { groupId } = await created.json();
-  const url = `/api/groups?id=${groupId}`;
-  const message = { action: "post", requestId: "fixture-send-group", groupId, text: "Shared notes." };
-  assert.equal((await write(owner, message)).status, 200);
-  assert.equal((await write(owner, message)).status, 200);
-  assert.equal((await call(host, url, { record: member })).status, 404);
-  assert.equal((await call(host, url, { record: outsider })).status, 404);
-  const participant = `person:${member.deviceId}`;
-  assert.equal((await write(owner, { action: "add", groupId, participantIds: [participant] })).status, 200);
-  const joined = await call(host, url, { record: member });
-  assert.equal(joined.status, 200);
-  const history = await joined.json();
-  assert.equal(history.canEdit, false);
-  assert.equal(history.actorId, participant);
-  assert.deepEqual(history.messages.map((item: { text: string }) => item.text), ["Shared notes."]);
-  assert.deepEqual(history.deliveries, []);
-  assert.equal((await write(member, { ...message, requestId: "fixture-bad-group-send" })).status, 403);
-  await pairingCommand(directory, { command: "revoke", deviceId: member.deviceId });
-  assert.equal((await call(host, url, { record: member })).status, 401);
-  assert.equal((await call(host, url, { record: outsider })).status, 404);
+  const store = new Store(directory);
+  store.db.exec(`
+      CREATE TABLE IF NOT EXISTS group_rooms (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL,
+        createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, creationKey TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS group_members (
+        groupId TEXT NOT NULL REFERENCES group_rooms(id), id TEXT NOT NULL, name TEXT NOT NULL,
+        kind TEXT NOT NULL, projectId TEXT, scope TEXT, handle TEXT NOT NULL COLLATE NOCASE,
+        joinedAfter INTEGER NOT NULL, PRIMARY KEY(groupId,id), UNIQUE(groupId,handle)
+      );
+      CREATE INDEX IF NOT EXISTS group_member_rooms ON group_members(id,groupId);
+      CREATE TABLE IF NOT EXISTS group_entries (
+        seq INTEGER PRIMARY KEY, groupId TEXT NOT NULL REFERENCES group_rooms(id), id TEXT NOT NULL,
+        authorId TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, repliesTo TEXT,
+        depth INTEGER NOT NULL, createdAt TEXT NOT NULL, UNIQUE(groupId,id)
+      );
+      CREATE INDEX IF NOT EXISTS group_entry_history ON group_entries(groupId,seq);
+      CREATE TABLE IF NOT EXISTS group_deliveries (
+        id TEXT PRIMARY KEY, groupId TEXT NOT NULL REFERENCES group_rooms(id), messageId TEXT NOT NULL,
+        memberId TEXT NOT NULL, state TEXT NOT NULL, binding TEXT NOT NULL DEFAULT 'null',
+        detail TEXT, nextAt INTEGER NOT NULL DEFAULT 0, UNIQUE(groupId,messageId,memberId)
+      );
+      CREATE INDEX IF NOT EXISTS group_delivery_pending ON group_deliveries(nextAt,id)
+        WHERE state IN ('queued','running');
+
+      INSERT INTO group_rooms VALUES ('fixture-group-room', 'Shared review', 'person:host', '2026-12-05', '2026-12-05', 'create');
+      INSERT INTO group_members VALUES ('fixture-group-room', 'person:host', 'Host', 'person', NULL, NULL, 'host', 0);
+      INSERT INTO group_members VALUES ('fixture-group-room', 'tot:main', 'Tot', 'tot', NULL, 'Main Tot', 'tot', 0);
+      INSERT INTO group_entries VALUES (1, 'fixture-group-room', 'message', 'person:host', '@tot Shared notes.', '["tot:main"]', NULL, 0, '2026-12-05');
+      INSERT INTO group_deliveries (id, groupId, messageId, memberId, state, binding)
+        VALUES ('delivery', 'fixture-group-room', 'message', 'tot:main', 'queued', '{"workspace":"fixture"}');
+  `);
+  store.set("group-intent:fixture", { personId: "person:host", hash: "fixture" });
+  const retained = (database: Store) => ({
+    schema: database.statement("SELECT sql FROM sqlite_schema WHERE tbl_name GLOB 'group_*' ORDER BY name").all(),
+    tables: ["group_rooms", "group_members", "group_entries", "group_deliveries"].map((table) =>
+      database.statement(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ),
+    intent: database.get("group-intent:fixture"),
+  });
+  const before = retained(store);
+  store.close();
+
+  host = await instance(directory, "retired-groups");
+  const { record } = await pair(host, "control");
+  const post = { method: "POST", body: { action: "post", groupId: "fixture-group-room", requestId: "fixture-post-group", text: "Do not save this" } };
+  assert.equal((await call(host, "/api/groups?id=fixture-group-room", { origin: host.endpoint })).status, 404);
+  const retiredPost = await call(host, "/api/groups", { ...post, origin: host.endpoint });
+  assert.equal(retiredPost.status, 400);
+  assert.equal((await retiredPost.json()).error, "Unknown action.");
+  assert.equal((await call(host, "/api/groups?id=fixture-group-room", { record })).status, 403);
+  assert.equal((await call(host, "/api/groups", { ...post, record })).status, 403);
+  for (const path of ["/api/agent", "/api/workbench/thread"])
+    assert.equal((await call(host, `${path}?threadId=tot-group:delivery`, { origin: host.endpoint })).status, 404);
+  assert.equal((await call(host, "/api/messages?limit=1", { record })).status, 200);
+
+  await host.close();
+  host = undefined;
+  const reopened = new Store(directory, { readOnly: true });
+  try {
+    assert.deepEqual(retained(reopened), before);
+  } finally {
+    reopened.close();
+  }
 });
 
 test("attention API allows paired reads and requires full control for dismissal", async (t) => {

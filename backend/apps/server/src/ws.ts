@@ -1,4 +1,4 @@
-import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
+import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -978,7 +978,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       const enriched = yield* enrichProjectShells(base.projects);
       return {
         snapshot: { ...base, projects: enriched.projects,
-          threads: base.threads.filter((thread) => !isTotGroupThread(thread.id)),
+          threads: base.threads.filter((thread) => !isRetiredTotGroupThread(thread.id)),
         } as OrchestrationV2ShellSnapshot,
         resolvedRepositoryIdentityRoots: enriched.resolvedRepositoryIdentityRoots,
       };
@@ -1018,7 +1018,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             if ("aggregateKind" in stored) {
               return yield* projectItem(stored);
             }
-            if (isTotGroupThread(stored.event.threadId)) return null;
+            if (isRetiredTotGroupThread(stored.event.threadId)) return null;
             const shell = yield* threadManagement.getThreadShell(stored.event.threadId);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
@@ -1748,7 +1748,7 @@ const layerWsRpc = (
           schemaVersion: threads.schemaVersion,
           snapshotSequence,
           projects,
-          threads: threads.archivedThreads.filter((thread) => !isTotGroupThread(thread.id)),
+          threads: threads.archivedThreads.filter((thread) => !isRetiredTotGroupThread(thread.id)),
         } as const;
       }).pipe(
         Effect.flatMap((snapshot) =>
@@ -1775,7 +1775,7 @@ const layerWsRpc = (
             Stream.groupedWithin(512, Duration.millis(50)),
             Stream.mapEffect((events) =>
               Effect.forEach(
-                coalesceStoredThreadEvents(Array.from(events)).filter((stored) => !isTotGroupThread(stored.event.threadId)),
+                coalesceStoredThreadEvents(Array.from(events)).filter((stored) => !isRetiredTotGroupThread(stored.event.threadId)),
                 (stored) =>
                   threadManagement
                     .getThreadShell(stored.event.threadId)

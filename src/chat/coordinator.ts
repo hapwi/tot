@@ -1,4 +1,3 @@
-import { groupTool } from "./groups.ts";
 import { projectWorkerDetails } from "../shared/project-worker-details.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
@@ -233,7 +232,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionUnsubscribe;
   nativeMcp;
   personaCollaboration;
-  createGroup?: (id: string, text: string, input: Record<string, unknown>) => unknown;
   personaTot;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
@@ -4560,7 +4558,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .map(projectTool),
                   requestTool,
                   projectEvidenceTool,
-                  ...(this.createGroup ? [groupTool] : []),
                   projectWorkerControlTool,
                   ...threadWatchTools,
                   ...hostTools,
@@ -4979,18 +4976,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             sourceWorkId: work.id,
             coordinatorRunId: run.id,
           };
-          if (params.name === groupTool.name && this.createGroup) {
-            assertInvocation();
-            if (input.kind !== "user" || input.runId !== run.id ||
-                !isRecord(params.arguments))
-              throw new Error("A current user-authored request must authorize creating a group.");
-            this.source(binding).assertCurrent();
-            const value = this.createGroup(work.id, work.request, params.arguments);
-            return reply(200, {
-              jsonrpc: "2.0", id: body.id,
-              result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },
-            });
-          }
           if (
             params.name !== "task_status" &&
             this.store.get(`work-kind:${work.id}`) === "request-control"
