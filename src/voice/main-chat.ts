@@ -1,6 +1,6 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import type { ChatProjection } from "../chat/contracts.ts";
-import type { VoiceCallThreads } from "./call-thread.ts";
+import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -17,6 +17,7 @@ export function mainVoiceChat(
   threads: VoiceCallThreads,
   emit: Parameters<VoiceCallThreads["open"]>[1],
   mayUseDevice: () => boolean,
+  device?: VoiceDeviceGrant,
 ): VoiceChat | null {
   const session = chat.session();
   if (!chat.active() || !session?.threadId.startsWith("tot-chat:") || !mayUseDevice()) return null;
@@ -30,7 +31,7 @@ export function mainVoiceChat(
   const assertCurrent = () => {
     if (ended || !current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
   };
-  const call = threads.open({ id, epoch, environmentId, threadId }, emit, () => assertHandoffAllowed(() => true));
+  const call = threads.open({ id, epoch, environmentId, threadId }, emit, () => assertHandoffAllowed(() => true), Date.now, device);
   let nativeThread: Promise<unknown> | undefined;
   const scoped = new Map<string, { text: string; accepted?: true; reply?: VoiceReply }>();
   const main = new Map<string, { text: string; input: string }>();
@@ -69,7 +70,7 @@ export function mainVoiceChat(
         if (!WORKING.has(reply.status)) {
           const result = reply.messages.findLast((msg) => msg.done)?.text;
           const text = result ? speechUnits(result, true).join(" ") : "";
-          call.put({ id: messageId, caller: entry.text, tot: text, notable: true,
+          call.put({ id: messageId, caller: entry.text, tot: text,
             status: reply.status === "completed" ? (text ? "" : "No text result.") : "Lookup did not complete." });
         }
       }
@@ -84,8 +85,9 @@ export function mainVoiceChat(
       refreshing = false;
     }
   };
-  const assertHandoffAllowed = (mayDispatch: () => boolean) => {
-    assertCurrent();
+  const assertHandoffAllowed = (mayDispatch: () => boolean, ending = false) => {
+    if (!ending) assertCurrent();
+    else if (!current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
     const live = chat.requireSession();
     if (!mayDispatch()) throw new VoiceRequestBlocked("The call ended before I could send that.");
     const active = live.activeInputId ? chat.store.get(`provider-input:${live.activeInputId}`) : null;
@@ -137,11 +139,11 @@ export function mainVoiceChat(
     const result = accepted.findLast((handoff) => handoff.result !== null)?.result;
     if (accepted.length) {
       call.put({ id: workId, caller: project.text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
-        notable: true, status: result ? "" : `Accepted by ${accepted[0]!.bot || "the project bot"}. Follow in Channels.` });
+        status: result ? "" : `Accepted by ${accepted[0]!.bot || "the project bot"}. Follow in Channels.` });
       return { status: "waiting_for_workers", messages: [], handoffs: accepted };
     }
     call.put({ id: workId, caller: project.text, ...(project.error ? { tot: project.error } : {}),
-      notable: true, status: "Project delivery was not confirmed." });
+      status: "Project delivery was not confirmed." });
     return { status: "failed", messages: project.error ? [{ text: project.error, done: true }] : [] };
   };
   const mainReply = (workId: string): VoiceReply | null => {
@@ -165,7 +167,7 @@ export function mainVoiceChat(
     const result = accepted.findLast((handoff) => handoff.result)?.result ??
       messages.findLast((message) => message.done)?.text;
     call.put({ id: workId, caller: text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
-      notable: true, status: pending.length ? "Waiting for a decision in Main." :
+      status: pending.length ? "Waiting for a decision in Main." :
         accepted.some((handoff) => handoff.result === null) ? "Accepted by the project. Result pending." :
         WORKING.has(work.status) ? "Main is handling the request." :
         work.status === "completed" ? "" : "The Main request did not finish." });
@@ -204,7 +206,7 @@ export function mainVoiceChat(
       if (!receipt) throw new Error("I couldn’t confirm that the answer appeared in Main chat.");
       entry.reply = displayReply("I put that in Main chat.");
     }
-    call.put({ id: messageId, caller: request, tot: entry.reply.messages[0]?.text, notable: true });
+    call.put({ id: messageId, caller: request, tot: entry.reply.messages[0]?.text });
     return { id: messageId };
   };
   return {
@@ -217,7 +219,7 @@ export function mainVoiceChat(
         void nativeThread.then(() => current() && chat.command({
           type: "thread.stop", commandId: `stop:${call.id}`, threadId: call.id,
         })).catch(() => {});
-      return call.end(interrupted);
+      return call.end(interrupted, () => assertHandoffAllowed(() => true, true));
     },
     lastLiveStart: () => {
       const last = lastStart.get(chat);
@@ -278,7 +280,7 @@ export function mainVoiceChat(
         const sourceMessageId = `project-bot:${messageId}:${bot.id}`;
         const entry: { text: string; error?: string } = { text };
         direct.set(messageId, entry);
-        call.put({ id: messageId, caller: text, notable: true, status: "Project delivery not yet confirmed." });
+        call.put({ id: messageId, caller: text, status: "Project delivery not yet confirmed." });
         try {
           await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
             fromTot: true, projectConversation: true, voiceReadback: true, mayDispatch: assertAllowed,
@@ -356,7 +358,7 @@ export function mainVoiceChat(
           main.set(messageId, entry);
         }
         await chat.submit(entry.input, messageId, [], null, { version: 1, records: [], totVoice: true });
-        call.put({ id: messageId, caller: text, notable: true, status: "Sent to Main." });
+        call.put({ id: messageId, caller: text, status: "Sent to Main." });
         return { id: messageId };
       }
       allowed();
@@ -365,7 +367,7 @@ export function mainVoiceChat(
       if (entry.text !== text) throw new Error("This lookup ID belongs to different speech.");
       if (entry.accepted) return { id: messageId };
       scoped.set(messageId, entry);
-      call.put({ id: messageId, caller: text, notable: true, status: "Lookup requested." });
+      call.put({ id: messageId, caller: text, status: "Lookup requested." });
       nativeThread ??= chat.command({
         type: "thread.create", commandId: `create:${call.id}`, threadId: call.id,
         projectId: session.projectId, title: "Live voice lookup",

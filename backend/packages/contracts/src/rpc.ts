@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
-import { NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   CodexAuthCallbackInput,
   CodexAuthCallbackState,
@@ -472,6 +472,7 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverGenerateTitle: "server.generateTitle",
+  serverGenerateVoiceOverview: "server.generateVoiceOverview",
   serverRefreshProviders: "server.refreshProviders",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
@@ -613,6 +614,24 @@ const WsServerGenerateTitleRpc = Rpc.make(WS_METHODS.serverGenerateTitle, {
   }),
   success: Schema.Struct({ title: Schema.String }),
   error: Schema.Union([TextGenerationError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+export const VoiceOverview = Schema.Struct({
+  summary: Schema.String,
+  decisions: Schema.Array(Schema.String),
+  takeaways: Schema.Array(Schema.String),
+  openItems: Schema.Array(Schema.String),
+});
+
+const WsServerGenerateVoiceOverviewRpc = Rpc.make(WS_METHODS.serverGenerateVoiceOverview, {
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    callId: Schema.String.check(Schema.isMaxLength(80)),
+    transcript: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60_000)),
+    proof: Schema.String.check(Schema.isMaxLength(64)),
+  }),
+  success: VoiceOverview,
+  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
 });
 
 const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
@@ -1924,6 +1943,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerGenerateTitleRpc,
+  WsServerGenerateVoiceOverviewRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,

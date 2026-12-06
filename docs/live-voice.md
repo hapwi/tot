@@ -27,7 +27,9 @@ Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s 
 
 The call keeps spoken turns in order, even when caption fragments arrive late or repeat. Partial captions are visible while you talk. The call keeps settled exchanges separate from Main. Words captured just before End can appear in the overview, but are not dispatched as a new request.
 
-The summary collects a few recent outcomes and pending topics from the call without making another model request. It does not include recordings or replay the conversation. If the host loses the connection while posting, it retries the same message ID when the original Main conversation is available. A disconnected client ends the call and Tot posts an interrupted-call overview if it captured any words. An OpenAI disconnect can leave the call snoozed for Wake without posting or repeating work.
+At the end, Tot asks Main’s selected text model to synthesize the recent captured turns into a short overview, decisions, takeaways, and open items. This is a separate request with no tools or access to Main history. Tot filters suspected credentials before sending the text. It does not send audio, put the transcript in Main, or save the transcript for retry. The next real Main turn can use the posted overview as context.
+
+If the selected provider cannot run the tool-free request or synthesis fails, the call-ended item says no overview was generated. Tot does not use excerpts as a fallback. If posting is interrupted, the host retries the same item in the original Main conversation without running the model again. The call can close while the host finishes. Main shows the result when ready. An OpenAI disconnect can leave the call snoozed for Wake without posting or repeating work.
 
 ## Snooze
 
@@ -38,7 +40,7 @@ On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without you
 - If Tot can’t confirm a readback, select **Try reading again** during the call or **Wake** after it snoozes. This asks Voice to speak the same verified reply without resending the task. A failed readback doesn’t start another paid session on its own.
 - **Speak when ready:** when a request from this call finishes, Tot reconnects briefly with your microphone still off, speaks the result once, and snoozes again after the audio has played out. The card shows **Speaking a result · Mic off**. That short connection is billed. Progress updates, other chats and retries never reconnect. If the result can't be spoken, it stays ready for Wake. The end of playback is estimated from the audio sent; GPT-Live reports no playback timing.
 - **Wake** starts a fresh GPT-Live session with the call's last few exchanges and any requests still in progress. It doesn't send earlier requests again, and it speaks any ready result once. Selecting Wake while a result is being announced turns that connection into the call.
-- **End** while snoozed posts the overview without reconnecting to OpenAI.
+- **End** while snoozed finishes the call without reopening the audio connection.
 
 ## Use your own OpenAI API key
 
@@ -87,7 +89,7 @@ GPT-Live bills by call duration, per second, not by token. The active rate cover
 
 Tot doesn't ask OpenAI to store call recordings (`store: false`).
 
-The selected Tot chat provider separately handles each request GPT-Live hands to Main Tot, and its tools. Project bots and workers still use their configured providers. Conversational replies on the call don't use the chat provider. Voice does not change the selected chat model, skip approvals, or add provider quota.
+The selected Tot chat provider separately handles each request GPT-Live hands to Main Tot, and its tools. Project bots and workers still use their configured providers. Conversational replies on the call don't use the chat provider. The post-call overview uses a separate text request. Voice does not change the selected chat model, skip approvals, or add provider quota.
 
 On a development host, `TOT_HARNESS_PERFORMANCE=1` records one numeric `tot.voice.usage` event per GPT-Live session from OpenAI's final duration snapshot (`seconds`, `activeSeconds`, `pausedSeconds`). These omit audio, text, IDs and keys. These events are observations, not a billing statement or a measure of your remaining allowance.
 

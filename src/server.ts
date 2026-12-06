@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { totFactProof } from "./worker-facts.ts";
 import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
@@ -42,7 +44,7 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
-import { sameVoiceCallBinding, VoiceCallThreads } from "./voice/call-thread.ts";
+import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
 import {
   gptLiveModel,
   gptLiveUpstream,
@@ -529,10 +531,25 @@ const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervi
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
 const voiceBinding = () => chatProvider.active() ? chatProvider.session() : null;
-const voiceThreads = new VoiceCallThreads(store, voiceBinding, (binding, messageId, text) =>
-  chatProvider.recordFact({ messageId, text, attempt: 1 }, () => {
-    if (!sameVoiceCallBinding(voiceBinding(), binding)) throw new Error("The Main conversation changed.");
-  }, binding.threadId),
+const permitsVoice = ({ deviceId, tokenHash }: VoiceDeviceGrant) => {
+  const device = pairing.devices().find((row) => row.deviceId === deviceId);
+  return pairing.active(device) && device.tokenHash === tokenHash && device.scopes.includes("chat:write");
+};
+const voiceThreads = new VoiceCallThreads(
+  store,
+  voiceBinding,
+  (binding, messageId, text, assertGrant) =>
+    chatProvider.recordFact({ messageId, text, attempt: 1 }, () => {
+      assertGrant();
+      if (!sameVoiceCallBinding(voiceBinding(), binding)) throw new Error("The Main conversation changed.");
+    }, binding.threadId),
+  async (callId, { threadId }, transcript, assertGrant) => {
+    const secret = (await readFile(chatProvider.rpc.runtime().secretFile, "utf8")).trim();
+    assertGrant();
+    const proof = totFactProof({ threadId: `voice-overview-request:${threadId}`, messageId: callId, text: transcript }, secret);
+    return chatProvider.rpc.request("server.generateVoiceOverview", { threadId, callId, transcript, proof });
+  },
+  permitsVoice,
 );
 chatProvider.voiceLookupAllowed = (threadId) => voiceThreads.allowsLookup(threadId);
 const voiceKey = new VoiceKey(dataDir);
@@ -1467,7 +1484,7 @@ const server = createServer(async (req, res) => {
             ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
               if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
                 client.send(JSON.stringify({ type: "transcript", turns }));
-            }, mayUseDevice)
+            }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash })
             : null;
           if (!voiceChat) {
             client.close(1008, "Voice access changed");

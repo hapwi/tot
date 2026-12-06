@@ -28,6 +28,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "generateVoiceOverview"
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
@@ -56,7 +57,19 @@ const resolveInstance = (
 export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const generateVoiceOverview: NonNullable<ProviderTextGeneration["generateVoiceOverview"]> = (input) =>
+    registry.getInstance(input.modelSelection.instanceId).pipe(
+      Effect.flatMap((instance) =>
+        instance?.enabled && instance.textGeneration.generateVoiceOverview
+          ? instance.textGeneration.generateVoiceOverview(input)
+          : Effect.fail(new TextGenerationError({
+            operation: "generateVoiceOverview",
+            detail: "This provider cannot generate a voice overview without tools.",
+          })),
+      ),
+    );
   return TextGeneration.of({
+    generateVoiceOverview,
     generateCommitMessage: (input) =>
       resolveInstance(registry, "generateCommitMessage", input.modelSelection.instanceId).pipe(
         Effect.flatMap((textGeneration) => textGeneration.generateCommitMessage(input)),

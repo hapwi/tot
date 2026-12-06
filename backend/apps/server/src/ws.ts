@@ -1,3 +1,5 @@
+import { verifyTotFactProof } from "./totFact.ts";
+import { TextGenerationError } from "@t3tools/contracts";
 import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
@@ -2154,6 +2156,27 @@ const layerWsRpc = (
             ),
             Effect.map((result) => ({ title: result.title.trim() })),
           ),
+        [WS_METHODS.serverGenerateVoiceOverview]: ({ threadId, callId, transcript, proof }) => {
+          const unavailable = () => new TextGenerationError({
+            operation: "generateVoiceOverview",
+            detail: "The selected provider could not generate a voice overview.",
+          });
+          return Effect.gen(function* () {
+            if (!threadId.startsWith("tot-chat:") || !/^tot-voice-call:[\w-]+$/.test(callId) ||
+                !verifyTotFactProof({ threadId: `voice-overview-request:${threadId}`, messageId: callId, text: transcript }, proof) ||
+                !textGeneration.generateVoiceOverview) return yield* unavailable();
+            const thread = yield* threadManagement.getThreadShell(threadId);
+            if (!thread || thread.deletedAt) return yield* unavailable();
+            const fs = yield* FileSystem.FileSystem;
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "tot-voice-overview-" });
+            return yield* textGeneration.generateVoiceOverview({ cwd, transcript, modelSelection: thread.modelSelection });
+          }).pipe(
+            Effect.scoped,
+            Effect.timeoutOption(25_000),
+            Effect.flatMap(Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed })),
+            Effect.catchCause(() => Effect.fail(unavailable())),
+          );
+        },
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)

@@ -17,6 +17,11 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "server.generateVoiceOverview": {
+    input: { threadId: string; callId: string; transcript: string; proof: string };
+    output: unknown;
+    event: never;
+  };
   "orchestration.subscribeCommandOutput": {
     input: { threadId: string; itemId: string };
     output: void;

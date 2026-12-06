@@ -954,9 +954,9 @@ test("a user's workspace activity question reaches the registered bot's read-onl
   assert.deepEqual(f.nativeCalls, []);
 });
 
-function voiceThreads(chat: T3ChatCoordinator) {
+function voiceThreads(chat: T3ChatCoordinator, synthesize?: ConstructorParameters<typeof VoiceCallThreads>[3]) {
   return new VoiceCallThreads(chat.store, () => chat.session(), (binding, messageId, text) =>
-    chat.recordFact({ messageId, text, attempt: 1 }, undefined, binding.threadId));
+    chat.recordFact({ messageId, text, attempt: 1 }, undefined, binding.threadId), synthesize);
 }
 
 function voiceFixture(chat: T3ChatCoordinator) {
@@ -1206,7 +1206,11 @@ test("Live Voice dispatches a lookup only inside its own thread and reports the 
   const turns: unknown[] = [];
   const facts: string[] = [];
   let lookupThread = "";
-  const threads = voiceThreads(f.chat);
+  const threads = voiceThreads(f.chat, async (_id, _binding, transcript) => {
+    assert.match(transcript, /The fixture total is 42/);
+    return { summary: "The call obtained a total of 42 from the lookup.",
+      takeaways: [], openItems: [], decisions: [] };
+  });
   t.mock.method(f.chat, "recordFact", async ({ messageId, text }, _guard, threadId) => {
     assert.equal(threadId, f.session.threadId);
     facts.push(text);
@@ -1242,11 +1246,10 @@ test("Live Voice dispatches a lookup only inside its own thread and reports the 
   assert.equal(facts.length, 0);
   await assert.rejects(voice.submit("This should not go out.", "voice-blocked-lookup", () => false), /call ended/i);
   assert.equal(commands.length, 2);
-  voice.end!(true);
-  await threads.flush();
+  assert.equal(await voice.end!(true), "posted");
   assert.equal(threads.allowsLookup(lookupThread), false);
   assert.equal(facts.length, 1);
-  assert.match(facts[0]!, /interrupted.*total is 42/s);
+  assert.match(facts[0]!, /interrupted.*obtained a total of 42/s);
   f.store.set("chat-session:session", { ...f.session, threadId: "tot-project-bot:fixture" });
   assert.equal(voiceFixture(f.chat), null);
 });

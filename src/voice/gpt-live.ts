@@ -1014,7 +1014,7 @@ export class LiveVoiceCall {
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";
           dispatch.delivery = { type: "failed", reason: this.notice };
-          this.chat.observe?.({ id: dispatch.id, caller: dispatch.text, status: "Lookup not confirmed.", notable: true });
+          this.chat.observe?.({ id: dispatch.id, caller: dispatch.text, status: "Lookup not confirmed." });
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
