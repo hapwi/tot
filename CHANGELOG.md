@@ -2,18 +2,8 @@
 
 ## Unreleased
 
-Candidate: 2.1.0
-
-### Chat
-
-- On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a synthesized overview with the duration, decisions, takeaways, and open items when it ends. If the configured model cannot generate one, Main shows that it is unavailable.
-- Live Voice shows each speaker’s captions separately, so Tot’s reply no longer replaces the caller’s words while they are both speaking.
-- Live Voice uses Main Tot’s authorized tools for project questions and lookups without needing a handoff phrase. Date and time questions use the Tot host’s clock instead of a model guess.
-- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
-
 ### Desktop
 
-- Host updates keep unconfirmed sends without replaying them. Tot confirms messages it finds after restart and leaves other sends marked as unconfirmed.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -82,6 +72,23 @@ Candidate: 2.1.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.0 - 2026-12-06
+
+### Chat
+
+- On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a synthesized overview with the duration, decisions, takeaways, and open items when it ends. If the configured model cannot generate one, Main shows that it is unavailable.
+- Live Voice shows each speaker’s captions separately, so Tot’s reply no longer replaces the caller’s words while they are both speaking.
+- Live Voice uses Main Tot’s authorized tools for project questions and lookups without needing a handoff phrase. Date and time questions use the Tot host’s clock instead of a model guess.
+- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
+
+### Desktop
+
+- Host updates keep unconfirmed sends without replaying them. Tot confirms messages it finds after restart and leaves other sends marked as unconfirmed.
+
+<!--
+Verified private Stable release 471235868, source 619bce9b18b8f0c867727e21eca6a14347f95b53, 12 assets.
+-->
 
 ## 2.0.0 - 2026-12-06
 
