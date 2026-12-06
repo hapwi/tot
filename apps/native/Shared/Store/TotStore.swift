@@ -427,7 +427,56 @@ final class TotStore {
         }
     }
 
-    func phoneSettledWorkers(botId: String, environment: String) async -> [PersonaActivity.SettledWorker]? {
+    struct PhoneTeamKey: Hashable {
+        let botId: String
+        let environment: String
+    }
+
+    enum PhoneTeamHistory {
+        case loading(UUID, previous: [PersonaActivity.SettledWorker]?)
+        case ready([PersonaActivity.SettledWorker])
+        case unavailable
+
+        var workers: [PersonaActivity.SettledWorker]? {
+            switch self {
+            case .loading(_, let previous): previous
+            case .ready(let workers): workers
+            case .unavailable: nil
+            }
+        }
+    }
+
+    private var phoneTeamHistory: [PhoneTeamKey: PhoneTeamHistory] = [:]
+
+    func phoneTeamKey(for channel: PhoneChannel) -> PhoneTeamKey? {
+        guard channel.projectId != nil, phase == "Connected", let environment = personaEnvironment else { return nil }
+        return PhoneTeamKey(botId: channel.id, environment: environment)
+    }
+
+    func phoneTeamHistory(for key: PhoneTeamKey) -> PhoneTeamHistory? { phoneTeamHistory[key] }
+
+    var phoneDrawerAPI: BackendClient? {
+        #if DEBUG
+        api ?? ActivityDrawerFixtureHost.client
+        #else
+        api
+        #endif
+    }
+
+    func warmPhoneTeam(_ key: PhoneTeamKey) {
+        guard phase == "Connected", personaEnvironment == key.environment else { return }
+        if case .loading = phoneTeamHistory[key] { return }
+        let receipt = UUID()
+        let previous = phoneTeamHistory[key]?.workers
+        phoneTeamHistory[key] = .loading(receipt, previous: previous)
+        Task {
+            let workers = await phoneSettledWorkers(key)
+            guard case .loading(let current, _) = phoneTeamHistory[key], current == receipt else { return }
+            phoneTeamHistory[key] = (workers ?? previous).map(PhoneTeamHistory.ready) ?? .unavailable
+        }
+    }
+
+    private func phoneSettledWorkers(_ key: PhoneTeamKey) async -> [PersonaActivity.SettledWorker]? {
         struct Catalog: Decodable, Sendable {
             struct Bot: Decodable, Sendable {
                 let id: String
@@ -436,13 +485,13 @@ final class TotStore {
             let projectBots: [Bot]?
             let environmentId: String?
         }
-        guard let api, phase == "Connected", personaEnvironment == environment,
-              let query = botId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-"))) else { return nil }
+        guard let client = phoneDrawerAPI, phase == "Connected", personaEnvironment == key.environment,
+              let query = key.botId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-"))) else { return nil }
         let stream = streamID
-        let catalog: Catalog? = try? await api.get("/api/act-as?settledProject=\(query)")
-        guard self.api === api, streamID == stream, phase == "Connected", !Task.isCancelled,
-              catalog?.environmentId == environment else { return nil }
-        return catalog?.projectBots?.first { $0.id == botId }?.settledWorkers
+        let catalog: Catalog? = try? await client.get("/api/act-as?settledProject=\(query)")
+        guard phoneDrawerAPI === client, streamID == stream, phase == "Connected", !Task.isCancelled,
+              catalog?.environmentId == key.environment else { return nil }
+        return catalog?.projectBots?.first { $0.id == key.botId }?.settledWorkers
     }
 
     var phoneFlightWorkers: [Agent] {
@@ -480,12 +529,6 @@ final class TotStore {
             (phoneFlightProjects.isEmpty && !personaActivity.contains { persona in
                 persona.visibleThreads.contains { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }
             }))
-    }
-
-    var phoneFlightIsRunning: Bool {
-        guard phase == "Connected" else { return false }
-        return localWorkers.contains(where: \.isExecuting) || activePersonas.contains(where: \.isWorking)
-            || phoneFlightProjects.contains(where: \.isWorking)
     }
 
     func phoneProjectIsRunning(_ id: String) -> Bool {
@@ -630,7 +673,10 @@ final class TotStore {
     }
 
     func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
-        guard phase == "Connected", !restoredSnapshot else { return .init() }
+        let hasDrawer = channel == nil || channel?.projectId != nil
+        guard phase == "Connected", !restoredSnapshot else {
+            return .init(waiting: hasDrawer ? .unavailable : nil)
+        }
         let persona = channel.flatMap { channel -> PersonaActivity? in
             if let projectId = channel.projectId { return projectBotActivities[projectId] }
             return allPhonePersonaActivities[channel.id]
@@ -679,10 +725,8 @@ final class TotStore {
             let snoozed = Set(projectBotActivities.values.flatMap(\.workers)
                 .filter { $0.snooze != nil }.map(\.id)).count
             if snoozed > 0 { waiting = .snoozed(snoozed) }
-            else if !(phoneUnfinishedWork?.isEmpty ?? true) || !phoneFlightProjects.isEmpty ||
-                decisionCount > 0 || !activePersonas.isEmpty { waiting = .inFlight }
-            else { waiting = nil }
-        } else { waiting = nil }
+            else { waiting = .inFlight }
+        } else { waiting = channel?.projectId == nil ? nil : .projectTeam }
         return ComposerActivity(reply: reply, waiting: waiting, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
@@ -1321,7 +1365,7 @@ final class TotStore {
     /// One exact, session-bound activity snapshot backs Channels and In flight.
     @discardableResult
     func refreshPhoneActivity(includeUnfinished: Bool = false) async -> Bool {
-        guard let api, phase == "Connected" else { return false }
+        guard let api = includeUnfinished ? phoneDrawerAPI : api, phase == "Connected" else { return false }
         if activityRefreshAPI === api { return true }
         activityRefreshAPI = api
         defer { if activityRefreshAPI === api { activityRefreshAPI = nil } }
@@ -1355,7 +1399,8 @@ final class TotStore {
         }
         let stream = streamID
         let catalog: Catalog? = try? await api.get(includeUnfinished ? "/api/act-as?inFlight=1" : "/api/act-as")
-        guard self.api === api, stream == streamID, phase == "Connected", !Task.isCancelled else { return false }
+        guard (includeUnfinished ? phoneDrawerAPI : self.api) === api, stream == streamID,
+              phase == "Connected", !Task.isCancelled else { return false }
         activityCatalogCurrent = catalog != nil
         guard let catalog else { return false }
         activityWorkers = catalog.activityWorkers
@@ -1409,6 +1454,7 @@ final class TotStore {
         personaRevision = nil
         activePersonas = []
         projectBotActivities = [:]
+        phoneTeamHistory = [:]
         allPhonePersonaActivities = [:]
         phoneVisits = [:]
         personaImages = []
