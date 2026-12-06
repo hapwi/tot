@@ -159,6 +159,7 @@ pub(crate) enum Shortcut {
     AttachScreenshot(Option<TabId>),
     MiniChat,
     ProjectPalette,
+    ToggleWorkArea,
     ExpandWorkArea,
     Back,
     Forward,
@@ -495,7 +496,8 @@ mod imp {
             header.set_title(Some("Tot Browser"));
             header.set_show_close_button(true);
             let address = gtk::Entry::new();
-            address.set_width_chars(42);
+            address.set_width_chars(10);
+            address.set_max_width_chars(42);
             address.set_placeholder_text(Some("Search or enter a website"));
             let navigate = out.clone();
             let selected = active.clone();
@@ -699,6 +701,7 @@ mod imp {
             _ if primary && (v == k::_0 || v == k::KP_0) => Shortcut::ResetZoom,
             _ if primary && !shift && (v == k::m || v == k::M) => Shortcut::MiniChat,
             _ if primary && !shift && (v == k::k || v == k::K) => Shortcut::ProjectPalette,
+            _ if primary && !shift && (v == k::e || v == k::E) => Shortcut::ToggleWorkArea,
             _ if primary && shift && (v == k::b || v == k::B) => Shortcut::ExpandWorkArea,
             _ if primary && shift && (v == k::s || v == k::S) => Shortcut::AttachScreenshot(None),
             _ if primary && (v == k::Tab || v == k::ISO_Left_Tab) && shift => Shortcut::PreviousTab,
@@ -868,8 +871,11 @@ mod imp {
             gtk::glib::Propagation::Stop
         });
         let observer = out.clone();
-        view.connect_button_press_event(move |_, _| {
+        view.connect_button_press_event(move |view, event| {
             if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
+            if event.button() == 1 {
+                focus_embedded(view, None, event.time());
+            }
             observer.human_input(id);
             gtk::glib::Propagation::Proceed
         });
@@ -1114,6 +1120,12 @@ mod imp {
                 }
                 // WebKitGTK views in X11 children don't reliably repaint after wry's
                 // hide/show, so inactive ones stay mapped and move outside the window.
+                if previous != id
+                    && let Container::Embedded(parent) = t.container
+                    && let Some(view) = previous.and_then(|id| gtk_view(t, id))
+                {
+                    focus_embedded(&view, Some(parent), 0);
+                }
                 for (tab, v) in &t.views {
                     if t.floating.as_ref().is_some_and(|float| float.id == *tab) ||
                         Some(*tab) != id && Some(*tab) != previous { continue; }
@@ -1165,11 +1177,17 @@ mod imp {
             Cmd::Focus { id } => {
                 if let Some(v) = t.views.get(&id) {
                     let _ = v.focus();
+                    if t.shown == Some(id) {
+                        focus_embedded(&v.webview(), None, 0);
+                    }
                 }
             }
             Cmd::FocusParent => {
-                if let Container::Embedded(parent) = t.container { focus_parent(parent.0); }
-                else if let Some(native) = &t.native {
+                if let Container::Embedded(parent) = t.container
+                    && let Some(view) = t.shown.and_then(|id| gtk_view(t, id))
+                {
+                    focus_embedded(&view, Some(parent), 0);
+                } else if let Some(native) = &t.native {
                     native.address.grab_focus();
                     native.address.select_region(0, -1);
                 }
@@ -1331,16 +1349,30 @@ mod imp {
         }
     }
 
-    /// Return X input focus to the Rune toplevel so its text fields receive keys again.
-    fn focus_parent(window: std::ffi::c_ulong) {
-        let Some(display) = gtk::gdk::Display::default() else { return };
-        let Ok(x11) = display.downcast::<gdkx11::X11Display>() else { return };
+    /// X routes keys by pointer position when the focus is an ancestor of the pointer window.
+    /// Give an embedded page its own focus, and only take back focus that it still owns.
+    fn focus_embedded(view: &webkit2gtk::WebView, return_to: Option<XParent>, time: u32) {
+        let Some(top) = view.toplevel() else { return };
+        if matches!(top.widget_name().as_str(), "tot-floating-browser" | "tot-native-browser") { return; }
+        let Some(window) = view.window() else { return };
+        let Ok(x11) = window.display().downcast::<gdkx11::X11Display>() else { return };
+        let Ok(window) = window.downcast::<gdkx11::X11Window>() else { return };
         let Ok(xlib) = x11_dl::xlib::Xlib::open() else { return };
         // SAFETY: GDK's own X connection, used on the GTK thread that owns it.
         unsafe {
-            let raw = gdkx11::ffi::gdk_x11_display_get_xdisplay(x11.as_ptr().cast());
-            (xlib.XSetInputFocus)(raw.cast(), window, x11_dl::xlib::RevertToParent, x11_dl::xlib::CurrentTime);
-            (xlib.XFlush)(raw.cast());
+            let raw = gdkx11::ffi::gdk_x11_display_get_xdisplay(x11.as_ptr().cast()).cast();
+            let child = window.xid();
+            let target = if let Some(parent) = return_to {
+                let (mut current, mut revert) = (0, 0);
+                (xlib.XGetInputFocus)(raw, &mut current, &mut revert);
+                if current != child { return; }
+                parent.0
+            } else { child };
+            // The compositor can unmap Rune while a GTK command is queued.
+            x11.error_trap_push();
+            (xlib.XSetInputFocus)(raw, target, x11_dl::xlib::RevertToParent, time.into());
+            x11.error_trap_pop_ignored();
+            (xlib.XFlush)(raw);
         }
     }
 }

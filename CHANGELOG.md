@@ -17,6 +17,7 @@
 
 ### Desktop
 
+- The embedded Linux Work browser keeps keyboard focus when the pointer leaves a page. On native Wayland, the separate Tot Browser window fits narrower layouts.
 - Open In flight from the Tot chat composer without leaving the conversation. Done or Escape returns to the same draft and scroll position.
 
 ### iPhone development build

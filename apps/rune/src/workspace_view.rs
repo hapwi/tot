@@ -1983,6 +1983,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(inset)
         .pl(left + if rail { 0. } else { inset })
         .pr(right + inset);
+    #[cfg(target_os = "linux")]
+    if s.work_area_state.is_browser_visible() {
+        root = root.on_any_press(|s: &mut State, button, _, _| {
+            if button == rune::PointerButton::Primary {
+                s.browser.return_embedded_keyboard();
+            }
+        });
+    }
     // The full width an inset panel may take after the rail and outer gaps.
     let content_width = width
         - left
