@@ -393,22 +393,23 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     changed
 }
 
-pub(super) fn button(s: &State, compact: bool, c: &Colors) -> Option<El> {
+pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
     let target = Target::current(s)?;
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
-    let help = if pending {
-        "Stop requested"
+    let (name, help) = if pending {
+        ("Stop requested", "A stop was requested for this run")
     } else if matches!(target, Target::Paused { .. }) {
-        "Stop paused worker"
+        ("Stop paused worker", "Stop this paused run without resuming it")
     } else {
-        "Stop this turn"
+        ("Stop current run", "Stop the current run and keep this worker thread")
     };
     let tint = if busy { c.muted } else { c.secondary };
     Some(
-        super::worker_header::action("stop-turn", help, compact, busy, c)
-            .child(el().size(8., 8.).radius(2.).fill(tint))
-            .child(label(if pending { "Stopping…" } else { "Stop" }, META, tint))
+        super::worker_header::action("stop-turn", name, touch, busy, c)
+            .help(help)
+            .child(el().size(8., 8.).radius(2.).fill(tint).a11y_hidden())
+            .child(label(if pending { "Stopping…" } else { "Stop" }, META, tint).a11y_hidden())
             .on_press(move |s: &mut State| {
                 if Target::current(s).as_ref() == Some(&target) {
                     s.turn_control
@@ -715,6 +716,11 @@ mod tests {
             project: "project".into(),
             thread: "child".into(),
         };
+        s.catalog.project_bots[0].workers[0].run.active_run_id = Some("current".into());
+        assert_eq!(
+            Target::current(&s).unwrap().request(),
+            ("/api/agent/stop", json!({"threadId":"child","runId":"current","stopMode":"stop"})),
+        );
         let mut visible = response;
         visible["threadId"] = json!("child");
         s.turn_control.detail = Some(serde_json::from_value(visible).unwrap());

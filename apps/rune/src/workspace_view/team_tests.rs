@@ -837,7 +837,8 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     settle(&mut rt);
     let elements = rt.elements();
     let text = |value| elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(value));
-    assert!(text("2 running") && !text("Working") && text("Paused") && text("Queued"));
+    assert!(!text("2 running"), "the roster heading should not repeat the running count");
+    assert!(!text("Working") && text("Paused") && text("Queued"));
     assert!(find(&rt, "team-working/build").is_some());
     assert!(find(&rt, "elapsed/build").is_some());
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")

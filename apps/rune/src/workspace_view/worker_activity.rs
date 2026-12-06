@@ -272,18 +272,42 @@ mod tests {
 
     #[test]
     fn worker_progress_and_header_actions_share_a_readable_keyboard_path() {
-        for (width, embedded) in [(360., true), (1420., false)] {
-            let mut rt = Runtime::new(fixture(embedded), view, (width, 760.), Env::new(true, 1.));
+        for (width, embedded) in [(320., true), (360., true), (390., false), (1270., false), (1420., false)] {
+            let mut s = fixture(embedded);
+            s.sidebar = width == 1270.;
+            let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
             settle(&mut rt);
             let [sx, sy, sw, sh] = find(&rt, "stop-turn").unwrap();
             let [dx, dy, dw, dh] = find(&rt, "worker-header-delete").unwrap();
             assert!((sy - dy).abs() < 1. && (sh - dh).abs() < 1.);
             assert!(sx + sw <= dx && dx + dw < width);
-            let [_, ty, tw, _] = find(&rt, "conversation-title").unwrap();
-            if embedded {
+            let [tx, ty, tw, _] = find(&rt, "conversation-title").unwrap();
+            let [_, my, _, mh] = find(&rt, "conversation-meta").unwrap();
+            let [ax, _, aw, _] = find(&rt, "worker-header-actions").unwrap();
+            let [px, _, pw, _] = find(&rt, "conversation-pane").unwrap();
+            assert!(ax > px && ax + aw < px + pw, "{width}: actions must be inset");
+            for (key, name, help) in [
+                ("stop-turn", "Stop current run", "Stop the current run and keep this worker thread"),
+                ("worker-header-delete", "Delete worker thread", "Review deletion of this worker thread"),
+            ] {
+                let element = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+                assert_eq!((element.role, element.label.as_deref(), element.help.as_deref()), ("button", Some(name), Some(help)));
+                assert!(element.focusable);
+                if embedded {
+                    assert!(element.rect[2] >= 44. && element.rect[3] >= 44.);
+                }
+            }
+            if width < 425. {
                 assert!(
-                    tw >= 145. && ty < sy,
-                    "compact actions should not squeeze the title"
+                    tw >= 110. && sy >= my + mh && (ax - tx).abs() <= 1.,
+                    "{width}: compact actions should align under the title, title x {tx}, actions x {ax}"
+                );
+            } else {
+                let center = (ty + my + mh) / 2.;
+                assert!(
+                    (sy + sh / 2. - center).abs() <= 2.,
+                    "{width}: action center {} differs from title and metadata center {center}",
+                    sy + sh / 2.
                 );
             }
             let [x, y, w, _] = find(&rt, GROUP).unwrap();
@@ -351,18 +375,23 @@ mod tests {
             });
             settle(&mut rt);
             assert_eq!(rt.state.confirm_delete_worker.as_deref(), Some("child"));
+            assert!(!rt.state.worker_action.is_pending(), "opening confirmation must not delete");
             assert!(
                 rt.elements()
                     .iter()
                     .any(|e| e.key.as_deref() == Some("worker-header-delete-cancel") && e.focused)
             );
-            assert!(find(&rt, "worker-header-delete-confirm").is_some());
+            let confirm = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worker-header-delete-confirm")).unwrap();
+            assert_eq!(confirm.help.as_deref(), Some("Delete this worker thread. Active or pending work blocks deletion."));
+            let [x, _, w, _] = find(&rt, "worker-header-delete-cancel").unwrap();
+            assert!(x + w < width, "{width}: confirmation must stay inside the header");
             rt.key(KeyEvent {
                 key: Key::Enter,
                 mods: Default::default(),
             });
             settle(&mut rt);
             assert!(rt.state.confirm_delete_worker.is_none());
+            assert!(!rt.state.worker_action.is_pending(), "keyboard cancel must not delete");
             assert!(
                 rt.elements()
                     .iter()
@@ -479,11 +508,18 @@ mod tests {
         for (name, size, embedded, open) in [
             ("worker-wide", "1420x800", false, "worker-step/provider"),
             ("worker-narrow", "360x740", true, "worker-step/search-1"),
+            ("header-wide", "1270x760", false, ""),
+            ("header-narrow", "390x740", false, ""),
+            ("header-touch", "360x740", true, ""),
         ] {
             let mut s = fixture(embedded);
-            detailed_history(&mut s);
-            s.expanded_messages.insert(GROUP.into());
-            s.expanded_messages.insert(open.into());
+            if open.is_empty() {
+                s.sidebar = name == "header-wide";
+            } else {
+                detailed_history(&mut s);
+                s.expanded_messages.insert(GROUP.into());
+                s.expanded_messages.insert(open.into());
+            }
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,

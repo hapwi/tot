@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
 
 ### Development and packaging
