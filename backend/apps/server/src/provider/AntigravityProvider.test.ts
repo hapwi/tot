@@ -709,6 +709,8 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           const usage = yield* Ref.make(limits);
           const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
           yield* harness.initialize;
+          expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+          yield* harness.provider.onSessionStarted(started);
           expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
           yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
           yield* Ref.set(usage, {
@@ -739,6 +741,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         );
         const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
         yield* harness.initialize;
+        yield* harness.provider.onSessionStarted(started);
         yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
         yield* Ref.set(
           usage,
