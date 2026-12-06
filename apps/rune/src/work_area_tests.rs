@@ -1411,6 +1411,40 @@ fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
 }
 
 #[test]
+fn mini_chat_restores_the_same_row_after_hiding_or_minimizing() {
+    for windowed in [true, false] {
+        let mut rt = app(1440.);
+        rt.update(|s, _| {
+            s.messages = (0..50).map(|i| serde_json::from_value(json!({
+                "role": "assistant", "id": format!("reply-{i}"),
+                "text": format!("Reply {i}\n\n{}", "A fixture message with a varying height. ".repeat(3 + i % 4)),
+            })).unwrap()).collect();
+            s.history_loaded = true;
+            s.transcript_windowed = Some(windowed);
+        });
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        click_app(&mut rt, "work-area-size-toggle");
+        click_app(&mut rt, "work-area-mini-chat-toggle");
+        let [x, y, w, h] = crate::tests::find(&rt, "transcript").unwrap();
+        for _ in 0..8 {
+            rt.wheel(x + w / 2., y + h / 2., 140.);
+            rt.frame(1. / 60.);
+        }
+        let (key, y) = rt.state.transcript_row.borrow().clone().unwrap();
+        assert!(rt.state.away_from_latest);
+        for button in ["work-area-mini-chat-toggle", "mini-chat-size"] {
+            click_app(&mut rt, button);
+            assert!(!on(&rt, "transcript"));
+            click_app(&mut rt, button);
+            let (restored, restored_y) = rt.state.transcript_row.borrow().clone().unwrap();
+            assert_eq!(restored, key, "{button}, windowed={windowed}");
+            assert!((restored_y - y).abs() <= 1., "{button}: {y} → {restored_y}");
+        }
+    }
+}
+
+#[test]
 fn narrower_windows_show_one_view_at_a_time() {
     // Below the split width the Work area fills the panel; mini chat remains opt-in.
     let mut rt = app(900.);

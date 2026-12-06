@@ -290,8 +290,9 @@ impl El {
         self
     }
 
-    /// Also report the first visible row with `prefix` in the named virtual list, with its
-    /// top in points relative to this viewport. At the bottom there is no anchor.
+    /// Also report the first visible row with `prefix` in the named virtual list or, if no
+    /// such list is mounted, among the viewport's direct children. The row's top is in points
+    /// relative to this viewport. At the bottom there is no anchor.
     pub fn on_scroll_offset_with_anchor(
         mut self,
         list: &'static str,

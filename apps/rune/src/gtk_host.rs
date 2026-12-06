@@ -537,6 +537,8 @@ pub(crate) fn run(app: rune::App<crate::State>, gpu: GpuResources) -> Result<(),
     gtk::glib::set_application_name("Tot");
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Tot");
+    // Scrolls in the hosted browser's overlay cutouts can target the toplevel, not the canvas.
+    window.add_events(gdk::EventMask::SMOOTH_SCROLL_MASK);
     window.connect_realize(|window| {
         if let Some(surface) = window.window() {
             let app_id = if cfg!(feature = "bundled-desktop") {
