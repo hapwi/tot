@@ -20,6 +20,8 @@ import { beginAcpMockPrompt } from "./acpMockCancellationState.ts";
 const requestLogPath = process.env.T3_ACP_REQUEST_LOG_PATH;
 const exitLogPath = process.env.T3_ACP_EXIT_LOG_PATH;
 const antigravityProfile = process.env.T3_ACP_ANTIGRAVITY === "1";
+const antigravityThinking = process.env.T3_ACP_ANTIGRAVITY_THINKING === "1";
+let currentAntigravityThoughtLevel = "low";
 const emitToolCalls = process.env.T3_ACP_EMIT_TOOL_CALLS === "1";
 const emitInterleavedAssistantToolCalls =
   process.env.T3_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS === "1";
@@ -198,6 +200,16 @@ function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
         currentValue: currentModeId,
         options: availableModes.map((mode) => ({ value: mode.id, name: mode.name })),
       },
+      ...(antigravityThinking && currentModelId === "gemini-4-neon"
+        ? [{
+            configId: "thought_level",
+            name: "Thinking level",
+            category: "thought_level",
+            type: "select",
+            currentValue: currentAntigravityThoughtLevel,
+            options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
+          } as const]
+        : []),
     ];
   }
   if (parameterizedModelPicker) {
@@ -390,6 +402,7 @@ function availableModels(): ReadonlyArray<{
 const antigravityModels = [
   { modelId: "gemini-test-low", name: "Gemini Test Low" },
   { modelId: "gemini-test-high", name: "Gemini Test High" },
+  ...(antigravityThinking ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }] : []),
 ] satisfies ReadonlyArray<AcpCompat.ModelInfo>;
 
 const availableModes: ReadonlyArray<AcpCompat.SessionMode> = antigravityProfile
@@ -811,6 +824,9 @@ const program = Effect.gen(function* () {
       }
       if (request.configId === "reasoning" && typeof request.value === "string") {
         currentReasoning = request.value;
+      }
+      if (request.configId === "thought_level" && typeof request.value === "string") {
+        currentAntigravityThoughtLevel = request.value;
       }
       if (request.configId === "context" && typeof request.value === "string") {
         currentContext = request.value;

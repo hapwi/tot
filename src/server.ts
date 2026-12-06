@@ -101,6 +101,7 @@ import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion } from "./desktop-releases.ts";
+import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
@@ -2397,20 +2398,9 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
-        const projectBotModel = p.projectBotModel ?? null;
-        if (
-          input.projectBotModel != null &&
-          (!isRecord(projectBotModel) ||
-            !chatProvider
-              .composerCatalog()
-              ?.providers.some(
-                (provider) =>
-                  provider.canRunChildTask &&
-                  provider.providerInstanceId === projectBotModel.providerId &&
-                  provider.models.some((model) => model.id === projectBotModel.modelId),
-              ))
-        )
-          throw new Error("Choose an available project bot model or Follow Tot.");
+        const projectBotModel = input.projectBotModel === undefined
+          ? p.projectBotModel ?? null
+          : personaThreads.validateProjectModel(input.projectBotModel);
         if (
           !Array.isArray(favoriteModels) ||
           favoriteModels.length > 100 ||
@@ -3030,7 +3020,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/workbench/actions")
       return json(res, 200, workArea.pending(req.headers["x-tot-client"], access));
     if (isTotGroupThread(url.searchParams.get("threadId")) &&
-        ["/api/workbench/thread", "/api/agent"].includes(url.pathname))
+        ["/api/workbench/thread", "/api/agent", "/api/worker-activity"].includes(url.pathname))
       return json(res, 404, { error: "Open this conversation through Groups in Tot." });
     if (url.pathname === "/api/workbench/thread")
       return json(
@@ -3574,7 +3564,8 @@ const server = createServer(async (req, res) => {
         } : projectActivity,
       });
     }
-    if (url.pathname === "/api/agent") {
+    if (url.pathname === "/api/agent" || url.pathname === "/api/worker-activity") {
+      const detailRequested = url.pathname === "/api/worker-activity";
       const threadId = url.searchParams.get("threadId");
       const environmentId = url.searchParams.get("environmentId");
       const itemId = url.searchParams.get("itemId");
@@ -3612,14 +3603,18 @@ const server = createServer(async (req, res) => {
         deviceStillAuthorized() &&
         !store.all("coordinators").some((coordinator) => coordinator.thread_id === threadId);
       const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
-      const workerProgressRequested = view === "worker-progress";
+      const workerProgressRequested = detailRequested || view === "worker-progress";
       const projectConversation = nativeOwner?.projectBot === true &&
         (view === "messages" || attachmentId !== null || workerProgressRequested);
       const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
         attachmentId === null && itemId === null && !nativeOwner;
       const workerMessages = workerProgress && url.searchParams.get("detail") === "messages";
+      const workerDetail = detailRequested && nativeEnvironment !== undefined && !nativeOwner &&
+        attachmentId === null && itemId !== null && itemId.length > 0 && itemId.length <= 1000;
+      if (detailRequested && !workerDetail)
+        return json(res, 403, { error: "Activity details are unavailable for this thread." });
       const read = (window: ThreadWindowOptions) => readThreadWindow(client, threadId, {
-        ...window, projectConversation, workerProgress, workerMessages,
+        ...window, projectConversation, workerProgress, workerMessages, workerDetail,
         messagesOnly: view === "messages" || workerProgressRequested,
       }).catch((error: unknown) => {
         if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
@@ -3696,6 +3691,7 @@ const server = createServer(async (req, res) => {
         return data;
       };
       if (url.searchParams.get("updates") === "1") {
+        if (detailRequested) return json(res, 400, { error: "Read an exact activity item." });
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
         const identity = workerMessages
@@ -3762,6 +3758,45 @@ const server = createServer(async (req, res) => {
           code: "conversation-backend-unavailable", error: "Tot is reconnecting to the worker’s project catalog.",
         });
         return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
+      }
+      if (workerDetail) {
+        res.setHeader("cache-control", "private, no-store");
+        const item = data.items.find((row) => row.itemId === itemId && row.sourceThreadId === threadId &&
+          row.visibility === "local" && row.workerProgress);
+        const detail = item?.workerDetail;
+        if (!detail)
+          return json(res, 200, { detail: { label: "Details", state: "unavailable" } });
+        let output = detail;
+        if (detail.live && item?.type === "command_execution") {
+          const stop = new AbortController();
+          const close = () => stop.abort();
+          res.once("close", close);
+          try {
+            // The hub sends a replacement first, including data a viewer missed
+            // before reconnecting. Never forward unsanitized appends or resume codes.
+            await threadUpdateRpc.request("orchestration.subscribeCommandOutput", { threadId, itemId: item.itemId }, {
+              signal: AbortSignal.any([stop.signal, AbortSignal.timeout(1_500)]),
+              onItem: (frame) => {
+                if (frame.kind !== "replace") return;
+                const safe = workerActivityText(frame.text, undefined, true);
+                output = {
+                  ...detail, ...safe, truncated: safe.truncated || frame.truncated,
+                  state: safe.text ? "visible" : frame.running ? "waiting" : "empty",
+                };
+                stop.abort();
+              },
+            });
+          } catch {
+            if (!stop.signal.aborted && !detail.text) output = { ...detail, state: "unavailable" };
+          } finally {
+            res.off("close", close);
+          }
+        }
+        if (res.destroyed) return;
+        if (!nativeStillCurrent() || !canRead(data.thread.projectId))
+          return json(res, 403, { error: "This conversation is no longer available." });
+        const { live: _live, ...visible } = output;
+        return json(res, 200, { detail: visible });
       }
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments

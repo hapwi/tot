@@ -48,6 +48,7 @@ type SessionSetupResult = Pick<
 export function buildAntigravityModelsFromSession(
   setup: SessionSetupResult,
   previous: ReadonlyArray<ServerProviderModel> = [],
+  live = false,
 ): ReadonlyArray<ServerProviderModel> {
   const config = setup.configOptions?.find(
     (option) => option.id === "model" || option.category === "model",
@@ -78,6 +79,10 @@ export function buildAntigravityModelsFromSession(
       })
     : EMPTY_MODEL_CAPABILITIES;
   const previousBySlug = new Map(previous.map((model) => [model.slug, model.capabilities]));
+  const previousDefault = live ? previous.find((model) => model.isDefault)?.slug : undefined;
+  const defaultModel = entries.some((entry) => entry.value === previousDefault)
+    ? previousDefault
+    : currentValue;
   const seen = new Set<string>();
   return entries.flatMap((entry): ServerProviderModel[] => {
     if (!entry.value.trim() || seen.has(entry.value)) return [];
@@ -87,12 +92,13 @@ export function buildAntigravityModelsFromSession(
         slug: entry.value,
         name: entry.name.trim() ? entry.name : entry.value,
         isCustom: false,
-        ...(entry.value === currentValue
+        ...(entry.value === defaultModel
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        capabilities: entry.value === currentValue
-          ? capabilities
-          : previousBySlug.get(entry.value) ?? EMPTY_MODEL_CAPABILITIES,
+        capabilities:
+          entry.value === currentValue && (!live || !previousBySlug.get(entry.value)?.optionDescriptors?.length)
+            ? capabilities
+            : previousBySlug.get(entry.value) ?? EMPTY_MODEL_CAPABILITIES,
       },
     ];
   });
@@ -297,6 +303,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
     cwd?: string,
+    observedModels?: ReadonlyArray<ServerProviderModel>,
   ) {
     if (!settings.enabled) return;
     const before = yield* SubscriptionRef.get(metadata);
@@ -333,7 +340,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             draft.usageLimits === before.draft.usageLimits
               ? usageLimits ?? draft.usageLimits
               : draft.usageLimits,
-          models: buildAntigravityModelsFromSession(started.sessionSetupResult, draft.models),
+          models: buildAntigravityModelsFromSession(
+            started.sessionSetupResult,
+            observedModels ?? draft.models,
+            cwd !== undefined,
+          ),
           supportsTextGeneration,
           ...(cwd
             ? {
@@ -358,7 +369,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   ) {
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return state;
-      const models = buildAntigravityModelsFromSession({ configOptions }, state.draft.models);
+      const models = buildAntigravityModelsFromSession({ configOptions }, state.draft.models, true);
       return { ...state, draft: { ...state.draft, models } };
     });
   });

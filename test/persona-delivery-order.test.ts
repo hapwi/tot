@@ -55,6 +55,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   let loseFactAcceptance = false;
   let dispatchGate: (() => Promise<void>) | undefined;
   let leadModel = "main-chat-model";
+  let leadOptions: { id: string; value: string }[] | undefined;
   let projectionReads = 0;
   const projectThreads = new Map<
     string,
@@ -85,13 +86,23 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       projectId: "scratch",
       selection: {},
     }),
-    modelSelection: () => ({ instanceId: "codex", model: leadModel }),
+    modelSelection: () => ({ instanceId: "codex", model: leadModel, ...(leadOptions ? { options: leadOptions } : {}) }),
     composerCatalog: () => ({
       providers: [
         {
           providerInstanceId: "codex",
           canRunChildTask: true,
-          models: [{ id: "sol" }],
+          models: [{ id: "sol", options: [
+            { id: "reasoningEffort", type: "select", options: [{ id: "medium" }, { id: "high" }] },
+            { id: "mode", type: "select", options: [{ id: "full-access" }] },
+          ] }],
+        },
+        {
+          providerInstanceId: "antigravity",
+          canRunChildTask: true,
+          models: [{ id: "gemini-4-neon", options: [
+            { id: "thought_level", type: "select", options: [{ id: "low" }, { id: "high" }] },
+          ] }],
         },
       ],
     }),
@@ -187,8 +198,9 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     shellRequests,
     projectThreads,
     projectionReads: () => projectionReads,
-    changeLeadModel: (model: string) => {
+    changeLeadModel: (model: string, options?: typeof leadOptions) => {
       leadModel = model;
+      leadOptions = options;
     },
     interrupts,
     dispatches: () => dispatches,
@@ -337,28 +349,42 @@ test("project model choices stay local to their bot and Follow Tot tracks the cu
   const f = fixture(t);
   const calendar = ownedProjects(f);
   const shop = f.actAs.recipient("project:shop");
+  const send = async (bot: typeof calendar, id: string) => {
+    const result = await f.threads.send(bot.id, id, id, id, [], { projectConversation: true });
+    return { threadId: result.threadId, selection: f.messages.at(-1)?.modelSelection };
+  };
 
-  f.changeLeadModel("terra");
+  const inherited = { instanceId: "codex", model: "terra", options: [{ id: "reasoningEffort", value: "high" }] };
+  f.changeLeadModel("terra", inherited.options);
   assert.equal(f.threads.projectModel(calendar.id), null);
-  const first = await f.threads.send(calendar.id, "Inherited model", "cal1", "cal1");
-  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
-  const override = { providerId: "codex", modelId: "sol" };
-  assert.deepEqual(f.threads.setProjectModel(calendar.id, override), { model: override });
-  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...override, modelId: "unavailable" }), /available/);
-  assert.throws(() => f.threads.setProjectModel("reviewer", override), /registered project bot/);
+  const first = await send(calendar, "cal1");
+  assert.deepEqual(first.selection, inherited);
+
+  const neon = { providerId: "antigravity", modelId: "gemini-4-neon", options: { thought_level: "high" } };
+  const codex = { providerId: "codex", modelId: "sol", options: { reasoningEffort: "medium" } };
+  assert.deepEqual(f.threads.setProjectModel(calendar.id, neon), { model: neon });
+  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...neon, modelId: "unavailable" }), /available/);
+  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...neon, options: { thought_level: "invented" } }), /advertised/);
+  assert.throws(() => f.threads.setProjectModel(calendar.id, { ...codex, options: { mode: "full-access" } }), /advertised/);
+  assert.throws(() => f.threads.setProjectModel("reviewer", neon), /registered project bot/);
   f.restart();
-  const next = await f.threads.send(calendar.id, "Use my project model", "cal2", "cal2");
-  assert.equal(next.threadId, first.threadId);
-  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "sol", options: [] });
+  assert.deepEqual(await send(calendar, "cal2"), {
+    threadId: first.threadId,
+    selection: { instanceId: "antigravity", model: "gemini-4-neon", options: [{ id: "thought_level", value: "high" }] },
+  });
+  assert.deepEqual((await send(shop, "shop1")).selection, inherited);
 
-  await f.threads.send(shop.id, "Keep following Tot", "shop1", "shop1");
-  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
+  f.threads.setProjectModel(calendar.id, codex);
+  assert.deepEqual((await send(calendar, "cal3")).selection, {
+    instanceId: "codex", model: "sol", options: [{ id: "reasoningEffort", value: "medium" }],
+  });
 
-  f.store.set("preferences", { projectBotModel: override });
+  f.store.set("preferences", { projectBotModel: { providerId: "codex", modelId: "sol" } });
   assert.deepEqual(f.threads.setProjectModel(calendar.id, null), { model: null });
-  await f.threads.send(calendar.id, "Follow Tot again", "cal3", "cal3");
-  assert.deepEqual(f.messages.at(-1)?.modelSelection, { instanceId: "codex", model: "terra" });
-  assert.deepEqual(f.threads.projectModel(shop.id), override);
+  f.changeLeadModel("sol", [{ id: "reasoningEffort", value: "high" }]);
+  f.restart();
+  assert.deepEqual((await send(calendar, "cal4")).selection, { ...inherited, model: "sol" });
+  assert.deepEqual(f.threads.projectModel(shop.id), { providerId: "codex", modelId: "sol" });
 });
 
 test("a late stopped specialist handoff keeps the original persona request until one final result", async (t) => {

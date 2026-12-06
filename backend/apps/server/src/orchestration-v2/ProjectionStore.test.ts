@@ -1398,6 +1398,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(recovered.sourceItemId, "worker-retry");
       assert.equal(recovered.position, retrying.position);
       assert.equal(recovered.item.status, "completed");
+      const nativeItemRef = { driver: "codex", nativeId: "reasoning-blob", strength: "strong" };
+      const reasonId = (stream: string) => "turn-item:provider:codex:native-item:" +
+        encodeURIComponent(JSON.stringify(["turn", nativeItemRef.nativeId, stream, 0]));
+      yield* put(reasonId("summary"), 170, {
+        type: "reasoning", nativeItemRef, status: "running", text: "Checking row order.", streaming: true,
+      });
+      yield* put(reasonId("content"), 171, {
+        type: "reasoning", nativeItemRef, text: "Private reasoning fixture", streaming: false,
+      });
+      yield* put("worker-checkpoint", 172, {
+        type: "system_notice", status: "completed", message: "Checkpoint saved.",
+      });
+      const reasoningPage = yield* recent();
+      assert.deepEqual(reasoningPage.items.map(({ item }) => item.type), ["reasoning", "system_notice"]);
+      const detail = (id: string) => store.getTimelinePage(threadId, {
+        view: "worker-progress", workerDetail: true, itemId: TurnItemId.make(id), limit: 1,
+      });
+      assert.lengthOf((yield* detail(reasonId("content"))).items, 0);
+      assert.equal((yield* detail(reasonId("summary"))).items[0]?.item.status, "running");
+      yield* put(reasonId("summary"), 170, {
+        type: "reasoning", nativeItemRef, status: "completed", text: "Confirmed the item order.", streaming: false,
+      });
+      const reopened = (yield* recent()).items[0]!;
+      assert.equal(reopened.position, reasoningPage.items[0]?.position);
+      assert.equal(reopened.item.type === "reasoning" ? reopened.item.text : undefined, "Confirmed the item order.");
       const messages = yield* store.getTimelinePage(threadId, { view: "messages", recent: true, limit: 10 });
       assert.notInclude(messages.items.map((row) => row.sourceItemId), "worker-retry");
     }),

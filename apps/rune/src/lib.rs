@@ -146,7 +146,7 @@ struct TranscriptOpening {
     position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
-    cached_project: bool,
+    cached: bool,
     previewed: bool,
 }
 
@@ -155,7 +155,7 @@ impl TranscriptOpening {
         Self {
             position, check_unread,
             expires: std::time::Instant::now() + Duration::from_secs(8),
-            cached_project: false, previewed: false,
+            cached: false, previewed: false,
         }
     }
 }
@@ -263,7 +263,7 @@ struct State {
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
     attention: in_flight::Attention,
-    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
+    project_model_save: Latest<(String, bool, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
@@ -901,6 +901,7 @@ impl State {
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
+        let cached_project = opening.cached && matches!(self.page, Page::Project(_));
         if !self.history_loaded && (matches!(self.history_error, Some(HistoryNotice::Reconnecting))
             || self.history_error.is_none() && !matches!(self.target(), History::Empty | History::Unavailable))
         {
@@ -925,7 +926,7 @@ impl State {
                     && self.history_loaded && !self.worker_history_cached;
                 if !opening.previewed
                     && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
-                    && (fresh_worker || opening.cached_project
+                    && (fresh_worker || cached_project
                         && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after))) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
@@ -947,7 +948,7 @@ impl State {
                 && opening.position.is_none() && self.unread_visit.is_none()
                 && self.messages.len() >= 32,
         );
-        if opening.cached_project && !opening.previewed { tx.instant(); }
+        if cached_project && !opening.previewed { tx.instant(); }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
                 opening.position.as_ref().is_none_or(|saved| {
@@ -959,6 +960,9 @@ impl State {
             if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
                 tx.scroll_key_to("unread-divider", 16.);
             } else {
+                if opening.cached && !opening.previewed && !self.embedded && self.page == Page::Main {
+                    tx.instant();
+                }
                 self.restore_transcript(opening.position.as_ref(), tx);
             }
         }
@@ -1371,7 +1375,7 @@ impl State {
             self.history = cached.job;
             self.away_from_latest = cached.position.is_some();
             let mut opening = TranscriptOpening::new(cached.position, true);
-            opening.cached_project = cached.loaded && matches!(self.page, Page::Project(_));
+            opening.cached = cached.loaded;
             self.transcript_opening = Some(opening);
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
@@ -2120,6 +2124,22 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if let Some(detail) = s.worker_log.poll_detail() {
+        match detail {
+            Ok(updated) => {
+                if updated && s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+                    tx.keep_on_screen(row.as_str());
+                }
+                changed |= updated;
+            }
+            Err(error) => {
+                s.clear_thread_history();
+                s.history_error = Some(HistoryNotice::Failed(error.message()));
+                tx.instant();
+                changed = true;
+            }
+        }
+    }
     if let Some((owner, mark)) = s.loading_mark.take() {
         s.cache_mark(owner, mark);
         s.load_next_mark();
@@ -2407,14 +2427,27 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if activity_visible && !s.worker_log.initialized && !s.worker_log.pending()
         && let Page::Worker { thread, .. } = &s.page {
         s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        s.worker_log.next_refresh = now + 2.;
         changed = true;
     }
-    if now >= s.next_read {
+    let mut live_activity = false;
+    if activity_visible && let Page::Worker { thread, .. } = &s.page {
         let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));
-        let refreshing_activity = s.worker_log.running || running;
-        if !s.away_from_latest && !s.worker_log.pending() {
-            s.worker_log.running = running;
+        let active_detail = s.worker_log.detail_is_active(&s.messages, &s.older_messages);
+        if let Some(active) = active_detail {
+            s.worker_log.update_detail(&s.host, thread, active, now, s.wake.clone());
         }
+        live_activity = running || s.worker_log.running || active_detail == Some(true);
+        if live_activity && s.worker_log.initialized && !s.worker_log.pending()
+            && (s.worker_log.before.is_none() || s.worker_log.error.is_none())
+            && now >= s.worker_log.next_refresh
+        {
+            s.worker_log.running = running;
+            s.worker_log.next_refresh = now + if s.worker_log.error.is_some() { 5. } else { 2. };
+            s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        }
+    }
+    if now >= s.next_read {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
@@ -2422,11 +2455,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // history read can suppress new text until that slower read finishes.
         if !s.history_pending() && !scoped_history_live {
             s.load();
-        }
-        if activity_visible && !s.away_from_latest && refreshing_activity
-            && s.worker_log.initialized && s.worker_log.error.is_none()
-            && let Page::Worker { thread, .. } = &s.page {
-            s.worker_log.load(&s.host, thread, None, s.wake.clone());
         }
         s.decisions.refresh_if_idle();
         s.activity.refresh_coordinator_if_idle(&s.host);
@@ -2521,6 +2549,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_wake = next_wake.min(Duration::from_secs_f64((at - now).max(0.)));
     }
     if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
+    if live_activity { next_wake = next_wake.min(Duration::from_secs(1)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
     }

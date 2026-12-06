@@ -18,6 +18,7 @@ import {
 } from "@/components/icons";
 
 import { getJson, post, relativeTime, type Preferences } from "@/lib/api";
+import { effortOption } from "../../../src/shared/reasoning-effort";
 import { settingsSources, useSetting } from "@/lib/settings-data";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
@@ -1093,47 +1094,77 @@ function ProjectBotModelSetting({ state, save }: { state: Meta; save: SavePrefer
         providerId: provider.providerInstanceId,
         modelId: model.id,
         label: `${provider.displayName ?? provider.providerInstanceId} · ${model.label ?? model.id}`,
+        reasoning: effortOption(model),
       })),
     );
   const key = (choice: Pick<(typeof choices)[number], "providerId" | "modelId">) =>
     JSON.stringify([choice.providerId, choice.modelId]);
   const value = selected ? key(selected) : "follow-tot";
-  const unavailable = selected && !choices.some((choice) => key(choice) === value);
+  const activeChoice = choices.find((choice) => key(choice) === value);
+  const reasoning = activeChoice?.reasoning;
+  const effort = reasoning && selected?.options?.[reasoning.id];
   return (
-    <SettingsRow
-      title={<label htmlFor="project-bot-model">Project bot model</label>}
-      description="Applies to new project bot turns. Follow Tot uses the lead model."
-      control={
-        <Select
-          value={value}
-          onValueChange={(next) => {
-            const choice = choices.find((item) => key(item) === next);
-            if (next === "follow-tot") void save({ projectBotModel: null });
-            else if (choice)
-              void save({
-                projectBotModel: { providerId: choice.providerId, modelId: choice.modelId },
-              });
-          }}
-        >
-          <SelectTrigger id="project-bot-model" className="w-56">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="follow-tot">Follow Tot</SelectItem>
-            {unavailable && (
-              <SelectItem value={value} disabled>
-                {selected.modelId} (unavailable)
-              </SelectItem>
-            )}
-            {choices.map((choice) => (
-              <SelectItem key={key(choice)} value={key(choice)}>
-                {choice.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      }
-    />
+    <>
+      <SettingsRow
+        title={<label htmlFor="project-bot-model">Project bot model</label>}
+        description="Applies to new project bot turns. Follow Tot uses the lead model."
+        control={
+          <Select
+            value={value}
+            onValueChange={(next) => {
+              const choice = choices.find((item) => key(item) === next);
+              if (next === "follow-tot") void save({ projectBotModel: null });
+              else if (choice)
+                void save({
+                  projectBotModel: { providerId: choice.providerId, modelId: choice.modelId },
+                });
+            }}
+          >
+            <SelectTrigger id="project-bot-model" className="w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="follow-tot">Follow Tot</SelectItem>
+              {selected && !activeChoice && (
+                <SelectItem value={value} disabled>
+                  {selected.modelId} (unavailable)
+                </SelectItem>
+              )}
+              {choices.map((choice) => (
+                <SelectItem key={key(choice)} value={key(choice)}>
+                  {choice.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        }
+      />
+      {selected && reasoning && (
+        <SettingsRow
+          title={<label htmlFor="project-bot-reasoning">{reasoning.label}</label>}
+          description="Default for project bots without their own model settings."
+          control={
+            <Select
+              value={reasoning.options.some((choice) => choice.id === effort) ? effort : ""}
+              onValueChange={(id) => void save({
+                projectBotModel: { ...selected, options: { [reasoning.id]: id } },
+              })}
+            >
+              <SelectTrigger id="project-bot-reasoning" className="w-56">
+                <SelectValue placeholder="Provider default" />
+              </SelectTrigger>
+              <SelectContent>
+                {reasoning.options.map((choice) => (
+                  <SelectItem key={choice.id} value={choice.id}>
+                    {choice.label ?? choice.id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+        />
+      )}
+    </>
   );
 }
 

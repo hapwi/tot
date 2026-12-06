@@ -1,4 +1,4 @@
-import { isWorkerProgressItem, workerProgressDescription } from "../orchestration-v2/workerProgress.ts";
+import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
@@ -885,6 +885,7 @@ function senderTitle(text: string | null) {
 
 function timelineItem(input: {
   readonly workerProgress?: boolean;
+  readonly workerDetail?: boolean;
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
@@ -908,6 +909,8 @@ function timelineItem(input: {
   const item = input.row.item;
   const senderId = item.type === "user_message" ? recordedSender(message) : undefined;
   const progress = input.workerProgress && workerProgressDescription(item);
+  const detail = progress && input.workerDetail && input.row.visibility === "local"
+    ? workerProgressDetail(item) : undefined;
   const raw = input.workerProgress && messageId === null ? (progress ? progress.detail : null) : turnItemText(item);
   const explicitProjectReply = item.type === "assistant_message" && input.projectCoordination &&
     raw?.startsWith(PROJECT_UPDATE_PREFIX);
@@ -941,6 +944,7 @@ function timelineItem(input: {
     status: progress ? progress.status : item.status,
     title: input.workerProgress ? (progress ? progress.title : null) : input.row.item.title,
     ...(progress ? { workerProgress: true as const, ...(progress.context ? { workerContext: progress.context } : {}) } : {}),
+    ...(detail ? { workerDetail: detail } : {}),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     ...(input.row.item.type === "assistant_message" ? { streaming: input.row.item.streaming } : {}),
@@ -2722,6 +2726,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const view = input.view ?? "messages";
         const workerView = view === "worker-progress" || view === "worker-messages";
+        if (input.workerDetail && (scope.thread !== undefined || view !== "worker-progress" ||
+            input.itemId === undefined || input.attemptRunId !== undefined))
+          return yield* failure("invalid_request", "Choose one worker activity item in the client.");
         const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
         const { parent, target, shell, runCount } = yield* loadReadableThread(
           scope,
@@ -2760,10 +2767,13 @@ const make = Effect.gen(function* () {
             ...(input.beforeItemId === undefined ? {} : { beforeItemId: input.beforeItemId }),
             limit,
             view,
+            ...(input.workerDetail ? { workerDetail: true as const } : {}),
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
           })
           .pipe(Effect.mapError(threadManagementFailure));
-        const page = view === "worker-progress" ? timeline.items.filter(isWorkerProgressItem) : timeline.items;
+        const page = view === "worker-progress" ? timeline.items.filter((row) =>
+          isWorkerProgressItem(row) && (!input.workerDetail || row.visibility === "local" &&
+            row.sourceThreadId === input.threadId && workerProgressDescription(row.item) !== null)) : timeline.items;
         const mergeNotices = view === "project-conversation"
           ? page.flatMap(({ item }) => isMergeNotice(item) ? [item] : [])
           : [];
@@ -2977,6 +2987,7 @@ const make = Effect.gen(function* () {
             return timelineItem({
               row,
               workerProgress: workerView,
+              ...(input.workerDetail ? { workerDetail: true } : {}),
               ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,

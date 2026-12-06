@@ -1411,6 +1411,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("reasoning"),
+    workerReasoning: Schema.optional(Schema.Literals(["summary", "thinking"])),
     text: Schema.String,
     streaming: Schema.Boolean,
   }),
@@ -2173,6 +2174,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("reasoning"),
+    workerReasoning: Schema.optional(Schema.Literals(["summary", "thinking"])),
     text: Schema.String,
     streaming: Schema.Boolean,
   }),

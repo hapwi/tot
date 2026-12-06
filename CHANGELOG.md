@@ -5,9 +5,13 @@
 ### Chat
 
 - Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+- Project bots can use a model’s advertised reasoning or thinking level, including Antigravity models that report one. Follow Tot still inherits the lead model and its settings.
 
 ### Desktop
 
+- Queued worker messages in the native window use a compact, aligned layout with properly sized Cancel controls while keeping previews readable and touch targets accessible.
+- Rune worker threads show expandable live activity with clearer command, tool, failure and provider reasoning details where available. Earlier work stays in the timeline.
+- Returning to Tot chat from a project no longer scrolls older text into view as the conversation opens.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging

@@ -1295,6 +1295,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               completedAt,
               updatedAt: emittedAt,
               type: "reasoning",
+              workerReasoning: "thinking",
               text: part.text,
               streaming: !isCompleted,
             },

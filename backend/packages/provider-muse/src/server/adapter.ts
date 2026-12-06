@@ -749,7 +749,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           yield* emit({ type: "message.updated", driver: MUSE_PROVIDER, message });
           turnItem = { ...base, type: "assistant_message", messageId, text, streaming };
         } else if (item.kind === "reasoning") {
-          turnItem = { ...base, type: "reasoning", text, streaming };
+          turnItem = { ...base, type: "reasoning", workerReasoning: "thinking", text, streaming };
         } else if (item.kind === "compaction") {
           turnItem = {
             ...base,

@@ -106,6 +106,12 @@ function simpleRgArguments(args: string[]): { flags: string[]; paths: string[] }
 
 function pathOperand(path: string): string {
   if (knownDirs.has(path.replace(/\/$/u, ""))) return path;
+  const parts = path.replace(/^\.\//u, "").replace(/\/$/u, "").split("/");
+  if (parts.length > 1 && path.length <= 160 && knownDirs.has(parts[0]!) &&
+      parts.every((part) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,47}$/u.test(part) &&
+        !/[a-f\d]{16,}/iu.test(part)) &&
+      !privatePath.test(path) && !keyLikePath.test(path) &&
+      (workerFileName(path) !== undefined || parts.every((part) => !part.includes(".")))) return path;
   return workerFileName(path) ?? "…";
 }
 
@@ -125,6 +131,7 @@ function commandLine(words: string[]): { title: string; preview: string; simpleR
     rg.flags.slice(0, 6).forEach(add);
     if (rg.flags.length > 6) add("…");
     rg.paths.slice(0, 3).map(pathOperand).forEach(add);
+    if (rg.paths.length > 3) add("…");
   } else {
     let action = 0;
     let acceptPaths = fileOperands.has(name);
@@ -135,7 +142,7 @@ function commandLine(words: string[]): { title: string; preview: string; simpleR
       if (preview.at(-1) === "run" && checkActions.has(args[action] ?? "")) add(args[action++]!);
     }
     for (const arg of args.slice(action, action + 6)) {
-      if ((name === "git" && ["--short", "--branch", "--stat", "--oneline", "--name-only", "--check"].includes(arg)) ||
+      if ((name === "git" && ["--short", "--branch", "--stat", "--oneline", "--name-only", "--check", "--porcelain", "--porcelain=v1", "--show-toplevel"].includes(arg)) ||
           (name === "node" && ["--test", "--check", "-e", "--eval", "--input-type=module"].includes(arg)) ||
           (checkPrograms.has(name) && ["--locked", "--offline", "--no-run", "--watch", "--run"].includes(arg)) ||
           (["python", "python3", "ruby", "sh", "bash", "zsh"].includes(name) && ["-c", "-e", "-lc"].includes(arg))) {
@@ -152,7 +159,7 @@ function commandLine(words: string[]): { title: string; preview: string; simpleR
   return { title, preview: preview.join(" "), simpleRg: rg !== undefined };
 }
 
-export function workerCommand(input: unknown): { title: string; preview?: string; simpleRg: boolean } {
+export function workerCommand(input: unknown): { title: string; preview?: string; simpleRg: boolean; inputHidden?: true; outputAllowed?: true } {
   const command = typeof input === "string" ? input
     : typeof input === "object" && input !== null && "command" in input && typeof input.command === "string"
       ? input.command
@@ -162,7 +169,7 @@ export function workerCommand(input: unknown): { title: string; preview?: string
   if (!segments) {
     const lead = /^[A-Za-z0-9_/.-]+(?=[ \t]|$)/u.exec(unwrapped(command.slice(0, 4096).trim()))?.[0];
     const line = commandLine(lead ? [lead] : []);
-    return { title: line.title, ...(line.preview !== "…" ? { preview: `${line.preview} …` } : {}), simpleRg: false };
+    return { title: line.title, ...(line.preview !== "…" ? { preview: `${line.preview} …` } : {}), simpleRg: false, inputHidden: true };
   }
   const lines = segments.map(({ words }) => commandLine(words));
   const first = lines[0]!;
@@ -173,5 +180,17 @@ export function workerCommand(input: unknown): { title: string; preview?: string
     title: lines.length === 1 ? first.title : "Command",
     ...(preview !== "…" ? { preview: preview.length <= 200 ? preview : `${preview.slice(0, 197)}…` } : {}),
     simpleRg: lines.length === 1 && first.simpleRg,
+    ...(preview.includes("…") || preview.length > 200 || segments.some(({ words }, index) => {
+      const safe = lines[index]!.preview.split(" ");
+      return words.slice(1).some((word, offset) => safe[offset + 1] !== word);
+    }) ? { inputHidden: true as const } : {}),
+    ...(segments.every(({ words }) => {
+      const [program = "", action] = words;
+      const name = program.replace(/^(?:\/usr)?\/bin\//u, "");
+      return name === "git" && (action === "status" || action === "diff" && words.includes("--check")) ||
+        checkPrograms.has(name) && (action === "test" || action === "check" ||
+          action === "run" && (words[2] === "test" || words[2] === "check")) ||
+        name === "node" && action === "--test";
+    }) && !preview.includes("…") ? { outputAllowed: true as const } : {}),
   };
 }

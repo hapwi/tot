@@ -63,7 +63,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeAntigravityAdapterV2 } from "../../orchestration-v2/Adapters/AntigravityAdapterV2.ts";
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
-import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { buildAntigravityModelsFromSession, makeAntigravityProvider } from "../AntigravityProvider.ts";
 import { readAntigravityCliQuota } from "../antigravityUsageLimits.ts";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
@@ -485,17 +485,36 @@ export const AntigravityDriver: ProviderDriver<
 
       const publishCatalog = (
         started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
-        runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "getEvents" | "drainEvents">,
+        runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"],
+          "getEvents" | "drainEvents" | "getConfigOptions" | "setModel">,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
-          yield* provider.onSessionStarted(started);
+          const startupOptions = yield* runtime.getConfigOptions;
+          const setup = startupOptions.length
+            ? { ...started.sessionSetupResult, configOptions: startupOptions }
+            : started.sessionSetupResult;
+          const initialModels = buildAntigravityModelsFromSession(setup);
+          let models = initialModels;
+          // Antigravity reports thinking choices for the selected model only. As in T3 Code
+          // (MIT), sample each model in the disposable session without sending a prompt.
+          for (const model of initialModels) {
+            if (model.isDefault) continue;
+            const switched = yield* runtime.setModel(model.slug).pipe(Effect.option);
+            if (Option.isNone(switched)) continue;
+            const configOptions = yield* runtime.getConfigOptions;
+            const reported = buildAntigravityModelsFromSession({ configOptions })
+              .find((entry) => entry.isDefault && entry.slug === model.slug);
+            if (reported) {
+              models = models.map((entry) => entry.slug === model.slug
+                ? { ...entry, capabilities: reported.capabilities }
+                : entry);
+            }
+          }
+          yield* provider.onSessionStarted({ ...started, sessionSetupResult: setup }, undefined, models);
           yield* authFlow.onSignedInElsewhere;
           yield* Stream.runForEach(runtime.getEvents(), (event) => {
             if (event._tag === "EventStreamBarrier") {
               return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
-            }
-            if (event._tag === "ConfigOptionsUpdated") {
-              return provider.onConfigOptionsUpdated(event.configOptions);
             }
             return event._tag === "AvailableCommandsUpdated"
               ? provider.onAvailableCommands(event.availableCommands)

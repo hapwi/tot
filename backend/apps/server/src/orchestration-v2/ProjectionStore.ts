@@ -391,6 +391,7 @@ export interface ProjectionTimelinePageOptions {
   readonly beforeItemId?: TurnItemId;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
+  readonly workerDetail?: true;
   readonly view?: "messages" | "activity" | "project-conversation" | "worker-progress" | "worker-messages";
   readonly limit: number;
 }
@@ -5598,6 +5599,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readonly createdBy?: "user" | "agent" | "system";
       readonly messageId?: MessageId;
       readonly toolName?: string;
+      readonly workerReasoning?: "summary" | "thinking";
+      readonly privateNotice?: boolean;
       readonly nativeItemRef?: Pick<NonNullable<OrchestrationV2TurnItem["nativeItemRef"]>, "driver" | "nativeId">;
     };
     type TimelineIndexRow = {
@@ -5638,16 +5641,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           tool_name: string | null;
           native_driver: ProviderDriverKind | null;
           native_id: string | null;
+          worker_reasoning: "summary" | "thinking" | null;
+          private_notice: number | null;
         }>`SELECT turn_item_id, ordinal, run_id, node_id, type,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
           CASE WHEN type IN ('user_message', 'assistant_message') THEN json_extract(payload_json, '$.messageId') END AS message_id,
           CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'dynamic_tool'
             THEN json_extract(payload_json, '$.toolName') END AS tool_name,
-          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type IN ('assistant_message', 'reasoning')
             THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
-          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'assistant_message'
-            THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type IN ('assistant_message', 'reasoning')
+            THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'reasoning'
+            THEN json_extract(payload_json, '$.workerReasoning') END AS worker_reasoning,
+          CASE WHEN ${workerProgress ? 1 : 0} = 1 AND type = 'notification'
+            THEN json_extract(payload_json, '$.projectUpdate') IN ('note', 'coordination') END AS private_notice
         FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}
         ORDER BY ordinal ASC, turn_item_id ASC`;
         const items: Array<TimelineIndexItem> = rows.map((row) => ({
@@ -5660,6 +5669,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
           ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
           ...(row.tool_name === null ? {} : { toolName: row.tool_name }),
+          ...(row.worker_reasoning === null ? {} : { workerReasoning: row.worker_reasoning }),
+          ...(row.private_notice ? { privateNotice: true } : {}),
           ...(row.native_driver === null || row.native_id === null ? {} : {
             nativeItemRef: { driver: row.native_driver, nativeId: row.native_id },
           }),
@@ -6447,15 +6458,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           tool_name: string | null;
           native_driver: ProviderDriverKind | null;
           native_id: string | null;
+          worker_reasoning: "summary" | "thinking" | null;
+          private_notice: number | null;
         };
         const readIndex = (skip: number, limit: number, cursor?: LocalIndexRow) => sql<LocalIndexRow>`
           SELECT turn_item_id, ordinal, type,
             ${worker || workerMessages ? sql`
             CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
             CASE WHEN type = 'dynamic_tool' THEN json_extract(payload_json, '$.toolName') END AS tool_name,
-            CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
-            CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id
-            ` : sql`NULL AS created_by, NULL AS tool_name, NULL AS native_driver, NULL AS native_id`}
+            CASE WHEN type = 'assistant_message' OR (${worker ? 1 : 0} = 1 AND type = 'reasoning')
+              THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
+            CASE WHEN type = 'assistant_message' OR (${worker ? 1 : 0} = 1 AND type = 'reasoning')
+              THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id,
+            CASE WHEN ${worker ? 1 : 0} = 1 AND type = 'reasoning'
+              THEN json_extract(payload_json, '$.workerReasoning') END AS worker_reasoning,
+            CASE WHEN ${worker ? 1 : 0} = 1 AND type = 'notification'
+              THEN json_extract(payload_json, '$.projectUpdate') IN ('note', 'coordination') END AS private_notice
+            ` : sql`NULL AS created_by, NULL AS tool_name, NULL AS native_driver, NULL AS native_id,
+              NULL AS worker_reasoning, NULL AS private_notice`}
           FROM ${source} WHERE thread_id = ${threadId} ${messageCandidates}
           ${cursor ? sql`AND (ordinal, turn_item_id) ${descending ? sql`<` : sql`>`} (${cursor.ordinal}, ${cursor.turn_item_id})` : sql``}
           ORDER BY ordinal ${order}, turn_item_id ${order} LIMIT ${limit} OFFSET ${skip}`;
@@ -6482,6 +6502,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 id, threadId, type: raw.type, runId: null, nodeId: null,
                 ...(raw.created_by === null ? {} : { createdBy: raw.created_by }),
                 ...(raw.tool_name === null ? {} : { toolName: raw.tool_name }),
+                ...(raw.worker_reasoning === null ? {} : { workerReasoning: raw.worker_reasoning }),
+                ...(raw.private_notice ? { privateNotice: true } : {}),
                 ...(raw.native_driver === null || raw.native_id === null ? {} : {
                   nativeItemRef: { driver: raw.native_driver, nativeId: raw.native_id },
                 }),
@@ -6520,6 +6542,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 totalItems: local.totalItems, hasMore: local.hasMore,
                 ...(yield* materializeTimelinePage(threadId, local.page, local.earlierConversation)),
               };
+            }
+            if (options.workerDetail && options.itemId !== undefined && options.view === "worker-progress") {
+              const { thread } = yield* getThreadRecords(threadId, []);
+              if (thread.forkedFrom?.type !== "run" && !(yield* hasHiddenLocalTimelineRows(threadId))) {
+                const item = yield* getTurnItem({ threadId, itemId: options.itemId });
+                const exact = item && {
+                  sourceThreadId: threadId, sourceItemId: item.id, item, visibility: "local" as const,
+                };
+                const [counts] = yield* sql<{ total: number; position: number }>`
+                  SELECT COUNT(*) AS total,
+                    COUNT(*) FILTER (WHERE (ordinal, turn_item_id) < (${item?.ordinal ?? 0}, ${options.itemId})) AS position
+                  FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
+                return {
+                  totalItems: counts?.total ?? 0, hasMore: false,
+                  items: exact && isWorkerProgressItem(exact)
+                    ? [{ ...exact, position: counts?.position ?? 0, workerOrder: exact.item.ordinal }] : [],
+                };
+              }
             }
             const workerMessages = options.view === "worker-messages";
             const index = yield* readTimelineIndex(threadId, new Set(), options.view === "worker-progress" || workerMessages);
