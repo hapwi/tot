@@ -4,6 +4,8 @@
 
 ### Desktop
 
+- Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
+- Mini Chat keeps your reading position when you hide or minimize it and reopen it.
 - Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
 - Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.

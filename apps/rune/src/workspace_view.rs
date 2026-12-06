@@ -2612,6 +2612,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.away_from_latest = !at;
             changed
         });
+    if mini && s.transcript_opening.is_none() && let Some(position) = s.saved_transcript_position() {
+        transcript = transcript.on_mount(move |s: &mut State, tx| s.restore_transcript(Some(&position), tx));
+    }
 
     let assistant = if in_worker {
         worker.map(|w| w.name()).unwrap_or("Worker")
