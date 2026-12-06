@@ -6,6 +6,10 @@
 
 - If your Tot host still uses an older system service, choose **Set up this computer** to move it under the app and keep the same host data and device connections.
 
+### Chat and work
+
+- Open project, persona, and worker conversations pick up the first update after a quiet period sooner on connected devices.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
