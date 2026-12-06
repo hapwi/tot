@@ -8,6 +8,7 @@
 - Use the refresh icon in the Project changes popover and in Settings → Projects.
 - Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
 - Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.
+- When both desktop versions support host handoff, the verified new local host keeps running as Tot reopens. Interrupted work no longer has to resume twice.
 
 ### Development and packaging
 
