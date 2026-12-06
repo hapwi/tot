@@ -214,7 +214,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
     const usageLimits =
       initialized !== undefined &&
-      before.draft.auth.status !== "unauthenticated" &&
+      before.draft.auth.status === "authenticated" &&
       options.probeUsage
         ? yield* options.probeUsage
         : undefined;
