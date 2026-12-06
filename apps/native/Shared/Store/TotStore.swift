@@ -221,6 +221,7 @@ final class TotStore {
             ]]
         }
         if let activityCount {
+            unfinishedWork = []
             let workers = (0..<activityCount).map { index in
                 ActivityWorker(threadId: "fixture-worker-\(index)", rootThreadId: index == 0 ? "fixture-project" : "fixture",
                                title: index == 0 ? "Check the iPhone layout" : "Review the export")
