@@ -11,7 +11,6 @@ mod dictation;
 mod desktop_surfaces;
 mod host;
 mod in_flight;
-mod groups;
 mod host_quit;
 mod hugeicons;
 mod icons;
@@ -249,7 +248,6 @@ struct State {
     in_flight: bool,
     show_flight_inspector: bool,
     show_personas: bool,
-    groups: groups::Groups,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
@@ -1236,7 +1234,6 @@ impl State {
         self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
@@ -1790,7 +1787,6 @@ impl State {
         self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -1880,8 +1876,6 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
-        } else if self.groups.open {
-            self.groups.back();
         } else if self.show_personas {
             self.show_personas = false;
         } else if self.in_flight {
@@ -1926,7 +1920,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && !s.groups.open && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
         return true;
@@ -2009,7 +2003,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);
-    changed |= groups::poll(s, now);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2575,7 +2568,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
-    if let Some(d) = s.groups.wake_delay(now) { next_wake = next_wake.min(d); }
     if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
@@ -2647,7 +2639,6 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.surfaces.set_waker(w.clone());
     s.surfaces.startup_load();
     s.attention.set_waker(w.clone());
-    s.groups.set_waker(w.clone());
     s.decisions.set_waker(w.clone());
     s.decisions.refresh();
     s.activity.set_waker(w.clone());
@@ -2823,7 +2814,6 @@ impl State {
             in_flight: false,
             show_flight_inspector: false,
             show_personas: false,
-            groups: Default::default(),
             desktop_navigation: false,
             palette: Default::default(),
             visits: HashMap::new(),

@@ -1,4 +1,3 @@
-import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
 import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1100,12 +1099,11 @@ export function makeClaudeQueryOptions(input: {
   readonly allowDangerouslySkipPermissions?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection);
-  const group = isTotGroupThread(input.threadId);
   const {
     "permission-mode": launchArgPermissionMode,
     "dangerously-skip-permissions": launchArgSkipPermissions,
     ...extraArgs
-  } = group || input.settings === undefined ? {} : parseCliArgs(input.settings.launchArgs).flags;
+  } = input.settings === undefined ? {} : parseCliArgs(input.settings.launchArgs).flags;
   const requestThinkingSummaries =
     compiledSelection.settings.alwaysThinkingEnabled !== false &&
     extraArgs["thinking-display"] !== "omitted";
@@ -1116,7 +1114,7 @@ export function makeClaudeQueryOptions(input: {
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
   const projectLead = isTotProjectLead(input.threadId);
-  const selectedTools = group || projectLead && input.permissionMode !== "bypassPermissions" ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const selectedTools = projectLead && input.permissionMode !== "bypassPermissions" ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -1149,7 +1147,7 @@ export function makeClaudeQueryOptions(input: {
     model: compiledSelection.apiModelId,
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
     permissionMode:
-      group ? "default" : (launchArgPermissionMode as PermissionMode | null | undefined) ??
+      (launchArgPermissionMode as PermissionMode | null | undefined) ??
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
@@ -1162,11 +1160,10 @@ export function makeClaudeQueryOptions(input: {
         }),
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
-    ...(!group && input.allowedTools !== undefined ? { allowedTools: [...input.allowedTools] } : {}),
+    ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
     ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
-    ...(group ? { canUseTool: async () => ({ behavior: "deny" as const, message: "Group replies use shared chat only." }) }
-      : input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
-    ...(!group && input.allowDangerouslySkipPermissions === true
+    ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+    ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
       : {}),
     ...(requestThinkingSummaries
@@ -1191,7 +1188,7 @@ export function makeClaudeQueryOptions(input: {
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
     ...(input.environment === undefined ? {} : { env: input.environment }),
-    ...(!group && input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
+    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -1203,7 +1200,7 @@ export function makeClaudeQueryOptions(input: {
         }) + (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
-    ...(group || projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
+    ...(projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
       ? {
           settingSources: [...TOT_COORDINATOR_CLAUDE_ISOLATION.settingSources],
           strictMcpConfig: TOT_COORDINATOR_CLAUDE_ISOLATION.strictMcpConfig,
