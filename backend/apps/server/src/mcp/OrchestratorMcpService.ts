@@ -1091,26 +1091,49 @@ const make = Effect.gen(function* () {
       return { scope: threadScope, parent } as const;
     });
 
-  const projectWorkerEvidence = (
+  const projectWorkerEvidence = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
     excerpts: readonly string[],
-  ) =>
-    threadManagement.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: [runId],
+    continuation?: { inputMessageId: MessageId | null; worker: OrchestrationV2ThreadShell },
+  ) {
+    const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [id],
       messageRoles: ["user"],
-    }).pipe(
-      Effect.mapError(threadManagementFailure),
-      Effect.flatMap(({ messages }) => Effect.try({
-        try: () => workerUserEvidence(excerpts, messages
-          .filter((message) => message.createdBy === "user" && !message.notification &&
-            !message.delegatedCompletion && !message.scheduledTaskId)
-          .map((message) => message.context?.totProjectHandoff
-            ? message.context.totProjectHandoff.userEvidence ?? ""
-            : legacyProjectBotMessageText(message.text))),
-        catch: (error) => failure("invalid_request", errorMessage(error)),
-      })),
+    }).pipe(Effect.map((records) => records.messages), Effect.mapError(threadManagementFailure));
+    const messages = yield* readInputs(runId);
+    const userInputs = (inputs: OrchestrationV2ThreadProjection["messages"]) => inputs.filter(
+      (message) => message.createdBy === "user" && !message.notification &&
+        !message.delegatedCompletion && !message.scheduledTaskId,
     );
+    let verified = userInputs(messages);
+    if (!verified.length && continuation) {
+      const wake = messages.find((message) => message.id === continuation.inputMessageId &&
+        message.createdBy === "agent" && message.creationSource === "server");
+      const completion = wake?.delegatedCompletion;
+      const { worker } = continuation;
+      if (completion && completion.parentRunId !== runId && worker.latestRunId !== null) {
+        const { subagents } = yield* loadTasks(threadId, completion.taskIds);
+        const task = subagents.find((item) => completion.taskIds.includes(item.id) &&
+          item.origin === "app_owned" && item.threadId === threadId &&
+          item.runId === completion.parentRunId && item.childThreadId === worker.id &&
+          item.completionDelivery?.state !== "disposed");
+        if (task) {
+          const { runs } = yield* threadManagement.getThreadRecords(worker.id, ["runs"], {
+            runIds: [worker.latestRunId],
+          }).pipe(Effect.mapError(threadManagementFailure));
+          if (runs.some((run) => run.id === worker.latestRunId && run.delegatedTaskId === task.id))
+            verified = userInputs(yield* readInputs(completion.parentRunId));
+        }
+      }
+    }
+    return yield* Effect.try({
+      try: () => workerUserEvidence(excerpts, verified.map((message) => message.context?.totProjectHandoff
+        ? message.context.totProjectHandoff.userEvidence ?? ""
+        : legacyProjectBotMessageText(message.text))),
+      catch: (error) => failure("invalid_request", errorMessage(error)),
+    });
+  });
 
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
@@ -2909,7 +2932,10 @@ const make = Effect.gen(function* () {
               target.thread.projectId !== parent.thread.projectId)
             return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
           if (!(yield* threadManagement.hasReceipt(commandId)))
-            evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence);
+            evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence, {
+              inputMessageId: run.userMessageId,
+              worker: target.thread,
+            });
         }
         const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
         if (report?.update === "note" && workerTaskId !== undefined && parent) {

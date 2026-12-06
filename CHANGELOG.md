@@ -21,6 +21,7 @@ Candidate: 1.19.1
 
 ### Chat and work
 
+- Project bots can carry your original approval into the next step on the same worker after it reports completion.
 - Tot retries when worker status stops loading and shows when that status is unavailable. This does not pause or restart workers.
 - Project chat shows your message immediately without a delivery caption under it. Queued and held messages have a small status icon, and unconfirmed sends still offer Retry and Edit.
 - Open project chats avoid repeat history reads while their live feed is current. Read-only send checks no longer wait on the SQLite writer when a reader is available.
