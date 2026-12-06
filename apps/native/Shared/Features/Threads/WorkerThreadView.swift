@@ -63,9 +63,9 @@ struct WorkerThreadView: View {
     private var cacheEntry: WorkerThreadCache.Entry {
         WorkerThreadCache.Entry(items: items, page: page, before: before, after: after, expanded: expanded)
     }
-    private var projectRevisit: WorkerThreadCache.Entry? {
-        guard !loaded, channel?.projectId != nil, let api = store.api else { return nil }
-        return WorkerThreadCache.projectRevisit(cacheKey, api: api)
+    private var warmRevisit: WorkerThreadCache.Entry? {
+        guard !loaded, let api = store.api else { return nil }
+        return WorkerThreadCache.revisit(cacheKey, api: api)
     }
 
     // The reference is a navigation snapshot; the store's agent list is the live status.
@@ -130,7 +130,7 @@ struct WorkerThreadView: View {
                 .accessibilityHidden(!visible)
                 .animation(nil, value: visible)
             }
-            if (!loaded || !historyReady) && outgoing.isEmpty && !openedFromProjectCache && projectRevisit == nil {
+            if (!loaded || !historyReady) && outgoing.isEmpty && !openedFromProjectCache && warmRevisit == nil {
                 ProgressView("Loading conversation…")
                     .font(.tot(.subheadline))
                     .foregroundStyle(theme.mutedForeground)
@@ -142,7 +142,7 @@ struct WorkerThreadView: View {
         // The opened question shows expanded in the dock; the transcript keeps its own place.
         .onAppear {
             if let requestKey { dockFocus = requestKey }
-            if let cached = projectRevisit {
+            if let cached = warmRevisit {
                 openedFromProjectCache = true
                 restore(cached)
             }
@@ -195,13 +195,16 @@ struct WorkerThreadView: View {
         }
         .task(id: RefreshKey(scene: scenePhase, connection: store.api.map(ObjectIdentifier.init), thread: threadQuery)) {
             guard scenePhase == .active, let api = store.api else { return }
-            let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
+            let feed = api.threadRefreshes(
+                query: threadQuery,
+                projectConversation: WorkerThreadCache.isProjectConversation(worker),
+                working: { activelyUpdating }
+            )
             defer { feed.stop() }
             for await update in feed.updates {
                 if case .history(let page, let reset) = update, store.api === api {
                     if reading {
-                        let replacement = reset ?? (page.replacesTimeline(items) ? UUID() : nil)
-                        await reconcileUpdate(from: api, reset: replacement)
+                        await reconcileUpdate(from: api, delivered: page, reset: reset)
                     }
                     else { await read(delivered: page, reset: reset) }
                 } else if case .reload(let reset) = update {
@@ -215,13 +218,37 @@ struct WorkerThreadView: View {
         }
     }
 
-    private func reconcileUpdate(from api: BackendClient, reset: UUID? = nil) async {
+    private func reconcileUpdate(from api: BackendClient, delivered eventPage: WorkerTranscript.Page? = nil, reset: UUID? = nil) async {
         // Keep the dirty signal until a first read, earlier page, or expanded item finishes.
         while reading, !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !Task.isCancelled, store.api === api else { return }
-        await read(reset: reset)
+        if let eventPage, !historyAccessLost,
+           reset == nil || reset == appliedHistoryReset,
+           isCoveredByCurrentState(eventPage) {
+            return
+        }
+        await read(delivered: eventPage, reset: reset)
+    }
+
+    private func isCoveredByCurrentState(_ incoming: WorkerTranscript.Page) -> Bool {
+        guard loaded, !items.isEmpty,
+              let incomingLast = incoming.items.last?.position,
+              let currentLast = items.last?.position,
+              incomingLast <= currentLast else { return false }
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let itemsMatch = incoming.items.allSatisfy { item in
+            guard let existing = byID[item.id] else { return false }
+            return existing.position == item.position &&
+                existing.status == item.status &&
+                (existing.text == item.text || (item.nextTextOffset != nil && (existing.text?.hasPrefix(item.text ?? "") ?? false)))
+        }
+        guard itemsMatch else { return false }
+        if incomingLast < currentLast { return true }
+        return page?.thread == incoming.thread &&
+            page?.recentRuns == incoming.recentRuns &&
+            page?.artifacts == incoming.artifacts
     }
 
     // Rows are measured while hidden, then shown at the final offset in one paint.

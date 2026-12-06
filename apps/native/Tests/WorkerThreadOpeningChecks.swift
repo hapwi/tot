@@ -7,8 +7,10 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
     static let origin = "https://project-history.invalid"
     static let thread = "tot-project-bot:fixture"
     static let otherThread = "tot-project-bot:other"
+    static let workerThread = "thread:worker-1"
     static let environment = "fixture-host"
     static let currentCount = Mutex(count)
+    static let observedViews = Mutex<[String: [String?]]>([:])
     static let items: [[String: any Sendable]] = (0..<count + 24).map { index in
         let step = index % 8
         let type = step == 0 ? "user_message" : step == 7 ? "assistant_message" : "command_execution"
@@ -33,9 +35,11 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
         else if let after = value("afterPosition").flatMap(Int.init) {
             range = (after + 1)..<min(after + 1 + Self.windowSize, end)
         } else { range = 0..<0 }
+        let threadId = value("threadId") ?? ""
+        Self.observedViews.withLock { $0[threadId, default: []].append(value("view")) }
         let authorized = request.url?.path == "/api/agent" &&
             request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" &&
-            [Self.thread, Self.otherThread].contains(value("threadId") ?? "") &&
+            [Self.thread, Self.otherThread, Self.workerThread].contains(threadId) &&
             value("environmentId") == Self.environment
         let headers = ["X-Tot-Instance": "project-fixture"]
         let response = HTTPURLResponse(url: request.url!, statusCode: authorized ? 200 : 403,
@@ -204,6 +208,17 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
         WorkerThreadCache.forget(key(worker))
         precondition(WorkerThreadCache.projectRevisit(key(worker), api: api) == nil)
         precondition(WorkerThreadCache.projectRevisit(key(other), api: api) != nil)
+
+        let plainWorker = WorkerReference(threadId: Fixture.workerThread, environmentId: Fixture.environment, title: "Synthetic worker", status: "")
+        let workerPage = try await WorkerThreadCache.readPage(plainWorker, window: .recent, api: api)
+        WorkerThreadCache.store(Entry.opening(workerPage, cached: nil), key: key(plainWorker), persist: false, verifiedBy: api)
+        precondition(WorkerThreadCache.revisit(key(plainWorker), api: api) != nil)
+        precondition(WorkerThreadCache.revisit(key(plainWorker), api: replacedSession) == nil)
+        let views = Fixture.observedViews.withLock { $0 }
+        precondition(views[Fixture.thread]?.isEmpty == false && views[Fixture.thread]?.allSatisfy { $0 == "messages" } == true)
+        precondition(views[Fixture.otherThread]?.isEmpty == false && views[Fixture.otherThread]?.allSatisfy { $0 == "messages" } == true)
+        precondition(views[Fixture.workerThread] == [nil])
+        WorkerThreadCache.forget(key(plainWorker))
     }
 
     private struct FixturePage: Encodable {

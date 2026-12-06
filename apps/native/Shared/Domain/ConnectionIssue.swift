@@ -40,3 +40,90 @@ struct ConnectionIssue: Equatable {
         return Self(title: "Connection interrupted", guidance: "Tot will retry automatically. Your saved conversation and draft are retained.")
     }
 }
+
+struct HostUpdateTracker: Equatable, Sendable {
+    enum Source: Equatable, Sendable { case persisted, live }
+
+    struct Observation: Equatable, Sendable {
+        var clearPersisted = false
+        var persistRequest: BackendClient.HostUpdateNotice.Request?
+        var scheduleRefresh = false
+        var retrySocket = false
+    }
+
+    private(set) var current: BackendClient.HostUpdateNotice.Request?
+    private(set) var source: Source?
+    private(set) var settled: BackendClient.HostUpdateNotice.Request?
+    private(set) var needsSnapshot = false
+    private(set) var liveObserved = false
+
+    var restoring: Bool { current?.phase == .completed }
+
+    mutating func restorePersisted(_ request: BackendClient.HostUpdateNotice.Request?) {
+        current = request?.active == true ? request : nil
+        source = current != nil ? .persisted : nil
+        settled = nil
+        needsSnapshot = false
+        liveObserved = false
+    }
+
+    mutating func observe(_ notice: BackendClient.HostUpdateNotice, expectedInstanceId: String) -> Observation {
+        guard notice.instanceId == expectedInstanceId else { return Observation() }
+        liveObserved = true
+        if let request = notice.request, request.active {
+            if (request == current && source == .live) || request.matches(settled) {
+                return Observation()
+            }
+            current = request
+            source = .live
+            needsSnapshot = false
+            return Observation(persistRequest: request)
+        }
+        if let request = notice.request, request.phase == .completed, request.matches(current) {
+            guard request != current else { return Observation() }
+            settled = request
+            current = request
+            source = .live
+            needsSnapshot = true
+            return Observation(clearPersisted: true, scheduleRefresh: true, retrySocket: true)
+        }
+        if let request = notice.request { settled = request }
+        current = nil
+        source = nil
+        needsSnapshot = false
+        return Observation(clearPersisted: true)
+    }
+
+    mutating func clearStalePersistedIfUnconfirmed() -> Bool {
+        guard !liveObserved, source == .persisted else { return false }
+        current = nil
+        source = nil
+        needsSnapshot = false
+        return true
+    }
+
+    mutating func markSnapshotReceived(forUpdateID id: String) -> Bool {
+        guard restoring, current?.id == id else { return false }
+        needsSnapshot = false
+        return true
+    }
+
+    mutating func finishRestoreIfReady(restoredSnapshot: Bool, hostConnected: Bool,
+                                       projecting: Bool, conversationReady: Bool) -> Bool {
+        guard restoring, !needsSnapshot, !restoredSnapshot, hostConnected, !projecting, conversationReady else {
+            return false
+        }
+        current = nil
+        source = nil
+        return true
+    }
+
+    func title(phase: String) -> String? {
+        guard let update = current, phase != "Pairing required" else { return nil }
+        if update.phase == .completed { return "Restoring your conversation" }
+        guard update.active else { return nil }
+        if source == .live && update.phase == .installing { return "Updating your Tot host" }
+        if phase != "Connected" { return "Updating your Tot host" }
+        return nil
+    }
+}

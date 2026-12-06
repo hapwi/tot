@@ -6,7 +6,8 @@ private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let query = request.url?.query ?? ""
         let compact = query == "threadId=compact&updates=1&content=recent&delta=1"
-        let supported = compact || query == "threadId=project&environmentId=native&updates=1&content=recent&delta=1"
+        let projectMessages = query == "threadId=project-bot&environmentId=native&updates=1&content=recent&delta=1&view=messages"
+        let supported = compact || projectMessages || query == "threadId=project&environmentId=native&updates=1&content=recent&delta=1"
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         precondition(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
         let response = HTTPURLResponse(url: request.url!, statusCode: supported ? 200 : 501,
@@ -101,6 +102,14 @@ struct ProtocolChecks {
         check(await signals.next() != nil)
         live.stop()
         check(await signals.next() == nil)
+
+        let projectLive = api.threadRefreshes(query: "project-bot&environmentId=native", projectConversation: true, working: { false })
+        var projectSignals = projectLive.updates.makeAsyncIterator()
+        if case .history(let page, nil)? = await projectSignals.next() {
+            check(page.items.first?.id == "reply")
+        } else { check(false, "Project conversation live updates must request view=messages") }
+        projectLive.stop()
+        check(await projectSignals.next() == nil)
 
         let ordered = api.threadRefreshes(query: "compact", working: { false })
         defer { ordered.stop() }

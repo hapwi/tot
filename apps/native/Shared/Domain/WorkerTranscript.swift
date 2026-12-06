@@ -485,9 +485,18 @@ enum WorkerTranscript {
         return entry.value
     }
 
-    static func projectRevisit(_ key: String, api: BackendClient) -> Entry? {
+    static func isProjectConversation(_ worker: WorkerReference) -> Bool {
+        worker.threadId.hasPrefix("tot-project-bot:")
+    }
+
+    static func revisit(_ key: String, api: BackendClient) -> Entry? {
         guard let entry = memory[key], entry.verifiedBy === api else { return nil }
+        touch(key)
         return entry.value
+    }
+
+    static func projectRevisit(_ key: String, api: BackendClient) -> Entry? {
+        revisit(key, api: api)
     }
 
     static func forget(_ key: String) {
@@ -514,7 +523,8 @@ enum WorkerTranscript {
         let host = ObjectIdentifier(api)
         let cacheKey = key(instance: instance, worker: worker)
         if let task = recentReads[host]?[cacheKey] { return try await task.value }
-        let path = "/api/agent?threadId=\(query(worker))&window=recent"
+        let view = isProjectConversation(worker) ? "&view=messages" : ""
+        let path = "/api/agent?threadId=\(query(worker))&window=recent\(view)"
         let task = Task { try await api.get(path) as WorkerTranscript.Page }
         recentReads[host, default: [:]][cacheKey] = task
         defer {
@@ -526,14 +536,15 @@ enum WorkerTranscript {
 
     static func readPage(_ worker: WorkerReference, window: WorkerTranscript.ReadWindow,
                          api: BackendClient) async throws -> WorkerTranscript.Page {
-        switch window {
+        let view = isProjectConversation(worker) ? "&view=messages" : ""
+        return switch window {
         case .recent:
             try await recentPage(worker, instance: api.record.instanceId, api: api)
         case .before(let cursor):
-            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)")
+            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)\(view)")
         case .after(let cursor):
             try await WorkerTranscript.Page.forward(from: cursor) { position in
-                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)")
+                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)\(view)")
             }
         }
     }

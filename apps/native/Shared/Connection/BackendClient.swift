@@ -299,17 +299,18 @@ final class BackendClient {
         }
     }
 
-    func threadRefreshes(query: String, working: @escaping @MainActor () -> Bool)
+    func threadRefreshes(query: String, projectConversation: Bool = false, working: @escaping @MainActor () -> Bool)
         -> (updates: AsyncStream<ThreadUpdate>, stop: () -> Void) {
         let (updates, wake) = AsyncStream<ThreadUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var live = false
         var resetID: UUID?
+        let view = projectConversation ? "&view=messages" : ""
         let subscription = Task {
             var delay = 1
             while !Task.isCancelled {
                 var compact = ScopedHistory()
                 do {
-                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent&delta=1") { event, data in
+                    try await events(path: "/api/agent?threadId=\(query)&updates=1&content=recent&delta=1\(view)") { event, data in
                         guard event == .threadChanged || event == .threadHistory || event == .threadHistoryV1 else { return }
                         live = true
                         delay = 1

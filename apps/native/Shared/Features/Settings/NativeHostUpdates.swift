@@ -344,7 +344,9 @@ struct NativeHostUpdates: View {
             transportInterrupted = false
             if let receipt = receipt(for: api) {
                 view = receipt.view
-                store.observeHostUpdate(receipt.view.hostNotice)
+                if !store.hasObservedLiveHostUpdate && store.phase != "Connected" {
+                    store.observeHostUpdate(receipt.view.hostNotice)
+                }
             } else {
                 view = nil
                 let cached: UpdateView? = await api.cachedSetting("/api/host-app-update")
@@ -549,7 +551,9 @@ private struct UpdateView: Codable, Equatable, Sendable {
     var hostNotice: BackendClient.HostUpdateNotice {
         let tracked: BackendClient.HostUpdateNotice.Request?
         if let request, let phase = BackendClient.HostUpdateNotice.Request.Phase(rawValue: request.phase),
-           phase != .completed || (backendVersion == request.version && appVersion == request.version) {
+           phase != .completed || (backendVersion == request.version && appVersion == request.version),
+           phase == .completed || phase == .error || phase == .installing ||
+               backendVersion != request.version || appVersion != request.version {
             tracked = .init(id: request.id, version: request.version, phase: phase)
         } else { tracked = nil }
         return .init(instanceId: instanceId, request: tracked)

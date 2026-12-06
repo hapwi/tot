@@ -48,7 +48,45 @@ extension ProtocolChecks {
         check(ConnectionIssue.conversationTitle(threadCurrent: false, hasThreadWindow: false,
                                                 hostConnected: true, restoredSnapshot: false,
                                                 writeReady: true, issue: nil) == nil)
-        print("Saved conversation: result restoration without a task list, secret and approval exclusion, and actionable connection errors passed")
+
+        var tracker = HostUpdateTracker()
+        let installing = BackendClient.HostUpdateNotice.Request(id: "upd-1", version: "0.6.0-alpha.8", phase: .installing)
+        tracker.restorePersisted(installing)
+        check(tracker.title(phase: "Connected") == nil,
+              "A persisted update record must not announce Updating your Tot host while connected.")
+        check(tracker.title(phase: "Reconnecting") == "Updating your Tot host",
+              "A persisted update record explains a real reconnect outage while the host restarts.")
+        check(tracker.clearStalePersistedIfUnconfirmed(),
+              "Unconfirmed persisted update state clears once live traffic arrives without a host-update notice.")
+        check(tracker.title(phase: "Reconnecting") == nil)
+
+        let downloading = BackendClient.HostUpdateNotice.Request(id: "upd-2", version: "0.6.0-alpha.9", phase: .downloading)
+        let dlObs = tracker.observe(.init(instanceId: instance, request: downloading), expectedInstanceId: instance)
+        check(dlObs.persistRequest == downloading && !dlObs.clearPersisted)
+        check(tracker.title(phase: "Connected") == nil,
+              "Downloading a host update while connected must not hijack connected sync banners.")
+        check(tracker.title(phase: "Reconnecting") == "Updating your Tot host")
+
+        let liveInstalling = BackendClient.HostUpdateNotice.Request(id: "upd-2", version: "0.6.0-alpha.9", phase: .installing)
+        let instObs = tracker.observe(.init(instanceId: instance, request: liveInstalling), expectedInstanceId: instance)
+        check(instObs.persistRequest == liveInstalling)
+        check(tracker.title(phase: "Connected") == "Updating your Tot host")
+
+        let wrongInstanceObs = tracker.observe(.init(instanceId: "other-instance", request: nil), expectedInstanceId: instance)
+        check(!wrongInstanceObs.clearPersisted && tracker.current == liveInstalling)
+
+        let completed = BackendClient.HostUpdateNotice.Request(id: "upd-2", version: "0.6.0-alpha.9", phase: .completed)
+        let doneObs = tracker.observe(.init(instanceId: instance, request: completed), expectedInstanceId: instance)
+        check(doneObs.clearPersisted && doneObs.scheduleRefresh && doneObs.retrySocket,
+              "Completed update must clear persisted state immediately so relaunch cannot resurrect installing.")
+        check(tracker.title(phase: "Connected") == "Restoring your conversation")
+        let replayObs = tracker.observe(.init(instanceId: instance, request: liveInstalling), expectedInstanceId: instance)
+        check(replayObs.persistRequest == nil && tracker.current == completed,
+              "A stale repeat of a settled update must not re-enter Updating your Tot host.")
+        check(tracker.markSnapshotReceived(forUpdateID: "upd-2"))
+        check(tracker.finishRestoreIfReady(restoredSnapshot: false, hostConnected: true, projecting: false, conversationReady: true))
+        check(tracker.title(phase: "Connected") == nil && tracker.current == nil)
+        print("Saved conversation: result restoration without a task list, secret and approval exclusion, host update state tracking, and actionable connection errors passed")
     }
 
     static func imageReply() {
