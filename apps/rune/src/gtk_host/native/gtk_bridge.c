@@ -67,7 +67,7 @@ void rune_canvas_link(GtkDrawingArea *canvas, const char *plug) {
     }
 }
 
-typedef gboolean (*RuneScroll)(void *, gdouble, gdouble, gdouble, gdouble, gboolean, GdkModifierType);
+typedef gboolean (*RuneScroll)(void *, gdouble, gdouble, GdkEvent *);
 typedef int (*RuneTouch)(void *, uintptr_t, int, gdouble, gdouble);
 typedef int (*RuneGesture)(void *, uintptr_t, int, int, gdouble, gdouble, gdouble, gdouble);
 struct rune_pointer_route {
@@ -121,21 +121,7 @@ static void route_gdk_event(GdkEvent *event, gpointer data) {
                 }
                 if (action) return;
             } else if (window == top && type == GDK_SCROLL) {
-                gdouble dx = 0, dy = 0;
-                gboolean precise = gdk_event_get_scroll_deltas(event, &dx, &dy);
-                GdkScrollDirection direction = GDK_SCROLL_SMOOTH;
-                if (!precise && gdk_event_get_scroll_direction(event, &direction)) {
-                    switch (direction) {
-                        case GDK_SCROLL_UP: dy = -1; break;
-                        case GDK_SCROLL_DOWN: dy = 1; break;
-                        case GDK_SCROLL_LEFT: dx = -1; break;
-                        case GDK_SCROLL_RIGHT: dx = 1; break;
-                        case GDK_SCROLL_SMOOTH: break;
-                    }
-                }
-                GdkModifierType modifiers = 0;
-                gdk_event_get_state(event, &modifiers);
-                if (route->scroll(route->data, x, y, dx, dy, precise, modifiers)) return;
+                if (route->scroll(route->data, x, y, event)) return;
             }
         }
     }
