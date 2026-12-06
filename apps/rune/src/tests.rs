@@ -535,14 +535,19 @@ fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
                 }
             };
             let geometry = |rt: &Runtime<State>| {
-                let scroll = rt.state.transcript_scroll.get().unwrap();
-                let rects = ["transcript", "composer", "entry/reply-44", "jump-latest"]
+                let [_, top, _, height] = find(rt, "transcript").unwrap();
+                let rects = ["transcript", "composer", "jump-latest"]
                     .map(|key| find(rt, key));
-                (rects, scroll.offset, scroll.end)
+                let rows = rt.elements().into_iter()
+                    .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("entry/")))
+                    .filter(|e| e.rect[1] < top + height && e.rect[1] + e.rect[3] > top)
+                    .map(|e| (e.key, e.rect)).collect::<Vec<_>>();
+                (rects, rows)
             };
 
             settle(&mut rt);
             press(&mut rt, "message");
+            settle(&mut rt);
             for (at_latest, position) in [(true, "latest"), (false, "scrolling")] {
                 let [x, y, w, h] = find(&rt, "transcript").unwrap();
                 if !at_latest {
@@ -574,6 +579,7 @@ fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
             if dark {
                 press(&mut rt, "jump-latest");
             } else {
+                rt.update(&mut toggle_activity);
                 rt.update(|_, tx| tx.focus("jump-latest", true));
                 rt.frame(0.);
                 assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("jump-latest")));
@@ -583,15 +589,16 @@ fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
             assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
             last_entry_clear(&rt, "entry/reply-44", 12., "after jumping to latest");
 
-            rt.update(&mut toggle_activity);
-            settle(&mut rt);
             if dark {
+                rt.update(&mut toggle_activity);
+                settle(&mut rt);
                 press(&mut rt, "composer-activity");
             } else {
                 rt.update(|_, tx| tx.focus("composer-activity", true));
                 rt.frame(0.);
                 assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
                 rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+                rt.frame(0.);
             }
             assert!(if name == "main" { rt.state.show_flight_inspector } else { rt.state.show_team });
             assert_eq!(rt.state.editor.text, "Keep this unsent draft");
