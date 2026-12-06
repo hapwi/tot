@@ -2058,13 +2058,18 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.outbox.entries(&page).len(), 1);
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
-    assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
     if persona_thread.is_none() {
-        assert_main_prompt_pending(&rt);
+        assert_composer_bot_status(&rt, Some("Tot is working"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    } else {
+        assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Message pending"));
+    assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
+        "Sending message"
+    } else {
+        "Message pending"
+    }));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -2121,8 +2126,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     if persona_thread.is_none() {
         settle(&mut rt);
-        assert_main_prompt_pending(&rt);
-        assert!(find(&rt, "working-indicator").is_none());
+        assert_composer_bot_status(&rt, None);
     }
 
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
@@ -2151,27 +2155,30 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
     if persona_thread.is_none() {
-        for (receipt_id, phase, label) in [
-            (id1.as_str(), "working", None),
-            (id2.as_str(), "queued", Some("Queued")),
-            (id2.as_str(), "starting", Some("Starting")),
-            (id2.as_str(), "working", Some("Tot is working")),
+        for (receipt_id, phase, working, earlier_running, label) in [
+            (id1.as_str(), "working", true, false, None),
+            (id2.as_str(), "queued", true, true, Some("Queued")),
+            (id2.as_str(), "unconfirmed", false, false, Some("Delivery unconfirmed")),
+            (id2.as_str(), "starting", true, false, Some("Tot is working")),
+            (id2.as_str(), "working", true, false, Some("Tot is working")),
         ] {
+            rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+                state: if earlier_running { "running" } else { "idle" }.into(),
+                executing: Some(earlier_running),
+                active_work_id: earlier_running.then(|| id1.clone()),
+                ..Default::default()
+            }));
             rt.state.recent_loaded(HistoryPage {
                 earlier_conversation: None,
                 tracked_send: Some(serde_json::from_value(json!({
-                    "id": receipt_id, "working": true, "phase": phase,
+                    "id": receipt_id, "working": working, "phase": phase,
                 })).unwrap()),
                 messages: vec![],
                 older: None,
             });
             rt.invalidate();
             settle(&mut rt);
-            if let Some(label) = label {
-                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
-            } else {
-                assert_main_prompt_pending(&rt);
-            }
+            assert_composer_bot_status(&rt, label);
         }
     }
     rt.state.recent_loaded(receipt(&id2, false));
@@ -2179,20 +2186,24 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_none());
+    assert_composer_bot_status(&rt, None);
     server.join().unwrap();
 }
 
-fn assert_main_prompt_pending(rt: &Runtime<State>) {
+fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.exiting || !matches!(
         e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
     )), "routine delivery status must not be visible");
-    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity")).unwrap();
-    assert_eq!(card.label.as_deref(), Some("Message pending"));
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
+    assert_eq!(card.and_then(|card| card.label.as_deref()), expected);
+    if let Some(expected) = expected {
+        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected)));
+    }
 }
 
 #[test]
-fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+fn main_send_feedback_preserves_composer_and_worker_activity_geometry() {
     for width in [390., 1180.] {
         for has_workers in [false, true] {
             let mut s = state("http://127.0.0.1:1", false);
@@ -2254,7 +2265,7 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     press(&mut rt, "close-flight-inspector");
                     settle(&mut rt);
                 }
-                assert_main_prompt_pending(&rt);
+                assert_composer_bot_status(&rt, Some("Tot is working"));
                 assert_eq!(find(&rt, "composer").unwrap(), composer);
                 assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
                 assert_eq!(find(&rt, &key).unwrap(), bubble);
@@ -3671,6 +3682,9 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     assert!(find(&rt, &format!("entry/{id}/files")).is_some());
     pump(&mut rt, "failed send", |s| s.outbox.first_error(&Page::Main).is_some());
     assert!(find(&rt, "retry-send").is_some());
+    assert_composer_bot_status(&rt, None);
+    assert!(rt.elements().iter().any(|e| !e.exiting
+        && e.text.as_deref() == Some("Delivery unconfirmed")));
     settle(&mut rt);
     press(&mut rt, "retry-send");
     assert!(rt.state.outbox.is_sending(&Page::Main));

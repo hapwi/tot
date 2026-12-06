@@ -3915,6 +3915,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const held = this.store.get(`stop:${id}`) ||
       (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
       (stopTarget && this.store.get(`stopped-run:${stopTarget}`));
+    if (!held && work.status === "recovering" && input?.phase === "uncertain" && !runId)
+      return { id, working: false, phase: "unconfirmed" };
     const working = ["sending", "running"].includes(work.status) && !held &&
       !["terminal", "rejected"].includes(input?.phase ?? "") &&
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
@@ -3922,7 +3924,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // A proposed steer target is not this message's run until native intake binds it.
     const phase = run?.status === "running" ? "working"
       : run?.status === "starting" || run?.status === "preparing" ? "starting"
-      : run?.status === "queued" || (!input && intake?.delivery === "pending") ? "queued"
+      : run?.status === "queued" || (intake?.delivery === "pending" && (!input || input.delivery === "queue")) ? "queued"
       : "received";
     return { id, working, phase };
   }

@@ -4,6 +4,7 @@
 
 ### Chat
 
+- Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
 - Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
 
 ### Desktop
