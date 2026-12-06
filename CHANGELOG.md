@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.18.0
+
 - Eligible Project Team workers move to Settled when their last follow-up finishes. Automatic settlement leaves queued messages and unanswered questions in place.
 - Open Groups to keep people, Main Tot, project bots, and personas in one shared conversation. Mention the bots you want to reply, and add participants as the work grows.
 - Tot chat keeps quiet project bot follow-through out of the conversation and preserves earlier answers when a worker finishes silently.
