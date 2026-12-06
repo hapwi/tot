@@ -2579,6 +2579,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // shows while more lies below; at the latest message the last line is fully crisp.
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
+    let transcript_row = s.transcript_row.clone();
     let mut transcript = col()
         .key("transcript")
         .w_full()
@@ -2591,14 +2592,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_offset(move |pos| {
+        .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];
             let offset = pos.offset[1];
+            let by_hand = matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum);
+            let previous = transcript_scroll.get();
             let reached_end_by_hand = offset + 1. >= end
-                && (matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum)
-                    || transcript_scroll.get().is_some_and(|previous|
+                && (by_hand || previous.is_some_and(|previous|
                         previous.reached_end_by_hand && (previous.end - end).abs() < 1.));
-            transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, reached_end_by_hand }));
+            let moved_by_hand = by_hand || previous.is_some_and(|scroll| scroll.moved_by_hand);
+            transcript_scroll.set(Some(crate::TranscriptScroll { offset, end, moved_by_hand, reached_end_by_hand }));
+            transcript_row.replace(row);
         })
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {

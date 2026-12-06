@@ -159,11 +159,11 @@ fn what_a_pinned_end_carries_knows_how_far() {
 #[derive(Default)]
 struct Dev {
     told: Option<ScrollPos>,
-    told_by: Option<Weak<dyn Fn(ScrollPos)>>,
+    told_by: Option<Weak<crate::el::ScrollOffsetHandler>>,
 }
 
 impl Dev {
-    fn seen(&mut self, y: f32, handler: Option<&Rc<dyn Fn(ScrollPos)>>, by_hand: bool) -> Option<(ScrollPos, bool)> {
+    fn seen(&mut self, y: f32, handler: Option<&crate::el::ScrollOffsetFn>, by_hand: bool) -> Option<(ScrollPos, bool)> {
         let f = handler?;
         let at = pos(y);
         let prev = self.told.replace(at);
@@ -187,11 +187,12 @@ fn pos(y: f32) -> ScrollPos {
 }
 
 /// Two handlers built separately, whose allocations stay alive for the walk.
-fn handlers() -> Vec<Rc<dyn Fn(ScrollPos)>> {
-    (0..2).map(|_| Rc::new(|_: ScrollPos| {}) as Rc<dyn Fn(ScrollPos)>).collect()
+fn handlers() -> Vec<crate::el::ScrollOffsetFn> {
+    let handler = || -> crate::el::ScrollOffsetFn { Rc::new(|_, _| {}) };
+    vec![handler(), handler()]
 }
 
-fn same_handler(a: &Option<Weak<dyn Fn(ScrollPos)>>, b: &Option<Weak<dyn Fn(ScrollPos)>>) -> bool {
+fn same_handler(a: &Option<Weak<crate::el::ScrollOffsetHandler>>, b: &Option<Weak<crate::el::ScrollOffsetHandler>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Weak::ptr_eq(a, b),

@@ -286,18 +286,32 @@ impl El {
     /// # ;
     /// ```
     pub fn on_scroll_offset(mut self, f: impl Fn(ScrollPos) + 'static) -> Self {
-        self.handlers.on_scroll_offset = Some(Rc::new(f));
+        self.handlers.on_scroll_offset = Some(Rc::new(move |at, _| f(at)));
+        self
+    }
+
+    /// Also report the first visible row with `prefix` in the named virtual list, with its
+    /// top in points relative to this viewport. At the bottom there is no anchor.
+    pub fn on_scroll_offset_with_anchor(
+        mut self,
+        list: &'static str,
+        prefix: &'static str,
+        f: impl Fn(ScrollPos, Option<(String, f32)>) + 'static,
+    ) -> Self {
+        self.handlers.on_scroll_offset = Some(Rc::new(move |at, lookup| {
+            f(at, if at.offset[1] + 1. < at.max[1] { lookup(list, prefix) } else { None });
+        }));
         self
     }
 
     #[doc(hidden)]
     pub fn chain_scroll_offset(mut self, f: impl Fn(ScrollPos) + 'static) -> Self {
         self.handlers.on_scroll_offset = Some(match self.handlers.get_mut_if_some().and_then(|h| h.on_scroll_offset.take()) {
-            Some(prev) => Rc::new(move |at| {
-                prev(at);
+            Some(prev) => Rc::new(move |at, lookup| {
+                prev(at, lookup);
                 f(at);
             }),
-            None => Rc::new(f),
+            None => Rc::new(move |at, _| f(at)),
         });
         self
     }

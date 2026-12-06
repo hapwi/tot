@@ -108,7 +108,7 @@ struct CachedHistory {
     job: Latest<Result<HistoryPage, HistoryError>>,
     prefetch_started_at: Option<std::time::Instant>,
     loaded: bool,
-    scroll_y: Option<f32>,
+    position: Option<TranscriptPosition>,
     expanded: HashSet<String>,
 }
 
@@ -131,8 +131,14 @@ enum UnreadVisit {
     Placed { before: String, live: bool },
 }
 
+#[derive(Clone)]
+struct TranscriptPosition {
+    offset: f32,
+    row: Option<(String, f32)>,
+}
+
 struct TranscriptOpening {
-    saved_y: Option<f32>,
+    position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
     cached_project: bool,
@@ -140,9 +146,9 @@ struct TranscriptOpening {
 }
 
 impl TranscriptOpening {
-    fn new(saved_y: Option<f32>, check_unread: bool) -> Self {
+    fn new(position: Option<TranscriptPosition>, check_unread: bool) -> Self {
         Self {
-            saved_y, check_unread,
+            position, check_unread,
             expires: std::time::Instant::now() + Duration::from_secs(8),
             cached_project: false, previewed: false,
         }
@@ -153,6 +159,7 @@ impl TranscriptOpening {
 struct TranscriptScroll {
     offset: f32,
     end: f32,
+    moved_by_hand: bool,
     reached_end_by_hand: bool,
 }
 
@@ -202,6 +209,7 @@ struct State {
     history_prefetch_remaining: usize,
     history_loaded: bool,
     transcript_scroll: std::rc::Rc<std::cell::Cell<Option<TranscriptScroll>>>,
+    transcript_row: std::rc::Rc<std::cell::RefCell<Option<(String, f32)>>>,
     transcript_opening: Option<TranscriptOpening>,
     transcript_windowed: Option<bool>,
     send_started: HashMap<Page, RecentSend>,
@@ -592,7 +600,7 @@ impl State {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
-            scroll_y: None, expanded: HashSet::new(), job,
+            position: None, expanded: HashSet::new(), job,
             prefetch_started_at: Some(std::time::Instant::now()),
         });
     }
@@ -830,6 +838,21 @@ impl State {
             && !(self.narrow.get() && (self.sidebar || self.show_team))
     }
 
+    fn restore_transcript(&self, position: Option<&TranscriptPosition>, tx: &mut Tx) {
+        let Some(position) = position else {
+            tx.scroll_to_bottom_instant("transcript");
+            return;
+        };
+        if let Some((key, y)) = &position.row
+            && self.older_messages.iter().chain(&self.messages).enumerate()
+                .any(|(index, message)| workspace_view::entry_key(message, index) == *key)
+        {
+            tx.scroll_key_to(key, *y);
+        } else {
+            tx.scroll_to_y("transcript", position.offset);
+        }
+    }
+
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
@@ -854,13 +877,10 @@ impl State {
                     && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after)) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
+                    let position = opening.position.clone();
                     self.transcript_windowed.get_or_insert(false);
                     tx.instant();
-                    if let Some(y) = opening.saved_y {
-                        tx.scroll_to_y("transcript", y);
-                    } else {
-                        tx.scroll_to_bottom_instant("transcript");
-                    }
+                    self.restore_transcript(position.as_ref(), tx);
                     return true;
                 }
                 return false;
@@ -872,7 +892,7 @@ impl State {
         self.transcript_windowed.get_or_insert(
             !self.embedded && matches!(self.page, Page::Main | Page::Project(_))
                 && self.history_loaded && !expired && self.history_error.is_none()
-                && opening.saved_y.is_none() && self.unread_visit.is_none()
+                && opening.position.is_none() && self.unread_visit.is_none()
                 && self.messages.len() >= 32,
         );
         if opening.cached_project && !opening.previewed { tx.instant(); }
@@ -881,15 +901,16 @@ impl State {
         }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
-                opening.saved_y.is_none_or(|saved| (scroll.offset - saved).abs() > 1.)
+                opening.position.as_ref().is_none_or(|saved| {
+                    if saved.row.is_some() { scroll.moved_by_hand }
+                    else { (scroll.offset - saved.offset).abs() > 1. }
+                })
             });
         if !reader_moved {
             if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
                 tx.scroll_key_to("unread-divider", 16.);
-            } else if let Some(y) = opening.saved_y {
-                tx.scroll_to_y("transcript", y);
             } else {
-                tx.scroll_to_bottom_instant("transcript");
+                self.restore_transcript(opening.position.as_ref(), tx);
             }
         }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
@@ -962,6 +983,7 @@ impl State {
                 if changed_environment || self.target() != previous_target {
                     self.unread_visit = None;
                     self.transcript_scroll = Default::default();
+                    self.transcript_row = Default::default();
                     self.transcript_opening = Some(TranscriptOpening::new(None, true));
                     self.transcript_windowed = None;
                     self.history_loaded = false;
@@ -1176,7 +1198,7 @@ impl State {
         let already_placed = self.unread_visit.is_some();
         self.capture_unread_visit();
         if self.transcript_opening.is_none() && (reopens || (!already_placed && self.unread_visit.is_some())) {
-            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), true));
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_position(), true));
         }
     }
     fn open_worker_reference(&mut self, worker: work_area_record::RecordWorker) -> Page {
@@ -1197,9 +1219,12 @@ impl State {
         page
     }
 
-    fn saved_transcript_y(&self) -> Option<f32> {
+    fn saved_transcript_position(&self) -> Option<TranscriptPosition> {
         if !self.away_from_latest { return None; }
-        self.transcript_scroll.get().map(|scroll| scroll.offset)
+        self.transcript_scroll.get().map(|scroll| TranscriptPosition {
+            offset: scroll.offset,
+            row: self.transcript_row.borrow().clone(),
+        })
     }
 
     fn jump_to_latest(&mut self, tx: &mut Tx) {
@@ -1214,7 +1239,7 @@ impl State {
     fn close_project_pulls(&mut self) {
         self.work_area_state.inset_pulls_open = false;
         if self.transcript_opening.is_none() {
-            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), false));
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_position(), false));
         }
     }
 
@@ -1224,7 +1249,7 @@ impl State {
         }
         self.work_area_state.inset_pulls_open = false;
         self.unread_visit = None;
-        let scroll_y = self.saved_transcript_y();
+        let position = self.saved_transcript_position();
         self.away_from_latest = false;
         #[cfg(not(target_os = "ios"))]
         self.dictation.cancel();
@@ -1259,7 +1284,7 @@ impl State {
                 loaded: self.history_loaded,
                 job: std::mem::take(&mut self.history),
                 prefetch_started_at: None,
-                scroll_y,
+                position,
                 expanded: std::mem::take(&mut self.expanded_messages),
             });
             if self.recent.len() > 48 {
@@ -1284,6 +1309,7 @@ impl State {
         self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.transcript_scroll = Default::default();
+        self.transcript_row = Default::default();
         self.transcript_opening = Some(TranscriptOpening::new(None, true));
         self.transcript_windowed = None;
         self.history_error = None;
@@ -1291,10 +1317,10 @@ impl State {
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
-            let mut opening = TranscriptOpening::new(cached.scroll_y, true);
+            self.away_from_latest = cached.position.is_some();
+            let mut opening = TranscriptOpening::new(cached.position, true);
             opening.cached_project = cached.loaded && matches!(self.page, Page::Project(_));
             self.transcript_opening = Some(opening);
-            self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
             self.worker_history_cached = cached.loaded && self.page.is_worker();
@@ -2586,6 +2612,7 @@ impl State {
             history_prefetch_remaining: 3,
             history_loaded: false,
             transcript_scroll: Default::default(),
+            transcript_row: Default::default(),
             transcript_opening: None,
             transcript_windowed: None,
             send_started: HashMap::new(),

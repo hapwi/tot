@@ -1438,7 +1438,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., moved_by_hand: false, reached_end_by_hand: false }));
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -1449,7 +1449,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     }
     s.open(Page::Project("bot-11".into()));
     assert!(s.history_loaded);
-    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.saved_y), Some(214.));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
     server.join().unwrap();
 }
 
@@ -3894,7 +3894,7 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
     s.messages[0].streaming = false;
     assert!(!s.mark_visible_reply_read(), "no receipt before geometry");
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
     s.palette.open = true;
     assert!(!s.mark_visible_reply_read(), "the command palette covers the transcript");
     s.palette.open = false;
@@ -3989,7 +3989,7 @@ fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
         "role": "agent", "id": "assignment", "text": "Review the panel.",
     })).unwrap();
     s.messages = vec![assignment()];
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["worker:child"], "assignment");
     s.open(Page::Main);
@@ -4064,7 +4064,7 @@ fn unread_receipt_survives_an_unrelated_or_stale_page_and_a_concurrent_read() {
     assert!(s.place_unread_divider());
     assert!(s.unread_visit.is_none(), "a disjoint window does not establish what is unread");
     assert!(s.land_transcript(&mut tx));
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., moved_by_hand: false, reached_end_by_hand: false }));
     assert!(!s.mark_visible_reply_read(), "unknown order must not overwrite the saved receipt");
 
     s.messages = numbered_replies(0, 50);
@@ -4130,7 +4130,7 @@ fn unread_opening_without_a_boundary_restores_the_saved_offset_or_latest() {
     for saved in [Some(430.), None] {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog.latest_reply_id = Some("reply-39".into());
-        s.transcript_opening = Some(TranscriptOpening::new(saved, true));
+        s.transcript_opening = Some(TranscriptOpening::new(saved.map(|offset| TranscriptPosition { offset, row: None }), true));
         s.recent_loaded(HistoryPage { earlier_conversation: None, messages: numbered_replies(0, 40), older: None, tracked_send: None });
         s.next_read = f64::MAX;
         let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));

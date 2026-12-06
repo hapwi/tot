@@ -410,7 +410,9 @@ pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate:
 
 pub(crate) type LayoutFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 4])>;
 pub(crate) type LayoutTxFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 4], &mut Tx)>;
-pub(crate) type ScrollOffsetFn = Rc<dyn Fn(crate::ScrollPos)>;
+pub(crate) type ScrollAnchorLookup<'a> = dyn Fn(&str, &str) -> Option<(String, f32)> + 'a;
+pub(crate) type ScrollOffsetHandler = dyn Fn(crate::ScrollPos, &ScrollAnchorLookup<'_>);
+pub(crate) type ScrollOffsetFn = Rc<ScrollOffsetHandler>;
 pub(crate) type WindowFocusFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx)>;
 pub(crate) type LanguagesFn = Rc<dyn Fn(crate::states::States<'_>, Vec<String>, &mut Tx)>;
 
