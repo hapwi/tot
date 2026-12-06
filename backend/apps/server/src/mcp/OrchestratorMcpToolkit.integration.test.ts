@@ -551,7 +551,8 @@ describe("orchestrator MCP toolkit", () => {
           const parentTerminalGates = new Map<ThreadId, Deferred.Deferred<void>>();
           const deliveryTerminalGates = new Map<ThreadId, Deferred.Deferred<void>>();
           const ownerTerminalGate = yield* Deferred.make<void>();
-          const ownerPrompt = "Check the owned implementation before handoff.";
+          const ownerPrompt = "Investigate the wrong preview total. Read only. Compare it with the fixture and report the mismatch.";
+          const ownerTitle = "Investigate the preview total";
           const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
             makeDeterministicAdapter({
               instanceId: codexInstanceId,
@@ -3843,8 +3844,11 @@ describe("orchestrator MCP toolkit", () => {
               type: "message.dispatch", createdBy: "user", creationSource: "server",
               commandId: CommandId.make("command:predecessor-bot:start"), threadId: projectBot,
               messageId: MessageId.make("message:predecessor-bot:start"),
-              text: `${widenedScope}\nUnrelated discussion about a different ticket.`,
-              context: { version: 1, records: [], totProjectHandoff: { userEvidence: `${deployScope}\n${hold}` } },
+              text: "Check the staged build with the version endpoint. Use only the approved beta rollout scope and report the observed version.",
+              context: {
+                version: 1, records: [], totProjectContext: "The fixture bot owns this release. Do not merge or restart.",
+                totProjectHandoff: { userEvidence: [deployScope, hold] },
+              },
               attachments: [], modelSelection: codexSelection, dispatchMode: { type: "start_immediately" },
             });
             const bot = yield* waitForProjection(orchestrator, projectBot,
@@ -3866,7 +3870,7 @@ describe("orchestrator MCP toolkit", () => {
               Effect.gen(function* () {
                 const launched = yield* invokeAs(botScope, "delegate_task", {
                   task: clientRequestId === teamKeys[0] ? ownerPrompt : "Read the shared project state.",
-                  ...(clientRequestId === teamKeys[0] ? { role: "review" } : {}),
+                  ...(clientRequestId === teamKeys[0] ? { role: "review", title: ownerTitle } : {}),
                   mode: "async", isolation: "shared", clientRequestId,
                 });
                 const child = yield* decodeDelegateTaskResult(launched.structuredContent).pipe(Effect.orDie);
@@ -3910,6 +3914,13 @@ describe("orchestrator MCP toolkit", () => {
             expect(workerBrief).toContain(hold);
             expect(workerBrief).not.toContain("Unrelated discussion");
             expect(workerBrief.length).toBeLessThan(600);
+            const { worktreeBase: _base, ...sharedRelease } = releaseArgs;
+            const sharedImplementation = yield* invokeAs(botScope, "delegate_task", {
+              ...sharedRelease, isolation: "shared", clientRequestId: "fixture-shared-implementation",
+            });
+            const implementation = yield* decodeDelegateTaskResult(sharedImplementation.structuredContent).pipe(Effect.orDie);
+            yield* waitForProjection(orchestrator, implementation.childThreadId,
+              (projection) => projection.runs.some((run) => run.status === "completed"));
 
             execFileSync("git", ["update-ref", "refs/remotes/origin/missing-branch", originHead], { cwd });
             expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
@@ -3919,6 +3930,10 @@ describe("orchestrator MCP toolkit", () => {
             expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
               ...releaseArgs, clientRequestId: "widened-deploy-scope",
               userEvidence: [widenedScope],
+            }))?.message).toMatch(/exact.*user/i);
+            expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
+              ...releaseArgs, clientRequestId: "joined-deploy-scope",
+              userEvidence: [`${deployScope}\n${hold}`],
             }))?.message).toMatch(/exact.*user/i);
             const localBase = yield* invokeAs(botScope, "delegate_task", {
               task: "Build from the exact checkpoint.", role: "implementation",
@@ -3982,9 +3997,17 @@ describe("orchestrator MCP toolkit", () => {
             for (const window of [{ recent: true as const }, { itemId: progressItemId }]) {
               const page = yield* readProgress(window);
               expect(page.items.filter((item) => item.messageId === progress.messageId)).toMatchObject([{
-                senderThreadId: owner.thread.id, senderThreadTitle: ownerPrompt, text: progressArgs.message,
+                senderThreadId: owner.thread.id, senderThreadTitle: ownerTitle, text: progressArgs.message,
               }]);
             }
+            const reportCall = yield* invokeAs(ownerScope, "t3_thread_send", {
+              ...noteArgs, message: "The fixture inputs disagree. Which fixture should I use?",
+              projectUpdate: "report", clientRequestId: "report-fixture-owner-decision",
+            });
+            const report = yield* decodeThreadSendResult(reportCall.structuredContent).pipe(Effect.orDie);
+            expect(report.delivery).toBe("queued");
+            expect(report.runId).not.toBeNull();
+            expect((yield* orchestrator.getThreadProjection(projectBot)).runs.length).toBe(beforeNote + 1);
             const crossProjectMessage = MessageId.make("message:foreign-project-sender-privacy");
             yield* orchestrator.dispatch({
               type: "message.dispatch", createdBy: "agent", creationSource: "mcp",
@@ -4003,17 +4026,17 @@ describe("orchestrator MCP toolkit", () => {
             expect(declaredFailure(yield* invokeAs(botScope, "t3_thread_send", {
               ...noteArgs, threadId: owner.thread.id,
             }))?.code).toBe("invalid_request");
-            const queuedMerge = {
-              threadId: owner.thread.id, mode: "queue", clientRequestId: "authorized-fixture-merge",
-              message: "Finish the required checks and merge fixture PR 42 as authorized.",
+            const correction = {
+              threadId: owner.thread.id, mode: "queue", clientRequestId: "fixture-correction",
+              message: "Correction: use the new totals fixture for the remaining check. Keep this read-only and report the first mismatch.",
               userEvidence: [hold],
             };
-            const merge = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
-            const receipt = yield* decodeThreadSendResult(merge.structuredContent).pipe(Effect.orDie);
+            const correctionCall = yield* invokeAs(botScope, "t3_thread_send", correction);
+            const receipt = yield* decodeThreadSendResult(correctionCall.structuredContent).pipe(Effect.orDie);
             expect(receipt).toMatchObject({ threadId: owner.thread.id, status: "queued", delivery: "queued" });
             expect(receipt.taskId).not.toBe(originalOwner.taskId);
-            const replay = yield* invokeAs(botScope, "t3_thread_send", queuedMerge);
-            expect(replay.structuredContent).toEqual(merge.structuredContent);
+            const replay = yield* invokeAs(botScope, "t3_thread_send", correction);
+            expect(replay.structuredContent).toEqual(correctionCall.structuredContent);
             const queuedOwner = yield* orchestrator.getThreadProjection(owner.thread.id);
             const siblingAfter = yield* orchestrator.getThreadProjection(siblingId);
             expect(siblingAfter.messages.map(({ id }) => id)).toEqual(siblingBefore.messages.map(({ id }) => id));
@@ -4027,12 +4050,22 @@ describe("orchestrator MCP toolkit", () => {
             const finished = yield* waitForProjection(orchestrator, owner.thread.id,
               (projection) => projection.runs.find((run) => run.id === receipt.runId)?.status === "completed");
             expect(finished.thread.worktreePath).toBe(owner.thread.worktreePath);
+            const captured = yield* Ref.get(capturedTurns);
+            const byThread = (threadId: ThreadId) => captured.filter((turn) => turn.threadId === threadId).map(({ text }) => text);
+            expect(byThread(owner.thread.id)).toMatchObject([
+              ownerPrompt,
+              expect.stringMatching(/^Correction: use the new totals fixture[\s\S]*same checkout[\s\S]*holds and approvals/),
+            ]);
+            expect(byThread(owner.thread.id)[1]).toContain(hold);
+            expect(byThread(implementation.childThreadId)[0]).toBe(
+              `${releaseArgs.task}\n\nUser instructions (verbatim)\n${JSON.stringify(deployScope)}\n${JSON.stringify(hold)}`,
+            );
             const pinnedWorker = yield* invokeAs(botScope, "t3_thread_organize", { action: "pin", threadId: owner.thread.id });
             expect(pinnedWorker.isError).toBe(false);
             yield* orchestrator.dispatch({
               type: "thread.settle", threadId: owner.thread.id, commandId: CommandId.make("command:settle-source-owner"),
             });
-            const rejected = yield* invokeAs(botScope, "t3_thread_send", { ...queuedMerge, clientRequestId: "late-merge" });
+            const rejected = yield* invokeAs(botScope, "t3_thread_send", { ...correction, clientRequestId: "late-correction" });
             expect(declaredFailure(rejected)?.code).toBe("orchestration_error");
             for (const action of ["pin", "unsettle"]) {
               const reopened = yield* invokeAs(botScope, "t3_thread_organize", { action, threadId: owner.thread.id });

@@ -14,7 +14,7 @@ import type { ProjectBotAssignment } from "./chat/project-bot-assignments.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
-import { CHAT_PRESENTATION_GUIDE, matchesUserLines } from "../backend/packages/shared/src/totProjectGuidance.ts";
+import { briefingGuidance, CHAT_PRESENTATION_GUIDE, matchesUserLines, verifiedUserLines } from "../backend/packages/shared/src/totProjectGuidance.ts";
 import {
   appControlTools,
   projectHandoffConflict,
@@ -102,7 +102,7 @@ export const actAsTools = [
         message: {
           type: "string",
           description:
-            'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now. For a named project, choose the bot whose exact title, checkout folder or repository matches; a similar name is a different project. For existing PR work, match the PR repository to the registered project before choosing a project bot. Include the verified repository (owner/repo) and head branch in the handoff. An existing PR can be the starting point for a new request.',
+            `send: address the recipient directly. ${briefingGuidance} For a named project, match the exact title, checkout or repository. For existing PR work include the verified repository and head branch.`,
         },
         id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
         threadId: {
@@ -118,7 +118,11 @@ export const actAsTools = [
         evidence: {
           type: "string",
           description:
-            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. An instructions-only save on an existing persona can still cite the original pending request if a follow-up arrives in the same live turn. Honor any later correction or cancellation. Keep evidence separate from the message to the persona. For a project handoff with an approval or hold, quote complete user lines with the approved target, audience and limits. If rejected, correct evidence and retry the same action before reporting a blocker.",
+            "Required for send, save and delete. Copy a short contiguous verbatim excerpt of the current user message authorizing this action. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
+        },
+        userEvidence: {
+          type: "array", items: { ...string, minLength: 1, maxLength: 1000 }, maxItems: 4,
+          description: "For a project send from the current user request, quote only the exact complete user lines needed to preserve an approval, required wording or limit. Use [] if none need quoting. Put the job and its applicable scope in message, not in this field.",
         },
         name: string,
         description: string,
@@ -602,11 +606,17 @@ export class ActAs {
         sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId
           ? this.store.all("work", "id=?", sourceWorkId)[0]?.request
           : undefined;
-      const workerControlEvidence = originalRequest?.includes(evidence) ? evidence : undefined;
-      const workerBriefEvidence = workerControlEvidence && originalRequest &&
-        evidence.length <= 4_000 && matchesUserLines(originalRequest, evidence)
-        ? evidence
-        : undefined;
+      let selectedEvidence: string[] | undefined;
+      if (args.userEvidence !== undefined) {
+        if (!originalRequest)
+          throw new Error("User evidence needs the current verified user request for a project handoff.");
+        selectedEvidence = verifiedUserLines(args.userEvidence, [originalRequest]);
+      }
+      const workerControlEvidence = selectedEvidence === undefined && originalRequest?.includes(evidence)
+        ? evidence : undefined;
+      const legacyBriefEvidence = workerControlEvidence && originalRequest && evidence.length <= 4_000 &&
+        matchesUserLines(originalRequest, evidence) ? evidence : undefined;
+      const workerBriefEvidence = selectedEvidence ?? legacyBriefEvidence;
       const mainHandoff = Boolean(persona.projectBot && sourceWorkId && !continuationId);
       const voiceHandoff = mainHandoff &&
         this.store.get(`chat-draft-context:${sourceWorkId}`)?.totVoice === true;
@@ -627,7 +637,7 @@ export class ActAs {
           fromTot: Boolean(sourceWorkId || continuationId),
           acknowledgeInMain: mainHandoff && !voiceHandoff,
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
-          ...(workerBriefEvidence ? { workerBriefEvidence } : {}),
+          ...(workerBriefEvidence?.length ? { workerBriefEvidence } : {}),
         },
       );
       if (voiceHandoff)

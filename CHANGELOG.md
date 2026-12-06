@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Agent coordination
+
+- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
+
 ### Chat
 
 - Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.

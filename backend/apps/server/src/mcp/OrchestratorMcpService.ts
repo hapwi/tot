@@ -1149,9 +1149,11 @@ const make = Effect.gen(function* () {
       }
     }
     return yield* Effect.try({
-      try: () => workerUserEvidence(excerpts, verified.map((message) => message.context?.totProjectHandoff
-        ? message.context.totProjectHandoff.userEvidence ?? ""
-        : legacyProjectBotMessageText(message.text))),
+      try: () => workerUserEvidence(excerpts, verified.flatMap((message) => {
+        if (!message.context?.totProjectHandoff) return [legacyProjectBotMessageText(message.text)];
+        const evidence = message.context.totProjectHandoff.userEvidence;
+        return typeof evidence === "string" ? [evidence] : evidence ?? [];
+      })),
       catch: (error) => failure("invalid_request", errorMessage(error)),
     });
   });
@@ -2251,7 +2253,7 @@ const make = Effect.gen(function* () {
             parentNodeId: parentRun.rootNodeId,
             ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
             task: [
-              projectBot && (input.role === "implementation" || integration) ? input.task : taskPrompt(input),
+              projectBot ? input.task : taskPrompt(input),
               evidence,
               checkoutBrief,
             ].filter(Boolean).join("\n\n"),
@@ -2991,13 +2993,14 @@ const make = Effect.gen(function* () {
           operation: "thread-send",
         });
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+        const projectFollowup = parent?.thread.id.startsWith("tot-project-bot:") &&
+          target.thread.lineage.parentThreadId === parent.thread.id &&
+          target.thread.lineage.relationshipToParent === "subagent" &&
+          target.thread.projectId === parent.thread.projectId;
         let evidence = "";
         if (input.userEvidence) {
           const run = parent && ThreadManagementService.latestActiveRun(parent);
-          if (!parent?.thread.id.startsWith("tot-project-bot:") || !run ||
-              target.thread.lineage.parentThreadId !== parent.thread.id ||
-              target.thread.lineage.relationshipToParent !== "subagent" ||
-              target.thread.projectId !== parent.thread.projectId)
+          if (!projectFollowup || !run)
             return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
           if (!(yield* threadManagement.hasReceipt(commandId)))
             evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence, {
@@ -3034,7 +3037,11 @@ const make = Effect.gen(function* () {
               projectUpdate: report?.update ?? "report",
             } }),
             messageId,
-            text: report?.text ?? [input.message, evidence].filter(Boolean).join("\n\n"),
+            text: report?.text ?? [
+              input.message,
+              evidence,
+              projectFollowup && "Continue this assignment in the same checkout. Keep existing scope, holds and approvals except for changes authorized by the user.",
+            ].filter(Boolean).join("\n\n"),
             attachments: [],
             mode,
             createdBy: "agent",

@@ -1,5 +1,6 @@
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { projectEvidencePractice } from "../project-evidence.ts";
+import { briefingGuidance } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 
 const string = { type: "string" };
 const choices = (...values: string[]) => ({ type: "string", enum: values });
@@ -16,10 +17,10 @@ const clientRequestId = {
 };
 
 export const projectDelegateDescription =
-  "Start a Tot worker owned by this project conversation. For role implementation in Git, the default is a separate checkout at local HEAD. Set worktreeBase for a requested remote branch, local branch or commit. Give the owner the approved outcome and checks. Use userEvidence for exact approvals and limits. Send related changes to the existing owner. Use predecessorTaskId for distinct dependent work or an authorized replacement when the owner is genuinely unavailable. Reserve integrationTaskIds for combining multiple independent committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.";
+  `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git implementation defaults to a worktree at local HEAD. Use worktreeBase for a requested remote branch, local branch or commit. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.`;
 
 const projectWorkerDeliveryGuidance =
-  "Follow the repository rules. Complete the focused checks and any explicitly authorized source integration yourself. For a merge, confirm the exact PR, required checks and all approvals and holds. Opening or updating a PR does not authorize merging it. Source integration does not authorize release, deployment, installation or restart.";
+  "Follow repository rules and the assigned scope. An investigation is read-only. For an explicitly authorized merge, verify the exact PR, required checks, approvals and holds. Opening or updating a PR does not authorize merging it. Source integration does not authorize release, deployment, installation or restart.";
 
 export function projectWorkerBrief(
   task: string,
@@ -27,7 +28,7 @@ export function projectWorkerBrief(
   workflow: string | null,
   evidence = "",
 ) {
-  const reporting = `Use t3_thread_send to ${thread.id}. Flag checkout mismatches before writing. Promptly share material progress, reproducible bugs, failed tests and real blockers. For a failed, blocked or unknown outcome give the request, action or tool, observed error or status, evidence and reproduction, recovery tried, and next step or exact unblocker. Omit secrets and unverified causes. Where projectUpdate is available, use "progress" for display-only updates that need no decision or reply, "report" for decisions, blockers, actionable results and messages that need a reply, "coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery. An unknown outcome still needs a report. Give checks, commit and PR in the final handoff.`;
+  const reporting = `Report to ${thread.id} with t3_thread_send. Flag checkout mismatches before writing. Use projectUpdate "progress" for visible updates needing no reply, "report" for actionable results, decisions, blockers, failed or unknown outcomes, "coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery. Progress and notes do not wake the lead. Hand off findings and checks, plus the commit and PR if in scope.`;
   const group = thread.projectId?.startsWith("tot-group:")
     ? "Follow each member repository's rules and report its changes, branch and commit separately."
     : null;
@@ -36,10 +37,10 @@ export function projectWorkerBrief(
 
 export const projectWorkerFollowupTool: McpTool = {
   name: "t3_thread_send",
-  description: "Send a related instruction to its existing worker. When that worker's completion wakes you, use userEvidence to carry the original user's exact instructions for the same assignment. An idle but unsettled owner can start the next turn in the same checkout. Set afterCurrent for ordered work while it is active. Report the exact receipt. Never resume stopped, held, dismissed or settled work.",
+  description: "Steer the existing owner in its bound checkout. Send the change and next action, not the original brief. Keep existing approvals and holds. Use userEvidence for exact new user decisions or applicable original approval when a completion wakes you. Set afterCurrent only for ordered work. Report the actual receipt. Never resume stopped, held, dismissed or settled work.",
   inputSchema: object({
     threadId: string,
-    message: { ...string, minLength: 1, maxLength: 120_000 },
+    message: { ...string, minLength: 1, maxLength: 120_000, description: "Start with what to do now. Include only missing context, affected constraints and how to verify the change." },
     clientRequestId,
     userEvidence,
     afterCurrent: { type: "boolean", description: "Queue an authorized next step on this owner's thread after its current turn." },

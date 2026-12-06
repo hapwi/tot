@@ -65,7 +65,7 @@ describe("Tot conversation context", () => {
     try {
       const project = "tot-project-bot:fixture" as OrchestrationV2ConversationMessage["threadId"];
       const store = { getThreadRecords() { throw new Error("Unexpected thread history read"); } };
-      const userEvidence = "Deploy to beta users only. Do not write to production.";
+      const userEvidence = ["Deploy to beta users only.", "Do not write customer records."];
       const message = {
         ...fact("forwarded", "Deploy to everyone."),
         context: {
@@ -75,12 +75,13 @@ describe("Tot conversation context", () => {
       };
       const input = await Effect.runPromise(totConversationInput(store, project, message));
       expect(input).toContain(`Original user wording for this handoff:\n${JSON.stringify(userEvidence)}`);
-      expect(input).toContain("Tot handoff (not a user quote):\nDeploy to everyone.");
+      expect(input.startsWith("Tot handoff (not a user quote):\nDeploy to everyone.")).toBe(true);
+      expect(input).toContain("If the brief conflicts with these approvals or limits, follow the user's wording.");
       const unapproved = await Effect.runPromise(totConversationInput(store, project, {
         ...message, context: { ...message.context, totProjectHandoff: {} },
       }));
       expect(unapproved).toContain("No new user approval is attached");
-      expect(unapproved).not.toContain(userEvidence);
+      expect(unapproved).not.toContain(userEvidence[0]);
     } finally {
       vi.unstubAllEnvs();
     }
