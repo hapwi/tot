@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.19.1
+
 ### Desktop
 
 - Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
