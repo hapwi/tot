@@ -405,6 +405,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     env: {
       ...process.env,
       ...env,
+      TOT_APP_SERVICE_LEASE: "",
       TOT_DATA_DIR: directory,
       TOT_PORT: String(port),
       TOT_PUBLIC_ORIGIN: origin,

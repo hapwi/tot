@@ -159,6 +159,7 @@ async function instance(directory: string, name: string) {
   const child = spawn(process.execPath, ["--no-warnings", "src/server.ts"], {
     env: {
       ...process.env,
+      TOT_APP_SERVICE_LEASE: "",
       TOT_DATA_DIR: directory,
       TOT_PORT: String(port),
       TOT_PUBLIC_ORIGIN: endpoint,
