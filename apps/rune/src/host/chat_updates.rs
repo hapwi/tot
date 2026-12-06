@@ -2,7 +2,6 @@ use super::{Host, HistoryPage};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
-    io::{BufRead, BufReader, Read},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering}},
     time::Duration,
 };
@@ -109,7 +108,7 @@ impl ChatUpdates {
             let mut observed = Vec::new();
             while owner.strong_count() > 0 {
                 let mut request = if let Some((thread, environment, project, messages_first)) = &scope {
-                    let request = host.client.get(host.origin.join("/api/agent").unwrap())
+                    let request = host.sse_client.get(host.origin.join("/api/agent").unwrap())
                         .query(&[("threadId", thread.as_str()), ("updates", "1")]);
                     if let Some(environment) = environment {
                         request.query(&[("environmentId", environment)])
@@ -118,75 +117,101 @@ impl ChatUpdates {
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
-                    host.client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
+                    host.sse_client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
                 };
-                request = request.header("accept", "text/event-stream")
-                    .timeout(Duration::from_secs(600));
-                if let Ok(response) = host.response(request)
-                    && response.headers().get("content-type").is_some_and(|value| value == "text/event-stream") {
-                    let mut reader = BufReader::new(response);
-                    let mut line = String::new();
+                request = request
+                    .header("accept", "text/event-stream")
+                    .header("origin", &host.request_origin);
+                if !host.token.is_empty() {
+                    request = request.bearer_auth(&host.token);
+                }
+                if !host.instance.is_empty() {
+                    request = request.header("x-tot-instance", &host.instance);
+                }
+                let Some(runtime) = crate::worker_history::history_runtime() else { break };
+                let live_response = runtime.block_on(async {
+                    let response = request.send().await.ok()?;
+                    if !response.status().is_success() { return None; }
+                    let instance_matches = host.instance.is_empty()
+                        || response.headers().get("x-tot-instance").and_then(|v| v.to_str().ok()) == Some(host.instance.as_str());
+                    if !instance_matches { return None; }
+                    if !response.headers().get("content-type").is_some_and(|value| value == "text/event-stream") {
+                        return None;
+                    }
+                    Some(response)
+                });
+                if let Some(mut response) = live_response {
+                    let mut buf: Vec<u8> = Vec::new();
                     let mut history_event = None;
                     let mut compact = ScopedHistory::default();
                     let mut history_data = None;
-                    loop {
-                        line.clear();
-                        if !matches!(reader.by_ref().take(132_000).read_line(&mut line), Ok(1..=131_999)) { break; }
-                        let Some(pending) = owner.upgrade() else { return };
-                        let line = line.trim_end_matches(['\n', '\r']);
-                        if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
-                            history_data = Some(data.to_owned());
-                            continue;
-                        }
-                        if matches!(line, "event: thread-history" | "event: thread-history-v1") {
-                            history_event = Some(line == "event: thread-history-v1");
-                            history_data = None;
-                            continue;
-                        }
-                        if line.is_empty() && let Some(versioned) = history_event.take() {
-                            let Some((_, None, project, _)) = &scope else { break };
-                            let Some(data) = history_data.take() else { break };
-                            let (data, reset) = if versioned {
-                                match compact.apply(&data) {
-                                    Ok(Some((window, reset))) => {
-                                        let identity = compact.identities();
-                                        let replaced = replaces_history(&observed, &identity);
-                                        observed = identity;
-                                        (window, reset || replaced)
-                                    }
-                                    Ok(None) => continue,
-                                    Err(()) => break,
-                                }
-                            } else {
-                                compact = ScopedHistory::default();
-                                (data, false)
-                            };
-                            let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break };
-                            let mut latest = pending.history.lock().unwrap();
-                            latest.0 = Some(page);
-                            latest.1 |= reset;
-                            drop(latest);
-                            pending.content_live.store(true, Ordering::Release);
-                            retry = 1;
-                            wake();
-                            continue;
-                        }
-                        let flags = match line {
-                            "data: main" => MAIN | MAIN_STATUS,
-                            "data: threads" => THREADS,
-                            "data: projects" => PROJECTS | THREADS,
-                            "data: activity" => ACTIVITY,
-                            "data: ready" => MAIN | MAIN_STATUS | PROJECTS | THREADS | ACTIVITY,
-                            "data: both" => MAIN | MAIN_STATUS | PROJECTS | THREADS,
-                            _ => continue,
+                    'stream: loop {
+                        let chunk = match runtime.block_on(response.chunk()) {
+                            Ok(Some(bytes)) => bytes,
+                            _ => break,
                         };
-                        if line == "data: threads" {
-                            compact = ScopedHistory::default();
-                            pending.history.lock().unwrap().0 = None;
-                            pending.content_live.store(false, Ordering::Release);
+                        buf.extend_from_slice(&chunk);
+                        if buf.len() > 132_000 && !buf.contains(&b'\n') { break; }
+                        while let Some(newline) = buf.iter().position(|&b| b == b'\n') {
+                            if newline >= 132_000 { break 'stream; }
+                            let raw_line: Vec<u8> = buf.drain(..=newline).collect();
+                            let Ok(line) = std::str::from_utf8(&raw_line) else { break 'stream; };
+                            let Some(pending) = owner.upgrade() else { return };
+                            let line = line.trim_end_matches(['\n', '\r']);
+                            if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
+                                history_data = Some(data.to_owned());
+                                continue;
+                            }
+                            if matches!(line, "event: thread-history" | "event: thread-history-v1") {
+                                history_event = Some(line == "event: thread-history-v1");
+                                history_data = None;
+                                continue;
+                            }
+                            if line.is_empty() && let Some(versioned) = history_event.take() {
+                                let Some((_, None, project, _)) = &scope else { break 'stream };
+                                let Some(data) = history_data.take() else { break 'stream };
+                                let (data, reset) = if versioned {
+                                    match compact.apply(&data) {
+                                        Ok(Some((window, reset))) => {
+                                            let identity = compact.identities();
+                                            let replaced = replaces_history(&observed, &identity);
+                                            observed = identity;
+                                            (window, reset || replaced)
+                                        }
+                                        Ok(None) => continue,
+                                        Err(()) => break 'stream,
+                                    }
+                                } else {
+                                    compact = ScopedHistory::default();
+                                    (data, false)
+                                };
+                                let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break 'stream };
+                                let mut latest = pending.history.lock().unwrap();
+                                latest.0 = Some(page);
+                                latest.1 |= reset;
+                                drop(latest);
+                                pending.content_live.store(true, Ordering::Release);
+                                retry = 1;
+                                wake();
+                                continue;
+                            }
+                            let flags = match line {
+                                "data: main" => MAIN | MAIN_STATUS,
+                                "data: threads" => THREADS,
+                                "data: projects" => PROJECTS | THREADS,
+                                "data: activity" => ACTIVITY,
+                                "data: ready" => MAIN | MAIN_STATUS | PROJECTS | THREADS | ACTIVITY,
+                                "data: both" => MAIN | MAIN_STATUS | PROJECTS | THREADS,
+                                _ => continue,
+                            };
+                            if line == "data: threads" {
+                                compact = ScopedHistory::default();
+                                pending.history.lock().unwrap().0 = None;
+                                pending.content_live.store(false, Ordering::Release);
+                            }
+                            retry = 1;
+                            if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
                         }
-                        retry = 1;
-                        if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
                     }
                 }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {

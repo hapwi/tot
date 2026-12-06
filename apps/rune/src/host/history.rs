@@ -154,13 +154,35 @@ impl Host {
                 .get(self.origin.join("/api/messages").unwrap())
                 .query(&[("limit", "50"), ("view", "native")]);
             let request = request.query(&[("trackMessageId", message_id)]);
-            let window: MainWindow = self.execute(match before {
+            let request = match before {
                 None => request,
                 Some(HistoryCursor::Main(cursor)) => request.query(&[("before", cursor)]),
                 _ => {
                     return Err(HistoryError::Other("This history cursor belongs to a worker or project thread.".into()));
                 }
-            })?;
+            };
+            let request = request
+                .header("accept", "application/json")
+                .header(header::ACCEPT_ENCODING, "gzip");
+            let response = match self.send_request(request) {
+                Ok(response) => response,
+                Err(error) => {
+                    return Err(if before.is_none() {
+                        HistoryError::BackendUnavailable
+                    } else {
+                        HistoryError::Other(error)
+                    });
+                }
+            };
+            let status = response.status();
+            let instance_matches = self.instance_matches(&response);
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                || (status.is_success() && !instance_matches)
+            {
+                return Err(HistoryError::ThreadAccessLost);
+            }
+            let response = self.validate_response(response)?;
+            let window: MainWindow = Self::decode_blocking_json(response, "The host returned an unreadable response.")?;
             HistoryPage {
                 tracked_send: window.tracked_send,
                 earlier_conversation: None,
@@ -183,7 +205,8 @@ impl Host {
         struct Response { detail: Option<crate::transcript::WorkerDetail> }
 
         let mut request = self.history_client.get(self.origin.join("/api/worker-activity").unwrap())
-            .header("accept", "application/json").header("origin", &self.request_origin)
+            .header("accept", "application/json").header(header::ACCEPT_ENCODING, "gzip")
+            .header("origin", &self.request_origin)
             .query(&[("threadId", thread), ("itemId", item)]);
         if !self.token.is_empty() { request = request.bearer_auth(&self.token); }
         if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
@@ -197,7 +220,7 @@ impl Host {
         }
         if status == StatusCode::NOT_FOUND { return Ok(Default::default()); }
         if !status.is_success() { return Err(HistoryError::BackendUnavailable); }
-        let body: Response = response.json().await
+        let body: Response = history_json(response).await
             .map_err(|_| HistoryError::Other("The host returned unreadable activity details.".into()))?;
         Ok(body.detail.unwrap_or_default())
     }
@@ -224,7 +247,7 @@ impl Host {
             }
             _ => return Err("This history cursor belongs to Tot chat.".to_owned().into()),
         }.send().await.map_err(|error| {
-            if project { HistoryError::BackendUnavailable }
+            if project || before.is_none() { HistoryError::BackendUnavailable }
             else if error.is_timeout() && !error.is_connect() { "The Tot host did not respond in time.".to_owned().into() }
             else { "Could not reach the Tot host.".to_owned().into() }
         })?;

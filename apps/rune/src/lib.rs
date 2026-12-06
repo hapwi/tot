@@ -2055,11 +2055,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             fetched = None;
             Some(page)
         }
-        (Some(_), false) if fetched.is_some() || s.history_pending() => {
-            s.reply_changed = true;
-            None
+        (Some(page), false) if fetched.is_none() && s.history_pending() && !s.history_loaded && s.history_tracking().is_none() => {
+            s.history.cancel();
+            s.worker_history.cancel();
+            Some(page)
         }
-        (page, false) => page,
+        (Some(page), false) => match &fetched {
+            Some(Ok(http_page)) if http_page.messages == page.messages && http_page.older == page.older => None,
+            Some(_) => {
+                s.reply_changed = true;
+                None
+            }
+            None if s.history_pending() => {
+                if page.messages != s.messages || page.older != s.older {
+                    s.reply_changed = true;
+                }
+                None
+            }
+            None => Some(page),
+        },
+        (None, false) => None,
     };
     if let Some(result) = fetched.or_else(|| streamed.map(Ok)) {
         match result {
