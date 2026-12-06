@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, expect, it } from "@effect/vitest";
+import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 import { PI_T3_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
@@ -159,7 +160,7 @@ describe("Pi MCP tool exposure", () => {
     const start = bridge.handlers.get("before_agent_start");
     assert.isDefined(start);
     const prompt = await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
-    assert.include(prompt.systemPrompt, "orchestrator_capabilities");
+    assert.include(prompt.systemPrompt, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
     assert.equal(bridge.servers.length, 0);
     assert.equal(bridge.tools.length, 8);
     assert.deepEqual(bridge.getActiveTools(), ["read", "tool_search"]);
@@ -427,10 +428,9 @@ async function loadRequestHook(): Promise<RequestHook> {
 }
 
 describe("Pi upstream output-budget workaround", () => {
-  it.each(["max_tokens", "max_completion_tokens"])(
-    "caps %s without changing the conversation or tools",
-    async (key) => {
-      const hook = await loadRequestHook();
+  it("caps token limits without changing the conversation or tools", async () => {
+    const hook = await loadRequestHook();
+    for (const key of ["max_tokens", "max_completion_tokens"]) {
       const payload = {
         model: "moonshotai/kimi-k2.6",
         messages: [{ role: "user", content: "hello" }],
@@ -443,8 +443,8 @@ describe("Pi upstream output-budget workaround", () => {
       assert.strictEqual(result?.tools, payload.tools);
       assert.equal(result?.model, payload.model);
       assert.equal(payload[key], 231_969);
-    },
-  );
+    }
+  });
 
   it("preserves smaller budgets and other providers' payloads", async () => {
     const hook = await loadRequestHook();

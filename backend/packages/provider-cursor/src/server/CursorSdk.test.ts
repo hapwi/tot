@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- The probe is a plain Node child; this deadline kills it if it hangs.
 import * as NodeChildProcess from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 
 import { isCursorShellSpawnFailure } from "./CursorSdk.ts";
 
 const cursorSdkUrl = new URL("./CursorSdk.ts", import.meta.url).href;
+const cursorPackageDir = fileURLToPath(new URL("../../", import.meta.url));
 
 // The vitest worker already has its own unhandledRejection listener, which
 // would hide the process-exit behavior.
@@ -47,8 +49,8 @@ if (mode === "cursor-shell") {
   });
   child.on("error", (error) => {
     Promise.reject(error);
+    setImmediate(() => console.log("guard survived"));
   });
-  setTimeout(() => process.exit(0), 500);
 } else if (mode === "released") {
   await Effect.runPromise(Scope.close(scope, Exit.void));
   Promise.reject(
@@ -93,7 +95,7 @@ function runProbe(mode: string): Promise<{ code: number | null; stdout: string; 
         probeProgram,
         mode,
       ],
-      { stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: cursorPackageDir, stdio: ["ignore", "pipe", "pipe"] },
     );
     let stdout = "";
     let stderr = "";
@@ -150,6 +152,7 @@ describe("Cursor shell spawn guard", () => {
   it("keeps the process alive when Cursor's shell spawn rejects", async () => {
     const result = await runProbe("cursor-shell");
     expect(result.code).toBe(0);
+    expect(result.stdout).toContain("guard survived");
     expect(result.stderr).toContain("The server will keep running.");
     expect(result.stderr).toContain("ENOENT");
   });
@@ -170,6 +173,7 @@ describe("Cursor shell spawn guard", () => {
   it("removes the guard when the layer is released", async () => {
     const result = await runProbe("released");
     expect(result.code).toBe(1);
+    expect(result.stderr).toContain("spawn /bin/zsh ENOENT");
     expect(result.stderr).not.toContain("The server will keep running.");
   });
 

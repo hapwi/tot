@@ -129,11 +129,14 @@ it.effect("reads send preflight and project records without waiting on the SQLit
 
       const held = yield* Deferred.make<void>();
       let released = false;
+      const release = Promise.withResolvers<void>();
+      const deadline = setTimeout(() => {
+        released = true;
+        release.resolve();
+      }, 600);
       const writer = yield* sql.withTransaction(
         Deferred.succeed(held, undefined).pipe(
-          Effect.andThen(Effect.promise(() => new Promise<void>((resolve) => {
-            setTimeout(() => { released = true; resolve(); }, 600);
-          }))),
+          Effect.andThen(Effect.promise(() => release.promise)),
         ),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(held);
@@ -154,6 +157,8 @@ it.effect("reads send preflight and project records without waiting on the SQLit
           Effect.map((value) => ({ value, beforeWriter: !released, ms: performance.now() - startupStarted })),
         ),
       ], { concurrency: "unbounded" });
+      clearTimeout(deadline);
+      release.resolve();
       yield* Fiber.join(writer);
       if (process.env.TOT_SEND_READER_TIMING) {
         console.info(`send preflight ${elapsed.toFixed(1)} ms; provider startup read ${startup.ms.toFixed(1)} ms; project timeline read ${timeline.ms.toFixed(1)} ms`);
