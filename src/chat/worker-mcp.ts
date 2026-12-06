@@ -1,4 +1,7 @@
-import { workerUserEvidence } from "../../backend/packages/shared/src/totProjectGuidance.ts";
+import {
+  projectVerificationGuidance,
+  workerUserEvidence,
+} from "../../backend/packages/shared/src/totProjectGuidance.ts";
 import { ownerRequestId, recordRequestOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -1208,8 +1211,13 @@ export class WorkerMcp {
       );
       const memory = initialized ? "" : workerMemoryBrief(store, contract?.projectId, content);
       if (!initialized && contract) {
-        args.message = [args.message, projectEvidencePractice, memory,
-          workerProjectEvidence(store, contract.projectId, contract.goal)].filter(Boolean).join("\n\n");
+        args.message = [
+          args.message,
+          worker.connection()?.owner !== "tot" ? projectVerificationGuidance : "",
+          projectEvidencePractice,
+          memory,
+          workerProjectEvidence(store, contract.projectId, contract.goal),
+        ].filter(Boolean).join("\n\n");
       }
     }
     applySpecialist(store, name, args);

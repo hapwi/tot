@@ -9,6 +9,7 @@
 ### Project work
 
 - Tot can reuse project-specific feature maps and recurring corrections when it briefs workers. Reconciled checks keep the original command when the provider records it through a shell launcher.
+- Tot now tells workers when a quick fix only needs a small check, while keeping required checks and stronger verification for consequential changes.
 
 ### Development and packaging
 

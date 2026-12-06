@@ -56,7 +56,7 @@ export const projectEvidenceTool: McpTool = {
 };
 
 export const projectEvidencePractice =
-  "For substantive changes, verify the requested behavior through the real entry point or a representative isolated fixture. Record the expected and observed result and what was not exercised. Reproduce concrete regressions, then rerun after the fix. Turn recurring objective corrections into the smallest check or structural fix within scope. Keep subjective feedback as judgment. Fix recoverable failures on the same authorized assignment; preserve stops, holds and actual user decisions.";
+  "A saved correction, even a recurring one, does not require a new test. Reuse a relevant check if one exists. For a recurring failure with meaningful impact, prefer removing the failure structurally or adding a focused behavior check when it fills a real gap. Keep subjective feedback as judgment. Fix recoverable failures on the same authorized assignment without lifting stops or holds.";
 
 const slot = (projectId: string) => `project-evidence:${projectId}` as const;
 const available = (store: Store, projectId: string) =>
