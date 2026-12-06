@@ -170,6 +170,57 @@ test("a prepared project edit does not follow a routine reassigned to a persona"
   );
 });
 
+test("project routines only accept linked PR events from their saved project and environment", async (t) => {
+  const f = fixture(t);
+  const input = {
+    ...f.input,
+    schedule: { type: "event", event: "ci-failed", repository: "owner/repo", maxRunsPerDay: 1 },
+  };
+  const own = (await f.scheduler.prepareCommand(input, "project-request"))() as Routine;
+  const shared = f.scheduler.command({ ...input, projectId: undefined }, "workspace-request") as Routine;
+  const event = {
+    id: "first",
+    kind: "ci-failed" as const,
+    repository: "owner/repo",
+    taskId: "linked-task",
+  };
+  for (const wrongProject of [
+    undefined,
+    { projectId: "other", environmentId: "owned" },
+    { projectId: "project", environmentId: "external" },
+  ]) {
+    f.scheduler.observe({ ...event, project: wrongProject });
+    assert.deepEqual(f.scheduler.history(own.id), []);
+  }
+  assert.deepEqual(f.scheduler.history(shared.id).map(({ event }) => event?.id), ["first"]);
+  const matching = {
+    ...event, id: "matching", project: { projectId: "project", environmentId: "owned" },
+  };
+  f.scheduler.observe(matching);
+  f.scheduler.observe(matching);
+  assert.deepEqual(f.scheduler.history(own.id).map(({ status, event }) => [status, event?.id]), [
+    ["pending", "matching"],
+  ]);
+});
+
+test("a routine can be renamed while its saved project is unavailable without reauthorizing it", async (t) => {
+  const f = fixture(t);
+  const routine = (await f.scheduler.prepareCommand(f.input, "schedule"))() as Routine;
+  f.scheduler.command({ action: "pause", id: routine.id }, "pause");
+  f.changeProject({ ...target, projectId: "missing" });
+  const rename = { action: "update", id: routine.id, title: "New report name" };
+  const updated = (await f.scheduler.prepareCommand(rename, "rename"))() as Routine;
+  assert.deepEqual(updated, { ...routine, title: rename.title, enabled: false, nextRunAt: null });
+  await assert.rejects(
+    f.scheduler.prepareCommand({ ...rename, prompt: "Do more work." }, "edit"),
+    /Unregistered project/,
+  );
+  await assert.rejects(
+    f.scheduler.prepareCommand({ action: "resume", id: routine.id }, "resume"),
+    /Unregistered project/,
+  );
+});
+
 test("pausing a project routine during project lookup prevents dispatch across scheduler recreation", async (t) => {
   const f = fixture(t);
   const routine = (await f.scheduler.prepareCommand(f.input, "schedule"))() as Routine;

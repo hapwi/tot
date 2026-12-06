@@ -15,6 +15,7 @@ export type RoutineEvent = {
   repository: string;
   branch?: string;
   taskId?: string;
+  project?: { projectId: string; environmentId: string };
   prUrl?: string;
   data?: unknown;
 };
