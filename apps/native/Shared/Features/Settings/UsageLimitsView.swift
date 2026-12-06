@@ -2,15 +2,21 @@ import SwiftUI
 
 struct UsageLimitsView: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(TotStore.self) private var store
     @State private var redeeming: ProviderLimits.Account?
     @State private var showSpinner = false
+
+    private var activeHost: String? {
+        guard scenePhase == .active, !store.restoredSnapshot else { return nil }
+        return store.connection?.deviceId
+    }
 
     var body: some View {
         Group {
             if let limits = store.limits {
                 if let snapshot = limits.snapshot, !snapshot.isEmpty {
-                    let freshness = Freshness(snapshot.accounts)
+                    let freshness = Freshness(snapshot.accounts, lastKnown: limits.isLastKnown)
                     ActivityDrawerContent {
                         if let caption = freshness.caption {
                             caption.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
@@ -44,8 +50,15 @@ struct UsageLimitsView: View {
         .background { theme.activityPanel.ignoresSafeArea() }
         .navigationTitle("Provider limits").inlineNavigationTitle()
         .task(id: store.connection?.deviceId) {
-            if !store.restoredSnapshot { store.limits?.load() }
             do { try await Task.sleep(for: .milliseconds(250)); showSpinner = true } catch { }
+        }
+        .task(id: activeHost) {
+            guard activeHost != nil, let limits = store.limits else { return }
+            // Like desktop, read the host snapshot again while visible. Only an explicit refresh probes providers.
+            while !Task.isCancelled {
+                await limits.load()?.value
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            }
         }
         .toolbar {
             PhoneToolbarActions {
@@ -146,18 +159,26 @@ private struct UsageWindowMeter: View {
         let remaining = min(100, max(0, 100 - window.usedPercent))
         let ink = remaining <= 10 ? theme.destructive : remaining <= 25 ? theme.waiting : theme.settled
         let amount = (remaining / 100).formatted(.percent.precision(.fractionLength(0)))
+        let reset = window.resetsAt.flatMap(NativeTimestampParser.parse)
+        let waitingForReset = reset.map { $0 <= .now } ?? false
         VStack(alignment: .leading, spacing: 5) {
             LabeledContent {
-                Text("\(amount) remaining").monospacedDigit().foregroundStyle(ink)
+                if waitingForReset {
+                    Text("Waiting for a post-reset reading").foregroundStyle(theme.mutedForeground)
+                } else {
+                    Text("\(amount) remaining").monospacedDigit().foregroundStyle(ink)
+                }
             } label: {
                 Text(window.label).foregroundStyle(theme.foreground)
             }
             .font(.tot(.footnote, weight: .medium))
-            ProgressView(value: remaining, total: 100)
-                .tint(ink).accessibilityHidden(true)
-            if let date = window.resetsAt.flatMap(NativeTimestampParser.parse) {
-                Text("Resets \(date, format: .relative(presentation: .named))")
-                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+            if !waitingForReset {
+                ProgressView(value: remaining, total: 100)
+                    .tint(ink).accessibilityHidden(true)
+                if let reset {
+                    Text("Resets \(reset, format: .relative(presentation: .named))")
+                        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -172,13 +193,13 @@ private struct Freshness {
     let lastKnown: Date?
     let mixed: Bool
 
-    init(_ accounts: [ProviderLimits.Account]) {
+    init(_ accounts: [ProviderLimits.Account], lastKnown: Bool) {
         func oldest(_ stale: Bool) -> Date? {
-            accounts.filter { $0.stale == stale }.compactMap { NativeTimestampParser.parse($0.checkedAt) }.min()
+            accounts.filter { (lastKnown || $0.stale) == stale }.compactMap { NativeTimestampParser.parse($0.checkedAt) }.min()
         }
         checked = oldest(false)
-        lastKnown = oldest(true)
-        mixed = accounts.contains(where: \.stale) && accounts.contains(where: { !$0.stale })
+        self.lastKnown = oldest(true)
+        mixed = !lastKnown && accounts.contains(where: \.stale) && accounts.contains(where: { !$0.stale })
     }
 
     var caption: Text? {

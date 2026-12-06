@@ -37,6 +37,7 @@
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
 - Provider limits shows the reset credit balance beside a compact Use credit button.
+- Provider limits on iPhone picks up newly reported Antigravity quota while the drawer is open and keeps unknown quota distinct from zero remaining.
 - Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
 - Marking messages read clears the divider without shifting the conversation.
 - Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
