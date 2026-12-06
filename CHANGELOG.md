@@ -15,6 +15,7 @@
 
 ### Chat and work
 
+- Main Tot waits for its own project controls when starting a Codex session. If the connection fails, it reports the connection error instead of answering without those controls.
 - Project bots can carry your original approval into the next step on the same worker after it reports completion.
 - Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
 - You can rename a routine even when its project is unavailable.
