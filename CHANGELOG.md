@@ -20,6 +20,10 @@
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
+### Browser
+
+- Tot reuses its own browser tabs across follow-ups. Idle project workers keep their tabs, and other workers open separate tabs even on the same site.
+
 ### iPhone development build
 
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.

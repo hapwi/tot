@@ -2283,14 +2283,26 @@ export class NativeMcp {
             ),
           ),
       );
-    // Changing task focus keeps explicit access to tabs this turn opened. Opens may also match the
-    // original request's site. Other implicit picks stay task-local.
-    const tabOwner = (tabId: unknown) =>
-      sourceWorkId !== binding.workId &&
-      typeof tabId === "string" &&
-      this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId)
-        ? sourceWorkId
-        : binding.workId;
+    // Direct conversation turns can resume their own completed input's tab. Focused work, pinned
+    // routines and unfinished requests keep their separate browser scope.
+    const canResume = sourceWorkId === binding.workId && !route.pinnedByRoutine
+      ? (ownerId: string) => {
+          const work = this.chat.store.all("work", "id=?", ownerId)[0];
+          return work?.thread_id === sessionThread && work.status === "completed" &&
+            this.chat.store.get(`chat-retained-request:${ownerId}`)?.status !== "pending" &&
+            !continuationGate(this.chat.store, ownerId);
+        }
+      : undefined;
+    const tabOwner = (tabId: unknown) => {
+      if (typeof tabId === "string") {
+        if (sourceWorkId !== binding.workId &&
+            this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId))
+          return sourceWorkId;
+        if (canResume)
+          this.browsers!.resumeTab?.(browserId, sessionThread, tabId, binding.workId, canResume);
+      }
+      return binding.workId;
+    };
     if (operation === BROWSER_SIGN_IN) {
       const projection = invocation?.projection ??
         (await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: sessionThread }));
@@ -2348,6 +2360,7 @@ export class NativeMcp {
               tabOwner(input.tabId),
               route.binding === "device" ? { scopeId, assertCurrent } : undefined,
               sourceWorkId,
+              canResume,
             )
           : await this.browsers!.callHost(
               sessionThread,
@@ -2356,6 +2369,7 @@ export class NativeMcp {
               invoke,
               tabOwner(input.tabId),
               sourceWorkId,
+              canResume,
             ),
       );
     if (operation === BROWSER_SCREENSHOT)
