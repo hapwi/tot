@@ -4,6 +4,9 @@
 
 ### Chat
 
+- Main shows “Tot is working” right away when a request starts. Queued requests and unconfirmed deliveries have their own status.
+- Worker activity stays open and your reading position stays put when new activity or messages arrive. If you're at the bottom, the thread continues to follow the latest updates.
+- Live Voice has its own call conversation on desktop and iPhone. Main gets one quiet overview when the call ends, so Tot can pick up the thread without replying to the overview.
 - Prevent intermittent “Reconnecting to Tot’s conversation backend…” banners during active work by pooling read-only SQLite workers to eliminate head-of-line blocking, adding a partial index for control turn-item lookups (`t3_pending_request` and secret/interrupt checks), caching native V2 threads in `LegacyV1ThreadImporter.ensureTranscript`, routing read-only projection reads off the main event loop, prefiltering ASCII thread searches, and keeping fresh live SSE frames over stale timed-out polls in Rune.
 - Removed shared Groups from Tot. Existing group data is retained on the host.
 

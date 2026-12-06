@@ -345,3 +345,151 @@ fn worker_inline_activity_native_snapshots() {
             .try_run().unwrap();
     }
 }
+#[test]
+fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
+    use std::sync::mpsc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (send, events) = mpsc::channel::<Value>();
+    let phase = Arc::new(AtomicUsize::new(0));
+    let row = |mut item: Value, order: u64| {
+        item["position"] = json!(order);
+        item
+    };
+    let tail = move |stage: usize| {
+        let mut items = vec![row(command("check", 30), 30)];
+        for i in 31..80 {
+            items.push(row(message(&format!("reply-{i}"), i, &format!("Worker reply {i}")), i));
+        }
+        for i in 80..80 + stage as u64 {
+            items.push(if i % 2 == 0 {
+                row(command(&format!("event-{i}"), i), i)
+            } else {
+                let mut item = row(message(&format!("reply-{i}"), i, &format!("New worker reply {i}")), i);
+                if i == 81 { item["type"] = json!("user_message"); }
+                item
+            });
+        }
+        json!({"historyBefore":items[stage]["position"], "items":items[stage..]})
+    };
+    let server = {
+        let phase = phase.clone();
+        thread::spawn(move || {
+            let mut events = Some(events);
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let url = reqwest::Url::parse(&format!("http://fixture{}", request.split_whitespace().nth(1).unwrap())).unwrap();
+                loop {
+                    request.clear();
+                    if reader.read_line(&mut request).unwrap() == 0 || request == "\r\n" { break; }
+                }
+                let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+                let stage = phase.load(SeqCst);
+                if url.path() == "/stop" { break; }
+                if query.contains_key("updates") && let Some(events) = events.take() {
+                    let mut stream = socket.try_clone().unwrap();
+                    thread::spawn(move || {
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").unwrap();
+                        for frame in events {
+                            if writeln!(stream, "event: thread-history-v1\ndata: {frame}\n").is_err() { break; }
+                        }
+                    });
+                    continue;
+                }
+                let body = match url.path() {
+                    "/api/worker-activity" => json!({"detail":{"label":"Output","state":"visible","text":"Retained command output"}}),
+                    "/api/agent" if query.get("beforePosition").map(String::as_str) == Some("30") => {
+                        json!({"items":[row(command("old-command", 29), 29)]})
+                    }
+                    "/api/agent" if query.get("beforePosition").map(String::as_str) == Some(TAIL) => tail(stage),
+                    _ => {
+                        let _ = write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        continue;
+                    }
+                }.to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        })
+    };
+    let mut s = worker(&endpoint, false);
+    s.history_loaded = true;
+    s.catalog.project_bots[0].workers[0].run.status = "running".into();
+    s.catalog.ordered_chat_delivery = true;
+    s.wake = Some(Arc::new(|| {}));
+    let readable = |stage| tail(stage)["items"].as_array().unwrap().iter()
+        .filter(|item| item["type"] != "command_execution").cloned().collect::<Vec<_>>();
+    s.messages = readable(0).into_iter().map(|item|
+        serde_json::from_value::<crate::transcript::ThreadItem>(item).unwrap().present(false).unwrap()
+    ).collect();
+    let mut rt = Runtime::new(s, view, (820., 580.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "the worker’s activity tail", |s| s.worker_log.initialized);
+    settle(&mut rt);
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    rt.wheel(x + w / 2., y + h / 2., 10_000.);
+    settle(&mut rt);
+    press(&mut rt, GROUP);
+    press(&mut rt, "worker-step/check");
+    pump(&mut rt, "open command output", |s| s.worker_log.detail.as_ref().is_some_and(|d| d.content.is_some()));
+    rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 16.));
+    settle(&mut rt);
+    let read_position = |rt: &Runtime<State>| {
+        let visible = rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("worker-step-detail/check"))
+            .map(|e| e.visible).expect("open command detail disappeared");
+        assert!(visible[3] > 0., "command detail left the viewport");
+        find(rt, "worker-step/check").unwrap()[1]
+    };
+    let before = read_position(&rt);
+    assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
+    assert!(rt.state.transcript_scroll.get().unwrap().offset > 1.);
+    phase.store(1, SeqCst);
+    rt.state.worker_log.next_refresh = 0.;
+    pump(&mut rt, "incoming activity", |s| transcript(s).0.iter().any(|m| m.id.as_deref() == Some("event-80")));
+    settle(&mut rt);
+    eprintln!("incoming activity: group open={}, detail shown={}, offset={:?}",
+        find(&rt, "worker-step/check").is_some(), find(&rt, "worker-step-detail/check").is_some(),
+        rt.state.transcript_scroll.get().map(|p| p.offset));
+    assert!((read_position(&rt) - before).abs() <= 1., "new activity moved the reading position");
+
+    press(&mut rt, "worker-activity-before/30/action");
+    pump(&mut rt, "earlier activity while the command is open", |s|
+        transcript(s).0.iter().any(|m| m.id.as_deref() == Some("old-command")));
+    settle(&mut rt);
+    let before = read_position(&rt);
+
+    let send_messages = |stage| send.send(json!({"v":1, "sequence":stage,
+        "page":{"items":readable(stage), "historyBefore":31 + stage}})).unwrap();
+    phase.store(2, SeqCst);
+    send_messages(2);
+    pump(&mut rt, "incoming message", |s| s.messages.iter().any(|m| m.id.as_deref() == Some("reply-81")));
+    settle(&mut rt);
+    assert!((read_position(&rt) - before).abs() <= 1., "new message moved the reading position");
+    assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Retained command output") && e.visible[3] > 0.));
+    eprintln!("incoming message: open command stayed visible at y={}", read_position(&rt));
+
+    press(&mut rt, "jump-latest");
+    settle(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+    rt.update(|s, _| s.unread_visit = None);
+    phase.store(3, SeqCst);
+    rt.state.worker_log.next_refresh = 0.;
+    pump(&mut rt, "activity at the bottom", |s| transcript(s).0.iter().any(|m| m.id.as_deref() == Some("event-82")));
+    settle(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+    phase.store(4, SeqCst);
+    send_messages(4);
+    pump(&mut rt, "message at the bottom", |s| s.messages.iter().any(|m| m.id.as_deref() == Some("reply-83")));
+    settle(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+    assert!(find(&rt, "unread-divider").is_some());
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("New worker reply 83") && e.visible[3] > 0.));
+    eprintln!("follow latest: new activity and reply stayed at the bottom");
+    drop(send);
+    let _ = reqwest::blocking::get(format!("{endpoint}/stop"));
+    server.join().unwrap();
+}

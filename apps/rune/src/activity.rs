@@ -2,7 +2,7 @@
 //! motion/visibility-aware animation for Rune.
 //!
 //! Renders a restrained tapered-sweep glyph on a fine inset circular track (distinct from
-//! Tot's canonical astral marble in `orb.rs`) for the active conversation. Pending, queued, paused, waiting, finished, and stopped states never show working.
+//! Tot's canonical astral marble in `orb.rs`) for the active conversation.
 
 use crate::{
     Page,
@@ -67,10 +67,8 @@ pub fn coordinator_needs_attention(decisions: &DecisionState) -> bool {
 }
 
 pub(crate) fn main_bot_is_working(s: &crate::State) -> bool {
-    match s.activity.coordinator_session() {
-        Some(session) => coordinator_is_working(Some(session), &s.decisions),
-        None => s.main_send_phase() == Some(crate::host::SendPhase::Working),
-    }
+    coordinator_is_working(s.activity.coordinator_session(), &s.decisions)
+        || s.main_send_phase() == Some(crate::host::SendPhase::Working)
 }
 
 pub(crate) fn project_bot_status(s: &crate::State, channel: &Channel) -> Option<&'static str> {
@@ -156,13 +154,7 @@ impl ComposerActivity {
 
     pub fn spinning(&self) -> bool {
         use crate::host::SendPhase;
-        (self.prompt_pending() || matches!(self.reply, Some(SendPhase::Starting | SendPhase::Working)))
-            || self.has_workers()
-    }
-
-    fn prompt_pending(&self) -> bool {
-        use crate::host::SendPhase;
-        matches!(self.reply, Some(SendPhase::Sending | SendPhase::Received))
+        matches!(self.reply, Some(SendPhase::Starting | SendPhase::Working)) || self.has_workers()
     }
 
     pub fn reply_label(&self) -> Option<&'static str> {
@@ -171,8 +163,8 @@ impl ComposerActivity {
             SendPhase::Queued => "Queued",
             SendPhase::Starting => "Starting",
             SendPhase::Working => "Working",
-            SendPhase::Sending | SendPhase::Received => "Message pending",
-            SendPhase::Unknown => return None,
+            SendPhase::Unconfirmed => "Delivery unconfirmed",
+            SendPhase::Sending | SendPhase::Received | SendPhase::Unknown => return None,
         })
     }
 
@@ -223,8 +215,15 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
             .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
             .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
-    let reply = working.then_some(crate::host::SendPhase::Working)
-        .or_else(|| s.main_send_phase().filter(|phase| *phase != crate::host::SendPhase::Working));
+    use crate::host::SendPhase;
+    let reply = match s.main_send_phase() {
+        phase @ Some(SendPhase::Queued | SendPhase::Unconfirmed) => phase,
+        _ if working => Some(SendPhase::Working),
+        Some(SendPhase::Starting) => Some(SendPhase::Working),
+        Some(SendPhase::Sending | SendPhase::Received) if s.main_send_optimistically_working() =>
+            Some(SendPhase::Working),
+        _ => None,
+    };
     ComposerActivity { reply, workers }
 }
 

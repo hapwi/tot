@@ -127,6 +127,7 @@ struct RecentSend {
     run_seen: bool,
     last_receipt: Option<std::time::Instant>,
     receipt_phase: Option<host::SendPhase>,
+    optimistic_until: Option<Instant>,
 }
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
@@ -358,7 +359,7 @@ impl State {
     fn history_tracking(&self) -> Option<&str> {
         self.send_started.get(&self.page).map(|send| send.id.as_str())
             .or_else(|| {
-                if !matches!(self.page, Page::Project(_)) { return None; }
+                if !matches!(self.page, Page::Main | Page::Project(_)) { return None; }
                 self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
                     .map(|entry| entry.id.as_str())
             })
@@ -451,13 +452,13 @@ impl State {
         self.history_loaded = true;
         changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send.as_ref()
-            && matches!(self.page, Page::Project(_)) {
-            changed |= self.outbox.confirm_project_receipt(&self.page, &receipt.id);
+            && matches!(self.page, Page::Main | Page::Project(_)) {
+            changed |= self.outbox.confirm_receipt(&self.page, &receipt.id);
         }
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
-            if receipt.working {
+            if receipt.working || receipt.phase == Some(host::SendPhase::Unconfirmed) {
                 changed |= send.last_receipt.is_none() || send.receipt_phase != receipt.phase;
                 send.last_receipt = Some(std::time::Instant::now());
                 send.receipt_phase = receipt.phase;
@@ -1571,9 +1572,13 @@ impl State {
         true
     }
     fn track_send(&mut self, id: String) {
+        let at = Instant::now();
+        let optimistic_until = (self.page == Page::Main && !self.thread_starting()
+            && self.activity.coordinator_session().is_none_or(|session| session.state == "idle"))
+            .then(|| at + Duration::from_secs(15));
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
+            id, at, run_seen: false, last_receipt: None, receipt_phase: None, optimistic_until,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1594,6 +1599,7 @@ impl State {
     }
     fn thread_starting(&self) -> bool {
         let Some(send) = self.send_started.get(&self.page) else { return false };
+        if send.receipt_phase == Some(host::SendPhase::Unconfirmed) { return false; }
         let blocked = match &self.page {
             Page::Main => activity::coordinator_needs_attention(&self.decisions),
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
@@ -1629,6 +1635,9 @@ impl State {
             Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
             _ => {}
         }
+        if send.receipt_phase == Some(SendPhase::Unconfirmed) {
+            return Some(SendPhase::Unconfirmed);
+        }
         if !self.thread_starting() {
             return None;
         }
@@ -1648,6 +1657,14 @@ impl State {
         } else {
             None
         }
+    }
+    fn main_send_optimistically_working(&self) -> bool {
+        let Some(send) = self.send_started.get(&Page::Main) else { return false };
+        send.optimistic_until.is_some_and(|until| Instant::now() < until)
+            && self.activity.coordinator_session().is_none_or(|session| {
+                session.state == "idle" || (session.state == "sending"
+                    && session.active_work_id.as_ref() == Some(&send.id))
+            })
     }
     fn worker_response_status(&self) -> Option<&'static str> {
         let worker = match &self.page {
@@ -1994,7 +2011,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut unread_inputs_changed = false;
+    let sends = s.send_started.len();
     s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
+    changed |= s.send_started.len() != sends;
+    if let Some(send) = s.send_started.get_mut(&Page::Main)
+        && send.optimistic_until.is_some_and(|until| Instant::now() >= until) {
+        send.optimistic_until = None;
+        changed |= s.page == Page::Main;
+    }
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -2064,14 +2088,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
                     && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
-                    s.capture_live_unread(previous_worker_reply.clone());
-                    if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
-                        && let Some(previous) = previous_worker_reply
-                        && let Some((index, anchor)) = s.older_messages.iter().chain(&s.messages).enumerate()
-                            .find(|(_, row)| s.matches_read_boundary(row, &previous))
-                    {
-                        tx.keep_on_screen(workspace_view::entry_key(anchor, index));
-                    }
+                    s.capture_live_unread(previous_worker_reply);
                 }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
@@ -2127,7 +2144,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
         .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
         .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
-    if let Some(result) = s.worker_log.poll() {
+    let activity_result = {
+        let row = s.transcript_row.borrow();
+        let reading = row.as_ref().filter(|_| s.away_from_latest)
+            .and_then(|(key, _)| key.strip_prefix("entry/"));
+        let expanded = &s.expanded_messages;
+        s.worker_log.poll(|message| workspace_view::message_row_id(message).is_some_and(|id|
+            reading == Some(id) || expanded.iter().any(|key| key
+                .strip_prefix(workspace_view::WORKER_ACTIVITY_DISCLOSURE_PREFIX)
+                .and_then(|key| key.strip_prefix("entry/")) == Some(id))))
+    };
+    if let Some(result) = activity_result {
         if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
         if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
             tx.keep_on_screen(row.as_str());
@@ -2338,7 +2365,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             && send.id == outcome.id {
             if outcome.ok {
                 send.at = std::time::Instant::now();
-            } else if send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
+            } else if outcome.page != Page::Main && send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
                 .any(|entry| entry.id == outcome.id && entry.is_failed()) {
                 s.send_started.remove(&outcome.page);
             }
