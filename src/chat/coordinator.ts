@@ -3529,17 +3529,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const key = identity(session)!;
     if (this.publicFactsRead?.key === key) return this.publicFactsRead.promise;
     const promise = (async () => {
-      const projection = await this.rpc.request("orchestration.getThreadProjection", {
-        threadId: session.threadId,
-      });
-      if (identity(this.session()) !== key || projection.thread.id !== session.threadId)
-        throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
-      this.store.transaction(() => {
-        for (const message of projection.messages) {
-          if (!this.mirrorAddressedInput(message, session) && message.role === "assistant" && !message.runId)
-            this.mirrorFact(message, session);
-        }
-      });
+      let after: string | null = null;
+      do {
+        if (identity(this.session()) !== key)
+          throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
+        const page = await this.rpc.request("orchestration.mainPublicFacts", {
+          threadId: session.threadId,
+          after,
+        });
+        if (identity(this.session()) !== key || page.threadId !== session.threadId ||
+            (page.next !== null && (page.next === after || page.next !== page.messages.at(-1)?.id)))
+          throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
+        this.store.transaction(() => {
+          for (const message of page.messages) {
+            if (!this.mirrorAddressedInput(message, session) && message.role === "assistant" && !message.runId)
+              this.mirrorFact(message, session);
+          }
+        });
+        after = page.next;
+      } while (after !== null);
     })();
     this.publicFactsRead = { key, promise };
     try {

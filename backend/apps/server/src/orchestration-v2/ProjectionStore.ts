@@ -5486,6 +5486,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
     );
 
+    // Keep the chosen IDs outermost, so SQLite seeks each payload by ID.
+    const readTimelinePayloads = (sources: string) => sql<{
+      thread_id: string;
+      turn_item_id: string;
+      payload_json: string;
+    }>`
+      SELECT item.thread_id, item.turn_item_id, item.payload_json
+      FROM json_each(${sources}) wanted CROSS JOIN orchestration_v2_projection_turn_items item
+      ON item.thread_id = json_extract(wanted.value, '$.threadId')
+        AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
+
     const getThreadHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = (
       threadId,
       cursor,
@@ -5537,15 +5548,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   .filter((row) => !row.synthetic)
                   .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
               );
-              const payloads = yield* sql<{
-                thread_id: string;
-                turn_item_id: string;
-                payload_json: string;
-              }>`
-          SELECT item.thread_id, item.turn_item_id, item.payload_json
-          FROM orchestration_v2_projection_turn_items item JOIN json_each(${sources}) wanted
-          ON item.thread_id = json_extract(wanted.value, '$.threadId')
-            AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
+              const payloads = yield* readTimelinePayloads(sources);
               const byIdentity = new Map(
                 payloads.map((row) => [`${row.thread_id}:${row.turn_item_id}`, row.payload_json]),
               );
@@ -5617,6 +5620,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 i.payload_json, 1
               FROM orchestration_v2_projection_turn_items i
               WHERE i.thread_id = ${threadId} AND i.type = 'assistant_message'
+                AND json_valid(i.payload_json)
                 AND (json_extract(i.payload_json, '$.streaming') = 1
                   OR i.status IN ('failed', 'interrupted', 'cancelled'))
                 AND length(trim(json_extract(i.payload_json, '$.text'))) > 0
@@ -5706,10 +5710,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               (options.beforePosition === undefined || row.position < options.beforePosition));
         const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
         const sources = yield* encodeTimelineSources(page.map((row) => ({ threadId, id: row.id })));
-        const itemPayloads = yield* sql<{ turn_item_id: string; payload_json: string }>`
-          SELECT i.turn_item_id, i.payload_json
-          FROM json_each(${sources}) wanted JOIN orchestration_v2_projection_turn_items i
-            ON i.turn_item_id = json_extract(wanted.value, '$.id') AND i.thread_id = ${threadId}`;
+        const itemPayloads = yield* readTimelinePayloads(sources);
         const byId = new Map(itemPayloads.map((row) => [row.turn_item_id, row.payload_json]));
         const items = yield* Effect.forEach(page, (row) =>
           Effect.gen(function* () {
@@ -5765,7 +5766,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         };
       });
 
-    const readLocalWorkerTail = (threadId: ThreadId, options: ProjectionTimelinePageOptions) =>
+    const readLocalTranscriptPage = (threadId: ThreadId, options: ProjectionTimelinePageOptions) =>
       Effect.gen(function* () {
         // Preserve canonical numeric positions. Run forks or visibility changes need the
         // full visibility walk. Otherwise a position is the offset in the ordinal index.
@@ -5781,11 +5782,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const [total] = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
           FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
         const totalItems = total?.count ?? 0;
-        let end = Math.min(options.beforePosition ?? totalItems, totalItems);
+        const end = Math.min(options.beforePosition ?? totalItems, totalItems);
         const start = (options.afterPosition ?? -1) + 1;
+        const descending = options.recent === true;
+        const order = descending ? sql`DESC` : sql`ASC`;
+        const worker = options.view === "worker-progress";
+        let position = descending ? end : start - 1;
         const found: PositionedTimelineRow[] = [];
         const scanSize = Math.max(options.limit * 2, 50);
-        type WorkerIndexRow = {
+        type LocalIndexRow = {
           turn_item_id: string;
           ordinal: number;
           type: TimelineIndexItem["type"];
@@ -5794,24 +5799,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           native_driver: ProviderDriverKind | null;
           native_id: string | null;
         };
-        const readIndex = (skip: number, limit: number, before?: WorkerIndexRow) => sql<WorkerIndexRow>`
+        const readIndex = (skip: number, limit: number, cursor?: LocalIndexRow) => sql<LocalIndexRow>`
           SELECT turn_item_id, ordinal, type,
+            ${worker ? sql`
             CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.createdBy') END AS created_by,
             CASE WHEN type = 'dynamic_tool' THEN json_extract(payload_json, '$.toolName') END AS tool_name,
             CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.nativeItemRef.driver') END AS native_driver,
             CASE WHEN type = 'assistant_message' THEN json_extract(payload_json, '$.nativeItemRef.nativeId') END AS native_id
+            ` : sql`NULL AS created_by, NULL AS tool_name, NULL AS native_driver, NULL AS native_id`}
           FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}
-          ${before ? sql`AND (ordinal, turn_item_id) < (${before.ordinal}, ${before.turn_item_id})` : sql``}
-          ORDER BY ordinal DESC, turn_item_id DESC LIMIT ${limit} OFFSET ${skip}`;
+          ${cursor ? sql`AND (ordinal, turn_item_id) ${descending ? sql`<` : sql`>`} (${cursor.ordinal}, ${cursor.turn_item_id})` : sql``}
+          ORDER BY ordinal ${order}, turn_item_id ${order} LIMIT ${limit} OFFSET ${skip}`;
         let earlierConversation: PositionedTimelineRow | undefined;
         let needsContext = workerConversationContext(options);
-        let before: WorkerIndexRow | undefined;
-        while (end > start && (found.length <= options.limit || needsContext)) {
-          const rows = yield* readIndex(before ? 0 : totalItems - end, Math.min(end - start, scanSize), before);
+        let cursor: LocalIndexRow | undefined;
+        while (found.length <= options.limit || needsContext) {
+          const remaining = descending ? position - start : end - position - 1;
+          if (remaining <= 0) break;
+          const rows = yield* readIndex(cursor ? 0 : descending ? totalItems - end : start,
+            Math.min(remaining, scanSize), cursor);
           if (rows.length === 0) break;
           for (const raw of rows) {
-            before = raw;
-            const position = --end;
+            cursor = raw;
+            position += descending ? -1 : 1;
+            if (options.view === "messages" &&
+              !["user_message", "assistant_message", "proposed_plan"].includes(raw.type)) continue;
             const id = TurnItemId.make(raw.turn_item_id);
             const row = {
               position, sourceThreadId: threadId, sourceItemId: id, visibility: "local" as const,
@@ -5824,7 +5836,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 }),
               },
             };
-            if (!isWorkerProgressItem(row)) continue;
+            if (worker && !isWorkerProgressItem(row)) continue;
             if (needsContext && isWorkerConversation(row)) {
               if (found.length >= options.limit) earlierConversation = row;
               needsContext = false;
@@ -5833,8 +5845,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             if (found.length > options.limit && !needsContext) break;
           }
         }
+        const page = found.slice(0, options.limit);
         return {
-          page: found.slice(0, options.limit).reverse(), totalItems,
+          page: descending ? page.reverse() : page, totalItems,
           hasMore: found.length > options.limit, earlierConversation,
         };
       });
@@ -5844,8 +5857,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ? sql.withTransaction(readProjectConversation(threadId, options)).pipe(NodeSqliteClient.readOnly)
         : sql.withTransaction(
           Effect.gen(function* () {
-            if (options.view === "worker-progress" && options.recent && options.itemId === undefined) {
-              const local = yield* readLocalWorkerTail(threadId, options);
+            if (options.itemId === undefined) {
+              const local = yield* readLocalTranscriptPage(threadId, options);
               if (local !== null) return {
                 totalItems: local.totalItems, hasMore: local.hasMore,
                 items: yield* Effect.forEach(local.page, (row) => materializeTimelineRow(threadId, row)),
