@@ -56,6 +56,10 @@ test("released host source loads host links without the development checkout", a
     pathToFileURL(join(output, "src/chat/persona-threads.ts")).href
   );
   assert.equal(typeof personaMessageId, "function");
+  const { authorizeProjectRecovery } = await import(
+    pathToFileURL(join(output, "src/chat/project-limit-recovery.ts")).href
+  );
+  assert.equal(typeof authorizeProjectRecovery, "function");
   const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
   assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
