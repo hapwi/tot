@@ -498,87 +498,105 @@ fn main_activity_fixture() -> State {
 }
 
 #[test]
-fn chat_activity_overlays_the_scrollable_transcript() {
+fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
     let snapshot_dir = std::env::var_os("TOT_CHAT_ACTIVITY_SNAPSHOT_DIR");
     let mut render = snapshot_dir.as_ref().map(|_| {
         let gpu = rune::Gpu::headless();
         let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
         (gpu, renderer)
     });
-    let mut gaps = Vec::new();
     for (page, name) in [(Page::Main, "main"), (Page::Project("project".into()), "project")] {
         for (width, height, dark) in [(390., 650., false), (690., 620., true), (1180., 740., true)] {
-            for active in [false, true] {
-                let mut s = main_activity_fixture();
-                s.page = page.clone();
-                s.transcript_windowed = Some(width > 400.);
-                if !active {
-                    s.catalog.activity_workers = Some(vec![]);
-                    s.catalog.project_bots[0].workers.clear();
-                }
-                for (i, row) in s.messages.iter_mut().enumerate() {
-                    row.text = format!("Reply {i}. The transcript should keep flowing behind the worker activity card as you scroll through this conversation.");
-                }
-                let mut rt = Runtime::new(s, view, (width, height), Env::new(dark, 1.));
-                for font in APP_FONTS {
-                    rt.add_font(*font);
-                }
-                rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
-                let mut snapshot = |rt: &mut Runtime<State>, position| {
-                    if let (Some(dir), Some((gpu, renderer))) = (&snapshot_dir, &mut render) {
-                        let (w, h) = (width as u32, height as u32);
-                        let target = rune::render::Offscreen::new(&gpu.device, w, h);
-                        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
-                        let file = format!("{name}-{w}-{}-{position}.png", if active { "active" } else { "idle" });
-                        let path = std::path::Path::new(dir).join(file);
-                        rune::render::write_png(&path, w, h, &target.read(&gpu.device)).unwrap();
-                    }
-                };
-                settle(&mut rt);
-                assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
-                assert_eq!(find(&rt, "composer-activity").is_some(), active);
-                assert!(find(&rt, "jump-latest").is_none());
-                last_entry_clear(&rt, "entry/reply-44", 12., "at latest");
-                snapshot(&mut rt, "latest");
-
-                let [x, y, w, h] = find(&rt, "transcript").unwrap();
-                let [_, composer_y, _, _] = find(&rt, "composer").unwrap();
-                if let Some([_, card_y, _, _]) = find(&rt, "composer-activity") {
-                    let [_, latest_y, _, latest_h] = find(&rt, "entry/reply-44").unwrap();
-                    assert!(latest_y + latest_h <= card_y, "latest line must clear worker activity");
-                    if card_y >= y + h {
-                        gaps.push(format!("{name} {width}: activity starts below the scroll surface"));
-                    }
-                }
-                if composer_y - (y + h) > 8. {
-                    gaps.push(format!("{name} {width} active={active}: {:.0}px empty strip", composer_y - (y + h)));
-                }
-                rt.wheel(x + w - 24., y + h - 5., 250.);
-                settle(&mut rt);
-                assert_eq!(rt.scroll_at_bottom("transcript"), Some(false));
-                let [_, jump_y, _, jump_h] = find(&rt, "jump-latest").unwrap();
-                if let Some([_, card_y, _, _]) = find(&rt, "composer-activity") {
-                    assert!(jump_y + jump_h <= card_y, "jump and activity must not overlap");
-                }
-                snapshot(&mut rt, "scrolling");
-                if dark {
-                    press(&mut rt, "jump-latest");
-                } else {
-                    rt.update(|_, tx| tx.focus("jump-latest", true));
-                    rt.frame(0.);
-                    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("jump-latest")));
-                    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
-                }
-                settle(&mut rt);
-                assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
-                last_entry_clear(&rt, "entry/reply-44", 12., "after jumping to latest");
-                press(&mut rt, "message");
-                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
-                assert_eq!(rt.state.editor.text, "Keep this unsent draft");
+            let mut s = main_activity_fixture();
+            s.page = page.clone();
+            s.transcript_windowed = Some(width > 400.);
+            let mut main_workers = s.catalog.activity_workers.replace(vec![]);
+            let mut project_workers = std::mem::take(&mut s.catalog.project_bots[0].workers);
+            let mut toggle_activity = |s: &mut State, _: &mut rune::Tx| {
+                std::mem::swap(&mut s.catalog.activity_workers, &mut main_workers);
+                std::mem::swap(&mut s.catalog.project_bots[0].workers, &mut project_workers);
+            };
+            for (i, row) in s.messages.iter_mut().enumerate() {
+                row.text = format!("Reply {i}. The transcript should keep flowing behind the worker activity card as you scroll through this conversation.");
             }
+            let mut rt = Runtime::new(s, view, (width, height), Env::new(dark, 1.));
+            for font in APP_FONTS {
+                rt.add_font(*font);
+            }
+            rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+            let mut snapshot = |rt: &mut Runtime<State>, active, position| {
+                if let (Some(dir), Some((gpu, renderer))) = (&snapshot_dir, &mut render) {
+                    let (w, h) = (width as u32, height as u32);
+                    let target = rune::render::Offscreen::new(&gpu.device, w, h);
+                    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+                    let file = format!("{name}-{w}-{}-{position}.png", if active { "active" } else { "idle" });
+                    let path = std::path::Path::new(dir).join(file);
+                    rune::render::write_png(&path, w, h, &target.read(&gpu.device)).unwrap();
+                }
+            };
+            let geometry = |rt: &Runtime<State>| {
+                let scroll = rt.state.transcript_scroll.get().unwrap();
+                let rects = ["transcript", "composer", "entry/reply-44", "jump-latest"]
+                    .map(|key| find(rt, key));
+                (rects, scroll.offset, scroll.end)
+            };
+
+            settle(&mut rt);
+            press(&mut rt, "message");
+            for (at_latest, position) in [(true, "latest"), (false, "scrolling")] {
+                let [x, y, w, h] = find(&rt, "transcript").unwrap();
+                if !at_latest {
+                    rt.wheel(x + w - 24., y + h - 5., 250.);
+                    settle(&mut rt);
+                }
+                let idle = geometry(&rt);
+                let [_, composer_y, _, _] = find(&rt, "composer").unwrap();
+                assert!(composer_y - (y + h) <= 8., "there must be no strip outside the scroll surface");
+                for active in [true, false] {
+                    rt.update(&mut toggle_activity);
+                    settle(&mut rt);
+                    assert_eq!(rt.scroll_at_bottom("transcript"), Some(at_latest));
+                    assert_eq!(find(&rt, "composer-activity").is_some(), active);
+                    assert_eq!(find(&rt, "jump-latest").is_none(), at_latest);
+                    assert_eq!(geometry(&rt), idle, "{name} {width} {position} active={active}: activity moved the chat");
+                    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+                    if at_latest {
+                        last_entry_clear(&rt, "entry/reply-44", 12., "at latest");
+                    }
+                    if let Some([_, card_y, _, card_h]) = find(&rt, "composer-activity") {
+                        assert!(card_y < y + h && card_y + card_h <= composer_y, "card must float over the transcript");
+                        let [_, row_y, _, row_h] = find(&rt, if at_latest { "entry/reply-44" } else { "jump-latest" }).unwrap();
+                        assert!(row_y + row_h <= card_y, "latest line and jump control must both clear activity");
+                    }
+                    snapshot(&mut rt, active, position);
+                }
+            }
+            if dark {
+                press(&mut rt, "jump-latest");
+            } else {
+                rt.update(|_, tx| tx.focus("jump-latest", true));
+                rt.frame(0.);
+                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("jump-latest")));
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            }
+            settle(&mut rt);
+            assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+            last_entry_clear(&rt, "entry/reply-44", 12., "after jumping to latest");
+
+            rt.update(&mut toggle_activity);
+            settle(&mut rt);
+            if dark {
+                press(&mut rt, "composer-activity");
+            } else {
+                rt.update(|_, tx| tx.focus("composer-activity", true));
+                rt.frame(0.);
+                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            }
+            assert!(if name == "main" { rt.state.show_flight_inspector } else { rt.state.show_team });
+            assert_eq!(rt.state.editor.text, "Keep this unsent draft");
         }
     }
-    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
 }
 
 #[test]
