@@ -27,6 +27,7 @@ import { replyPreferences } from "../provider/reply-preferences.ts";
  */
 const FALLBACK_CHECK_MS = 5_000;
 const RELISTEN_MS = 3_000;
+const INITIAL_SHELL_TIMEOUT_MS = 15_000;
 const PROJECT_RELAY_START = "project-bot-relay-started-at";
 const runtimeModes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 import { personaConsultationResults, personaHasConsultation } from "./persona-collaboration.ts";
@@ -270,7 +271,7 @@ export class PersonaThreads {
   private readonly unsubscribe: () => void;
   private deferredProjectResults = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private live: { client: T3ChatClient; closed: boolean; environmentId?: string } | null = null;
+  private live: { client: T3ChatClient; abort: AbortController; closed: boolean; environmentId?: string } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private checking = false;
   private closed = false;
@@ -1523,15 +1524,19 @@ export class PersonaThreads {
     } catch {
       return; // No backend to follow yet; the fallback check keeps replies moving.
     }
-    const live = { client, closed: false, environmentId: this.main.store.get("chat-t3-runtime")?.environmentId };
+    const abort = new AbortController();
+    const live = { client, abort, closed: false, environmentId: this.main.store.get("chat-t3-runtime")?.environmentId };
     this.live = live;
+    const initialShell = setTimeout(() => abort.abort(), INITIAL_SHELL_TIMEOUT_MS);
+    initialShell.unref?.();
     void live.client
       .request(
         "orchestration.subscribeShell",
         {},
         {
+          signal: abort.signal,
           onItem: (item) => {
-            if (this.live !== live || this.closed) return;
+            if (this.live !== live || this.closed || abort.signal.aborted) return;
             // Repository enrichment snapshots carry project metadata, with no thread inventory.
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
@@ -1543,6 +1548,7 @@ export class PersonaThreads {
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
             if (item.kind === "snapshot") {
+              clearTimeout(initialShell);
               if (this.watchedThreads.size) this.fullCheckPending = true;
               for (const thread of item.snapshot.threads)
                 if (this.needsBackgroundRelay(thread, ownerOf))
@@ -1559,6 +1565,7 @@ export class PersonaThreads {
       )
       .catch(() => {})
       .finally(() => {
+        clearTimeout(initialShell);
         live.client.close();
         // A disconnect says nothing about worker status. The next snapshot reconciles it.
         if (this.live === live) {
@@ -1582,6 +1589,7 @@ export class PersonaThreads {
     this.workspaceWorkers = null;
     this.settledWorkerShells.clear();
     this.live.closed = true;
+    this.live.abort.abort();
     this.projectWork.disconnect(this.live);
     this.live.client.close();
     this.live = null;

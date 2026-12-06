@@ -241,7 +241,7 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
             s.catalog.activity_workers_current = Some(false);
         });
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…, Working"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable, Working"));
         assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| {
             s.catalog.activity_workers = workers();
@@ -257,7 +257,7 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
 
         rt.update(|s, _| s.catalog_error = Some("Disconnected".into()));
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| {
             s.catalog_error = None;

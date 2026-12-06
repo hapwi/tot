@@ -1173,6 +1173,45 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
   assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId }) => threadId), ["research"]);
 });
 
+test("a stalled worker snapshot reconnects without treating metadata or silence as worker state", async (t) => {
+  const f = fixture(t);
+  f.actAs.bindThread("reviewer", "reviewer-thread");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const streams: { emit: (item: unknown) => void; signal?: AbortSignal }[] = [];
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, { onItem, signal }: {
+      onItem: (item: unknown) => void; signal?: AbortSignal;
+    },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    streams.push({ emit: onItem, signal });
+    return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  assert.equal(f.threads.composerWorkers("coordinator"), null);
+  const snapshot = { kind: "snapshot", snapshot: { threads: [] } };
+  streams[0]!.emit({ ...snapshot, resolvedRepositoryIdentityRoots: [] });
+  t.mock.timers.tick(14_999);
+  assert.equal(f.threads.composerWorkers("coordinator"), null);
+  assert.equal(streams.length, 1);
+  t.mock.timers.tick(1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(streams[0]!.signal?.aborted, "a silent socket may not hold the initial read forever");
+
+  t.mock.timers.tick(2_999);
+  assert.equal(streams.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(f.threads.composerWorkers("coordinator"), null);
+  assert.equal(streams.length, 2);
+  streams[0]!.emit(snapshot);
+  assert.equal(f.threads.composerWorkers("coordinator"), null, "ignore snapshots from the retired stream");
+  streams[1]!.emit(snapshot);
+  assert.deepEqual(f.threads.composerWorkers("coordinator"), []);
+  t.mock.timers.tick(30_000);
+  assert.equal(streams[1]!.signal?.aborted, false, "an established idle subscription stays open");
+  assert.deepEqual(f.threads.composerWorkers("coordinator"), []);
+});
+
 test("project chat worker status processes a large shell without rereading personas for each thread", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);

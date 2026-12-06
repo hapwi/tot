@@ -163,7 +163,7 @@ impl ComposerActivity {
 
     pub fn worker_label(&self) -> Option<String> {
         match self.workers {
-            None => Some("Checking workers…".into()),
+            None => Some("Worker status unavailable".into()),
             Some(0) => None,
             Some(1) => Some("1 worker in progress".into()),
             Some(count) => Some(format!("{count} workers in progress")),
