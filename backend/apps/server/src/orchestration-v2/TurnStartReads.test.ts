@@ -1,11 +1,14 @@
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  ContextHandoffId,
   NodeId,
   EventId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  ProviderThreadId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -60,7 +63,7 @@ it.effect.each(["sqlite", "memory"] as const)(
       const run: OrchestrationV2Run = {
         id: runId,
         threadId,
-        ordinal: 2,
+        ordinal: 3,
         providerInstanceId: instanceId,
         modelSelection: thread.modelSelection,
         providerThreadId: null,
@@ -344,6 +347,61 @@ it.effect.each(["sqlite", "memory"] as const)(
         runId: oldRunId,
         occurredAt: now,
         payload: marker,
+      });
+      assert.deepEqual(
+        (yield* store.getTurnStartContext(threadId, runId)).messages.map((m) => m.id),
+        [messageId],
+        "ordinary startup does not read historical compaction markers",
+      );
+      const providerThreadId = ProviderThreadId.make("turn-start-recovery");
+      yield* putRun({ ...run, status: "starting", providerThreadId });
+      yield* putRun({
+        ...run,
+        id: oldRunId,
+        ordinal: 2,
+        userMessageId: marker.id,
+        status: "completed",
+        activeAttemptId: RunAttemptId.make("turn-start-compact-attempt"),
+        providerThreadId,
+      });
+      const handoff = {
+        id: ContextHandoffId.make("turn-start-deferred-handoff"),
+        threadId,
+        targetRunId: oldRunId,
+        fromProviderThreadIds: [],
+        toProviderThreadId: providerThreadId,
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        status: "ready",
+        summaryMessageId: null,
+        summaryText: "Deferred fixture summary",
+        createdByProviderInstanceId: instanceId,
+        createdAt: now,
+        updatedAt: now,
+      } as const;
+      yield* store.apply({
+        id: EventId.make("turn-start-handoff-ready"),
+        type: "context-handoff.updated",
+        threadId,
+        occurredAt: now,
+        payload: handoff,
+      });
+      assert.include((yield* store.getTurnStartContext(threadId, runId)).messages.map((m) => m.id), marker.id);
+      yield* store.apply({
+        id: EventId.make("turn-start-handoff-superseded"),
+        type: "context-handoff.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...handoff, status: "superseded" },
+      });
+      assert.notInclude((yield* store.getTurnStartContext(threadId, runId)).messages.map((m) => m.id), marker.id);
+      yield* putRun({
+        ...run,
+        id: RunId.make("older-interrupted-run"),
+        ordinal: 1,
+        status: "interrupted",
+        providerThreadId,
+        restartCancelledBackgroundWork: [{ kind: "subagent", label: "Interrupted fixture work" }],
       });
       assert.include(
         (yield* store.getTurnStartContext(threadId, runId)).messages.map((m) => m.id),
