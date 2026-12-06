@@ -41,6 +41,7 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
+import { sameVoiceCallBinding, VoiceCallThreads } from "./voice/call-thread.ts";
 import {
   gptLiveModel,
   gptLiveUpstream,
@@ -558,6 +559,13 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
+const voiceBinding = () => chatProvider.active() ? chatProvider.session() : null;
+const voiceThreads = new VoiceCallThreads(store, voiceBinding, (binding, messageId, text) =>
+  chatProvider.recordFact({ messageId, text, attempt: 1 }, () => {
+    if (!sameVoiceCallBinding(voiceBinding(), binding)) throw new Error("The Main conversation changed.");
+  }, binding.threadId),
+);
+chatProvider.voiceLookupAllowed = (threadId) => voiceThreads.allowsLookup(threadId);
 const voiceKey = new VoiceKey(dataDir);
 function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
   const id = input.browserClientId;
@@ -1488,8 +1496,8 @@ const server = createServer(async (req, res) => {
           });
         if (store.get("coordinator-backend") === "paused")
           return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
-        const voiceChat = mainVoiceChat(chatProvider);
-        if (!voiceChat)
+        const binding = voiceBinding();
+        if (!binding?.threadId.startsWith("tot-chat:"))
           return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
         let engine: VoiceEngine;
         let liveModel = "";
@@ -1500,7 +1508,25 @@ const server = createServer(async (req, res) => {
           return json(res, 409, { error: (error as Error).message });
         }
         const device = access.device;
+        const mayUseDevice = () => {
+          if (!device) return true;
+          const current = pairing.devices().find((row) => row.deviceId === device.deviceId);
+          return pairing.active(current) && current.tokenHash === device.tokenHash &&
+            current.origin === device.origin && current.scopes.includes("chat:write");
+        };
         const ticket = voiceSockets.ticket((client, closed) => {
+          const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
+            store.get("coordinator-backend") !== "paused"
+            ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
+              if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
+                client.send(JSON.stringify({ type: "transcript", turns }));
+            }, mayUseDevice)
+            : null;
+          if (!voiceChat) {
+            client.close(1008, "Voice access changed");
+            queueMicrotask(closed);
+            return { end: () => client.close() };
+          }
           const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
           const call = engine === "gpt-live"
@@ -4194,6 +4220,7 @@ const recovery = setInterval(() => {
   if (clients.size && t3.connection()) notify(["discovery"]);
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   tickRoutines();
+  void voiceThreads.flush();
   void deploymentCatchup.tick().catch(() => {});
   environmentStreams.tick();
   void chatProvider.threadWatchHost.tick().catch(() => {});
