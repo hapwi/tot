@@ -70,6 +70,8 @@ import Migration0064 from "./Migrations/064_TurnItemMessageOrdinalIndex.ts";
 import Migration0065 from "./Migrations/065_NativeAttemptReceipts.ts";
 import Migration0066 from "./Migrations/066_ConversationHistoryIndexes.ts";
 
+import Migration0067 from "./Migrations/067_TotOutcomeReceipts.ts";
+
 export const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
   [2, "OrchestrationCommandReceipts", Migration0002],
@@ -138,6 +140,7 @@ export const migrationEntries = [
   [64, "TurnItemMessageOrdinalIndex", Migration0064],
   [65, "NativeAttemptReceipts", Migration0065],
   [66, "ConversationHistoryIndexes", Migration0066],
+  [67, "TotOutcomeReceipts", Migration0067],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

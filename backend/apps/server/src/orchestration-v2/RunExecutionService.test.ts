@@ -612,6 +612,7 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const guardCalls = yield* Ref.make(0);
     const providerStarts = yield* Ref.make(0);
+    const acknowledgments = yield* Ref.make(0);
     const threadId = ThreadId.make("thread:run-execution-start-guard");
     const runId = RunId.make("run:run-execution-start-guard");
     const attemptId = RunAttemptId.make("attempt:run-execution-start-guard");
@@ -653,6 +654,7 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
       attempt,
       attemptId,
       providerTurnOrdinal: 1,
+      acknowledgeContext: Ref.update(acknowledgments, (count) => count + 1),
       shouldStartProviderTurn: () =>
         Ref.modify(guardCalls, (calls) => [calls === 0, calls + 1] as const),
       message: {
@@ -678,6 +680,7 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
 
     assert.equal(yield* Ref.get(guardCalls), 2);
     assert.equal(yield* Ref.get(providerStarts), 0);
+    assert.equal(yield* Ref.get(acknowledgments), 0);
   }).pipe(Effect.provide(layerRunExecutionTest)),
 );
 
@@ -995,6 +998,7 @@ it.effect("refreshes MCP credential liveness before calling the provider", () =>
         } as OrchestrationV2RunAttempt,
         attemptId: RunAttemptId.make("attempt:run-execution-mcp-liveness"),
         providerTurnOrdinal: 1,
+        acknowledgeContext: Ref.update(order, (entries) => [...entries, "acknowledge"]),
         message: {
           messageId: MessageId.make("message:run-execution-mcp-liveness"),
           text: "Keep the MCP credential alive.",
@@ -1020,7 +1024,7 @@ it.effect("refreshes MCP credential liveness before calling the provider", () =>
       })
       .pipe(Effect.ensuring(Effect.sync(() => touchActiveMcpThread.mockRestore())));
 
-    assert.deepEqual(yield* Ref.get(order), [`touch:${threadId}`, "start-turn"]);
+    assert.deepEqual(yield* Ref.get(order), [`touch:${threadId}`, "start-turn", "acknowledge"]);
   }).pipe(Effect.provide(layerRunExecutionTest)),
 );
 

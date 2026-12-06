@@ -29,7 +29,8 @@ export const readMainPublicFacts = (
           AND (role = 'assistant' OR (role = 'user'
             AND json_extract(payload_json, '$.createdBy') = 'user'
             AND json_extract(payload_json, '$.creationSource') = 'server'
-            AND substr(json_extract(payload_json, '$.text'), -${addressedSuffix.length}) = ${addressedSuffix}))
+            AND (substr(json_extract(payload_json, '$.text'), -${addressedSuffix.length}) = ${addressedSuffix}
+              OR json_extract(payload_json, '$.context.totVoice') = 1)))
         ORDER BY message_id LIMIT ${pageSize + 1}
       ), budgeted AS (
         SELECT message_id, ROW_NUMBER() OVER (ORDER BY message_id) AS position,
@@ -47,6 +48,8 @@ export const readMainPublicFacts = (
         const records = message.role === "assistant" && message.creationSource === "server" &&
           message.id.startsWith("act-as-reply:")
           ? context?.records.filter((record) => record.kind === "tot-worker-detail") : undefined;
+        if (message.role === "user" && context?.totVoice && message.creationSource === "server")
+          return { ...message, context: { version: 1 as const, records: [], totVoice: true as const } };
         return records?.length ? { ...message, context: { version: 1 as const, records } } : message;
       })),
     );

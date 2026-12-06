@@ -18,8 +18,8 @@ describe("project worker diagnostic delivery", () => {
     ["blocked", "Approval denied for deploy; the operation did not run."],
     ["blocked", "HTTP 403 from the deployment endpoint."],
   ] as const) {
-    it(`keeps unresolved evidence actionable even if note was selected: ${observation}`, () => {
-      const result = projectWorkerMessage({ message: "Deployment check", projectUpdate: "note", projectDiagnostic: diagnostic(state, observation) });
+    it(`keeps unresolved evidence actionable even for display-only progress: ${observation}`, () => {
+      const result = projectWorkerMessage({ message: "Deployment check", projectUpdate: "progress", projectDiagnostic: diagnostic(state, observation) });
       expect(result.update).toBe("report");
       expect(result.text).toContain(`Observed result: ${observation}`);
       expect(result.text).toContain("Request: Verify the deployment against the approved project.");
@@ -29,6 +29,13 @@ describe("project worker diagnostic delivery", () => {
       expect(result.text).toContain("Next step: Reconcile the exact deployment receipt before taking any other action.");
     });
   }
+
+  it("preserves explicit progress and action messages without guessing from prose", () => {
+    const message = "The status changed.";
+    expect(projectWorkerMessage({ message, projectUpdate: "progress" })).toEqual({ text: message, update: "progress" });
+    expect(projectWorkerMessage({ message })).toEqual({ text: message, update: "report" });
+    expect(projectWorkerMessage({ message, projectUpdate: "coordination" })).toEqual({ text: message, update: "coordination" });
+  });
 
   it("records a verified recovered retry without waking and redacts copied credentials", () => {
     const result = projectWorkerMessage({

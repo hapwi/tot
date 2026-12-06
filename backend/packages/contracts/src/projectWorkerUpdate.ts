@@ -14,6 +14,6 @@ export function projectWorkerUpdateKind(message: {
   const notice = message?.notification;
   if (message?.createdBy !== "agent" || message.creationSource !== "server" ||
       notice?.source.kind !== "delegated_task" || notice.outcome !== "updated") return undefined;
-  return notice.projectUpdate === "coordination" || notice.projectUpdate === "report" || notice.projectUpdate === "note"
+  return notice.projectUpdate === "coordination" || notice.projectUpdate === "report" || notice.projectUpdate === "note" || notice.projectUpdate === "progress"
     ? notice.projectUpdate : undefined;
 }

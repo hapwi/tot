@@ -808,9 +808,7 @@ test("a late worker result reaches main chat once after the bot already replied"
     ["act-as-progress:initial:ack", `[[act-as:${bot.id}]]\n\nThe review started.`],
     ["act-as-reply:result", `[[act-as:${bot.id}]]\n\nThe review found three fixes.`],
   ]);
-  assert.deepEqual(f.followThroughs.filter(({ runId }) => runId === "result"), [
-    { runId: "result", sourceWorkId: "review" },
-  ]);
+  assert.deepEqual(f.followThroughs, []);
 });
 
 async function seedWorkerCompletion(f: ReturnType<typeof fixture>) {
@@ -1057,7 +1055,7 @@ test("catch-up retains historical bot replies and publishes a new handoff after 
   await check();
   await check();
   assert.deepEqual([...f.replies.keys()], ["act-as-reply:fresh-worker-report"]);
-  assert.deepEqual(f.followThroughs.map(({ runId }) => runId), ["fresh-worker-report"]);
+  assert.deepEqual(f.followThroughs, []);
 });
 
 test("a finished worker update reaches main chat while the project bot's follow-up still runs", async (t) => {
