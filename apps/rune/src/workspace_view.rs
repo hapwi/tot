@@ -256,6 +256,36 @@ fn persona_mark(s: &State, p: &Persona, size: f32, c: &Colors) -> El {
     }, size, c)
 }
 
+fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
+    entry: &str, width: f32, c: &Colors) -> El {
+    use crate::transcript::SenderIdentity;
+    let size = 17.;
+    let (avatar, kind) = match message.sender_identity() {
+        Some(SenderIdentity::Main { .. }) => (mark(s, None, size, c), Some("Main")),
+        Some(SenderIdentity::ProjectBot { id, .. }) => (recipient_mark(s, &composer_commands::Recipient {
+            id: id.clone(), name: name.into(), project: true,
+        }, size, c), Some("Project bot")),
+        Some(SenderIdentity::Persona { id, .. }) => (recipient_mark(s, &composer_commands::Recipient {
+            id: id.clone(), name: name.into(), project: false,
+        }, size, c), Some("Persona")),
+        Some(SenderIdentity::Worker { .. }) => (
+            project.map_or_else(|| identity_mark(name, None, None, size, c), |p| mark(s, Some(p), size, c)),
+            None,
+        ),
+        _ if project.is_some_and(|p| message.legacy_project_sender(p).is_some()) =>
+            (mark(s, project, size, c), Some("Project bot")),
+        _ => (glyph(&icons::PERSONAS, 13., c.muted), None),
+    };
+    let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
+        .label(kind.map_or_else(|| format!("Message from {name}"), |kind| format!("Message from {name} · {kind}")))
+        .child(avatar.key(format!("{entry}/sender-avatar")))
+        .child(label(name, SECTION, c.secondary).min_w(0.).max_lines(1).key(format!("{entry}/sender")));
+    if let Some(kind) = kind {
+        heading = heading.child(label(kind, META, c.muted));
+    }
+    heading
+}
+
 fn persona_row(
     s: &State, p: &Persona, c: &Colors, height: f32, in_flight: bool, run: Option<&PersonaThread>,
 ) -> El {
@@ -2679,7 +2709,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     if !opening && in_worker && s.older.is_some()
         && let Some((speaker, body)) = s.worker_earlier_conversation.as_ref()
-            .and_then(|message| message.presentation(&s.catalog, assistant))
+            .and_then(|message| message.presentation(&s.catalog, assistant, project))
     {
         transcript = transcript.child(col().key("worker-history-context").w(column).gap(5.)
             .child(label(&format!("Earlier message from {speaker}"), META, c.secondary))
@@ -2802,7 +2832,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rendered_entries += 1;
             continue;
         }
-        let Some((speaker, body)) = message.presentation(&s.catalog, assistant) else {
+        let Some((speaker, body)) = message.presentation(&s.catalog, assistant, project) else {
             continue;
         };
         if unread_before.is_some_and(|id| message.matches_reply(id)) {
@@ -2816,7 +2846,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
-        let mine = speaker == "You" && message.role == "user";
+        let mine = message.role == "user" && !message.is_handoff();
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
@@ -2839,7 +2869,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
         let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
         if !follows_merge { merge_run = None; }
-        let handoff = (in_worker || project.is_some()) && message.is_handoff();
+        let handoff = s.page != Page::Main && message.is_handoff();
         let build_entry = || {
             let mut item = col()
                 .key(entry.clone())
@@ -2854,12 +2884,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if mine || handoff {
                 item = item.items_end();
                 if handoff {
-                    // The sender's own name, from the host's attribution, above its message.
-                    item = item.child(
-                        row().gap(5.).items_center().role("group").label(format!("Agent message from {speaker}"))
-                            .child(glyph(&icons::PERSONAS, 13., c.muted))
-                            .child(label(speaker, SECTION, c.secondary).max_lines(1).key(format!("{entry}/sender"))),
-                    );
+                    item = item.child(handoff_sender(s, message, speaker, project, &entry, bubble_width, &c));
                 }
                 if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
                     let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {

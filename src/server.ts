@@ -91,6 +91,8 @@ import { Coordinators } from "./chat/coordinators.ts";
 import { TotChatRuntime } from "./chat/runtime.ts";
 import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
+import { threadSender } from "./chat/thread-sender.ts";
+import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections, projectAuthorized } from "./connections.ts";
@@ -3629,22 +3631,43 @@ const server = createServer(async (req, res) => {
         if (nativeEnvironment) {
           const threadOwner = actAs.threadOwner(threadId);
           const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
+          const main = chatProvider.session();
+          const owner = actAs.threadOwnerLookup();
+          const senderScope = {
+            threadId,
+            projectId: data.thread.projectId,
+            ...(main?.environmentId === nativeEnvironment ? { mainThreadId: main.threadId } : {}),
+            mainName: botName(store),
+            owner,
+            legacyMain: (messageId: string) => Boolean(
+              personaThreads.handoffSenderLabel(nativeEnvironment, threadId, messageId, botId),
+            ),
+            assignedBot: (messageId: string, senderThreadId: string | null | undefined) => {
+              if (!botId) return;
+              const source = deliveredAssignmentSource(store, {
+                environmentId: nativeEnvironment, threadId, messageId, botId, projectId: data.thread.projectId,
+              });
+              if (!source || (senderThreadId && senderThreadId !== source.threadId)) return;
+              const bot = owner(source.threadId);
+              if (bot?.projectBot && bot.id === source.botId && bot.projectId === source.projectId &&
+                  client.catalog()?.projects.some((project) => project.id === source.projectId)) return bot;
+            },
+          };
           const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
-          data.items = data.items.map((item) => {
+          const presentItem = (item: typeof data.items[number]) => {
             const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
             const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
               ? intake.clientRequestId
               : item.type === "user_message" && item.messageId
                 ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
                 : undefined;
-            const senderLabel = item.type === "user_message" && item.messageId && !item.senderThreadId
-              ? personaThreads.handoffSenderLabel(nativeEnvironment, threadId, item.messageId, botId)
-              : undefined;
+            const senderIdentity = threadSender(item, senderScope);
+            const { senderThreadId: _senderId, senderThreadTitle: _senderTitle, ...visible } = item;
             const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
               ? photoPreviewIds(store, clientRequestId)
               : undefined;
             return {
-              ...item,
+              ...visible,
               ...(item.attachments?.length ? {
                 photos: item.attachments.map((file) => ({
                   ...file, threadId, itemId: item.itemId,
@@ -3655,9 +3678,11 @@ const server = createServer(async (req, res) => {
               ...(projectConversation && item.type === "user_message" && item.status === "pending"
                 ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
                 : {}),
-              ...(senderLabel ? { senderLabel } : {}),
+              ...(senderIdentity ? { senderIdentity, senderLabel: senderIdentity.name } : {}),
             };
-          });
+          };
+          data.items = data.items.map(presentItem);
+          if (data.earlierConversation) data.earlierConversation = presentItem(data.earlierConversation);
         }
         if (workerProgressRequested && !workerProgress)
           data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");

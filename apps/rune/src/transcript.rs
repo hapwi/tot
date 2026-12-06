@@ -1,4 +1,4 @@
-use crate::host::Catalog;
+use crate::host::{Catalog, Channel};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,6 +14,7 @@ pub struct Message {
     pub(crate) worker_activity: Option<WorkerActivity>,
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
+    sender_identity: Option<SenderIdentity>,
     /// The host's message id; a sent message keeps the id the client chose for it.
     #[serde(default)]
     pub id: Option<String>,
@@ -34,6 +35,27 @@ pub struct Message {
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum SenderIdentity {
+    Main { name: String },
+    Worker { name: String },
+    ProjectBot { name: String, id: String },
+    Persona { name: String, id: String },
+    #[serde(other)]
+    Unknown,
+}
+
+impl SenderIdentity {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Main { name } | Self::Worker { name } |
+            Self::ProjectBot { name, .. } | Self::Persona { name, .. } => Some(name),
+            Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -205,6 +227,7 @@ pub struct ThreadItem {
     creation_source: Option<String>,
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
+    sender_identity: Option<SenderIdentity>,
     context: Option<Value>,
     run_id: Option<String>,
     source_thread_id: Option<String>,
@@ -227,14 +250,14 @@ impl ThreadItem {
         let worker_activity = (!project).then(|| WorkerActivity::from_item(&self)).flatten();
         let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
-        let mut sender = self.sender_thread_id;
+        let sender_thread_id = self.sender_thread_id;
         let sender_label = self.sender_label.filter(|name| !name.trim().is_empty());
-        let mut role = match self.kind.as_deref()? {
+        let role = match self.kind.as_deref()? {
             "assistant_message" => "assistant",
             "notification" if !self.merged_pull_requests.is_empty() => "notification",
             "user_message" => match self.created_by.as_deref() {
                 Some("system") => return None,
-                _ if sender.is_some() || sender_label.is_some() => "agent",
+                _ if sender_thread_id.is_some() || sender_label.is_some() || self.sender_identity.is_some() => "agent",
                 Some("agent") => "agent",
                 _ => "user",
             },
@@ -256,15 +279,12 @@ impl ThreadItem {
                 text = legacy_project_request(text, truncated);
             }
         }
-        if role != "assistant"
+        if role == "agent"
             && let Some(rest) = text.strip_prefix("[T3 Code: the agent in T3 thread \"")
             && let Some((id, body)) = rest.split_once("\" sent this message, not the user.]")
             && !id.is_empty()
             && !id.contains(['"', '\n'])
-            && (role == "agent" || self.creation_source.as_deref() == Some("server"))
         {
-            role = "agent";
-            sender.get_or_insert_with(|| id.into());
             text = body.trim_start();
         }
         (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
@@ -273,8 +293,9 @@ impl ThreadItem {
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             worker_activity,
             queue_status: self.queue_status,
-            sender_thread_id: sender,
+            sender_thread_id,
             sender_label,
+            sender_identity: self.sender_identity,
             photos: self.photos,
             delivery_id: self.client_request_id.or(self.message_id),
             run_id: self.run_id,
@@ -404,7 +425,17 @@ impl Message {
 
     pub fn is_handoff(&self) -> bool {
         self.role == "agent" ||
-            (self.role == "user" && (self.sender_thread_id.is_some() || self.sender_label.is_some()))
+            (self.role == "user" && (self.sender_thread_id.is_some() || self.sender_label.is_some() ||
+                self.sender_identity.is_some()))
+    }
+
+    pub(crate) fn sender_identity(&self) -> Option<&SenderIdentity> {
+        self.sender_identity.as_ref()
+    }
+
+    pub(crate) fn legacy_project_sender<'a>(&self, project: &'a Channel) -> Option<&'a str> {
+        let id = self.sender_thread_id.as_deref()?;
+        (project.thread_id.as_deref() == Some(id)).then_some(project.name.as_str())
     }
 
     fn attributed_reply(&self) -> Option<(&str, &str)> {
@@ -438,6 +469,7 @@ impl Message {
         &'a self,
         catalog: &'a Catalog,
         assistant: &'a str,
+        project: Option<&'a Channel>,
     ) -> Option<(&'a str, &'a str)> {
         let mut body = self.text.trim();
         let speaker = match self.role.as_str() {
@@ -462,21 +494,11 @@ impl Message {
                 }
             }
             "agent" | "user" if self.is_handoff() => {
-                let id = self.sender_thread_id.as_deref();
-                self.sender_label.as_deref().or_else(|| catalog
-                    .project_bots
-                    .iter()
-                    .find_map(|c| {
-                        if id.is_some() && c.thread_id.as_deref() == id {
-                            Some(c.name.as_str())
-                        } else {
-                            c.workers
-                                .iter()
-                                .find(|w| Some(w.thread_id.as_str()) == id)
-                                .map(|w| w.name())
-                        }
-                    }))
-                    .unwrap_or("Agent")
+                self.sender_identity.as_ref().and_then(SenderIdentity::name)
+                    .or(self.sender_label.as_deref())
+                    .or_else(|| project.and_then(|p| self.legacy_project_sender(p)))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or("Unknown agent")
             }
             "user" => {
                 if let Some((visible, _)) = self.execution_note() {

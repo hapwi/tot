@@ -679,6 +679,7 @@ export interface T3Tools {
         position: number;
         runId: string | null;
         senderThreadId?: string | null;
+        senderThreadTitle?: string;
         sourceThreadId: string;
         status:
           | "idle"

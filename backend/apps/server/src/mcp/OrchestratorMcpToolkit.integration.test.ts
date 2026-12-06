@@ -564,7 +564,7 @@ describe("orchestrator MCP toolkit", () => {
               shouldComplete: (turn) =>
                 turn.threadId !== parentThreadId && turn.message.text !== cancellationPrompt,
               terminalGate: (turn) =>
-                turn.message.text === ownerPrompt
+                turn.message.text.includes(ownerPrompt)
                   ? ownerTerminalGate
                   : turn.message.text.startsWith("Delegated task") ||
                 turn.message.text.startsWith("Delegated tasks")
@@ -3866,6 +3866,7 @@ describe("orchestrator MCP toolkit", () => {
               Effect.gen(function* () {
                 const launched = yield* invokeAs(botScope, "delegate_task", {
                   task: clientRequestId === teamKeys[0] ? ownerPrompt : "Read the shared project state.",
+                  ...(clientRequestId === teamKeys[0] ? { role: "review" } : {}),
                   mode: "async", isolation: "shared", clientRequestId,
                 });
                 const child = yield* decodeDelegateTaskResult(launched.structuredContent).pipe(Effect.orDie);
@@ -3974,6 +3975,31 @@ describe("orchestrator MCP toolkit", () => {
             expect(afterProgress.messages.filter((message) => message.id === progress.messageId)).toMatchObject([
               { senderThreadId: owner.thread.id, text: progressArgs.message, notification: { projectUpdate: "progress" } },
             ]);
+            const readProgress = (window: { itemId: string } | { recent: true }) =>
+              invokeAs(botScope, "t3_thread_read", { threadId: projectBot, view: "project-conversation", ...window })
+                .pipe(Effect.flatMap((call) => Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult)(call.structuredContent)));
+            const progressItemId = `turn-item:message:${encodeURIComponent(progress.messageId)}`;
+            for (const window of [{ recent: true as const }, { itemId: progressItemId }]) {
+              const page = yield* readProgress(window);
+              expect(page.items.filter((item) => item.messageId === progress.messageId)).toMatchObject([{
+                senderThreadId: owner.thread.id, senderThreadTitle: ownerPrompt, text: progressArgs.message,
+              }]);
+            }
+            const crossProjectMessage = MessageId.make("message:foreign-project-sender-privacy");
+            yield* orchestrator.dispatch({
+              type: "message.dispatch", createdBy: "agent", creationSource: "mcp",
+              commandId: CommandId.make("command:foreign-project-sender-privacy"),
+              threadId: foreignThreadId, senderThreadId: owner.thread.id,
+              messageId: crossProjectMessage, text: "An unattributed delivery across a project boundary.",
+              attachments: [], modelSelection: codexSelection, dispatchMode: { type: "start_immediately" },
+            });
+            const crossProjectRead = yield* invokeAs({ ...invocation, thread: undefined }, "t3_thread_read", {
+              threadId: foreignThreadId, itemId: `turn-item:message:${encodeURIComponent(crossProjectMessage)}`,
+            });
+            const crossPage = yield* Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult)(crossProjectRead.structuredContent);
+            expect(crossPage.items).toMatchObject([{ messageId: crossProjectMessage, createdBy: "agent" }]);
+            expect(crossPage.items[0]).not.toHaveProperty("senderThreadId");
+            expect(crossPage.items[0]).not.toHaveProperty("senderThreadTitle");
             expect(declaredFailure(yield* invokeAs(botScope, "t3_thread_send", {
               ...noteArgs, threadId: owner.thread.id,
             }))?.code).toBe("invalid_request");
