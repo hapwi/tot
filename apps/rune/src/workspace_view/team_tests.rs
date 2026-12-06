@@ -186,14 +186,15 @@ fn worker_mini_chat_keeps_status_in_its_header() {
 }
 
 #[test]
-fn composer_activity_combines_live_work_and_preserves_layout() {
+fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 
     for size in [(1040., 740.), (430., 840.)] {
         let mut s = state("http://127.0.0.1:1", false);
         s.rail_hidden = true;
         s.catalog = serde_json::from_value::<Catalog>(serde_json::json!({
-            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"project-thread"}],
+            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"project-thread",
+                "workers":[{"threadId":"w1","title":"Check Calendar","status":"running"}]}],
             "personas": [{"id":"scout", "name":"Scout", "threadId":"scout-thread",
                 "threads":[{"threadId":"scout-thread","working":true,"executing":false}]}],
             "activityWorkers": []
@@ -214,23 +215,35 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
         settle(&mut rt);
         let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting).unwrap();
-        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress, Working. Inspect work in flight"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
+        assert_eq!(indicator(&rt).fill.a, 1.);
         let card = find(&rt, "composer-activity").unwrap();
         assert!(card[1] + card[3] <= compose[1]);
         assert_eq!(card[0], compose[0]);
         assert!(card[2] < compose[2] - 32. && card[3] == 28., "{size:?}: {card:?}");
         let workers_only = find(&rt, "project-workers-indicator").unwrap();
 
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        let bot = find(&rt, "flight-main-bot").unwrap();
+        let first_worker = find(&rt, "flight-worker/w2").unwrap();
+        assert!(bot[1] + bot[3] <= first_worker[1]);
+        press(&mut rt, "close-flight-inspector");
+        settle(&mut rt);
+
         for running in [false, true, false, true] {
             rt.update(|s, _| s.activity.set_coordinator_session_for_test(running.then(|| CoordinatorSession {
                 state: "running".into(), ..Default::default()
             })));
-            rt.frame(0.);
-            assert_eq!(indicator(&rt).label.as_deref(), Some(if running {
-                "2 workers in progress, Working. Inspect work in flight"
-            } else {
-                "2 workers in progress. Inspect work in flight"
-            }));
+            settle(&mut rt);
+            assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
+            let bot = rt.elements().into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
+            assert_eq!(bot.as_ref().and_then(|e| e.label.as_deref()), running.then_some("Tot is working"));
+            if let Some(bot) = bot {
+                assert_eq!(bot.fill.a, 1.);
+                assert!(bot.rect[0] >= card[0] + card[2]);
+            }
             assert_eq!(find(&rt, "project-workers-indicator").unwrap(), workers_only);
             assert_eq!(find(&rt, "composer").unwrap(), compose);
             assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
@@ -241,7 +254,7 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
             s.catalog.activity_workers_current = Some(false);
         });
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable, Working"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| {
             s.catalog.activity_workers = workers();
@@ -252,13 +265,22 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
         rt.update(|s, _| s.catalog.project_bots[0].working = true);
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress, Working. Open project team"));
-        assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Working")).count(), 1);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Calendar is working")));
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("team-chat")
+            && e.label.as_deref() == Some("Calendar, Working. Open project chat")));
+        let [_, y, _, h] = find(&rt, "team-chat").unwrap();
+        assert!(y + h <= find(&rt, "team/w1").unwrap()[1]);
+        rt.update(super::close_team);
+        settle(&mut rt);
 
         rt.update(|s, _| s.catalog_error = Some("Disconnected".into()));
         rt.frame(0.);
         assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Calendar is working")));
         rt.update(|s, _| {
             s.catalog_error = None;
             s.page = Page::Persona { id: "scout".into(), thread: None };
@@ -426,9 +448,10 @@ fn composer_activity_opens_workers_from_the_spinner() {
             }));
         });
         settle(&mut rt);
-        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-activity")).unwrap();
-        assert_eq!((status.role, status.label.as_deref()), ("status", Some("Working")));
-        press(&mut rt, "composer-activity");
+        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-bot-activity")).unwrap();
+        assert_eq!(status.role, "status");
+        assert!(status.label.as_deref().unwrap().ends_with("is working"));
+        press(&mut rt, "composer-bot-activity");
         assert!(find(&rt, destination).is_none());
         assert_ne!(focused(&rt).as_deref(), Some("composer-activity"));
     }

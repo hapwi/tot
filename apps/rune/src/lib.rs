@@ -52,6 +52,7 @@ use transcript::Message;
 use host_quit::view;
 
 const MAIN_CHAT_REFRESH_SECONDS: f64 = 0.10;
+const MAX_INLINE_MESSAGE_UNITS: usize = 20_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
@@ -1503,7 +1504,7 @@ impl State {
             return false;
         }
         if (text.is_empty() && !with_files)
-            || text.chars().count() > 20000
+            || text.encode_utf16().count() > MAX_INLINE_MESSAGE_UNITS
         {
             return false;
         }
@@ -1683,7 +1684,8 @@ impl State {
             return persona_working;
         }
         if self.flight_activity_shown() {
-            return persona_working || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
+            return activity::main_bot_is_working(self) || persona_working
+                || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
                 .is_some_and(|workers| !workers.is_empty())) || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
                     || c.workers
