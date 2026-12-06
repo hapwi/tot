@@ -5709,6 +5709,84 @@ fn worker_history_loopback_navigation() {
 
 #[test]
 #[ignore]
+fn worker_first_readable_text_fixture() {
+    let endpoint = std::env::var("TOT_WORKER_HISTORY_FIXTURE_URL").unwrap();
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(json!({"projectBots":[{
+        "id":"project", "name":"Fixture project", "threadId":"bot-thread", "workers":[
+            {"threadId":"child", "title":"Long worker", "status":"running"},
+            {"threadId":"slow-a", "title":"Slow A", "status":"running"},
+            {"threadId":"slow-b", "title":"Slow B", "status":"running"},
+            {"threadId":"rapid", "title":"Rapid final worker", "status":"running"}
+        ]
+    }]})).unwrap();
+    s.page = Page::Project("project".into());
+    s.show_team = true;
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let readable = |rt: &Runtime<State>| rt.elements().iter().any(|node| {
+        node.text.as_deref().is_some_and(|text| text.starts_with("Visible fixture message"))
+            && node.visible[2] > 0. && node.visible[3] > 0.
+            && node.opacity * node.layer_opacity > 0.95 && !node.exiting
+    });
+    let open = |rt: &mut Runtime<State>, id: &str| {
+        assert!(!readable(rt), "{id} already shows fixture text");
+        let start = Instant::now();
+        press(rt, &format!("team/{id}"));
+        while !readable(rt) {
+            assert!(start.elapsed() < Duration::from_secs(5), "No visible text for {id}");
+            rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
+            rt.frame(1. / 60.);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(rt.state.history_error.is_none());
+        eprintln!("readable {id} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
+    };
+    open(&mut rt, "child");
+    for id in ["slow-a", "slow-b"] {
+        press(&mut rt, &format!("team/{id}"));
+        thread::sleep(Duration::from_millis(30));
+    }
+    open(&mut rt, "rapid");
+    if find(&rt, "worker-log-toggle").is_some() {
+        assert!(rt.state.messages.iter().all(|message| message.worker_activity.is_none()));
+        assert!(rt.state.worker_log.page.is_none());
+        assert!(find(&rt, "worker-log-panel").is_none());
+        let latest = rt.state.messages.last().unwrap().id.clone().unwrap();
+        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        press(&mut rt, "worker-log-toggle");
+        pump(&mut rt, "worker activity", |s| s.worker_log.page.is_some());
+        assert!(find(&rt, "worker-log-panel").is_some());
+        assert!(rt.state.worker_log.page.as_ref().unwrap().messages.iter().any(|message| message.worker_activity.is_some()));
+        settle(&mut rt);
+        let [x, y, w, h] = find(&rt, "worker-log-earlier").unwrap();
+        let hit = rt.element_at_with(x + w / 2., y + h / 2., rune::Pick::new().interactive(true));
+        assert_eq!(hit.as_ref().and_then(|hit| hit.key()), Some("worker-log-earlier"), "activity control at {:?}: {hit:?}", [x, y, w, h]);
+        press(&mut rt, "worker-log-earlier");
+        assert!(rt.state.worker_log.previous, "Earlier activity did not handle the click");
+        pump(&mut rt, "earlier activity", |s| !s.worker_log.pending());
+        assert!(rt.state.worker_log.error.is_none());
+        assert!(find(&rt, "worker-log-latest").is_some());
+        settle(&mut rt);
+        press(&mut rt, "worker-log-toggle");
+        assert!(!rt.state.worker_log.open, "Activity did not close");
+        settle(&mut rt);
+        assert!(find(&rt, "worker-log-panel").is_none());
+        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        if rt.state.older_messages.is_empty() {
+            press(&mut rt, "load-earlier");
+            pump(&mut rt, "earlier messages", |s| !s.older_messages.is_empty());
+        }
+        assert!(rt.state.older_messages.iter().all(|message| message.worker_activity.is_none()));
+    }
+}
+
+#[test]
+#[ignore]
 fn worker_history_fixture_snapshots() {
     let Ok(dir) = std::env::var("TOT_WORKER_SNAP_DIR") else { return };
     for (name, size, loaded) in [("loading", "1420x823", false), ("loaded", "1050x734", true)] {

@@ -3615,8 +3615,9 @@ const server = createServer(async (req, res) => {
         (view === "messages" || attachmentId !== null || workerProgressRequested);
       const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
         attachmentId === null && itemId === null && !nativeOwner;
+      const workerMessages = workerProgress && url.searchParams.get("detail") === "messages";
       const read = (window: ThreadWindowOptions) => readThreadWindow(client, threadId, {
-        ...window, projectConversation, workerProgress,
+        ...window, projectConversation, workerProgress, workerMessages,
         messagesOnly: view === "messages" || workerProgressRequested,
       }).catch((error: unknown) => {
         if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
@@ -3672,10 +3673,12 @@ const server = createServer(async (req, res) => {
       if (url.searchParams.get("updates") === "1") {
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
-        const { thread } = await client.call("t3_thread_read", {
+        const identity = workerMessages ? await read({ recent: true }) : await client.call("t3_thread_read", {
           threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
         });
         if (res.destroyed) return;
+        if (!identity) return json(res, identity === false ? 404 : 503, { error: "This conversation is unavailable." });
+        const { thread } = identity;
         const authorized = () => nativeStillCurrent() && thread.threadId === threadId && canRead(thread.projectId);
         const direct = url.searchParams.get("content") === "recent";
         if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
@@ -3710,6 +3713,7 @@ const server = createServer(async (req, res) => {
               ? { afterPosition: nonnegative("afterPosition") }
               : {};
       const data = await read(window);
+      if (res.destroyed) return;
       if (data === false) return json(res, 404, { error: "This thread is no longer available." });
       if (!data)
         return json(res, 503, {

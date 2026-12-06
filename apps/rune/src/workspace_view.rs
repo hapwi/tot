@@ -2549,6 +2549,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !compact_actions {
         heading = heading.children(worker_actions.take().map(El::self_center));
     }
+    let worker_log_thread = match &s.page {
+        Page::Worker { thread, .. } => Some(thread.as_str()),
+        _ => None,
+    };
+    let mut log_toggle = worker_log_thread.filter(|_| !mini)
+        .map(|thread| worker_activity::log_toggle(s, thread, &c));
+    if !compact_actions {
+        heading = heading.children(log_toggle.take());
+    }
     if !split && let Some(roster) = roster.as_ref() {
         heading = heading.child(open_team_button(s, roster, &c));
     }
@@ -2576,7 +2585,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
         else { header.items_center() };
     let header_col = header_col.child(heading).children(
-        worker_actions.map(|actions| row().w_full().pl(worker_status_slot + heading_gap).child(actions)),
+        (worker_actions.is_some() || log_toggle.is_some()).then(|| row().w_full()
+            .pl(worker_status_slot + heading_gap).gap(6.).items_center()
+            .children(worker_actions).children(log_toggle)),
     );
     let header = header.child(header_col);
 
@@ -2966,6 +2977,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     stage = stage.children(activity.map(|card| {
         card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
     }));
+    if let Some(thread) = worker_log_thread.filter(|_| s.worker_log.open) {
+        stage = stage.child(worker_activity::log_panel(s, thread, (panel_width - 24.).clamp(180., 400.), &c)
+            .pin(None, Some(10.), Some(12.), Some(12.)).raise());
+    }
     // Keyed so it keeps its identity when the rail beside it mounts or unmounts, and moves
     // with it rather than cross-fading as a new pane.
     let mut body = col()
@@ -3281,6 +3296,10 @@ fn mini_chat_header(
     let close = small("mini-chat-close", "Hide mini chat", glyph(&icons::CLEAR, 11., c.secondary), |s| {
         s.work_area_state.mini_chat.open = false;
     });
+    let log = match &s.page {
+        Page::Worker { thread, .. } if !minimized => Some(worker_activity::log_toggle(s, thread, c)),
+        _ => None,
+    };
     row()
         .key("mini-chat-header")
         .w_full()
@@ -3318,6 +3337,7 @@ fn mini_chat_header(
                 })
                 .child(mark(s, project, 22., c)),
         )
+        .children(log)
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 

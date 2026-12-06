@@ -32,6 +32,7 @@ pub struct Host {
     pub(crate) cache_identity: String,
     pub(crate) read_receipt_identity: Option<String>,
     client: Client,
+    history_client: reqwest::Client,
     instance: String,
     token: String,
 }
@@ -727,6 +728,11 @@ impl Host {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
+        let history_client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
         // Keep cached sidebar data local to the endpoint and pairing that supplied it.
         let cache_identity = format!("{}\n{}\n{}", origin.origin().ascii_serialization(),
             connection.instance_id, sha2::Sha256::digest(connection.access_token.as_bytes()).iter()
@@ -738,6 +744,7 @@ impl Host {
             origin,
             request_origin,
             client,
+            history_client,
             instance: connection.instance_id,
             token: connection.access_token,
         })

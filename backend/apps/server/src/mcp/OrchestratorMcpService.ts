@@ -1220,7 +1220,7 @@ const make = Effect.gen(function* () {
       : Effect.void;
   };
 
-  const loadReadableThread = (scope: McpInvocationScope, threadId: ThreadId) =>
+  const loadReadableThread = (scope: McpInvocationScope, threadId: ThreadId, workerMessages = false) =>
     Effect.gen(function* () {
       const { parent } = yield* loadCaller(scope);
       const shell = yield* threadManagement
@@ -1229,14 +1229,13 @@ const make = Effect.gen(function* () {
       if (shell === null || shell.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} is no longer available.`);
       }
+      const compact = workerMessages && parent === undefined;
       const target = yield* threadManagement
-        .getProjectThreadRecords({ projectId: shell.projectId, threadId }, [
-          "runs",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
+        .getProjectThreadRecords({ projectId: shell.projectId, threadId },
+          compact ? ["runs", "runtimeRequests"] : ["runs", "runtimeRequests", "contextTransfers"],
+          compact ? { runtimeRequestStatuses: ["pending"] } : undefined)
         .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell } as const;
+      return { parent, target: compact ? { ...target, contextTransfers: [] } : target, shell } as const;
     });
 
   const loadProviders = providerRegistry.getProviders;
@@ -2678,7 +2677,9 @@ const make = Effect.gen(function* () {
       }),
     readThread: (scope, input) =>
       Effect.gen(function* () {
-        const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId);
+        const view = input.view ?? "messages";
+        const workerView = view === "worker-progress" || view === "worker-messages";
+        const { parent, target, shell } = yield* loadReadableThread(scope, input.threadId, view === "worker-messages");
         const attemptRun = input.attemptRunId === undefined ? undefined :
           target.runs.find((candidate) => candidate.id === input.attemptRunId);
         if (input.attemptRunId !== undefined && attemptRun === undefined)
@@ -2689,11 +2690,10 @@ const make = Effect.gen(function* () {
           ...(yield* threadManagement.getNativeAttemptObservations(input.threadId, attemptRun.id)
             .pipe(Effect.mapError(threadManagementFailure))),
         };
-        const view = input.view ?? "messages";
         if (view === "project-conversation" &&
             (!input.threadId.startsWith("tot-project-bot:") || target.thread.forkedFrom !== null))
           return yield* failure("invalid_request", "Choose a project bot conversation.");
-        if (view === "worker-progress" && /^tot-(?:chat|project-bot|persona|background):/u.test(target.thread.id))
+        if (workerView && /^tot-(?:chat|project-bot|persona|background):/u.test(target.thread.id))
           return yield* failure("invalid_request", "Choose a worker thread for work details.");
         const afterPosition = input.afterPosition ?? -1;
         const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
@@ -2857,7 +2857,7 @@ const make = Effect.gen(function* () {
               ? projectInputs.get(row.item.runId) : undefined;
             return timelineItem({
               row,
-              workerProgress: view === "worker-progress",
+              workerProgress: workerView,
               ...(route ? { projectCoordination: route } : {}),
               maxChars,
               messagesByThreadId,

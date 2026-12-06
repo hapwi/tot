@@ -95,23 +95,24 @@ impl ChatUpdates {
         Self::connect(host, wake, None)
     }
 
-    pub(crate) fn for_thread(host: Host, wake: rune::Waker, thread: String, environment: Option<String>, project: bool) -> Option<Self> {
-        Self::connect(host, wake, Some((thread, environment, project)))
+    pub(crate) fn for_thread(host: Host, wake: rune::Waker, thread: String, environment: Option<String>, project: bool, messages_first: bool) -> Option<Self> {
+        Self::connect(host, wake, Some((thread, environment, project, messages_first)))
     }
 
-    fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>, bool)>) -> Option<Self> {
+    fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>, bool, bool)>) -> Option<Self> {
         let pending = Arc::new(Pending::default());
         let owner = Arc::downgrade(&pending);
         std::thread::Builder::new().name("tot-chat-updates".into()).spawn(move || {
             let mut retry = 1;
             let mut observed = Vec::new();
             while owner.strong_count() > 0 {
-                let mut request = if let Some((thread, environment, project)) = &scope {
+                let mut request = if let Some((thread, environment, project, messages_first)) = &scope {
                     let request = host.client.get(host.origin.join("/api/agent").unwrap())
                         .query(&[("threadId", thread.as_str()), ("updates", "1")]);
                     if let Some(environment) = environment {
                         request.query(&[("environmentId", environment)])
                     } else {
+                        let request = if *messages_first { request.query(&[("detail", "messages")]) } else { request };
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
@@ -141,7 +142,7 @@ impl ChatUpdates {
                             continue;
                         }
                         if line.is_empty() && let Some(versioned) = history_event.take() {
-                            let Some((_, None, project)) = &scope else { break };
+                            let Some((_, None, project, _)) = &scope else { break };
                             let Some(data) = history_data.take() else { break };
                             let (data, reset) = if versioned {
                                 match compact.apply(&data) {

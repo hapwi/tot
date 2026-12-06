@@ -1,15 +1,33 @@
 use rune::Waker;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::{
+    future::{Future, poll_fn},
+    sync::{OnceLock, mpsc::{self, Receiver, TryRecvError}},
+    task::Poll,
+};
+use tokio::{runtime::Runtime, sync::oneshot};
 
-type Work<T> = Box<dyn FnOnce() -> T + Send>;
+type Work<T> = Box<dyn FnOnce(oneshot::Receiver<()>) -> Option<T> + Send>;
 type Request<T> = (u64, Work<T>, Option<Waker>);
 
-/// Two foreground slots let the latest read overtake one slow old request.
+struct Running<T> {
+    id: u64,
+    result: Receiver<T>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+pub(crate) fn history_runtime() -> Option<&'static Runtime> {
+    static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
+    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1).enable_all().thread_name("tot-history-http").build().ok()).as_ref()
+}
+
+/// Keep two physical slots and only the newest queued request. Dropping an
+/// obsolete HTTP future gives its slot back without waiting for the server.
 pub(crate) struct ForegroundRead<T> {
     next: u64,
     wanted: Option<u64>,
     queued: Option<Request<T>>,
-    running: Vec<(u64, Receiver<T>)>,
+    running: Vec<Running<T>>,
 }
 
 impl<T> Default for ForegroundRead<T> {
@@ -24,9 +42,31 @@ impl<T: Send + 'static> ForegroundRead<T> {
         work: impl FnOnce() -> T + Send + 'static,
         wake: Option<Waker>,
     ) {
+        self.enqueue(Box::new(move |_| Some(work())), wake);
+    }
+
+    pub fn request_async(
+        &mut self, work: impl Future<Output = T> + Send + 'static, wake: Option<Waker>,
+    ) {
+        self.enqueue(Box::new(move |mut cancel| {
+            history_runtime()?.block_on(async {
+                let mut work = std::pin::pin!(work);
+                poll_fn(|cx| {
+                    if std::pin::Pin::new(&mut cancel).poll(cx).is_ready() {
+                        Poll::Ready(None)
+                    } else {
+                        work.as_mut().poll(cx).map(Some)
+                    }
+                }).await
+            })
+        }), wake);
+    }
+
+    fn enqueue(&mut self, work: Work<T>, wake: Option<Waker>) {
+        self.cancel();
         self.next += 1;
         self.wanted = Some(self.next);
-        self.queued = Some((self.next, Box::new(work), wake));
+        self.queued = Some((self.next, work, wake));
         self.start();
     }
 
@@ -38,9 +78,13 @@ impl<T: Send + 'static> ForegroundRead<T> {
             return;
         };
         let (send, recv) = mpsc::channel();
+        let (cancel, cancelled) = oneshot::channel();
         let finished = wake.clone();
         if rune::task::spawn("tot-thread-history", move || {
-            let _ = send.send(work());
+            if let Some(result) = work(cancelled) {
+                let _ = send.send(result);
+            }
+            drop(send);
             if let Some(wake) = finished {
                 wake();
             }
@@ -50,12 +94,15 @@ impl<T: Send + 'static> ForegroundRead<T> {
         {
             wake();
         }
-        self.running.push((id, recv));
+        self.running.push(Running { id, result: recv, cancel: Some(cancel) });
     }
 
     pub fn cancel(&mut self) {
         self.wanted = None;
         self.queued = None;
+        for read in &mut self.running {
+            if let Some(cancel) = read.cancel.take() { let _ = cancel.send(()); }
+        }
     }
 
     pub fn is_pending(&self) -> bool {
@@ -64,20 +111,67 @@ impl<T: Send + 'static> ForegroundRead<T> {
 
     pub fn take(&mut self, disconnected: impl Fn() -> T) -> Option<T> {
         let mut result = None;
-        self.running.retain(|(id, recv)| {
-            let answer = match recv.try_recv() {
-                Ok(answer) => answer,
+        self.running.retain(|read| {
+            let answer = match read.result.try_recv() {
+                Ok(answer) => Some(answer),
                 Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => disconnected(),
+                Err(TryRecvError::Disconnected) => None,
             };
-            if self.wanted == Some(*id) {
+            if self.wanted == Some(read.id) {
                 self.wanted = None;
-                result = Some(answer);
+                result = Some(answer.unwrap_or_else(&disconnected));
             }
             false
         });
         self.start();
         result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WorkerLog {
+    pub open: bool,
+    pub page: Option<crate::host::HistoryPage>,
+    pub error: Option<String>,
+    pub previous: bool,
+    read: ForegroundRead<Result<crate::host::HistoryPage, crate::host::HistoryError>>,
+}
+
+impl WorkerLog {
+    pub fn close(&mut self) {
+        self.read.cancel();
+        self.open = false;
+        self.page = None;
+        self.error = None;
+        self.previous = false;
+    }
+
+    pub fn pending(&self) -> bool { self.read.is_pending() }
+
+    pub fn refresh(&mut self, host: &crate::host::Host, thread: &str, wake: Option<Waker>) {
+        if self.open && !self.previous && !self.pending() {
+            self.load(host, thread, None, wake);
+        }
+    }
+
+    pub fn load(&mut self, host: &crate::host::Host, thread: &str, before: Option<crate::host::HistoryCursor>, wake: Option<Waker>) {
+        self.open = true;
+        self.previous = before.is_some();
+        self.error = None;
+        let (host, thread) = (host.clone(), thread.to_owned());
+        self.read.request_async(async move {
+            host.read_thread(&thread, false, before.as_ref(), None, None, false).await
+        }, wake);
+    }
+
+    pub fn poll(&mut self) -> Option<Result<(), crate::host::HistoryError>> {
+        use crate::host::HistoryError;
+        let result = self.read.take(|| Err(HistoryError::Other("Could not start the activity read.".into())))?;
+        Some(match result {
+            Ok(page) => { self.page = Some(page); Ok(()) }
+            Err(error @ HistoryError::ThreadAccessLost) => Err(error),
+            Err(error) => { self.error = Some(error.message()); Ok(()) }
+        })
     }
 }
 
@@ -191,5 +285,22 @@ mod tests {
         assert!(job.take(|| panic!("request disconnected")).is_none());
         assert!(!job.is_pending());
         assert!(calls.recv_timeout(Duration::from_millis(30)).is_err());
+    }
+
+    #[test]
+    fn async_history_releases_both_obsolete_slots_before_the_server_answers() {
+        let (started, starts) = mpsc::channel();
+        let mut job = ForegroundRead::<ResultPage>::default();
+        for old in ["old A", "old B"] {
+            let started = started.clone();
+            job.request_async(async move {
+                started.send(old).unwrap();
+                std::future::pending::<ResultPage>().await
+            }, None);
+            assert_eq!(starts.recv_timeout(Duration::from_secs(2)).unwrap(), old);
+        }
+        job.request_async(async { page("latest C") }, None);
+        assert_eq!(receive(&mut job), "latest C");
+        assert!(!job.is_pending());
     }
 }

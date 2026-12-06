@@ -14,6 +14,7 @@
 - Pull request files show added, removed and unchanged code with line numbers. Open Raw diff to inspect or copy the original patch.
 - Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
 - Loading earlier messages in desktop chat keeps the reply you were reading in place.
+- Worker threads show recent messages first. Open Activity to load work details when you need them.
 
 ### Development and packaging
 

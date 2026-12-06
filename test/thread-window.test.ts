@@ -68,6 +68,14 @@ test("supported recent window is bounded; explicit older pages include position 
   await readThreadWindow(t3, "worker", { afterPosition: 49, workerProgress: true });
   assert.equal(calls.at(-1)?.view, "worker-progress");
   assert.equal(calls.at(-1)?.afterPosition, 49);
+  await readThreadWindow(t3, "worker", { recent: true, workerProgress: true, workerMessages: true });
+  assert.equal(calls.at(-1)?.view, "worker-messages");
+  assert.equal(calls.at(-1)?.limit, 8);
+  assert.equal(calls.at(-1)?.runLimit, 1);
+  await readThreadWindow(t3, "worker", { beforePosition: 40, workerProgress: true, workerMessages: true });
+  assert.equal(calls.at(-1)?.view, "worker-messages");
+  assert.equal(calls.at(-1)?.beforePosition, 40);
+  assert.equal(calls.at(-1)?.limit, 50);
 
   await readThreadWindow(t3, "project-bot", {
     recent: true, messagesOnly: true, projectConversation: true,
