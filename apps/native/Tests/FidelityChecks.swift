@@ -197,10 +197,139 @@ extension ProtocolChecks {
         print("Project chat keeps messages, attachments and streaming replies without showing worker traces or update markers.")
     }
 
+    @MainActor static func senderAttribution() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let identities: [(String, MessageSenderIdentity)] = [
+            (#"{"kind":"main","name":"Tot"}"#, .main(name: "Tot")),
+            (#"{"kind":"worker","name":"Layout worker"}"#, .worker(name: "Layout worker")),
+            (#"{"kind":"projectBot","id":"bot-1","name":"Field Notes"}"#, .projectBot(id: "bot-1", name: "Field Notes")),
+            (#"{"kind":"persona","id":"scout","name":"Scout"}"#, .persona(id: "scout", name: "Scout")),
+            (#"{"kind":"futureKind","name":"Ignored"}"#, .unknown),
+            (#"{"kind":"projectBot","name":"Missing id"}"#, .unknown),
+        ]
+        for (raw, expected) in identities {
+            let decoded = try decoder.decode(MessageSenderIdentity.self, from: Data(raw.utf8))
+            check(decoded == expected, "Decoded \(decoded) != \(expected)")
+            let roundTripped = try decoder.decode(MessageSenderIdentity.self, from: encoder.encode(decoded))
+            check(roundTripped == expected, "Round-tripped \(roundTripped) != \(expected)")
+        }
+
+        // Alignment rules: in user-writable chats (Main, project, persona) all agent messages align
+        // left and only human user messages align right; in worker threads agent prompts stay right.
+        check(MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: true) == .leading)
+        check(MessageAlignment.forUserMessage(isAgentMessage: false, isUserWritableThread: true) == .trailing)
+        check(MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: false) == .trailing)
+        check(MessageAlignment.forUserMessage(isAgentMessage: false, isUserWritableThread: false) == .trailing)
+
+        let relay = "[T3 Code: the agent in T3 thread \"bot-thread\" sent this message, not the user.]\n\nReady for review"
+        let pageJSON = """
+        {
+          "artifacts": [],
+          "hasMore": false,
+          "items": [
+            {"itemId":"main-handoff","type":"user_message","createdBy":"user","creationSource":"server","status":"completed","position":0,"timelineAt":"2026-12-06T10:00:00Z","senderIdentity":{"kind":"main","name":"Tot"},"senderLabel":"Tot","text":"Forwarded from Main."},
+            {"itemId":"bot-handoff","type":"user_message","createdBy":"agent","creationSource":"server","status":"completed","position":1,"timelineAt":"2026-12-06T10:00:01Z","senderIdentity":{"kind":"projectBot","id":"bot-cal","name":"Calendar"},"senderLabel":"Calendar","text":"Assigned from Calendar."},
+            {"itemId":"persona-handoff","type":"user_message","createdBy":"agent","creationSource":"mcp","status":"completed","position":2,"timelineAt":"2026-12-06T10:00:02Z","senderIdentity":{"kind":"persona","id":"scout","name":"Scout"},"senderLabel":"Scout","text":"Scout note."},
+            {"itemId":"worker-handoff","type":"user_message","createdBy":"agent","creationSource":"mcp","status":"completed","position":3,"timelineAt":"2026-12-06T10:00:03Z","senderIdentity":{"kind":"worker","name":"Layout worker"},"senderLabel":"Layout worker","text":\(String(data: try JSONSerialization.data(withJSONObject: [relay]), encoding: .utf8)!.dropFirst().dropLast())},
+            {"itemId":"unknown-handoff","type":"user_message","createdBy":"agent","creationSource":"mcp","status":"completed","position":4,"timelineAt":"2026-12-06T10:00:04Z","text":"Redacted cross-project note."},
+            {"itemId":"human-literal","type":"user_message","createdBy":"user","creationSource":"mobile","status":"completed","position":5,"timelineAt":"2026-12-06T10:00:05Z","text":\(String(data: try JSONSerialization.data(withJSONObject: [relay]), encoding: .utf8)!.dropFirst().dropLast())},
+            {"itemId":"system-hidden","type":"user_message","createdBy":"system","creationSource":"server","status":"completed","position":6,"timelineAt":"2026-12-06T10:00:06Z","text":"System instruction"},
+            {"itemId":"legacy-own-bot","type":"user_message","createdBy":"agent","creationSource":"mcp","status":"completed","position":7,"timelineAt":"2026-12-06T10:00:07Z","senderThreadId":"bot-field-thread","text":"Legacy own project bot."},
+            {"itemId":"legacy-foreign","type":"user_message","createdBy":"agent","creationSource":"mcp","status":"completed","position":8,"timelineAt":"2026-12-06T10:00:08Z","senderThreadId":"foreign-secret-thread","text":"Legacy foreign project."}
+          ]
+        }
+        """
+        let page = try decoder.decode(WorkerTranscript.Page.self, from: Data(pageJSON.utf8))
+        let rows = WorkerTranscript.rows(page.items, runs: [], activeRunId: nil, projectBot: true)
+        let messages = rows.compactMap { row -> WorkerTranscript.Item? in
+            if case .message(let item) = row { return item }
+            return nil
+        }
+        check(messages.map(\.id) == [
+            "main-handoff", "bot-handoff", "persona-handoff", "worker-handoff",
+            "unknown-handoff", "human-literal", "legacy-own-bot", "legacy-foreign"
+        ], "System user_message is omitted and chronology is preserved")
+        check(messages[0].isAgentHandoff && !messages[0].isHumanUser, "Main handoff with server senderIdentity is an agent message")
+        check(messages[3].text == "Ready for review", "Relay header stripped on agent handoffs")
+        check(messages[5].isHumanUser && !messages[5].isAgentHandoff && messages[5].text == relay,
+              "Human literal relay text stays untouched and right-aligned")
+
+        func resolve(_ item: WorkerTranscript.Item) -> ResolvedMessageSender {
+            item.resolvedSender(projectId: "proj-field", projectName: "Field Notes",
+                                projectBotThreadId: "bot-field-thread", projectBotId: "bot-field",
+                                projectIdForBot: { $0 == "bot-cal" ? "proj-cal" : $0 == "bot-field" ? "proj-field" : nil })
+        }
+        check(resolve(messages[0]) == ResolvedMessageSender(name: "Tot", roleLabel: "Main", avatar: .main))
+        check(resolve(messages[1]) == ResolvedMessageSender(name: "Calendar", roleLabel: "Project bot",
+                                                            avatar: .projectBot(id: "bot-cal", projectId: "proj-cal", name: "Calendar")))
+        check(resolve(messages[2]) == ResolvedMessageSender(name: "Scout", roleLabel: "Persona",
+                                                            avatar: .persona(id: "scout", name: "Scout")))
+        check(resolve(messages[3]) == ResolvedMessageSender(name: "Layout worker", roleLabel: nil,
+                                                            avatar: .worker(projectId: "proj-field", name: "Layout worker")))
+        check(resolve(messages[4]) == .unknown, "Missing sender identity falls back to Unknown agent")
+        check(resolve(messages[6]) == ResolvedMessageSender(name: "Field Notes", roleLabel: "Project bot",
+                                                            avatar: .projectBot(id: "bot-field", projectId: "proj-field", name: "Field Notes")))
+        check(resolve(messages[7]) == .unknown, "Unverified foreign legacy senderThreadId never leaks")
+
+        // Worker thread rows preserve agent handoff as a prompt boundary and strip relay headers.
+        let workerRows = WorkerTranscript.rows([page.items[3]], runs: [], activeRunId: nil, projectBot: false)
+        if case .message(let workerPrompt) = workerRows.first {
+            check(workerPrompt.isAgentHandoff && workerPrompt.text == "Ready for review")
+        } else { check(false, "Worker thread must retain agent handoff prompt") }
+
+        // Main chat: agent messages become .agent rows (never .user), preserve chronology and follow-ups,
+        // and fall back to Unknown agent for foreign or generic-brief threads.
+        let mainHuman = ChatMessage(id: "m-human", role: "user", text: "Check status",
+                                    work_id: "w1", run_id: nil, created_at: "2026-12-06T10:00:00Z", photos: nil)
+        let mainAgent = ChatMessage(id: "m-agent", role: "agent", text: relay,
+                                    work_id: nil, run_id: nil, created_at: "2026-12-06T10:00:01Z", photos: nil,
+                                    createdBy: "agent", senderThreadId: "bot-field-thread")
+        let mainForeign = ChatMessage(id: "m-foreign", role: "agent", text: "Private update",
+                                      work_id: nil, run_id: nil, created_at: "2026-12-06T10:00:02Z", photos: nil,
+                                      createdBy: "agent", senderThreadId: "foreign-thread")
+        let mainFollowUp = ChatMessage(id: "m-followup", role: "user", text: "Thanks",
+                                       work_id: "w2", run_id: nil, created_at: "2026-12-06T10:00:03Z", photos: nil)
+        let mainReply = ChatMessage(id: "m-reply", role: "assistant", text: "Done",
+                                    work_id: "w2", run_id: "r2", created_at: "2026-12-06T10:00:04Z", photos: nil)
+        check(mainAgent.isAgentMessage && mainAgent.visibleText == "Ready for review")
+        let projected = ConversationInput(optimistic: [:], older: [], recent: [mainHuman, mainFollowUp, mainReply],
+                                          replies: [], thread: [mainHuman, mainAgent, mainForeign, mainFollowUp, mainReply],
+                                          activity: [:]).project()
+        let kinds = projected.rows.compactMap { row -> String? in
+            switch row {
+            case .user(let m): "user:\(m.id)"
+            case .agent(let m): "agent:\(m.id)"
+            case .response(_, let ms): "reply:\(ms[0].id)"
+            default: nil
+            }
+        }
+        check(kinds == ["user:m-human", "agent:m-agent", "agent:m-foreign", "user:m-followup", "reply:m-reply"],
+              "Main chat keeps agent messages distinct from user messages in exact chronology. Got \(kinds)")
+        func resolveMain(_ message: ChatMessage) -> ResolvedMessageSender {
+            message.resolvedMainSender(
+                mainThreadId: "main-thread", mainName: "Tot",
+                personaByThread: { $0 == "scout-thread" ? ("scout", "Scout") : nil },
+                projectBotByThread: { $0 == "bot-field-thread" ? ("bot-field", "proj-field", "Field Notes") : nil },
+                workerByThread: { $0 == "generic-worker" ? ("proj-field", "Act as the reviewer for this task.") : nil },
+                projectIdForBot: { _ in nil }
+            )
+        }
+        check(resolveMain(mainAgent) == ResolvedMessageSender(name: "Field Notes", roleLabel: "Project bot",
+                                                              avatar: .projectBot(id: "bot-field", projectId: "proj-field", name: "Field Notes")))
+        check(resolveMain(mainForeign) == .unknown)
+        let genericWorker = ChatMessage(id: "m-generic", role: "agent", text: "Hi", work_id: nil, run_id: nil,
+                                        created_at: "2026-12-06T10:00:02Z", photos: nil,
+                                        createdBy: "agent", senderThreadId: "generic-worker")
+        check(resolveMain(genericWorker) == .unknown, "Generic brief titles are never shown as worker names")
+        print("Sender attribution, alignment, privacy fallbacks and chronology passed")
+    }
+
     @MainActor static func fidelity() throws {
         try activeTasks()
         try projectActivity()
         try projectBotText()
+        try senderAttribution()
         try threadCards()
         let grant = ConnectionRecord(endpoint: "https://tot.example", instanceId: "i", origin: "https://tot.example",
                                      deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read", "chat:write"])

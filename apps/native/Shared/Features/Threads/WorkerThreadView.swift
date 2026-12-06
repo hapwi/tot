@@ -455,17 +455,60 @@ struct WorkerThreadView: View {
         let echo = item.clientRequestId.flatMap { id in outgoing.first { $0.id == id } }
         let photos = item.previews(in: worker)
         let displayedPhotos = echo.flatMap { $0.isAcknowledged(by: item) ? nil : $0.photos } ?? photos
-        if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil {
+        if item.isSystem {
+            EmptyView()
+        } else if item.isAgentHandoff, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
+            let sender = store.resolvedSender(for: item, channel: channel, workerProjectId: agent?.projectId)
+            switch MessageAlignment.forUserMessage(isAgentMessage: true, isUserWritableThread: channel != nil) {
+            case .leading:
+                VStack(alignment: .leading, spacing: 8) {
+                    MessageSenderHeader(sender: sender, identifier: "tot.sender.\(item.id)")
+                    MessageAttachments(photos: displayedPhotos, published: true)
+                    if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
+                    moreText(item)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(sender.accessibilityLabel)
+                .accessibilityIdentifier("tot.channel.agent-message.\(item.id)")
+            case .trailing:
+                let clamped = !expanded.contains(item.id)
+                VStack(alignment: .trailing, spacing: 6) {
+                    MessageSenderHeader(sender: sender, avatarSize: 18, identifier: "tot.sender.\(item.id)")
+                    if !displayedPhotos.isEmpty {
+                        MessageAttachments(photos: displayedPhotos, trailingImages: true).padding(.leading, 48)
+                    }
+                    if !text.isEmpty || item.nextTextOffset != nil {
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 48)
+                            VStack(alignment: .trailing, spacing: 10) {
+                                Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
+                                    .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
+                                if text.count > 300 || text.split(separator: "\n").count > 6 {
+                                    Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
+                                        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
+                                }
+                                moreText(item)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 16).padding(.vertical, 12)
+                            .background(theme.transcriptBubble, in: .rect(cornerRadius: 12))
+                            .accessibilityIdentifier("tot.worker.agent-bubble.\(item.id)")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(sender.accessibilityLabel)
+                .accessibilityIdentifier("tot.worker.agent-message.\(item.id)")
+            }
+        } else if item.isHumanUser, item.nextTextOffset == nil {
             let body = text.isEmpty ? echo?.text ?? "" : text
             if !body.isEmpty || !displayedPhotos.isEmpty {
                 ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos, motion: sendMotion)
             }
-        } else if item.isUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
-            let clamped = item.isTaskUpdate && !expanded.contains(item.id)
+        } else if item.isHumanUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             VStack(alignment: .trailing, spacing: 4) {
-                if channel == nil && item.isTaskUpdate {
-                    Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-                }
                 if !displayedPhotos.isEmpty {
                     MessageAttachments(photos: displayedPhotos, trailingImages: true).padding(.leading, 48)
                 }
@@ -474,11 +517,7 @@ struct WorkerThreadView: View {
                         Spacer(minLength: 48)
                         VStack(alignment: .trailing, spacing: 10) {
                             Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
-                                .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
-                            if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
-                                Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
-                                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
-                            }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             moreText(item)
                         }
                         .fixedSize(horizontal: false, vertical: true)
@@ -487,12 +526,18 @@ struct WorkerThreadView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("tot.channel.message.\(item.clientRequestId ?? item.id)")
         } else if item.isAssistant {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     if let channel {
                         ChannelAvatar(channel: channel, size: 22)
                         Text(channel.title)
+                        Text(channel.projectId != nil ? "Project bot" : "Persona")
+                            .font(.tot(.caption))
+                            .foregroundStyle(theme.mutedForeground)
                     } else {
                         ProviderMark(driver: agent?.driverKind ?? worker.driverKind, size: 18).frame(width: 22, height: 22)
                         Text(agent?.model ?? worker.model ?? "Worker")
@@ -501,11 +546,16 @@ struct WorkerThreadView: View {
                 .font(.tot(.footnote, weight: .medium))
                 .foregroundStyle(theme.foreground.opacity(0.85))
                 .lineLimit(1)
+                .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("tot.reply.sender.\(item.id)")
                 MessageAttachments(photos: photos, published: true)
                 if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
                 moreText(item)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(channel == nil ? "tot.worker.reply.\(item.id)" : "tot.channel.reply.\(item.id)")
         } else if !item.isUser {
             activityView(item, text: text)
             MessageAttachments(photos: photos, published: true)
@@ -1220,6 +1270,7 @@ private struct ChannelMessageBubble: View {
                         if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }
                         else { RoundedRectangle(cornerRadius: 12).fill(theme.transcriptBubble) }
                     }
+                    .accessibilityIdentifier("tot.channel.bubble.\(id)")
             }
             if sending { Text("Sending…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
         }

@@ -5,6 +5,7 @@ import Foundation
 enum ConversationRow: Identifiable, Equatable, Sendable {
     case day(Date)
     case user(ChatMessage)
+    case agent(ChatMessage)
     case response(workId: String?, messages: [ChatMessage])
     case workLog(workId: String)
     case workerResult(ChatMessage)
@@ -15,7 +16,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     var id: String {
         switch self {
         case .day(let date): "day:\(Calendar.current.startOfDay(for: date).timeIntervalSince1970)"
-        case .user(let message), .workerResult(let message): "message:\(message.id)"
+        case .user(let message), .agent(let message), .workerResult(let message): "message:\(message.id)"
         case .response(let workId, let messages): workId.map { "response:\($0)" } ?? "message:\(messages[0].id)"
         case .workLog(let workId): "response:\(workId)"
         case .visual(let id, _): id
@@ -24,10 +25,10 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     }
 
     /// Who speaks first and last in this row, for grouping consecutive replies under one header.
-    /// A user message or day marker ends the group; task cards leave it unchanged.
+    /// A user message, agent handoff or day marker ends the group; task cards leave it unchanged.
     var speakers: SpeakerSpan {
         switch self {
-        case .day, .user: .reset
+        case .day, .user, .agent: .reset
         case .visual: .unchanged
         case .workLog, .workerResult: .span(.tot, .tot)
         case .routine(let run, _): .span(.routine(run.id), .routine(run.id))
@@ -52,7 +53,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
 
     func contains(message id: String) -> Bool {
         switch self {
-        case .user(let message), .workerResult(let message): message.id == id
+        case .user(let message), .agent(let message), .workerResult(let message): message.id == id
         case .response(_, let messages), .routine(_, let messages): messages.contains { $0.id == id }
         case .day, .workLog, .visual: false
         }
@@ -72,7 +73,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         switch self {
         case .response(_, let messages), .routine(_, let messages): messages.contains { $0.streaming == true }
         case .workerResult(let message): message.streaming == true
-        case .day, .user, .workLog, .visual: false
+        case .day, .user, .agent, .workLog, .visual: false
         }
     }
 
@@ -110,6 +111,10 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
             }
             if WorkerResult(message) != nil {
                 entries.append(Entry(at: at, order: order, row: .workerResult(message)))
+                continue
+            }
+            if message.isAgentMessage {
+                entries.append(Entry(at: at, order: order, row: .agent(message)))
                 continue
             }
             guard message.role == "assistant", let workId = message.work_id else {
@@ -205,11 +210,15 @@ struct ConversationInput: Sendable {
             message.artifacts = saved?.artifacts
             message.position = saved?.position
             message.reply_to_message_id = saved?.reply_to_message_id
+            message.senderIdentity = message.senderIdentity ?? saved?.senderIdentity
+            message.senderLabel = message.senderLabel ?? saved?.senderLabel
+            message.createdBy = message.createdBy ?? saved?.createdBy
+            message.senderThreadId = message.senderThreadId ?? saved?.senderThreadId
             if let saved {
                 if message.role == "assistant", saved.streaming == false, message.streaming == true {
                     continue
                 }
-                if message.role == "user" {
+                if message.role == "user" && !message.isAgentMessage {
                     message.preserveUserContent(from: saved)
                 } else if let photos = saved.photos, !photos.isEmpty {
                     message.photos = photos
@@ -240,7 +249,7 @@ struct ConversationInput: Sendable {
             slots.removeAll(keepingCapacity: true)
         }
         for index in messages.indices {
-            if messages[index].role == "user" { place() }
+            if messages[index].role == "user" || messages[index].isAgentMessage { place() }
             else if rank[messages[index].id] != nil { slots.append(index) }
         }
         place()

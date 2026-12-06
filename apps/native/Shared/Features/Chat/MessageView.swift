@@ -518,6 +518,88 @@ enum Clipboard {
     }
 }
 
+/// An agent-origin message arriving in user-writable Main chat: always leading with verified sender identity.
+struct AgentHandoffView: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let message: ChatMessage
+
+    var body: some View {
+        let sender = store.resolvedSender(for: message)
+        let text = message.visibleText
+        VStack(alignment: .leading, spacing: 8) {
+            MessageSenderHeader(sender: sender, identifier: "tot.sender.\(message.id)")
+            MessageAttachments(photos: message.photos ?? [], published: true)
+            ForEach(message.artifacts ?? []) { artifact in
+                InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
+            }
+            if !text.isEmpty {
+                PublishedMessageBody(message: message).equatable()
+                    .foregroundStyle(theme.foreground.opacity(0.9))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(sender.accessibilityLabel)
+        .accessibilityIdentifier("tot.message.\(message.id)")
+    }
+}
+
+/// Verified sender identity header matching desktop #1699: Main marble, project icon, persona avatar,
+/// worker mark, or muted fallback glyph with "Unknown agent" when unverified.
+struct MessageSenderHeader: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let sender: ResolvedMessageSender
+    var avatarSize: CGFloat = 22
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            avatar
+                .frame(width: avatarSize, height: avatarSize)
+                .accessibilityHidden(true)
+            Text(sender.name)
+                .font(.tot(.footnote, weight: .medium))
+                .foregroundStyle(theme.foreground.opacity(0.85))
+                .lineLimit(1)
+            if let role = sender.roleLabel {
+                Text(role)
+                    .font(.tot(.caption))
+                    .foregroundStyle(theme.mutedForeground)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel(sender.accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        switch sender.avatar {
+        case .main:
+            TotAvatar()
+        case .projectBot(_, let projectId, let name):
+            ProjectIconView(projectId: projectId, size: avatarSize, name: name)
+        case .persona(let id, _):
+            let profile = store.personaProfiles[id]
+            PersonaTile(id: id, icon: profile?.icon, color: profile?.color ?? .slate,
+                        updatedAt: profile?.updatedAt ?? "", size: avatarSize)
+        case .worker(let projectId, let name):
+            ProjectIconView(projectId: projectId, size: avatarSize, name: name)
+        case .unknown:
+            Image(systemName: "person.2")
+                .font(.system(size: max(10, avatarSize * 0.54), weight: .medium))
+                .foregroundStyle(theme.mutedForeground)
+                .frame(width: avatarSize, height: avatarSize)
+                .background(theme.card, in: RoundedRectangle(cornerRadius: max(4, avatarSize * 0.27), style: .continuous))
+        }
+    }
+}
+
 /// iMessage-style group identity: the saved persona picture and name, or Tot's marble and name.
 struct SpeakerHeader: View {
     @Environment(\.conversationTheme) private var theme
@@ -529,10 +611,14 @@ struct SpeakerHeader: View {
             switch speaker {
             case .persona(let id):
                 let profile = store.personaProfiles[id]
-                if profile != nil {
+                if let profile {
                     Button { store.selectSpeaker(id) } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 7) {
                             personaLabel(id, profile: profile)
+                            Text(profile.projectId != nil ? "Project bot" : "Persona")
+                                .font(.tot(.caption))
+                                .foregroundStyle(theme.mutedForeground)
+                                .accessibilityHidden(true)
                             Image(systemName: "plus")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(theme.mutedForeground)
@@ -582,7 +668,7 @@ struct SpeakerHeader: View {
 }
 
 /// Only visible transcript headers need a live marble. Keep their layout fixed during scrolling.
-private struct TotAvatar: View {
+struct TotAvatar: View {
     @Environment(\.companionMood) private var mood
     @State private var visible = false
 

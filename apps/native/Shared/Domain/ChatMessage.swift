@@ -1,5 +1,156 @@
 import Foundation
 
+/// Verified sender attribution emitted by the Tot host (`src/chat/thread-sender.ts`),
+/// with a lossy fallback for unrecognized kinds so forward-compatible payloads still decode.
+enum MessageSenderIdentity: Equatable, Hashable, Sendable, Codable {
+    case main(name: String)
+    case worker(name: String)
+    case projectBot(id: String, name: String)
+    case persona(id: String, name: String)
+    case unknown
+
+    private enum CodingKeys: String, CodingKey { case kind, name, id }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = (try? container.decode(String.self, forKey: .kind)) ?? ""
+        let rawName = (try? container.decode(String.self, forKey: .name))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawID = (try? container.decode(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch kind {
+        case "main" where !rawName.isEmpty: self = .main(name: rawName)
+        case "worker" where !rawName.isEmpty: self = .worker(name: rawName)
+        case "projectBot" where !rawName.isEmpty && !rawID.isEmpty: self = .projectBot(id: rawID, name: rawName)
+        case "persona" where !rawName.isEmpty && !rawID.isEmpty: self = .persona(id: rawID, name: rawName)
+        default: self = .unknown
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .main(let name):
+            try container.encode("main", forKey: .kind)
+            try container.encode(name, forKey: .name)
+        case .worker(let name):
+            try container.encode("worker", forKey: .kind)
+            try container.encode(name, forKey: .name)
+        case .projectBot(let id, let name):
+            try container.encode("projectBot", forKey: .kind)
+            try container.encode(id, forKey: .id)
+            try container.encode(name, forKey: .name)
+        case .persona(let id, let name):
+            try container.encode("persona", forKey: .kind)
+            try container.encode(id, forKey: .id)
+            try container.encode(name, forKey: .name)
+        case .unknown:
+            try container.encode("unknown", forKey: .kind)
+        }
+    }
+
+    var name: String? {
+        let value: String
+        switch self {
+        case .main(let name), .worker(let name), .projectBot(_, let name), .persona(_, let name):
+            value = name
+        case .unknown:
+            return nil
+        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var roleLabel: String? {
+        switch self {
+        case .main: "Main"
+        case .projectBot: "Project bot"
+        case .persona: "Persona"
+        case .worker, .unknown: nil
+        }
+    }
+
+    static func stripRelayPrefix(_ text: String) -> String {
+        let prefix = "[T3 Code: the agent in T3 thread \""
+        let suffix = "\" sent this message, not the user.]"
+        guard text.hasPrefix(prefix) else { return text }
+        let afterPrefix = text.dropFirst(prefix.count)
+        guard let end = afterPrefix.range(of: suffix) else { return text }
+        let id = afterPrefix[..<end.lowerBound]
+        guard !id.isEmpty, !id.contains("\""), !id.contains("\n") else { return text }
+        return String(afterPrefix[end.upperBound...].drop(while: \.isWhitespace))
+    }
+
+    static func sanitizedWorkerTitle(_ title: String?) -> String? {
+        guard let firstLine = title?.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).first else { return nil }
+        let trimmed = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.range(of: #"^(?:Act as the |You are )"#, options: [.regularExpression, .caseInsensitive]) == nil else {
+            return nil
+        }
+        return String(trimmed.prefix(120))
+    }
+}
+
+/// Verified sender display metadata with explicit privacy-safe fallback for unverified senders.
+struct ResolvedMessageSender: Equatable, Hashable, Sendable {
+    enum Avatar: Equatable, Hashable, Sendable {
+        case main
+        case projectBot(id: String, projectId: String?, name: String)
+        case persona(id: String, name: String)
+        case worker(projectId: String?, name: String)
+        case unknown
+    }
+
+    static let unknown = Self(name: "Unknown agent", roleLabel: nil, avatar: .unknown)
+
+    let name: String
+    let roleLabel: String?
+    let avatar: Avatar
+
+    var accessibilityLabel: String {
+        roleLabel.map { "Message from \(name) · \($0)" } ?? "Message from \(name)"
+    }
+
+    static func from(
+        identity: MessageSenderIdentity?,
+        projectId: String? = nil,
+        projectIdForBot: (String) -> String? = { _ in nil }
+    ) -> Self? {
+        guard let identity else { return nil }
+        switch identity {
+        case .main(let name):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : Self(name: trimmed, roleLabel: "Main", avatar: .main)
+        case .projectBot(let id, let name):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : Self(name: trimmed, roleLabel: "Project bot",
+                                                avatar: .projectBot(id: id, projectId: projectIdForBot(id), name: trimmed))
+        case .persona(let id, let name):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : Self(name: trimmed, roleLabel: "Persona",
+                                                avatar: .persona(id: id, name: trimmed))
+        case .worker(let name):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : Self(name: trimmed, roleLabel: nil,
+                                                avatar: .worker(projectId: projectId, name: trimmed))
+        case .unknown:
+            return nil
+        }
+    }
+}
+
+/// Horizontal placement for `user_message` rows across user-writable chats and read-only worker threads.
+enum MessageAlignment: Equatable, Sendable {
+    case leading
+    case trailing
+
+    static func forUserMessage(isAgentMessage: Bool, isUserWritableThread: Bool) -> Self {
+        if isUserWritableThread {
+            return isAgentMessage ? .leading : .trailing
+        }
+        return .trailing
+    }
+}
+
 struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let role: String
@@ -34,13 +185,62 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// A user-facing tool result occupies its own row in the native turn order.
     var visual: ConversationVisual? = nil
     var personaSetup: PersonaSetup? = nil
+    var createdBy: String? = nil
+    var senderIdentity: MessageSenderIdentity? = nil
+    var senderLabel: String? = nil
+    var senderThreadId: String? = nil
 
     struct Recipient: Codable, Equatable, Sendable { let id, name: String }
     var pendingRecipient: Recipient? = nil
 
+    var isAgentMessage: Bool {
+        if role == "agent" { return true }
+        guard role == "user" else { return false }
+        if createdBy == "agent" { return true }
+        if senderIdentity != nil { return true }
+        if let label = senderLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty { return true }
+        if let id = senderThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty { return true }
+        return false
+    }
+
+    func resolvedMainSender(
+        mainThreadId: String?,
+        mainName: String,
+        personaByThread: (String) -> (id: String, name: String)?,
+        projectBotByThread: (String) -> (id: String, projectId: String, name: String)?,
+        workerByThread: (String) -> (projectId: String?, title: String?)?,
+        projectIdForBot: (String) -> String?
+    ) -> ResolvedMessageSender {
+        if let verified = ResolvedMessageSender.from(identity: senderIdentity, projectIdForBot: projectIdForBot) {
+            return verified
+        }
+        if let id = senderThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            if let mainThreadId, id == mainThreadId {
+                return ResolvedMessageSender(name: mainName, roleLabel: "Main", avatar: .main)
+            }
+            if let persona = personaByThread(id) {
+                return ResolvedMessageSender(name: persona.name, roleLabel: "Persona",
+                                             avatar: .persona(id: persona.id, name: persona.name))
+            }
+            if let bot = projectBotByThread(id) {
+                return ResolvedMessageSender(name: bot.name, roleLabel: "Project bot",
+                                             avatar: .projectBot(id: bot.id, projectId: bot.projectId, name: bot.name))
+            }
+            if let worker = workerByThread(id),
+               let title = MessageSenderIdentity.sanitizedWorkerTitle(worker.title) {
+                return ResolvedMessageSender(name: title, roleLabel: nil,
+                                             avatar: .worker(projectId: worker.projectId, name: title))
+            }
+        }
+        if let label = senderLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return ResolvedMessageSender(name: label, roleLabel: nil, avatar: .unknown)
+        }
+        return .unknown
+    }
+
     /// Desktop appends a JSON persona note after the user's text and any task references.
     var userPresentation: (text: String, recipient: Recipient?) {
-        guard role == "user", text.contains("<tot-act-as>") else { return (text, pendingRecipient) }
+        guard role == "user", !isAgentMessage, text.contains("<tot-act-as>") else { return (text, pendingRecipient) }
         var body = text[...]
         while body.last?.isWhitespace == true { body.removeLast() }
         let closing = "</tot-act-as>"
@@ -61,7 +261,8 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
            sourceID.range(of: #"^tot-proof:[a-f0-9]{40}$"#, options: .regularExpression) != nil {
             return ""
         }
-        return TaskReference.strip(personaReply?.text ?? presentationText)
+        let body = isAgentMessage ? MessageSenderIdentity.stripRelayPrefix(text) : (personaReply?.text ?? presentationText)
+        return TaskReference.strip(body)
     }
     var personaReply: (id: String, text: String)? {
         guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }

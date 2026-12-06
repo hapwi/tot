@@ -134,6 +134,32 @@ test("iPhone projects an ordered replay once and ignores replayed duplicates", a
     const reset = receive([snapshot(540, 521, 540, "reset")]);
     assert.equal(reset.historyCursor, "reset");
     assert.deepEqual(rows(reset), range(521, 540));
+
+    const relay = '[T3 Code: the agent in T3 thread "bot-thread" sent this message, not the user.]\n\nReady for review';
+    const attributed = receive([{
+      kind: "snapshot", snapshotSequence: 541, projection: {
+        ...nativeProjection(),
+        messages: [
+          nativeMessage("agent-handoff", { role: "user", createdBy: "agent", creationSource: "mcp", senderThreadId: "bot-thread" }),
+          nativeMessage("human-literal", { role: "user", createdBy: "user", creationSource: "mobile" }),
+          nativeMessage("system-note", { role: "user", createdBy: "system", creationSource: "server" }),
+        ],
+        visibleTurnItems: [
+          { sourceThreadId: "thread", item: { ...item(0, 1, "agent-handoff", relay).event.payload, createdBy: "agent", creationSource: "mcp" } },
+          { sourceThreadId: "thread", item: { ...item(0, 2, "human-literal", relay).event.payload, createdBy: "user", creationSource: "mobile" } },
+          { sourceThreadId: "thread", item: { ...item(0, 3, "system-note", "Hidden system prompt").event.payload, createdBy: "system", creationSource: "server" } },
+        ],
+      },
+    }]);
+    assert.deepEqual(
+      attributed.messages.map((m: { id: string; role: string; text: string; createdBy?: string; senderThreadId?: string }) => ({
+        id: m.id, role: m.role, text: m.text, createdBy: m.createdBy, senderThreadId: m.senderThreadId,
+      })),
+      [
+        { id: "agent-handoff", role: "agent", text: "Ready for review", createdBy: "agent", senderThreadId: "bot-thread" },
+        { id: "human-literal", role: "user", text: relay, createdBy: undefined, senderThreadId: undefined },
+      ],
+    );
   } finally {
     await bundle.close();
   }

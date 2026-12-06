@@ -18,6 +18,18 @@ const sameRow = (a: VisibleRow, b: VisibleRow) =>
 const visualDetails = new Map<string, ReturnType<typeof visualContent>>();
 const visualId = (thread: string, item: string) => `visual:${thread}:${item}`;
 
+const RELAY_PREFIX = '[T3 Code: the agent in T3 thread "';
+const RELAY_SUFFIX = '" sent this message, not the user.]';
+function stripRelayPrefix(text: string): string {
+  if (!text.startsWith(RELAY_PREFIX)) return text;
+  const rest = text.slice(RELAY_PREFIX.length);
+  const end = rest.indexOf(RELAY_SUFFIX);
+  if (end <= 0) return text;
+  const id = rest.slice(0, end);
+  if (id.includes('"') || id.includes("\n")) return text;
+  return rest.slice(end + RELAY_SUFFIX.length).trimStart();
+}
+
 const ACTIVE_CHILD = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
 let projection: Projection | null = null;
 let sequence = -1;
@@ -169,23 +181,33 @@ function window(environment: string): string | null {
     if (item.type !== "assistant_message" && item.type !== "user_message") return [];
     const user = item.type === "user_message";
     const source = sources.get(item.messageId);
+    const createdBy = source?.createdBy ?? (user ? item.createdBy : undefined);
+    if (user && createdBy === "system") return [];
+    const senderThreadId =
+      user && typeof source?.senderThreadId === "string" && source.senderThreadId.trim()
+        ? source.senderThreadId.trim()
+        : undefined;
+    const isAgent = user && (createdBy === "agent" || senderThreadId !== undefined);
     const flow = setup.get(item.id);
     const photos = (source?.attachments?.length ? source.attachments : item.attachments ?? [])
       .filter((attachment) => attachment.type === "image")
       .map(({ id, type, name, mimeType, sizeBytes }) => ({
         id, type, name, mimeType, sizeBytes, url: "", threadAttachment: true,
       }));
+    const rawText = stripReplyLink(item.text);
     return [
       {
         id: user ? item.messageId : `tot-chat-message:${environment}:${item.messageId}`,
-        role: user ? "user" : "assistant",
-        text: stripReplyLink(item.text),
+        role: user ? (isAgent ? "agent" : "user") : "assistant",
+        text: isAgent ? stripRelayPrefix(rawText) : rawText,
         work_id: user ? item.messageId : item.runId ? runs.get(item.runId)?.userMessageId : null,
         run_id: item.runId,
         created_at: (user ? source?.createdAt ?? item.startedAt : item.startedAt ?? source?.createdAt)
           ?? item.updatedAt,
         photos,
         streaming: item.type === "assistant_message" && item.streaming,
+        ...(isAgent ? { createdBy: "agent" } : {}),
+        ...(senderThreadId ? { senderThreadId } : {}),
         personaSetup: flow?.contentId === item.id
           ? { phase: flow.phase, id: flow.id, name: flow.name, requestId: flow.requestId, updating: flow.updating }
           : undefined,
