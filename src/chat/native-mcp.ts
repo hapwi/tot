@@ -461,9 +461,6 @@ export class NativeMcp {
     let thread = projection.thread;
     const seen = new Set<string>();
     while (thread.id !== session.threadId) {
-      if (thread.id === claims.threadId && thread.id.startsWith("tot-voice-call:") &&
-          thread.projectId === session.projectId && thread.creationSource === "server" &&
-          this.chat.voiceLookupAllowed?.(thread.id)) break;
       // Personas are registered persistent roots, not disposable research descendants.
       if (this.chat.actAs?.ownsThread(thread.id)) {
         // The backend records app-created threads as user-created at its public boundary.

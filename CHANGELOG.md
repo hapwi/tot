@@ -8,6 +8,7 @@ Candidate: 2.1.0
 
 - On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a synthesized overview with the duration, decisions, takeaways, and open items when it ends. If the configured model cannot generate one, Main shows that it is unavailable.
 - Live Voice shows each speaker’s captions separately, so Tot’s reply no longer replaces the caller’s words while they are both speaking.
+- Live Voice uses Main Tot’s authorized tools for project questions and lookups without needing a handoff phrase. Date and time questions use the Tot host’s clock instead of a model guess.
 - Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
 
 ### Desktop

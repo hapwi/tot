@@ -1153,6 +1153,7 @@ test("explicit Live Voice sends use the registered project bot without starting 
 
 test("voice exchanges stay local until End and only one passive overview survives a lost receipt", async (t) => {
   const f = fixture(t, "tot-chat:session");
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
   const facts = new Map<string, string>();
   const attempts: string[] = [];
   let responseLost = true;
@@ -1165,7 +1166,12 @@ test("voice exchanges stay local until End and only one passive overview survive
     return { messageId };
   });
   t.mock.method(f.chat, "submit", () => assert.fail("a call overview must not wake Main"));
-  const threads = voiceThreads(f.chat);
+  const threads = voiceThreads(f.chat, async (_id, _binding, transcript, assertGrant) => {
+    assertGrant();
+    assert.match(transcript, /Bundle 7426/);
+    assert.doesNotMatch(transcript, /don't-share-this/);
+    return { summary: "Bundle 7426 is ready.", takeaways: [], decisions: [], openItems: [] };
+  });
   const turns: unknown[] = [];
   const voice = mainVoiceChat(f.chat, threads, (snapshot) => turns.push(snapshot), () => true)!;
   const exchange = {
@@ -1178,9 +1184,9 @@ test("voice exchanges stay local until End and only one passive overview survive
   assert.deepEqual(turns[0], [exchange]);
   assert.equal(turns.length, 2, "replayed transcript is not appended twice");
   assert.equal(facts.size, 0);
-  voice.end!(false);
-  voice.end!(false);
-  await threads.flush();
+  const end = voice.end!(false);
+  assert.equal(voice.end!(false), end);
+  assert.equal(await end, "queued");
   assert.equal(facts.size, 1);
   assert.equal(attempts.length, 1);
   const text = [...facts.values()][0]!;
@@ -1197,61 +1203,6 @@ test("voice exchanges stay local until End and only one passive overview survive
   await restarted.flush();
   assert.equal(facts.size, 1);
   assert.deepEqual(attempts, [attempts[0], attempts[0]]);
-});
-
-test("Live Voice dispatches a lookup only inside its own thread and reports the exact result there", async (t) => {
-  const f = fixture(t, "tot-chat:session");
-  f.store.set("chat-t3-runtime", { environmentId: "native" });
-  const commands: ChatCommand[] = [];
-  const turns: unknown[] = [];
-  const facts: string[] = [];
-  let lookupThread = "";
-  const threads = voiceThreads(f.chat, async (_id, _binding, transcript) => {
-    assert.match(transcript, /The fixture total is 42/);
-    return { summary: "The call obtained a total of 42 from the lookup.",
-      takeaways: [], openItems: [], decisions: [] };
-  });
-  t.mock.method(f.chat, "recordFact", async ({ messageId, text }, _guard, threadId) => {
-    assert.equal(threadId, f.session.threadId);
-    facts.push(text);
-    return { messageId };
-  });
-  t.mock.method(f.chat, "submit", () => assert.fail("a voice lookup must not dispatch in Main"));
-  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
-    commands.push(command);
-    if (command.type === "thread.create") lookupThread = command.threadId;
-    if (command.type === "message.dispatch") {
-      assert.equal(command.threadId, lookupThread);
-      assert.equal(threads.allowsLookup(lookupThread), true);
-      const runId = "fixture-voice-lookup";
-      f.projections.set(lookupThread, nativeProjection({
-        thread: nativeThread(lookupThread, { creationSource: "server", projectId: f.session.projectId }),
-        runs: [nativeRun(runId, lookupThread, "completed", { userMessageId: command.messageId })],
-        messages: [nativeMessage("lookup-response", {
-          threadId: lookupThread, runId, role: "assistant", text: "The fixture total is 42.", streaming: false,
-        })],
-      }));
-    }
-    return { sequence: commands.length };
-  });
-  const voice = mainVoiceChat(f.chat, threads, (snapshot) => turns.push(snapshot), () => true)!;
-  const id = "voice-fixture-lookup";
-  const text = "Look up the fixture total.";
-  await voice.submit(text, id);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.match(lookupThread, /^tot-voice-call:/);
-  assert.equal(commands[0]?.type === "thread.create" && commands[0].interactionMode, "plan");
-  assert.deepEqual(voice.reply(id), { status: "completed", messages: [{ text: "The fixture total is 42.", done: true }] });
-  assert.deepEqual(turns.at(-1), [{ id, caller: text, tot: "The fixture total is 42." }]);
-  assert.equal(facts.length, 0);
-  await assert.rejects(voice.submit("This should not go out.", "voice-blocked-lookup", () => false), /call ended/i);
-  assert.equal(commands.length, 2);
-  assert.equal(await voice.end!(true), "posted");
-  assert.equal(threads.allowsLookup(lookupThread), false);
-  assert.equal(facts.length, 1);
-  assert.match(facts[0]!, /interrupted.*obtained a total of 42/s);
-  f.store.set("chat-session:session", { ...f.session, threadId: "tot-project-bot:fixture" });
-  assert.equal(voiceFixture(f.chat), null);
 });
 
 test("an explicit voice handoff uses Main's intake without moving the call history", async (t) => {
@@ -1295,40 +1246,87 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   assert.match(voice.reply(lostId)?.messages[0]?.text ?? "", /hasn’t confirmed delivery.*won’t send/);
 });
 
-test("the native voice lookup credential allows inventory, not mutation, and stops on revocation", async (t) => {
-  const f = fixture(t, "tot-chat:voice-tools");
+test("a natural voice project question can use Main tools but its call transcript cannot", async (t) => {
+  const f = fixture(t, "tot-chat:session");
   f.store.set("chat-t3-runtime", { environmentId: "native" });
-  const threads = voiceThreads(f.chat);
-  let authorized = true;
-  const call = threads.open(f.session, () => {}, () => authorized);
-  f.chat.voiceLookupAllowed = (threadId) => threads.allowsLookup(threadId);
-  f.projections.set(call.id, nativeProjection({
-    thread: nativeThread(call.id, { creationSource: "server", projectId: f.session.projectId }),
-    runs: [nativeRun("call-run", call.id, "running", { providerThreadId: "call-provider" })],
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("discovery", { environmentId: "native",
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }] });
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const bot = actAs.recipient("project:project");
+  const projectThread = "tot-project-bot:calendar";
+  actAs.bindThread(bot.id, projectThread);
+  f.store.set(`act-as-thread-project:${projectThread}`, "project");
+  f.store.set(`act-as-project-thread:${bot.id}:project`, projectThread);
+  const project = nativeProjection({
+    thread: nativeThread(projectThread, { creationSource: "server", projectId: "project" }),
     providerThreads: [{
-      id: "call-provider", providerInstanceId: "fixture-provider", providerSessionId: "voice-session",
-    } as ChatProjection["providerThreads"][number]],
+      id: "bot-provider", providerInstanceId: "fixture-provider", providerSessionId: "bot-session",
+    }] as ChatProjection["providerThreads"],
+  });
+  f.projections.set(projectThread, project);
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [f.parent.thread, project.thread] }));
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  actAs.delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => actAs.delivery?.close());
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (command.type === "message.dispatch" && command.threadId === projectThread) {
+      const runId = "calendar-read";
+      project.messages.push(nativeMessage(command.messageId, {
+        threadId: projectThread, runId, creationSource: "server", text: command.text,
+      }));
+      project.runs.push(nativeRun(runId, projectThread, "running", {
+        userMessageId: command.messageId, providerThreadId: "bot-provider",
+      }));
+    }
+    return { sequence: commands.length };
+  });
+  let deviceAllowed = true;
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
+  const question = "Could we use a clearer composer design in the Calendar project?";
+  const id = "voice-calendar-question";
+  await voice.submit(question, id);
+  await voice.submit(question, id);
+  const [dispatch] = commands;
+  assert.equal(commands.length, 1);
+  assert.equal(dispatch?.type, "message.dispatch");
+  assert.equal(dispatch.threadId, f.session.threadId);
+  assert.equal(dispatch.context?.totVoice, true);
+  assert.equal(dispatch.text, question);
+  const runId = "main-voice-run";
+  f.parent.runs.push(nativeRun(runId, f.session.threadId, "running", {
+    userMessageId: id, providerThreadId: "provider-thread",
   }));
-  const nativeCalls: string[] = [];
-  t.mock.method(f.chat.nativeMcp, "client", () => ({
-    rpc: async (method: string, input: { name: string }) => {
-      if (method === "tools/list") return { tools: ["t3_project_list", "t3_thread_send"].map(
-        (name) => ({ name, inputSchema: { type: "object" } })) };
-      nativeCalls.push(input.name);
-      return { content: [{ type: "text", text: "Calendar" }] };
-    },
-  }));
-  const claims = { threadId: call.id, runtimeProviderSessionId: "voice-session" };
-  assert.deepEqual((await f.invoke("", {}, claims)).result.tools.map(({ name }: { name: string }) => name),
-    ["t3_project_list"]);
+  f.parent.messages.push(nativeMessage(id, { threadId: f.session.threadId, runId, text: question }));
+  f.store.put("work", { ...f.chat.work(id)!, run_id: runId, status: "running" });
+  f.store.set(`work-source:${id}`, { ...f.store.get(`work-source:${id}`), runId, messageId: id });
+  f.store.set(`provider-input:${id}`, { ...f.store.get(`provider-input:${id}`), phase: "accepted", runId });
+  f.store.set("chat-session:session", { ...f.session, activeRunId: runId, activeInputId: id });
+
+  const context = await f.invoke("tot_context", { kind: "projects", query: "Calendar" });
+  assert.notEqual(context.result.isError, true, context.result.content[0].text);
+  assert.match(context.result.content[0].text, /Calendar/);
+  const handoff = await f.invoke("tot_act_as", {
+    action: "send", id: bot.id, message: "Inspect the composer design without changing it.", evidence: question,
+  });
+  assert.notEqual(handoff.result.isError, true, handoff.result.content[0].text);
+  assert.equal(commands[1]?.type, "message.dispatch");
+  assert.equal(commands[1].threadId, projectThread);
+  assert.equal(commands[1].context?.totProjectHandoff?.userEvidence, question);
+  assert.equal(voice.reply(id)?.handoffs?.[0]?.bot, "Calendar");
+
+  const claims = { threadId: "tot-voice-call:legacy", runtimeProviderSessionId: "voice-session" };
   assert.match((await f.invoke("tot_context", { kind: "projects", query: "Calendar" }, claims)).result.content[0].text,
-    /Live voice lookup tools are read-only/);
+    /Call transcripts do not have Tot tool access/);
   assert.equal((await f.invoke("t3_thread_send", { text: "send" }, claims)).result.isError, true);
-  assert.match(JSON.stringify(await f.invoke("t3_project_list", {}, claims)), /Calendar/);
-  authorized = false;
-  assert.equal((await f.invoke("t3_project_list", {}, claims)).result.isError, true);
-  assert.deepEqual(nativeCalls, ["t3_project_list"]);
-  await call.end(true);
+  t.mock.method(f.chat, "blockingPending", () => [{}] as ReturnType<T3ChatCoordinator["blockingPending"]>);
+  await assert.rejects(voice.submit("Check the Calendar project.", "pending-gate"), /pending question or permission/);
+  deviceAllowed = false;
+  await assert.rejects(voice.submit("Check the Calendar project.", "revoked-gate"), /no longer connected/);
+  assert.equal(commands.length, 2, "the pending decision and revoked device admit no dispatch");
+  assert.deepEqual(f.nativeCalls, [], "a transcript cannot invoke a native tool by borrowing Main access");
 });
 
 const naturalProjectReset = "we can get rid of anything thats not accounted for. we dont need any local work. just get everything in sync please with remote main. so the remaining things just get rid of them please";
