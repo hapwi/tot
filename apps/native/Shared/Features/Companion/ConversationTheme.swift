@@ -7,16 +7,29 @@ private func runeActivityPalette(_ name: UnsafePointer<UInt8>, _ length: Int,
 #endif
 
 struct ConversationTheme {
-    private static let themes: [String: [String: [String: UInt32]]] = {
+    private struct Palette: Decodable {
+        let label: String
+        let light, dark: [String: UInt32]
+    }
+    private static let themes: [String: Palette] = {
         guard let file = Bundle.main.url(forResource: "themes", withExtension: "json", subdirectory: "HostPanels"),
               let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? JSONDecoder().decode([String: [String: [String: UInt32]]].self, from: data)) ?? [:]
+        return (try? JSONDecoder().decode([String: Palette].self, from: data)) ?? [:]
     }()
+    static let choices = themes.map { (id: $0.key, label: $0.value.label) }.sorted {
+        if $0.id == "tot-bot" || $1.id == "tot-bot" { return $0.id == "tot-bot" && $1.id != "tot-bot" }
+        return $0.label.localizedStandardCompare($1.label) == .orderedAscending
+    }
+    static func supportedPalette(_ id: String?) -> String {
+        guard let id, themes[id] != nil else { return "tot-bot" }
+        return id
+    }
     private let roles: [String: UInt32]
     private let activity: [UInt32]
     private var drawsOnDrawer = false
     init(palette: String = "tot-bot", dark: Bool = false) {
-        roles = Self.themes[palette]?[dark ? "dark" : "light"] ?? [:]
+        let bundled = Self.themes[palette] ?? Self.themes["tot-bot"]
+        roles = (dark ? bundled?.dark : bundled?.light) ?? [:]
         #if os(iOS)
         var colors = [UInt32](repeating: 0, count: 4)
         Array(palette.utf8).withUnsafeBufferPointer { name in
@@ -57,27 +70,20 @@ struct ConversationTheme {
     }
 }
 
-private struct PhoneThemeSelection {
-    let mode, light, dark: String
-}
-
 extension EnvironmentValues {
     @Entry var conversationTheme = ConversationTheme()
 }
 
 struct ConversationThemeModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    @AppStorage(PhoneAppearance.mode) private var mode = "host"
-    @AppStorage(PhoneAppearance.light) private var light = "host"
-    @AppStorage(PhoneAppearance.dark) private var dark = "host"
+    @AppStorage(PhoneAppearance.light, store: PhoneAppearance.storage) private var light = "host"
+    @AppStorage(PhoneAppearance.dark, store: PhoneAppearance.storage) private var dark = "host"
     var preferences: BackendState.Preferences? = nil
     func body(content: Content) -> some View {
-        let selection = PhoneThemeSelection(
-            mode: mode == "host" ? preferences?.theme ?? "system" : mode,
-            light: light == "host" ? preferences?.lightPalette ?? preferences?.palette ?? "tot-bot" : light,
-            dark: dark == "host" ? preferences?.darkPalette ?? preferences?.palette ?? "tot-bot" : dark
-        )
-        let theme = ConversationTheme(palette: scheme == .dark ? selection.dark : selection.light, dark: scheme == .dark)
+        let appearance = PhoneAppearance.host(preferences)
+        let local = scheme == .dark ? dark : light
+        let palette = local == "host" ? (scheme == .dark ? appearance.dark : appearance.light) : local
+        let theme = ConversationTheme(palette: palette, dark: scheme == .dark)
         content.foregroundStyle(theme.foreground)
             .environment(\.conversationTheme, theme)
     }

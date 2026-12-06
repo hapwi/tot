@@ -83,7 +83,8 @@ final class PhoneViewportTests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 1)
-        let cards = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
+        let cards = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.composer-activity")).firstMatch
         XCTAssertLessThanOrEqual(latest.frame.maxY, (cards.exists ? cards.frame.minY : composer.frame.minY) + 2)
         XCTAssertEqual(composer.value as? String, draft)
         capture("phone-keyboard-latest-visible")

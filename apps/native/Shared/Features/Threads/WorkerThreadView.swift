@@ -895,8 +895,8 @@ struct PhoneChannelView: View {
                 .overlay(alignment: .bottom) {
                     AgentsBar(channel: channel, threadId: reference?.threadId,
                               openActivity: channel.projectId.map { _ in { openTeam(channel) } })
-                        .padding(.horizontal, 24).padding(.bottom, 3)
-                        .frame(maxWidth: 760)
+                        .frame(maxWidth: 736).frame(maxWidth: .infinity)
+                        .padding(.horizontal, 12).padding(.bottom, 3)
                 }
             composer
         }

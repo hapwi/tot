@@ -57,8 +57,9 @@ final class TotStore {
     private(set) var sending = false
     private(set) var lastOutgoingMessageId: String?
     private struct MainSend {
+        enum Receipt { case starting, waiting, unconfirmed }
         let id: String
-        var expectingStart: Bool
+        var receipt: Receipt
     }
     private var mainSend: MainSend?
     private(set) var deliveryMeasurement = ""
@@ -143,6 +144,14 @@ final class TotStore {
 
     init() {
         #if DEBUG
+        if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] == "1" {
+            let record = AppearanceFixtureHost.record
+            connection = record
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [AppearanceFixtureHost.self]
+            api = BackendClient(record: record, configuration: config)
+            return
+        }
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer", "agents:operate"])
             if ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"] != nil,
@@ -589,20 +598,27 @@ final class TotStore {
             default: return nil
             }
         }
-        return mainSend.expectingStart && !mainSendBlocked ? .working : nil
-    }
-
-    private func trackMainSend(_ id: String, expectingStart: Bool) {
-        mainSend = MainSend(id: id, expectingStart: expectingStart)
-        guard expectingStart else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(15))
-            self?.finishMainSendStart(id)
+        switch mainSend.receipt {
+        case .starting: return mainSendBlocked ? nil : .working
+        case .waiting: return nil
+        case .unconfirmed:
+            return !directInFlight.contains(mainSend.id) && draft.outbox.contains { $0.id == mainSend.id }
+                ? .unconfirmed : nil
         }
     }
 
-    private func finishMainSendStart(_ id: String) {
-        if mainSend?.id == id { mainSend?.expectingStart = false }
+    private func trackMainSend(_ id: String, expectingStart: Bool) {
+        mainSend = MainSend(id: id, receipt: expectingStart ? .starting : .waiting)
+        guard expectingStart else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard let self, self.mainSend?.id == id, self.mainSend?.receipt == .starting else { return }
+            self.mainSend?.receipt = .waiting
+        }
+    }
+
+    private func markMainSendUnconfirmed(_ id: String) {
+        if mainSend?.id == id { mainSend?.receipt = .unconfirmed }
     }
 
     func composerActivity(channel: PhoneChannel? = nil, threadId: String? = nil) -> ComposerActivity {
@@ -647,7 +663,19 @@ final class TotStore {
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
         let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : nil)
-        return ComposerActivity(reply: reply, workers: runningWorkers, children: children)
+        let waiting: ComposerActivity.Work?
+        if !activityCatalogCurrent && (channel == nil || channel?.projectId != nil || root != nil) {
+            waiting = .unavailable
+        }
+        else if channel == nil && runningWorkers.isEmpty && children.isEmpty {
+            let snoozed = Set(projectBotActivities.values.flatMap(\.workers)
+                .filter { $0.snooze != nil }.map(\.id)).count
+            if snoozed > 0 { waiting = .snoozed(snoozed) }
+            else if !(phoneUnfinishedWork?.isEmpty ?? true) || !phoneFlightProjects.isEmpty ||
+                decisionCount > 0 || !activePersonas.isEmpty { waiting = .inFlight }
+            else { waiting = nil }
+        } else { waiting = nil }
+        return ComposerActivity(reply: reply, waiting: waiting, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
@@ -1768,7 +1796,7 @@ final class TotStore {
                 if threadWindow == nil { scheduleRefresh() }
             } catch {
                 guard self.api === api, self.draft === editor else { return }
-                finishMainSendStart(message.id)
+                markMainSendUnconfirmed(message.id)
                 startingTurns.remove(message.id)
                 followUps.removeValue(forKey: message.id)
                 persist(immediately: true)
@@ -1857,7 +1885,7 @@ final class TotStore {
             scheduleRefresh()
         } catch {
             guard current() else { return }
-            finishMainSendStart(message.id)
+            markMainSendUnconfirmed(message.id)
             if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
             startingTurns.remove(message.id)
             outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)

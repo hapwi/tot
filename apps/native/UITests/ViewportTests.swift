@@ -321,11 +321,18 @@ final class ViewportTests: XCTestCase {
         XCTAssertFalse(card.staticTexts["Viewport check"].exists)
 
         app.buttons["Working"].tap()
-        let activity = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
-        XCTAssertTrue(activity.waitForExistence(timeout: 5))
-        XCTAssertEqual(activity.label, "Working")
+        let reply = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertEqual(reply.label, "Tot is working")
         app.buttons["Activity"].tap()
-        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress, Working")
+        let worker = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        XCTAssertEqual(worker.label, "1 worker in progress")
+        XCTAssertLessThan(worker.frame.maxX, reply.frame.minX, "Work and reply remain separate, left to right")
+        XCTAssertEqual(worker.frame.midY, reply.frame.midY, accuracy: 2)
+        XCTAssertTrue(worker.isHittable)
+        XCTAssertGreaterThanOrEqual(worker.frame.height, 44)
+        capture("composer-cards-separated")
         XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
 
         card.buttons["Open thread for Native cards"].tap()
@@ -334,6 +341,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
         XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress")
+        XCTAssertTrue(reply.waitForNonExistence(timeout: 3))
         XCTAssertTrue(card.exists, "Finishing the conversation turn must not remove the worker result")
         capture("native-thread-and-project-cards")
     }
@@ -661,7 +669,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Short"].tap()
         let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
         let composer = app.textViews["tot.composer"]
-        let pill = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
+        let pill = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
@@ -690,7 +698,36 @@ final class ViewportTests: XCTestCase {
         composer.typeText("Start a new request")
         app.buttons["tot.send"].tap()
         XCTAssertTrue(pill.waitForExistence(timeout: 2), "Main shows Working before any host reply")
-        XCTAssertEqual(pill.label, "Working")
+        XCTAssertEqual(pill.label, "Tot is working")
+    }
+
+    func testAppearanceSyncAndPhoneOverride() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] = "1"
+        app.launch()
+        let current = app.staticTexts["tot.fixture.appearance"]
+        func shows(_ value: String) {
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", value), object: current)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed)
+        }
+        func choose(_ field: String, _ choice: String) {
+            app.descendants(matching: .any)["tot.appearance.\(field)"].firstMatch.tap()
+            app.buttons[choice].firstMatch.tap()
+        }
+        XCTAssertTrue(current.waitForExistence(timeout: 10))
+        shows("dark #17212B") // The paired host's mode and Ocean palette, with no phone override.
+        choose("dark", "Iris")
+        shows("dark #1D1929") // A real scoped PATCH and state fetch through the isolated HTTP fixture.
+        capture("appearance-host-synced")
+        choose("target", "This iPhone only")
+        choose("mode", "Light")
+        shows("light #F6F6F6")
+        choose("light", "Grove")
+        shows("light #F3F7F4")
+        capture("appearance-iphone-override")
+        choose("target", "Host & synced")
+        shows("dark #1D1929") // The shared mode and palette were not changed by phone-only edits.
     }
 
     func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {
