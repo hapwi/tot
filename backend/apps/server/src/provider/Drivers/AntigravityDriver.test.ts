@@ -565,9 +565,36 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
         );
         const agyPath = path.join(root, "agy");
+        const quota = JSON.stringify({
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    {
+                      id: "gemini-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: 0.75,
+                      reset_time: "2099-01-02T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        });
         yield* fs.writeFileString(
           agyPath,
-          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
+          [
+            "#!/bin/sh",
+            `if [ "$1" = usage ] && [ "$2" = --json ]; then printf '%s\\n' ${shellQuote(quota)}; exit 0; fi`,
+            `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
+            "",
+          ].join("\n"),
           { mode: 0o755 },
         );
         const cliExecutable = {
@@ -604,6 +631,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           environment: [
             { name: "PATH", value: `${root}:${baseEnv.PATH ?? ""}`, sensitive: false },
             { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
+            { name: "GEMINI_API_KEY", value: "unused-test-value", sensitive: true },
           ],
         }).pipe(
           Effect.provide(
@@ -633,7 +661,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(ready.value.installed).toBe(true);
           expect(ready.value.status).toBe("ready");
           expect(ready.value.models.length).toBeGreaterThan(0);
-          expect(ready.value.usageLimits).toBeUndefined();
+          expect(ready.value.usageLimits?.windows).toEqual([
+            {
+              id: "gemini-weekly",
+              label: "Gemini · Weekly",
+              kind: "weekly",
+              usedPercent: 25,
+              resetsAt: "2099-01-02T00:00:00.000Z",
+              windowDurationMins: 10_080,
+            },
+          ]);
         }
         const cliLaunches = launches.filter((launch) => launch.args[0] === "acp");
         expect(cliLaunches).toHaveLength(1);
@@ -647,6 +684,22 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(cliLaunches[0]?.env?.SSH_CONNECTION).toBeUndefined();
         expect(cliLaunches[0]?.env?.ANTIGRAVITY_HARNESS_PATH).toBeUndefined();
         expect(cliLaunches[0]?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        const quotaLaunches = () => launches.filter((launch) => launch.args[0] === "usage");
+        const quotaLaunch = quotaLaunches()[0];
+        expect(quotaLaunch?.args).toEqual(["usage", "--json"]);
+        expect(quotaLaunch?.env?.HOME).toBeDefined();
+        expect(quotaLaunch?.env?.HOME).not.toBe(baseEnv.HOME);
+        expect(quotaLaunch?.env?.GEMINI_API_KEY).toBeUndefined();
+        expect(quotaLaunch?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        const quotaLaunchCount = quotaLaunches().length;
+        yield* fs.writeFileString(
+          path.join(directories.profile, "antigravity-acp", "antigravity-oauth-token"),
+          "fixture profile token",
+        );
+        const isolated = yield* instance.snapshot.refresh;
+        expect(isolated.usageLimits?.windows).toEqual([]);
+        expect(isolated.usageLimits?.unavailable?.message).toMatch(/separate sign-in/);
+        expect(quotaLaunches()).toHaveLength(quotaLaunchCount);
       }).pipe(Effect.scoped),
   );
 
