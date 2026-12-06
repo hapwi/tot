@@ -23,3 +23,20 @@ export function spokenProjectRequest(text: string): SpokenProjectRequest | null 
 
 export const spokenProjectName = (name: string) =>
   name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+const mainTarget = "(?:the )?main(?: tot)?(?: chat| bot)?";
+const mainAction = new RegExp(`^(?:(?:ask|tell) ${mainTarget} to .+|(?:send|hand|pass|delegate) .+ to ${mainTarget}|(?:read|check|look in) ${mainTarget})$`, "iu");
+const mainReference = new RegExp(`\\b(?:send|hand|pass|delegate) (?:it|that|this) to ${mainTarget}[.!?]*$`, "iu");
+
+export function spokenMainRequest(text: string): "main" | "display" | null {
+  const request = text.trim().replace(/[.!?]+$/u, "").replace(
+    /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would|will) you )+/iu, "",
+  );
+  if (mainAction.test(request)) return "main";
+  const display = /^(?:show(?: me)?|put|post|drop|display) (.+?) (?:in|into) (?:the )?(?:main )?(?:tot )?chat(?: please)?$/iu.exec(request);
+  if (!display) return null;
+  return /^(?:it|(?:that|this)(?: (?:answer|result|reply|summary|forecast|weather)(?: card)?)?|the (?:answer|results?|reply|forecast|weather(?: card)?))$/iu.test(display[1]!)
+    ? "display" : "main";
+}
+
+export const referencesCallTopic = (text: string) => mainReference.test(text.trim());

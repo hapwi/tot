@@ -74,6 +74,9 @@ fn orb_color(hex: &str) -> Color {
 /// What the call is doing, for assistive technology and the orb's tooltip. The panel itself
 /// shows only "Tot bot": the orb, waveform and controls carry the state visually.
 fn call_state(shown: &Snapshot) -> &'static str {
+    if shown.summarizing {
+        return "Summarizing…";
+    }
     if shown.phase == Phase::Snoozed && shown.ready {
         return "Snoozed · Result ready";
     }
@@ -297,7 +300,7 @@ fn timer(seconds: u64) -> String {
 /// The inset waveform starts at rest and responds to audio once connected.
 /// Tot's voice draws in the accent colour. Muting rests only the caller's bars.
 fn waveform(shown: &Snapshot, c: &Colors) -> El {
-    if shown.phase == Phase::Waiting {
+    if shown.phase == Phase::Waiting || shown.summarizing {
         return inset(el().key("voice-waveform"), c, 10.).w_full().h(40.).center()
             .child(label(call_state(shown), META, c.text).single_line());
     }
@@ -344,15 +347,20 @@ fn transcript(shown: &Snapshot, c: &Colors) -> El {
         if let Some(text) = &turn.tot { exchange = exchange.child(line("Tot", text)); }
         log = log.child(exchange);
     }
-    if let Some((from_tot, words)) = &shown.caption {
+    if let Some(captions) = &shown.captions {
+        for (from_tot, words) in captions {
+            log = log.child(line(if *from_tot { "Tot" } else { "You" }, words));
+        }
+    } else if let Some((from_tot, words)) = &shown.caption {
         let last = shown.transcript.last().and_then(|turn| {
             if *from_tot { turn.tot.as_deref() } else { Some(turn.caller.as_str()) }
         });
         if last != Some(words.as_str()) {
             log = log.child(line(if *from_tot { "Tot" } else { "You" }, words));
         }
-    } else if shown.transcript.is_empty() {
-        log = log.child(label("Main gets one overview when the call ends.", META, c.muted)
+    }
+    if shown.transcript.is_empty() && shown.caption.is_none() && !shown.summarizing {
+        log = log.child(label("Main gets a summary when the call ends.", META, c.muted)
             .w_full().wrap_anywhere());
     }
     log
@@ -506,7 +514,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         };
         let actions = row().w_full().gap(8.).items_center()
             .child(first.disabled(closing).grow(1.).min_w(0.).w(0.))
-            .child(control(c, "voice-end", Some(if closing { "Ending…" } else { "End" }),
+            .child(control(c, "voice-end", Some(if closing { "Call ended" } else { "End" }),
                 if closing { "Ending call" } else { "End call" }, Some(&icons::PHONE_OFF), ControlTone::Danger, end)
                 .disabled(closing).grow(1.).min_w(0.).w(0.));
         body = body.child(actions);

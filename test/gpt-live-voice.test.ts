@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { VoiceCallThreads } from "../src/voice/call-thread.ts";
+import { mainVoiceChat } from "../src/voice/main-chat.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { ChatCommand } from "../src/chat/contracts.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { WorkRow } from "../src/shared/records.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { nativeMessage, nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -236,7 +243,7 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat) => VoiceChat } = {}) {
+async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat, socket: WebSocket) => VoiceChat } = {}) {
   const startTime = Date.now();
   let offset = 0;
   const chat = new FakeChat();
@@ -260,7 +267,7 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
     host.close();
   });
   const ticket = sockets.ticket((client, closed) => {
-    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), options.wrapChat?.(chat) ?? chat, {
+    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), options.wrapChat?.(chat, client) ?? chat, {
       identity: { assistant: "Tot", caller: "Pete" },
       safetyIdentifier: "a".repeat(64),
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
@@ -307,6 +314,7 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   const posts: { id: string; text: string }[] = [];
   const facts = new Map<string, string>();
   let receiptLost = true;
+  let overviewClock = 0;
   const threads = new VoiceCallThreads({
     db,
     set: (key, value) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
@@ -320,7 +328,7 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   const h = await harness(t, {
     snooze: { announce: false },
     wrapChat: (chat) => {
-      const call = threads.open(binding, () => {});
+      const call = threads.open(binding, () => {}, () => false, () => overviewClock);
       return {
         submit: chat.submit.bind(chat), reply: chat.reply.bind(chat), subscribe: chat.subscribe.bind(chat),
         observe: call.put, end: call.end,
@@ -340,17 +348,133 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   await until(() => phases(h).at(-1) === "listening", "call resumed");
   h.latest({ type: "session.input_transcript.delta", delta: "Keep production unchanged.", start_ms: 0, end_ms: 200 });
   await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Keep production unchanged.", "final words");
+  overviewClock = 75_000;
   h.client.send(JSON.stringify({ type: "end" }));
   h.client.send(JSON.stringify({ type: "end" }));
   await until(() => h.inbox.of("ended").length === 1, "call ended once");
   assert.equal(posts.length, 1);
   assert.deepEqual(h.chat.submits, [], "words before End are not sent as a new lookup");
-  assert.match(posts[0]!.text, /Staging is our agreed target.*Keep production unchanged/s);
+  assert.match(posts[0]!.text, /Call ended · 1m 15s.*Staging is our agreed target.*Keep production unchanged/s);
   receiptLost = false;
   await threads.flush();
   await threads.flush();
   assert.deepEqual(posts, [posts[0], posts[0]]);
   assert.equal(facts.size, 1);
+});
+
+test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+  const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
+  const session: ChatProviderSession = {
+    id: "fixture", backend: "tot-t3", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture",
+    projectId: "scratch", state: "idle", activeInputId: null, activeRunId: null,
+    createdAt: "2026-12-06", updatedAt: "2026-12-06",
+    selection: { providerId: "fixture", providerTitle: "Fixture", modelId: "fixture", modelTitle: "Fixture" },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", session.id);
+  store.set(`chat-session:${session.id}`, session);
+  store.set("chat-t3-runtime", { environmentId: "host" });
+  coordinator.synchronized = true;
+  const main: WorkRow[] = [];
+  t.mock.method(coordinator, "dispatch", async (work: WorkRow) => { main.push(work); });
+  const lookups: { id: string; threadId: string }[] = [];
+  t.mock.method(coordinator, "command", async (command: ChatCommand) => {
+    if (command.type === "message.dispatch") lookups.push({ id: command.messageId, threadId: command.threadId });
+    return { sequence: 1 };
+  });
+  t.mock.method(coordinator.rpc, "request", async (method, input) => {
+    assert.equal(method, "orchestration.getThreadProjection");
+    const lookup = lookups.findLast(({ threadId }) => threadId === input.threadId);
+    return nativeProjection({ thread: nativeThread(input.threadId),
+      runs: lookup ? [nativeRun("weather-run", lookup.threadId, "completed", { userMessageId: lookup.id })] : [],
+      messages: lookup ? [nativeMessage("weather", { runId: "weather-run", threadId: lookup.threadId,
+        role: "assistant", text: weatherReply })] : [],
+    });
+  });
+  const facts = new Map<string, string>();
+  const displayAttempts: string[] = [];
+  t.mock.method(coordinator, "recordFact", async ({ messageId, text }, guard, targetThreadId) => {
+    guard?.();
+    assert.equal(targetThreadId, session.threadId);
+    facts.set(messageId, text);
+    if (messageId.startsWith("voice-display:")) {
+      displayAttempts.push(messageId);
+      if (displayAttempts.length === 1) throw new Error("Fixture lost the saved display receipt");
+    }
+    return { messageId };
+  });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(),
+    (binding, id, text) => coordinator.recordFact({ messageId: id, text, attempt: 1 }, undefined, binding.threadId));
+  const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+    (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
+
+  const callRequest = (text: string, id: string, start: number) => {
+    h.caller(text, start);
+    h.send({ type: "session.delegation.created", offset_ms: start + 420, delegation: { id, target: "client" } });
+  };
+  callRequest("Ask Main Tot to have the iOS project check its location code. Don't change anything.", "main", 1_000);
+  const work = await until(() => main[0], "Main work admitted");
+  const report = (id: string, text: string, status: WorkRow["status"]) => {
+    store.put("work", { ...work, status });
+    store.put("messages", { id, work_id: work.id, project_id: "__workspace__", role: "assistant", text,
+      created_at: new Date().toISOString() });
+  };
+  report("main-progress", "The iOS project accepted the read-only audit.", "running");
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  await until(() => commentary().some((event) => /accepted the read-only audit/.test(event.content)), "spoken progress");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "progress audio forwarded");
+  report("main-final", "The iOS code does not read device location.", "completed");
+  await until(() => commentary().some((event) => /does not read device location/.test(event.content)), "spoken Main result");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 2, "result audio forwarded");
+  assert.equal(facts.size, 0, "no automatic posting of the call or its transcript");
+
+  callRequest("Check the weather in Phoenix.", "weather", 3_000);
+  await until(() => commentary().some((event) => /55°F.*Phoenix/.test(event.content)), "spoken weather card");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 3, "weather audio forwarded");
+  assert.equal(lookups.length, 1);
+  assert.match(lookups[0]!.threadId, /^tot-voice-call:/);
+  callRequest("Can you put that weather in Main chat?", "display", 5_000);
+  h.send({ type: "session.delegation.created", offset_ms: 5_450, delegation: { id: "display", target: "client" } });
+  await until(() => commentary().some((event) => /I put that in Main chat/.test(event.content)), "confirmed display");
+  assert.deepEqual([...facts.values()], [weatherReply], "preserves the original card rather than repeating the lookup");
+  assert.deepEqual(displayAttempts, [displayAttempts[0], displayAttempts[0]]);
+  assert.equal(main.length, 1);
+  assert.equal(lookups.length, 1);
+
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended").length === 1, "call ended");
+  assert.equal(h.inbox.of("summarizing").length, 1);
+  const summary = [...facts.entries()].find(([id]) => id.startsWith("voice-call-overview:"))?.[1];
+  assert.match(summary ?? "", /Call ended · \d+s.*Takeaways.*Phoenix/s);
+  assert.doesNotMatch(summary ?? "", /Check the weather in Phoenix|```tot-result/);
+  assert.equal(main.length, 1, "posting never wakes Main");
+  assert.equal(h.upstreams.length, 1, "display retry and end summary don't reconnect the provider");
+});
+
+test("voice captions show both speakers before settlement and preserve a separate repeated reply", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  const words = "Wait, my thought about the location request is not finished yet. ".repeat(10).trim();
+  h.caller(words, 200, 850);
+  h.tot("You’re Pete.", 790, 940);
+  const state = () => h.inbox.of("state").at(-1);
+  await until(() => state()?.captions?.length === 2, "simultaneous live captions without advancing the clock");
+  assert.deepEqual(state().captions, [{ speaker: "you", text: words }, { speaker: "tot", text: "You’re Pete." }]);
+  assert.equal(h.chat.records.length, 0, "live captions don't wait for final transcript settlement");
+  h.tot("You’re Pete.", 790, 940);
+  h.advance(200);
+  await until(() => h.chat.records.length === 1, "first settled reply");
+  assert.equal(h.chat.records[0]!.tot, "You’re Pete.");
+  assert.deepEqual(state().captions, [], "settled words don't remain in the live caption rows");
+
+  h.caller("What did you say my name was?", 2_000, 2_500);
+  h.tot("You’re Pete.", 2_700, 3_000);
+  await until(() => state()?.captions?.some((caption) => caption.text === "You’re Pete."), "a distinct repeated reply is visible");
+  h.advance(200);
+  await until(() => h.chat.records.length === 2, "second settled reply");
+  assert.deepEqual(h.chat.records.map((record) => record.tot), ["You’re Pete.", "You’re Pete."]);
 });
 
 test("a GPT-Live call starts with marin and its own instructions, and relays audio both ways", async (t) => {

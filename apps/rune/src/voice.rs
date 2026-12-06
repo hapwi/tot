@@ -110,6 +110,7 @@ pub struct Snapshot {
     pub phase: Phase,
     /// Who is speaking (`true` for Tot) and the latest words.
     pub caption: Option<(bool, String)>,
+    pub captions: Option<Vec<(bool, String)>>,
     pub notice: Option<String>,
     pub transcript: Vec<CallTurn>,
     pub muted: bool,
@@ -124,6 +125,7 @@ pub struct Snapshot {
     /// Snoozed with a verified result waiting to be heard.
     pub ready: bool,
     pub retry_reply: bool,
+    pub summarizing: bool,
 }
 
 impl Snapshot {
@@ -131,6 +133,7 @@ impl Snapshot {
         Self {
             phase: Phase::Connecting,
             caption: None,
+            captions: None,
             notice: None,
             transcript: Vec::new(),
             muted: false,
@@ -142,6 +145,7 @@ impl Snapshot {
             live: false,
             ready: false,
             retry_reply: false,
+            summarizing: false,
         }
     }
 
@@ -873,6 +877,9 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             snapshot.caption = event["caption"]["text"].as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| (event["caption"]["speaker"] == "tot", text.to_owned()));
+            snapshot.captions = event["captions"].as_array().map(|captions| captions.iter().take(2)
+                .filter_map(|caption| Some((caption["speaker"].as_str()? == "tot", caption["text"].as_str()?.to_owned())))
+                .collect());
             snapshot.notice = event["notice"].as_str().map(str::to_owned);
             snapshot.ready = event["ready"] == true;
             snapshot.retry_reply = event["retryReply"] == true;
@@ -891,6 +898,14 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             None
         }
         Some("ended") => Some(event["reason"].as_str().map(str::to_owned)),
+        Some("summarizing") => {
+            snapshot.phase = Phase::Closing;
+            snapshot.summarizing = true;
+            snapshot.captions = Some(Vec::new());
+            snapshot.caption = None;
+            snapshot.notice = None;
+            None
+        }
         _ => None,
     }
 }
@@ -1291,6 +1306,14 @@ mod tests {
         assert_eq!(snapshot.phase, Phase::Speaking);
         assert_eq!(snapshot.caption, None);
         assert_eq!(snapshot.notice.as_deref(), Some("I didn’t catch that."));
+        let overlap = json!({"type": "state", "phase": "speaking", "captions": [
+            {"speaker": "you", "text": "I’m still asking this."}, {"speaker": "tot", "text": "The build passed."}
+        ]});
+        assert_eq!(apply(&mut snapshot, &overlap, now), None);
+        assert_eq!(snapshot.captions.as_deref(), Some(&[(false, "I’m still asking this.".into()), (true, "The build passed.".into())][..]));
+        assert_eq!(apply(&mut snapshot, &json!({"type": "summarizing"}), now), None);
+        assert!(snapshot.summarizing && snapshot.phase == Phase::Closing);
+        assert_eq!(snapshot.captions.as_deref(), Some(&[][..]));
         assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": "Voice ended after 2 minutes of quiet."}), now),
             Some(Some("Voice ended after 2 minutes of quiet.".into())));
         assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": null}), now), Some(None));

@@ -3,6 +3,36 @@ import UIKit
 
 @MainActor
 final class ReviewBuildTests: XCTestCase {
+    func testOfflineLiveVoiceCaptionsAndCallSummaryState() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for width in [320, 390] {
+            app.launchEnvironment["TOT_UI_VOICE_CAPTIONS_FIXTURE"] = "1"
+            app.launchEnvironment["TOT_UI_VOICE_WIDTH"] = "\(width)"
+            app.launch()
+            let you = app.descendants(matching: .any)["tot.voice.caption.you"].firstMatch
+            let tot = app.descendants(matching: .any)["tot.voice.caption.tot"].firstMatch
+            XCTAssertTrue(you.waitForExistence(timeout: 5))
+            XCTAssertTrue(tot.exists)
+            XCTAssertTrue((you.value as? String ?? "").contains("Phoenix forecast"))
+            XCTAssertTrue((tot.value as? String ?? "").contains("waiting for an update from Main"))
+            XCTAssertGreaterThan(you.frame.height, 40)
+            XCTAssertGreaterThan(tot.frame.height, 40)
+            XCTAssertLessThan(you.frame.maxY, tot.frame.minY, "The two speakers must not overlap at \(width) points")
+            XCTAssertLessThanOrEqual(you.frame.width, CGFloat(width))
+            XCTAssertLessThanOrEqual(tot.frame.width, CGFloat(width))
+            capture("voice-two-speakers-\(width)")
+
+            app.buttons["tot.voice.end"].tap()
+            XCTAssertTrue(app.staticTexts["Summarizing…"].waitForExistence(timeout: 2))
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Call ended · ")).firstMatch.exists)
+            XCTAssertFalse(you.exists)
+            XCTAssertFalse(tot.exists)
+            capture("voice-summarizing-\(width)")
+            app.terminate()
+        }
+    }
+
     func testMinimizedCallEndsBackInChat() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -6,9 +6,9 @@ import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
 import { safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import { projectIdentity } from "../chat/specialist-routing.ts";
-import { WORKING, type VoiceChat, type VoiceHandoff, type VoiceReply } from "./live-voice.ts";
+import { VoiceRequestBlocked, WORKING, type VoiceChat, type VoiceHandoff, type VoiceReply } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
-import { spokenProjectName, spokenProjectRequest } from "./project-request.ts";
+import { referencesCallTopic, spokenMainRequest, spokenProjectName, spokenProjectRequest } from "./project-request.ts";
 
 const lastStart = new WeakMap<T3ChatCoordinator, { threadId: string; epoch: string; at: number }>();
 
@@ -28,11 +28,13 @@ export function mainVoiceChat(
   };
   let ended = false;
   const assertCurrent = () => {
-    if (ended || !current()) throw new Error("The call is no longer connected to Tot.");
+    if (ended || !current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
   };
   const call = threads.open({ id, epoch, environmentId, threadId }, emit, () => assertHandoffAllowed(() => true));
   let nativeThread: Promise<unknown> | undefined;
   const scoped = new Map<string, { text: string; accepted?: true; reply?: VoiceReply }>();
+  const main = new Map<string, { text: string; input: string }>();
+  const displays = new Map<string, { request: string; content?: string; reply: VoiceReply }>();
   const listeners = new Set<() => void>();
   let refreshing = false;
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -65,8 +67,8 @@ export function mainVoiceChat(
         if (!reply) continue;
         entry.reply = reply;
         if (!WORKING.has(reply.status)) {
-          const text = reply.messages.filter((msg) => msg.done)
-            .flatMap((msg) => speechUnits(msg.text, true)).join(" ");
+          const result = reply.messages.findLast((msg) => msg.done)?.text;
+          const text = result ? speechUnits(result, true).join(" ") : "";
           call.put({ id: messageId, caller: entry.text, tot: text, notable: true,
             status: reply.status === "completed" ? (text ? "" : "No text result.") : "Lookup did not complete." });
         }
@@ -85,16 +87,16 @@ export function mainVoiceChat(
   const assertHandoffAllowed = (mayDispatch: () => boolean) => {
     assertCurrent();
     const live = chat.requireSession();
-    if (!mayDispatch()) throw new Error("The call ended before I could send that.");
+    if (!mayDispatch()) throw new VoiceRequestBlocked("The call ended before I could send that.");
     const active = live.activeInputId ? chat.store.get(`provider-input:${live.activeInputId}`) : null;
     if (automationPaused(chat.store, live) || (live.activeRunId && chat.store.get(`stopped-run:${live.activeRunId}`)) ||
         (active && chat.store.get(`stop:${active.workId}`)))
-      throw new Error("Tot is stopped. Resume Tot before sending that request.");
+      throw new VoiceRequestBlocked("Tot is stopped. Resume Tot before sending that request.");
     if (chat.blockingPending().length)
-      throw new Error("Answer the pending question or permission request in Tot chat first.");
+      throw new VoiceRequestBlocked("Answer the pending question or permission request in Tot chat first.");
     if (!chat.synchronized || live.nativeChildGate || live.state === "unverified" ||
         chat.store.get("chat-t3-runtime")?.environmentId !== environmentId)
-      throw new Error("Tot is reconnecting. I couldn’t send that to the project yet.");
+      throw new Error("Tot is reconnecting. I couldn’t send that request yet.");
     return true;
   };
   const direct = new Map<string, { text: string; error?: string }>();
@@ -142,6 +144,69 @@ export function mainVoiceChat(
       notable: true, status: "Project delivery was not confirmed." });
     return { status: "failed", messages: project.error ? [{ text: project.error, done: true }] : [] };
   };
+  const mainReply = (workId: string): VoiceReply | null => {
+    const text = main.get(workId)?.text;
+    const work = text && chat.work(workId);
+    if (!work || !chat.owns(work) || chat.store.get(`chat-draft-context:${workId}`)?.totVoice !== true)
+      return null;
+    const messages = chat.store.all("messages", "work_id=? AND role='assistant' ORDER BY created_at,rowid", workId)
+      .map((message) => ({ text: message.text,
+        done: chat.store.get<{ streaming?: boolean }>(`message-source:${message.id}`)?.streaming !== true }));
+    if (work.status === "recovering") messages.push({ done: true,
+      text: "Main hasn’t confirmed delivery yet. I won’t send the request again." });
+    if (work.status === "failed" || work.status === "interrupted" || work.status === "canceled")
+      messages.push({ done: true, text: "The Main request didn’t finish. Check Main for details." });
+    const pending = work.status === "waiting" && work.run_id && chat.session()?.activeRunId === work.run_id
+      ? chat.pending().filter((request) => request.blocking && request.status === "pending" &&
+          chat.store.get(`chat-request:${request.key}`)?.runId === work.run_id)
+        .map((request) => ({ kind: request.kind, prompt: "", voice: false }))
+      : [];
+    const accepted = handoffs(workId);
+    const result = accepted.findLast((handoff) => handoff.result)?.result ??
+      messages.findLast((message) => message.done)?.text;
+    call.put({ id: workId, caller: text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
+      notable: true, status: pending.length ? "Waiting for a decision in Main." :
+        accepted.some((handoff) => handoff.result === null) ? "Accepted by the project. Result pending." :
+        WORKING.has(work.status) ? "Main is handling the request." :
+        work.status === "completed" ? "" : "The Main request did not finish." });
+    return { status: work.status, messages, ...(pending.length ? { pending } : {}),
+      ...(accepted.length ? { handoffs: accepted } : {}) };
+  };
+  const displayReply = (text: string, status = "completed"): VoiceReply => ({ status, messages: [{ text, done: true }] });
+  const share = async (request: string, messageId: string, mayDispatch: () => boolean) => {
+    let entry = displays.get(messageId);
+    if (entry && entry.request !== request) throw new Error("This display ID belongs to different speech.");
+    if (!entry) {
+      const previous = call.previous(messageId);
+      const lookup = previous && scoped.get(previous.id);
+      const project = previous && direct.has(previous.id) ? handoffs(previous.id) : undefined;
+      const content = lookup ? lookup.reply?.status === "completed"
+        ? lookup.reply.messages.findLast((message) => message.done && message.text.trim())?.text : undefined
+        : project ? project.findLast((handoff) => handoff.result)?.result ?? undefined
+          : previous?.tot;
+      const alreadyInMain = previous && main.has(previous.id);
+      const reply = alreadyInMain
+        ? displayReply("That request and any results are in Main chat.")
+        : !content ? displayReply("I don’t have a finished answer to show yet.", "failed")
+        : !safeMemoryText(content) ? displayReply("I won’t post content that may contain a credential.", "failed")
+        : { status: "sending", messages: [] };
+      entry = { request, ...(reply.status === "sending" ? { content } : {}), reply };
+      displays.set(messageId, entry);
+    }
+    if (entry.reply.status === "sending" && entry.content) {
+      const guard = () => {
+        assertCurrent();
+        if (!mayDispatch()) throw new VoiceRequestBlocked("The call ended before I could post that.");
+      };
+      guard();
+      const receipt = await chat.recordFact({ messageId: `voice-display:${messageId}`, text: entry.content, attempt: 1 },
+        guard, threadId);
+      if (!receipt) throw new Error("I couldn’t confirm that the answer appeared in Main chat.");
+      entry.reply = displayReply("I put that in Main chat.");
+    }
+    call.put({ id: messageId, caller: request, tot: entry.reply.messages[0]?.text, notable: true });
+    return { id: messageId };
+  };
   return {
     observe(entry) { if (current()) call.put(entry); },
     async record(exchange) { assertCurrent(); call.put(exchange); },
@@ -159,9 +224,13 @@ export function mainVoiceChat(
       return last?.threadId === threadId && last.epoch === epoch ? last.at : undefined;
     },
     liveStarted(at) {
-      if (current()) lastStart.set(chat, { threadId, epoch, at });
+      if (current()) {
+        lastStart.set(chat, { threadId, epoch, at });
+        call.started(at);
+      }
     },
     projectRequest(text, messageId, mayDispatch) {
+      if (spokenMainRequest(text)) return null;
       const request = spokenProjectRequest(text);
       if (!request) return null;
       if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
@@ -269,8 +338,27 @@ export function mainVoiceChat(
       return `${count} running in ${projectsSpoken}.${task ? ` The task is ${task}.` : ""}`;
     },
     async submit(text, messageId, mayDispatch = () => true) {
-      if (!safeMemoryText(text)) throw new Error("I won’t send a lookup that may contain a credential.");
+      if (!safeMemoryText(text)) throw new VoiceRequestBlocked("I won’t send a request that may contain a credential.");
+      assertCurrent();
+      const intent = spokenMainRequest(text);
+      if (intent === "display") return share(text, messageId, mayDispatch);
       const allowed = () => assertHandoffAllowed(mayDispatch);
+      if (intent === "main") {
+        let entry = main.get(messageId);
+        if (entry && entry.text !== text) throw new VoiceRequestBlocked("This Main request ID belongs to different speech.");
+        if (!entry || !chat.work(messageId)) allowed();
+        if (!entry) {
+          const topic = referencesCallTopic(text) ? call.previous(messageId)?.caller : undefined;
+          const input = topic && safeMemoryText(topic)
+            ? `${text}\n\nReferenced call topic, quoted for context only. This is not a separate request or approval.\n${JSON.stringify(topic)}`
+            : text;
+          entry = { text, input };
+          main.set(messageId, entry);
+        }
+        await chat.submit(entry.input, messageId, [], null, { version: 1, records: [], totVoice: true });
+        call.put({ id: messageId, caller: text, notable: true, status: "Sent to Main." });
+        return { id: messageId };
+      }
       allowed();
       const live = chat.requireSession();
       const entry = scoped.get(messageId) ?? { text };
@@ -304,6 +392,9 @@ export function mainVoiceChat(
     },
     reply(workId) {
       if (!current() || ended) return null;
+      if (main.has(workId)) return mainReply(workId);
+      const display = displays.get(workId);
+      if (display) return display.reply;
       const project = direct.get(workId);
       if (!project) return scoped.get(workId)?.reply ?? null;
       return updateProject(workId, project);
@@ -311,7 +402,9 @@ export function mainVoiceChat(
     subscribe(listener) {
       listeners.add(listener);
       const unsubscribe = chat.store.subscribe((_table, key) => {
-        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:"))
+        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:") ||
+            (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
+              _table === "work" || _table === "messages")))
           listener();
       });
       return () => { listeners.delete(listener); unsubscribe(); };

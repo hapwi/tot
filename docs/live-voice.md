@@ -1,6 +1,6 @@
 # Live Voice
 
-Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows its own captions and settled exchanges. When you end it, Tot posts one concise overview to Main so the next typed turn can pick up where you left off. Posting the overview does not start a Main reply. The host holds the OpenAI key and the GPT-Live connection.
+Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows live captions for each speaker separately from the settled transcript. When you end it, Tot shows **Summarizing…** and posts one call-ended item with the duration, takeaways, and open items. The item is not a transcript and does not start a Main reply. The host holds the OpenAI key and the GPT-Live connection.
 
 On Rune desktop, open the sidebar and select the phone beside **Tot chat** to start Live Voice. The microphone in the composer is for dictation instead.
 
@@ -13,7 +13,9 @@ On Rune desktop, open the sidebar and select the phone beside **Tot chat** to st
 Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
 
 - GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a text-model turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
-- Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” goes straight to that registered project bot. If the project name matches more than one checkout, Tot asks which one. Other lookups use a separate read-only text thread when the selected provider can handle them. For an action or approval outside that scope, continue explicitly in Main or the project. All routes keep the existing permissions and stop rules.
+- Say “Ask Main Tot to review the iOS location code” to send that request through Main’s regular intake. Main can coordinate work under its normal permissions, approvals, and stop rules. The call reads back the progress and results it can verify. The rest of your call stays out of Main.
+- Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” goes straight to that registered project bot. If the project name matches more than one checkout, Tot asks which one. Ordinary lookups stay in a separate read-only text thread when the selected provider can answer them.
+- Say “Put that in Main chat” to share the preceding finished answer without asking for it again. A weather card or linked answer keeps its original format. For a new answer, ask for what you want to see in chat and Main can handle it as a normal request. Live Voice does not receive device location. Name a city for a forecast if Tot does not know which one you mean.
 - GPT-Live is asked to listen without interjections and let you finish your thought. The model decides when to speak. The call says **Waiting for a reply** after it hears your words and before reply audio arrives. You can keep talking or interrupt to correct something.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Project detail stays in its project conversation. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
@@ -25,7 +27,7 @@ Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s 
 
 The call keeps spoken turns in order, even when caption fragments arrive late or repeat. Partial captions are visible while you talk. The call keeps settled exchanges separate from Main. Words captured just before End can appear in the overview, but are not dispatched as a new request.
 
-The overview selects short excerpts from recent topics, answers and the status of delegated work. It does not include recordings or every transcript turn. If the host loses the connection while posting, it retries the same message ID when the original Main conversation is available. A disconnected client ends the call and Tot posts an interrupted-call overview if it captured any words. An OpenAI disconnect can leave the call snoozed for Wake without posting or repeating work.
+The summary collects a few recent outcomes and pending topics from the call without making another model request. It does not include recordings or replay the conversation. If the host loses the connection while posting, it retries the same message ID when the original Main conversation is available. A disconnected client ends the call and Tot posts an interrupted-call overview if it captured any words. An OpenAI disconnect can leave the call snoozed for Wake without posting or repeating work.
 
 ## Snooze
 
