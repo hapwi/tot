@@ -2,23 +2,8 @@
 
 ## Unreleased
 
-Candidate: 1.20.1
-
-### Chat
-
-- Replies start sooner in long conversations. Open project and worker chats on desktop show new text without waiting for a background history refresh.
-- Queued follow-ups in long conversations no longer need to reload old messages before they can start on the same model.
-- Project chats show routine worker progress without starting another reply. Decisions, blockers, and results still reach the project lead.
-- Tot follows up on concrete pending work and looks up earlier reports when they matter, instead of rechecking finished replies.
-- Live Voice saves the exact greeting, audio check, or name answer in Main without asking Tot to answer it again.
-
 ### Desktop
 
-- Pull request files show added, removed and unchanged code with line numbers. Open Raw diff to inspect or copy the original patch.
-- Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
-- Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
-- Loading earlier messages in desktop chat keeps the reply you were reading in place.
-- Worker threads show recent messages first. Open Activity to load work details when you need them.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -83,6 +68,28 @@ Candidate: 1.20.1
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 1.20.1 - 2026-12-06
+
+### Chat
+
+- Replies start sooner in long conversations. Open project and worker chats on desktop show new text without waiting for a background history refresh.
+- Queued follow-ups in long conversations no longer need to reload old messages before they can start on the same model.
+- Project chats show routine worker progress without starting another reply. Decisions, blockers, and results still reach the project lead.
+- Tot follows up on concrete pending work and looks up earlier reports when they matter, instead of rechecking finished replies.
+- Live Voice saves the exact greeting, audio check, or name answer in Main without asking Tot to answer it again.
+
+### Desktop
+
+- Pull request files show added, removed and unchanged code with line numbers. Open Raw diff to inspect or copy the original patch.
+- Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
+- Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
+- Loading earlier messages in desktop chat keeps the reply you were reading in place.
+- Worker threads show recent messages first. Open Activity to load work details when you need them.
+
+<!--
+Verified private Stable release 471011117, source ee41a53ea4cc1dce8fdd926279beb3a7df037c51, 12 assets.
+-->
 
 ## 1.20.0 - 2026-12-06
 
