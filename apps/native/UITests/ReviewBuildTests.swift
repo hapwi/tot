@@ -161,7 +161,9 @@ final class ReviewBuildTests: XCTestCase {
         let flight = app.navigationBars["In flight"]
         for cycle in 1...2 {
             channels.tap()
-            let activity = app.buttons["tot.channels.in-flight"]
+            XCTAssertFalse(app.buttons["tot.channels.in-flight"].exists)
+            app.buttons["tot.channels.close"].tap()
+            let activity = app.buttons["tot.composer-activity"]
             XCTAssertTrue(activity.waitForExistence(timeout: 6))
             activity.tap()
             XCTAssertTrue(flight.waitForExistence(timeout: 8))
@@ -188,7 +190,8 @@ final class ReviewBuildTests: XCTestCase {
             .firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
-        let team = app.buttons["tot.channel.team"]
+        XCTAssertFalse(app.buttons["tot.channel.team"].exists)
+        let team = app.buttons["tot.composer-activity"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
         let transcript = app.scrollViews["tot.channel.transcript"]
         XCTAssertTrue(transcript.waitForExistence(timeout: 8))

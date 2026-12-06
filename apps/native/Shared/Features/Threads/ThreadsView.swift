@@ -34,7 +34,7 @@ struct ThreadsView: View {
                     ForEach(workers) { agent in
                         NavigationLink(value: agent.reference) { ProjectWorkerRow(agent) }
                     }.listRowBackground(theme.card)
-                }.phoneListSurface()
+                }.phoneListSurface().refreshable { await refresh() }
             }
         }
         .overlay {
@@ -51,7 +51,7 @@ struct ThreadsView: View {
         .preference(key: FullHeightDetail.self, value: !inFlightOnly)
         .navigationTitle(inFlightOnly ? "In flight" : "Workers")
         .task(id: scene) {
-            guard scene == .active, store.api != nil else { return }
+            guard scene == .active, store.api != nil || inFlightOnly && store.phoneDrawerAPI != nil else { return }
             await refresh()
             while inFlightOnly && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
@@ -59,7 +59,6 @@ struct ThreadsView: View {
                 await readFlight()
             }
         }
-        .refreshable { await refresh() }
         .workerActionDialog(action: $workerAction)
         .toolbar {
             if !inFlightOnly {
@@ -264,10 +263,10 @@ struct ThreadsView: View {
     }
 
     private func readFlight() async {
-        guard inFlightOnly, let api = store.api else { return }
+        guard inFlightOnly, let api = store.phoneDrawerAPI else { return }
         let refreshed = await store.refreshPhoneActivity(includeUnfinished: true)
-        guard store.api === api, !Task.isCancelled else { return }
-        flightReadError = refreshed ? nil : "Couldn’t refresh project activity. Pull down to retry."
+        guard store.phoneDrawerAPI === api, !Task.isCancelled else { return }
+        flightReadError = refreshed ? nil : "Couldn’t refresh project activity. Tot will retry automatically."
     }
 
     private func refresh() async {
