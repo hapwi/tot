@@ -44,7 +44,8 @@ mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    time::Duration,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 use transcript::Message;
 use host_quit::view;
@@ -106,7 +107,7 @@ struct CachedHistory {
     worker_page_seams: HashSet<String>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
-    prefetch_started_at: Option<std::time::Instant>,
+    prefetch_started_at: Option<Arc<OnceLock<Instant>>>,
     loaded: bool,
     position: Option<TranscriptPosition>,
     expanded: HashSet<String>,
@@ -342,13 +343,17 @@ impl State {
         })
     }
 
-    fn load(&mut self) {
-        let tracking = self.send_started.get(&self.page).map(|send| send.id.clone())
+    fn history_tracking(&self) -> Option<&str> {
+        self.send_started.get(&self.page).map(|send| send.id.as_str())
             .or_else(|| {
                 if !matches!(self.page, Page::Project(_)) { return None; }
                 self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
-                    .map(|entry| entry.id.clone())
-            });
+                    .map(|entry| entry.id.as_str())
+            })
+    }
+
+    fn load(&mut self) {
+        let tracking = self.history_tracking().map(str::to_owned);
         let host = self.host.clone();
         match self.target() {
             History::Main if self.embedded || self.history_loaded => {
@@ -356,6 +361,7 @@ impl State {
             }
             target @ (History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
+                    if matches!(target, History::Thread(_)) { self.history.cancel(); }
                     let (thread, project, environment) = match target {
                         History::Main => (None, false, None),
                         History::Thread(thread) => (Some(thread), true, None),
@@ -577,8 +583,7 @@ impl State {
             self.load_earlier();
         }
     }
-    // Warm only the first few sidebar threads, one request at a time. A click
-    // takes ownership of the same job, even if its response hasn't arrived.
+    // Warm only the first few sidebar threads, one request at a time.
     fn warm_recent_project(&mut self) {
         if !self.catalog_loaded || !self.history_loaded || self.history_error.is_some()
             || self.history_pending() || self.earlier.is_pending()
@@ -594,14 +599,19 @@ impl State {
         let job = Latest::default();
         if let Some(wake) = &self.wake { job.set_waker(wake.clone()); }
         let host = self.host.clone();
-        job.request(thread, move |id| host.history_with_receipt(Some(&id), true, None, None, None));
+        let started_at = Arc::new(OnceLock::new());
+        let prefetch_started_at = started_at.clone();
+        job.request(thread, move |id| {
+            let _ = started_at.set(Instant::now());
+            host.history_with_receipt(Some(&id), true, None, None, None)
+        });
         // Keep prefetched pages behind conversations the reader actually visited.
         self.recent.push_front(CachedHistory {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
             position: None, expanded: HashSet::new(), job,
-            prefetch_started_at: Some(std::time::Instant::now()),
+            prefetch_started_at: Some(prefetch_started_at),
         });
     }
 
@@ -856,6 +866,11 @@ impl State {
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
+        if !self.history_loaded && (matches!(self.history_error, Some(HistoryNotice::Reconnecting))
+            || self.history_error.is_none() && !matches!(self.target(), History::Empty | History::Unavailable))
+        {
+            return false;
+        }
         let expired = std::time::Instant::now() >= opening.expires;
         if opening.check_unread && !expired && self.history_error.is_none() {
             let needs_live_catalog = self.read_receipt_store.is_some()
@@ -870,7 +885,6 @@ impl State {
                         || self.worker_history_boundary() != Some(after)
                 });
             if needs_live_catalog || needs_worker_history
-                || (!self.history_loaded && self.history_pending())
                 || matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
                 if opening.cached_project && !opening.previewed
                     && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
@@ -891,14 +905,11 @@ impl State {
         // would discard measured row heights and move the reader's scroll anchor.
         self.transcript_windowed.get_or_insert(
             !self.embedded && matches!(self.page, Page::Main | Page::Project(_))
-                && self.history_loaded && !expired && self.history_error.is_none()
+                && self.history_loaded && self.history_error.is_none()
                 && opening.position.is_none() && self.unread_visit.is_none()
                 && self.messages.len() >= 32,
         );
         if opening.cached_project && !opening.previewed { tx.instant(); }
-        if expired && !self.history_loaded && self.history_pending() && self.history_error.is_none() {
-            self.history_error = Some(HistoryNotice::Reconnecting);
-        }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
                 opening.position.as_ref().is_none_or(|saved| {
@@ -1304,8 +1315,9 @@ impl State {
             .iter()
             .position(|cached| cached.target == target)
             .and_then(|i| self.recent.remove(i));
-        let fresh_prefetch = cached.as_ref().and_then(|slot| slot.prefetch_started_at)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        let fresh_prefetch = cached.as_ref().and_then(|slot| slot.prefetch_started_at.as_ref()?.get())
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            && self.history_tracking().is_none();
         self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.transcript_scroll = Default::default();
@@ -1333,16 +1345,19 @@ impl State {
         if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
         // A project may have finished loading while another tab was in front.
         // Consume that result before the first frame of this conversation.
-        let used_prefetch = if let Some(Ok(page)) = self.history.take() {
+        let prefetch_running = fresh_prefetch && self.history.is_pending();
+        let prefetched = self.history.take();
+        let awaiting_prefetch = prefetch_running && prefetched.is_none();
+        let used_prefetch = if let Some(Ok(page)) = prefetched {
             self.recent_loaded(page);
             self.prefetch_history();
             true
         } else { false };
         self.reconcile();
-        if matches!(self.target(), History::Thread(_)) && self.history.is_pending() {
+        if matches!(target, History::Thread(_)) && !awaiting_prefetch {
             self.history.cancel();
         }
-        if !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
+        if !awaiting_prefetch && !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
     }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
@@ -2393,7 +2408,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
     if let Some(d) = s.groups.wake_delay(now) { next_wake = next_wake.min(d); }
-    if let Some(opening) = &s.transcript_opening && s.transcript_shown() {
+    if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
     if s.chat_updates.as_ref().is_some_and(|updates| updates.pending())

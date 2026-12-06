@@ -5,6 +5,7 @@
 ### Desktop
 
 - Tot chat keeps the same messages in view when you switch to another conversation and back.
+- Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
 
 ### Development and packaging
 
