@@ -1321,6 +1321,8 @@ test("the native voice lookup credential allows inventory, not mutation, and sto
   const claims = { threadId: call.id, runtimeProviderSessionId: "voice-session" };
   assert.deepEqual((await f.invoke("", {}, claims)).result.tools.map(({ name }: { name: string }) => name),
     ["t3_project_list"]);
+  assert.match((await f.invoke("tot_context", { kind: "projects", query: "Calendar" }, claims)).result.content[0].text,
+    /Live voice lookup tools are read-only/);
   assert.equal((await f.invoke("t3_thread_send", { text: "send" }, claims)).result.isError, true);
   assert.match(JSON.stringify(await f.invoke("t3_project_list", {}, claims)), /Calendar/);
   authorized = false;

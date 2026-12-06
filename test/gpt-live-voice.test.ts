@@ -493,7 +493,7 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
     h.caller(text, start);
     h.send({ type: "session.delegation.created", offset_ms: start + 420, delegation: { id, target: "client" } });
   };
-  callRequest("Ask Main Tot to have the iOS project check its location code. Don't change anything.", "main", 1_000);
+  callRequest("In the iOS project, can the composer cards use the platform blur? Just check its current code.", "main", 1_000);
   const work = await until(() => main[0], "Main work admitted");
   const report = (id: string, text: string, status: WorkRow["status"]) => {
     store.put("work", { ...work, status });
