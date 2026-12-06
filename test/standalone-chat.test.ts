@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { T3 } from "../src/t3.ts";
-import { runtimeSource } from "../src/runtime-source.ts";
 import type { CoordinatorStatus } from "../web/src/lib/api.ts";
 import type { NativeProviderSession } from "../src/shared/settings.ts";
 import { Store } from "../src/store.ts";
@@ -13,22 +12,11 @@ import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { uploadPhoto, pendingPhotos, discardPhoto, photoBytes } from "../src/photos.ts";
 import { replyReference } from "../src/replies.ts";
 
-// Resolve the frontend aliases and load emitted JavaScript in Node.
 const hook = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith("/lib/setup-stage.ts") && specifier === "@/lib/api")
       return next("./api.ts", context);
-    if (context.parentURL?.endsWith("/lib/api.ts") && specifier === "./machines")
-      return next("./machines.ts", context);
-    if (context.parentURL?.endsWith("/lib/api.ts") && specifier.endsWith("/shared/companion.js"))
-      return next(specifier.replace(/\.js$/, ".ts"), context);
     return next(specifier, context);
-  },
-  load(url, context, next) {
-    const result = next(url, context);
-    if (!url.endsWith("/lib/api.ts")) return result;
-    assert.ok(result.source != null);
-    return { ...result, format: "module", source: runtimeSource(result.source.toString()) };
   },
 });
 const { setupStage } = await import("../web/src/lib/setup-stage.ts");

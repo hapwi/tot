@@ -245,13 +245,9 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.deepEqual(f.shellRequests[0], { projectId: "calendar", leadThreadId: "thread" });
   assert.equal(f.messages[0]?.text, "Update the calendar.");
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
+  assert.equal(f.messages[0]?.deliveryIntent, "auto");
+  assert.deepEqual(f.messages[0]?.dispatchMode, { type: "start_immediately" });
   const assignment = JSON.stringify(f.messages[0]?.context);
-  assert.match(assignment, /dispatch the full requested outcome to its project worker now/);
-  assert.match(assignment, /delegate_task with role implementation/);
-  assert.match(assignment, /opens a Tot project worker thread in Team, not a coding-session helper subagent/);
-  assert.match(assignment, /report the actual blocker and keep the assignment pending/);
-  assert.match(assignment, /Dispatch unblocked work before asking the user/);
-  assert.match(assignment, /t3_thread_send on that same worker/);
   assert.match(assignment, /Use this roster when it answers the question/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
   assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
