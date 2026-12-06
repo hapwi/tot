@@ -5,7 +5,7 @@ use rune_kit::syntax::{Highlight, SyntaxTheme, highlight};
 const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 const GUTTER: TextStyle = TextStyle::new(11., 400.).lh(18.).mono();
 
-fn language(path: &str) -> Option<&str> {
+pub(super) fn language(path: &str) -> Option<&str> {
     if path.ends_with("Dockerfile") {
         return Some("dockerfile");
     }
@@ -18,7 +18,7 @@ fn language(path: &str) -> Option<&str> {
     })
 }
 
-fn spans(
+pub(super) fn spans(
     theme: &SyntaxTheme,
     tokens: &[Highlight],
     start: usize,
@@ -40,7 +40,7 @@ fn spans(
     theme.spans(&row, prefix)
 }
 
-fn code_text(value: &str, spans: Vec<Span>, wrap: bool, fg: Color) -> El {
+pub(super) fn code_text(value: &str, spans: Vec<Span>, wrap: bool, fg: Color) -> El {
     let preview = if value.is_empty() { " " } else { value };
     let view = text(preview)
         .font(CODE)
@@ -54,7 +54,11 @@ fn code_text(value: &str, spans: Vec<Span>, wrap: bool, fg: Color) -> El {
     }
 }
 
-fn stack(key: &str, wrap: bool) -> El {
+pub(super) fn gutter(value: String, fg: Color) -> El {
+    text(value).font(GUTTER).color(fg)
+}
+
+pub(super) fn stack(key: &str, wrap: bool) -> El {
     let list = col().key(key.to_owned()).min_w(0.).selection_group(true);
     if wrap { list.w_full() } else { list.w_fit() }
 }
