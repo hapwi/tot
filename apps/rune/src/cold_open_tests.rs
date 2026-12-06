@@ -392,6 +392,12 @@ fn windowed_main_restores_the_same_rows_after_project_switch() {
 
 #[test]
 fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
+    for size in [(992, 696), (1120, 734)] {
+        assert_stable_main_return(size);
+    }
+}
+
+fn assert_stable_main_return(size: (u32, u32)) {
     let (endpoint, _) = serve_with(Duration::ZERO, |path| {
         if path.starts_with("/api/messages?") {
             let messages = (0..50).map(|index| {
@@ -418,7 +424,7 @@ fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
     let mut s = state(&endpoint, false);
     s.next_read = f64::MAX;
     s.next_history_read = f64::MAX;
-    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    let mut rt = Runtime::new(s, view, (size.0 as f32, size.1 as f32), Env::new(true, 1.));
     rt.poll = Some(poll);
     setup_workspace(&mut rt.state, Arc::new(|| {}));
     drive(&mut rt, Instant::now(), "Main history", |rt| find(rt, "entry/main-49").is_some());
@@ -433,7 +439,7 @@ fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
     assert!(expected.iter().any(|(words, _)| words.starts_with("Earlier section ")));
     assert!(expected.iter().any(|(words, _)| words.starts_with("The latest answer in Main.")));
     let mut snapshots = None;
-    project_switch_snapshot(&mut rt, &mut snapshots, "main-before-switch", (1120, 734));
+    project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-before-switch-{}", size.0), size);
     press(&mut rt, "project/project");
     drive(&mut rt, Instant::now(), "short project history", |rt| find(rt, "entry/project-tail").is_some());
     super::tests::settle(&mut rt);
@@ -444,17 +450,18 @@ fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
         let stable = actual.len() == expected.len() && actual.iter().zip(&expected)
             .all(|((text, y), (before, before_y))| text == before && (y - before_y).abs() <= 2.);
         if !stable {
-            drift.push((frame, actual.first().map(|(text, y)| (text.clone(), *y)), actual.len()));
-            if drift.len() == 1 {
-                project_switch_snapshot(&mut rt, &mut snapshots, "main-first-unstable-frame", (1120, 734));
-            }
+            drift.push((frame, actual.first().cloned(), actual.len()));
         }
         if frame == 0 {
-            project_switch_snapshot(&mut rt, &mut snapshots, "main-first-return-frame", (1120, 734));
+            project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-first-return-frame-{}", size.0), size);
         }
+        assert!(!rt.elements().iter().any(|el|
+            matches!(el.key.as_deref(), Some("conversation-header" | "jump-latest"))
+                && el.opacity > 0.1 && el.visible[3] > 1.),
+            "Project header or Jump to latest remained visible after returning to Main at {size:?}, frame {frame}");
         rt.frame(1. / 60.);
     }
-    assert!(drift.is_empty(), "Main text moved on warm return. Expected first line {:?}, {} text elements. Different frames: {drift:?}",
+    assert!(drift.is_empty(), "Main text moved on warm return at {size:?}. Expected first line {:?}, {} text elements. Different frames: {drift:?}",
         expected.first(), expected.len());
 }
 

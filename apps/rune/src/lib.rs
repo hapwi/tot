@@ -146,7 +146,7 @@ struct TranscriptOpening {
     position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
-    cached_project: bool,
+    cached: bool,
     previewed: bool,
 }
 
@@ -155,7 +155,7 @@ impl TranscriptOpening {
         Self {
             position, check_unread,
             expires: std::time::Instant::now() + Duration::from_secs(8),
-            cached_project: false, previewed: false,
+            cached: false, previewed: false,
         }
     }
 }
@@ -901,6 +901,7 @@ impl State {
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
+        let cached_project = opening.cached && matches!(self.page, Page::Project(_));
         if !self.history_loaded && (matches!(self.history_error, Some(HistoryNotice::Reconnecting))
             || self.history_error.is_none() && !matches!(self.target(), History::Empty | History::Unavailable))
         {
@@ -925,7 +926,7 @@ impl State {
                     && self.history_loaded && !self.worker_history_cached;
                 if !opening.previewed
                     && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
-                    && (fresh_worker || opening.cached_project
+                    && (fresh_worker || cached_project
                         && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after))) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
@@ -947,7 +948,7 @@ impl State {
                 && opening.position.is_none() && self.unread_visit.is_none()
                 && self.messages.len() >= 32,
         );
-        if opening.cached_project && !opening.previewed { tx.instant(); }
+        if cached_project && !opening.previewed { tx.instant(); }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
                 opening.position.as_ref().is_none_or(|saved| {
@@ -959,6 +960,9 @@ impl State {
             if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
                 tx.scroll_key_to("unread-divider", 16.);
             } else {
+                if opening.cached && !opening.previewed && !self.embedded && self.page == Page::Main {
+                    tx.instant();
+                }
                 self.restore_transcript(opening.position.as_ref(), tx);
             }
         }
@@ -1371,7 +1375,7 @@ impl State {
             self.history = cached.job;
             self.away_from_latest = cached.position.is_some();
             let mut opening = TranscriptOpening::new(cached.position, true);
-            opening.cached_project = cached.loaded && matches!(self.page, Page::Project(_));
+            opening.cached = cached.loaded;
             self.transcript_opening = Some(opening);
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;

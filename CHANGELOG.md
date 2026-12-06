@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Returning to Tot chat from a project no longer scrolls older text into view as the conversation opens.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
