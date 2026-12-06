@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
+import { HostUpdateBusyError } from "../src/shared/host-update.ts";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -75,6 +76,7 @@ async function fixture(t: test.TestContext, options: { failInstall?: boolean } =
   store.db.close();
 
   const calls: string[] = [];
+  let quitBusy: "always" | "after-stop" | null = null;
   const state: Record<string, string> = {
     "legacy:tot-local.service": "active",
     "legacy:tot-chat.service": "active",
@@ -109,7 +111,10 @@ async function fixture(t: test.TestContext, options: { failInstall?: boolean } =
     constructor(value: Store) {
       this.store = value;
     }
-    async updateBoundary() {
+    async updateBoundary(_runtime: unknown, { forQuit = false } = {}) {
+      if (forQuit && (quitBusy === "always" || (quitBusy === "after-stop" &&
+        state["supervised:tot-local.service"] === "inactive")))
+        throw new HostUpdateBusyError("A native run is active.");
       // The pause is sealed through the engine's own (legacy) manager.
       calls.push(`boundary:${process.env.TOT_SUPERVISOR ? "supervised" : "legacy"}`);
     }
@@ -178,8 +183,9 @@ async function fixture(t: test.TestContext, options: { failInstall?: boolean } =
       },
     });
   });
-  const { installHost } = await import("../scripts/host-install.ts");
-  return { home, base, bundle, supervisor, legacy, calls, state, installHost };
+  const { installHost, prepareHostQuit } = await import("../scripts/host-install.ts");
+  return { home, base, bundle, supervisor, legacy, calls, state, installHost, prepareHostQuit,
+    setQuitBusy: (mode: typeof quitBusy) => { quitBusy = mode; } };
 }
 
 test("the first supervised install moves a systemd host under the app and clears old copies", async (t) => {
@@ -220,4 +226,25 @@ test("a failed move restarts the systemd host and keeps its units", async (t) =>
     "tot-local.service",
   ]);
   assert.deepEqual(await readdir(join(f.base, "releases")), ["0.16.3-old", "0.17.0-aaaaaaaaaaaa"]);
+});
+
+test("host quit leaves active work alone and restores intake if an input races the first check", async (t) => {
+  const f = await fixture(t);
+  await f.installHost(f.bundle);
+  f.calls.length = 0;
+  await assert.rejects(f.prepareHostQuit("other-instance"), /host changed/);
+  f.setQuitBusy("always");
+  await assert.rejects(f.prepareHostQuit("same-instance"), HostUpdateBusyError);
+  assert.deepEqual(f.calls, []);
+
+  f.setQuitBusy("after-stop");
+  await assert.rejects(f.prepareHostQuit("same-instance"), HostUpdateBusyError);
+  assert.deepEqual(f.calls, ["boundary:supervised", "stop:supervised:tot-local.service", "start:supervised:tot-local.service"]);
+  assert.equal(f.state["supervised:tot-chat.service"], "active");
+
+  f.calls.length = 0;
+  f.setQuitBusy(null);
+  await f.prepareHostQuit("same-instance");
+  assert.deepEqual(f.calls, ["boundary:supervised", "stop:supervised:tot-local.service", "boundary:supervised"]);
+  assert.equal(f.state["supervised:tot-local.service"], "inactive");
 });

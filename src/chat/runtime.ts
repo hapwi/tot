@@ -453,12 +453,12 @@ export class TotChatRuntime {
       "Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.",
     );
   }
-  async updateBoundary(saved: ChatRuntimeRecord | null, { pauseActive = false } = {}) {
+  async updateBoundary(saved: ChatRuntimeRecord | null, { pauseActive = false, forQuit = false } = {}) {
     const service = await serviceStatus("tot-local.service");
     // Intake can also exit 130 on a requested stop; accept only that exact interrupted state.
     const intakeStopped =
       service === "inactive" || (await serviceStoppedAfterInterrupt("tot-local.service"));
-    if (!intakeStopped || !saved || this.store.get("coordinator-backend") !== "tot-t3")
+    if ((!intakeStopped && !forQuit) || !saved || this.store.get("coordinator-backend") !== "tot-t3")
       throw new Error(
         "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
       );
@@ -467,7 +467,7 @@ export class TotChatRuntime {
       throw new Error("The exact Tot Chat source could not be verified for this update.");
     const paused = this.store.get("chat-update-pause");
     if (
-      paused?.phase === "paused" &&
+      !forQuit && paused?.phase === "paused" &&
       paused.fromCommit === saved.sourceCommit &&
       paused.environmentId === saved.environmentId &&
       paused.sessionId === session.id &&
@@ -477,8 +477,9 @@ export class TotChatRuntime {
     )
       return paused;
     const owned = this.store.get("connection");
-    const controlled =
-      pauseActive && owned?.owner === "tot" && owned.environmentId === saved.environmentId;
+    const checksOwned =
+      (pauseActive || forQuit) && owned?.owner === "tot" && owned.environmentId === saved.environmentId;
+    const controlled = !forQuit && checksOwned;
     if (!controlled && (session.activeInputId || session.activeRunId))
       throw new HostUpdateBusyError("Waiting for Tot to finish its current turn.");
     const inputs = this.store.db
@@ -489,7 +490,7 @@ export class TotChatRuntime {
       (input) =>
         input &&
         (input.sessionId === session.id ||
-          (controlled &&
+          (checksOwned &&
             this.store.get(`chat-session:${input.sessionId}`)?.environmentId ===
               saved.environmentId)) &&
         ["preparing", "dispatching", "uncertain"].includes(input.phase),
@@ -529,7 +530,7 @@ export class TotChatRuntime {
     try {
       // An upgrade can require new scopes. Renew through the owned CLI before the
       // authoritative idle check, while preserving the existing environment identity.
-      await client.provisionAuthorization();
+      if (!forQuit) await client.provisionAuthorization();
       if (controlled) {
         const config = await client.config();
         if (config.environment.environmentId !== saved.environmentId)
@@ -611,7 +612,8 @@ export class TotChatRuntime {
           (thread) =>
             thread.activeRunId ||
             ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
-            (thread.pendingRuntimeRequest && thread.pendingRuntimeRequest.kind !== "user_input") ||
+            (thread.pendingRuntimeRequest && (thread.pendingRuntimeRequest.kind !== "user_input" ||
+              (forQuit && thread.id !== session.threadId))) ||
             Boolean(thread.pendingBackgroundTasks?.length),
         );
         if (live)

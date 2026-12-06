@@ -1,4 +1,4 @@
-//! The Tot app's service supervisor, for a window running without the Electron app.
+//! The Tot app's service supervisor.
 //!
 //! It speaks the same newline-delimited JSON protocol on the same `supervisor.sock`, reads the same
 //! installed `<unit>.json` specs, and keeps the same pid files and logs, so the installed server and
@@ -10,8 +10,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -55,6 +56,8 @@ fn valid_unit(unit: &str) -> bool {
 }
 
 const SHUTTING_DOWN: &str = "Tot is shutting down.";
+pub const OWNER_STATUS: &str = "host-owner";
+pub const UNKNOWN_ACTION: &str = "Unknown supervisor action.";
 
 #[derive(Debug)]
 pub enum RequestError {
@@ -123,8 +126,9 @@ impl std::fmt::Display for ListenError {
 
 struct Entry {
     pid: u32,
-    stopping: bool,
+    stopping: Option<Instant>,
     started: Instant,
+    _lease: ChildStdin,
 }
 #[derive(Default)]
 struct State {
@@ -138,6 +142,7 @@ struct Inner {
     state: Mutex<State>,
     exited: Condvar,
     retired: AtomicBool,
+    attached: Arc<AtomicBool>,
 }
 
 pub struct Supervisor {
@@ -147,8 +152,13 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Listens on the supervisor socket. Refuses when another supervisor already answers there.
+    #[cfg(test)]
     pub fn listen(directory: PathBuf) -> Result<Self, ListenError> {
+        Self::listen_owned(directory, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Listens only once per host, keeping the socket until shutdown and accepted work drain.
+    pub fn listen_owned(directory: PathBuf, attached: Arc<AtomicBool>) -> Result<Self, ListenError> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -193,6 +203,7 @@ impl Supervisor {
             state: Mutex::default(),
             exited: Condvar::new(),
             retired: AtomicBool::new(false),
+            attached,
         });
         let serving = Arc::clone(&inner);
         thread::spawn(move || {
@@ -253,8 +264,7 @@ fn serve(inner: &Arc<Inner>, connection: UnixStream) {
             if inner.state.lock().unwrap().closed {
                 return Err(SHUTTING_DOWN.to_owned());
             }
-            let request: Value =
-                serde_json::from_str(&line).map_err(|_| "Unknown supervisor action.".to_owned())?;
+            let request: Value = serde_json::from_str(&line).map_err(|_| UNKNOWN_ACTION.to_owned())?;
             let unit = request["unit"]
                 .as_str()
                 .filter(|u| valid_unit(u))
@@ -263,7 +273,9 @@ fn serve(inner: &Arc<Inner>, connection: UnixStream) {
                 Some("start") => start(inner, unit)?,
                 Some("stop") => stop(inner, unit),
                 Some("status") => {}
-                _ => return Err("Unknown supervisor action.".to_owned()),
+                Some(OWNER_STATUS) if inner.attached.load(Ordering::Acquire) => {}
+                Some(OWNER_STATUS) => return Err(SHUTTING_DOWN.to_owned()),
+                _ => return Err(UNKNOWN_ACTION.to_owned()),
             }
             let active = inner.state.lock().unwrap().running.contains_key(unit);
             Ok(json!({ "ok": true, "status": if active { "active" } else { "inactive" } }))
@@ -287,8 +299,12 @@ fn start(inner: &Arc<Inner>, unit: &str) -> Result<(), String> {
         if state.closed {
             return Err(SHUTTING_DOWN.into());
         }
-        if state.running.contains_key(unit) {
-            return Ok(());
+        if let Some(entry) = state.running.get(unit) {
+            return if entry.stopping.is_some() {
+                Err(format!("The Tot service {unit} is stopping."))
+            } else {
+                Ok(())
+            };
         }
         // A start of a stopped unit replaces a pending restart, not a live child's watcher.
         next_generation(&mut state, unit)
@@ -323,14 +339,16 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
     }
     let log = open_log(&inner.directory, unit)?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new("/bin/sh")
+    let mut child = Command::new("/bin/sh")
         .arg("-c")
         .arg("umask 077; exec \"$0\" \"$@\"")
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(&spec.environment)
-        .stdin(Stdio::null())
+        .env("TOT_APP_SERVICE_LEASE", "1")
+        .process_group(0)
+        .stdin(Stdio::piped())
         .stdout(log)
         .stderr(errors)
         .spawn()
@@ -347,8 +365,9 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
         unit.to_owned(),
         Entry {
             pid,
-            stopping: false,
+            stopping: None,
             started: Instant::now(),
+            _lease: child.stdin.take().expect("piped service stdin"),
         },
     );
     drop(state);
@@ -374,7 +393,7 @@ fn watch(inner: Arc<Inner>, unit: String, spec: Spec, mut child: Child, generati
         state.running.remove(&unit);
         let _ = fs::remove_file(inner.directory.join(format!("{unit}.pid")));
         inner.exited.notify_all();
-        if stopping || state.closed || !failed || spec.restart == "no" {
+        if stopping.is_some() || state.closed || !failed || spec.restart == "no" {
             return;
         }
         // Restart=on-failure with backoff; a run that stayed up resets the backoff.
@@ -391,13 +410,17 @@ fn watch(inner: Arc<Inner>, unit: String, spec: Spec, mut child: Child, generati
     let _ = launch(&inner, &unit, spec, generation);
 }
 
-fn signal(pid: u32, name: &str) {
-    let _ = Command::new("kill")
+fn signal_target(target: String, name: &str) {
+    let _ = Command::new("/bin/kill")
         .arg(format!("-{name}"))
-        .arg(pid.to_string())
+        .args(["--", &target])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+fn signal(pid: u32, name: &str) {
+    signal_target(pid.to_string(), name);
 }
 
 fn stop(inner: &Arc<Inner>, unit: &str) {
@@ -407,31 +430,33 @@ fn stop(inner: &Arc<Inner>, unit: &str) {
     let Some(entry) = state.running.get_mut(unit) else {
         return;
     };
-    entry.stopping = true;
     let pid = entry.pid;
-    signal(pid, "TERM");
-    let deadline = Instant::now() + GRACE;
-    let mut killed = false;
+    let now = Instant::now();
+    let first = entry.stopping.is_none();
+    let deadline = *entry.stopping.get_or_insert(now + GRACE);
+    if first {
+        signal(pid, "TERM");
+    }
+    let limit = deadline + Duration::from_secs(5);
     while state
         .running
         .get(unit)
         .is_some_and(|entry| entry.pid == pid)
     {
         let now = Instant::now();
-        if now >= deadline && !killed {
-            signal(pid, "KILL");
-            killed = true;
+        if now >= limit {
+            return;
         }
-        let wait = if killed {
-            Duration::from_secs(5)
+        let wait = if now >= deadline {
+            if first {
+                // Only a group created for this exact child can receive the fallback kill.
+                signal_target(format!("-{pid}"), "KILL");
+            }
+            limit - now
         } else {
             deadline - now
         };
-        let (next, timeout) = inner.exited.wait_timeout(state, wait).unwrap();
-        state = next;
-        if killed && timeout.timed_out() {
-            return;
-        }
+        state = inner.exited.wait_timeout(state, wait).unwrap().0;
     }
 }
 
