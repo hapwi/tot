@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Project work

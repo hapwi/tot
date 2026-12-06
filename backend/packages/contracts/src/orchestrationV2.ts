@@ -1610,6 +1610,7 @@ const projectedTurnItemArray = <Row extends Schema.Top, Item extends Schema.Top>
 
 export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
   position: NonNegativeInt,
+  workerOrder: Schema.optional(NonNegativeInt),
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
   sourceItemId: TurnItemId,
