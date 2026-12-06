@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.20.1
+
 ### Chat
 
 - Replies start sooner in long conversations. Open project and worker chats on desktop show new text without waiting for a background history refresh.
