@@ -3713,9 +3713,17 @@ const server = createServer(async (req, res) => {
               if (!(error instanceof TotProjectBackendUnavailable)) throw error;
               return null;
             })
-          : await client.call("t3_thread_read", {
-              threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
-            });
+          : projectConversation
+            ? await client.call("t3_thread_read", {
+                threadId, view: "project-conversation", recent: true, limit: 1, maxCharsPerItem: 1, runLimit: 1,
+              }).catch((error: unknown) => {
+                if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+                if (!(error instanceof TotProjectBackendUnavailable)) throw error;
+                return null;
+              })
+            : await client.call("t3_thread_read", {
+                threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+              });
         if (res.destroyed) return;
         if (!identity) return json(res, identity === false ? 404 : 503, { error: "This conversation is unavailable." });
         const { thread } = identity;
