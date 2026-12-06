@@ -198,6 +198,13 @@ export interface AcpAdapterV2ExtensionContext {
 
 export interface AcpAdapterV2Flavor {
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
+  readonly watchPromptOutcome?: (
+    sessionId: string,
+  ) => Effect.Effect<
+    (
+      result: EffectAcpSchema.PromptResponse,
+    ) => Effect.Effect<OrchestrationV2ProviderFailure | undefined>
+  >;
   readonly driver: ProviderDriverKind;
   readonly supportsProjectLead?: boolean;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
@@ -6679,6 +6686,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               return;
             }
+            const checkPromptOutcome = yield* (
+              flavor.watchPromptOutcome?.(requestedSessionId) ?? Effect.succeed(undefined)
+            );
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
             yield* runtime.prompt({ prompt: promptParts!.prompt }).pipe(
               Effect.tap(() =>
@@ -6700,6 +6710,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   promptGeneration,
                   Effect.gen(function* () {
                     if (context.finalized) return;
+                    if (
+                      !context.interrupted &&
+                      result.stopReason !== "cancelled" &&
+                      checkPromptOutcome !== undefined
+                    ) {
+                      const failure = yield* checkPromptOutcome(result);
+                      if (failure !== undefined) {
+                        yield* finalizeTurn(context, "failed", failure);
+                        return;
+                      }
+                    }
                     const status =
                       result.stopReason === "cancelled"
                         ? context.interrupted
