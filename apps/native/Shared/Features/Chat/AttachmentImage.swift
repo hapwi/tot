@@ -10,9 +10,16 @@ struct AttachmentImage: View {
     var linkedImage = false
     var thumbnailOnly = false
     var fillsFrame = false
-    @State private var loaded: CGImage?
-    @State private var error: String?
-    @State private var loadedKey: String?
+    private enum Result {
+        case image(CGImage)
+        case failure(String)
+    }
+    private struct Load: Equatable {
+        let key: String?
+        let socket: ObjectIdentifier?
+        let attempt: Int
+    }
+    @State private var result: (key: String, value: Result)?
     @State private var attempt = 0
 
     private static let thumbnails: NSCache<NSString, CGImage> = {
@@ -20,86 +27,114 @@ struct AttachmentImage: View {
         cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
+    private static let originals: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
     static let previewEdge = 720
-
-    private var ready: Bool { (!linkedImage && photo.threadAttachment != true) || store.linkedImagesReady }
 
     var body: some View {
         let api = store.api
-        let key = api.map { Self.cacheKey(photo, api: $0) }
-        let cached = key.flatMap { edge <= Self.previewEdge ? Self.thumbnails.object(forKey: $0 as NSString) : nil }
-        let image = cached ?? (key == loadedKey ? loaded : nil)
-        let failure = key == loadedKey ? error : nil
-        Group {
-            if let image {
-                if allowsZoom { ZoomableAttachment(image: image, label: photo.name) }
-                else {
-                    Image(decorative: image, scale: 1).resizable()
+        let scoped = linkedImage || photo.threadAttachment == true
+        let channel = scoped ? store.imageConversation : nil
+        let key = api.flatMap { Self.cacheKey(photo, api: $0, linked: linkedImage, conversation: channel?.target) }
+        let cached = key.flatMap { Self.thumbnails.object(forKey: $0 as NSString) }
+        let current = result?.key == key ? result?.value : nil
+        let loaded: CGImage? = if case .image(let image) = current { image } else { nil }
+        let failure: String? = if key == nil { "Reconnect to load this image." }
+            else if case .failure(let message) = current { message } else { nil }
+        let image = loaded ?? (edge <= Self.previewEdge ? cached : nil)
+        ZStack(alignment: .bottom) {
+            if let displayed = image ?? (allowsZoom ? cached : nil) {
+                if allowsZoom {
+                    ZoomableAttachment(image: displayed, label: photo.name)
+                    if image == nil, failure != nil {
+                        status(failure).background(.regularMaterial, in: .rect(cornerRadius: 12)).padding()
+                    }
+                } else {
+                    Image(decorative: displayed, scale: 1).resizable()
                         .aspectRatio(contentMode: fillsFrame ? .fill : .fit)
                 }
             } else if thumbnailOnly || (fillsFrame && failure != nil) {
                 Image(systemName: failure == nil ? "photo" : "photo.badge.exclamationmark").font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let failure {
-                VStack(spacing: 5) {
-                    Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
-                        .font(.tot(.caption, weight: .medium))
-                    if allowsZoom {
-                        Text(failure).font(.tot(.caption2)).foregroundStyle(.secondary).lineLimit(3)
-                        Button("Try again") { attempt += 1 }
-                            .frame(minHeight: 44)
-                    }
-                }
-                .multilineTextAlignment(.center)
-                .padding(8)
             } else {
-                ProgressView().accessibilityLabel("Loading image")
+                status(failure)
             }
         }
-        .task(id: [key ?? "", String(ready), String(attempt)]) {
-            guard let api, let key, ready, image == nil else { return }
-            loadedKey = key
-            loaded = nil
-            error = nil
+        .task(id: Load(key: key, socket: channel.map(ObjectIdentifier.init), attempt: attempt)) {
+            guard let api, let key, image == nil, !Task.isCancelled else { return }
+            result = nil
             do {
                 let data: Data
-                if photo.threadAttachment == true { data = try await store.threadImage(photo) }
+                if let original = Self.originals.object(forKey: key as NSString) { data = original as Data }
+                else if photo.threadAttachment == true { data = try await store.threadImage(photo) }
                 else if linkedImage { data = try await store.linkedImage(photo.url) }
                 else { data = try await api.media(photo.url) }
                 let image = try await Self.decode(data, edge: edge <= Self.previewEdge ? Self.previewEdge : edge)
                 try Task.checkCancellation()
-                guard store.api === api else { return }
+                guard store.api === api, !scoped || store.imageConversation === channel else { return }
                 if edge <= Self.previewEdge { Self.cache(image, key: key) }
-                loaded = image
-            } catch is CancellationError { }
-            catch {
-                guard !Task.isCancelled, store.api === api else { return }
-                self.error = error.localizedDescription
+                Self.cacheOriginal(data, key: key)
+                result = (key, .image(image))
+            } catch {
+                guard !Task.isCancelled, store.api === api, !scoped || store.imageConversation === channel else { return }
+                result = (key, .failure(error is CancellationError ? "Reconnect to load this image." : error.localizedDescription))
             }
+        }
+    }
+
+    @ViewBuilder private func status(_ failure: String?) -> some View {
+        if let failure {
+            VStack(spacing: 5) {
+                Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
+                    .font(.tot(.caption, weight: .medium))
+                if allowsZoom {
+                    Text(failure).font(.tot(.caption2)).foregroundStyle(.secondary).lineLimit(3)
+                    Button("Try again") { attempt += 1 }.frame(minHeight: 44)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(8)
+        } else {
+            ProgressView().accessibilityLabel("Loading image")
         }
     }
 
     static func rememberUpload(_ data: Data, photo: Photo, api: BackendClient) async {
-        guard !photo.isFile, let image = try? await decode(data, edge: previewEdge) else { return }
-        cache(image, key: cacheKey(photo, api: api))
+        guard !photo.isFile, let key = cacheKey(photo, api: api),
+              let image = try? await decode(data, edge: previewEdge) else { return }
+        cache(image, key: key)
+        cacheOriginal(data, key: key)
     }
 
-    static func carryPreviews(from uploads: [Photo], to saved: [Photo], api: BackendClient) {
+    static func carryPreviews(from uploads: [Photo], to saved: [Photo], api: BackendClient, conversation: ConversationTarget?) {
         guard uploads.count == saved.count else { return }
         for (upload, photo) in zip(uploads, saved) where !upload.isFile && !photo.isFile {
-            if let image = thumbnails.object(forKey: cacheKey(upload, api: api) as NSString) {
-                cache(image, key: cacheKey(photo, api: api))
-            }
+            guard let from = cacheKey(upload, api: api),
+                  let to = cacheKey(photo, api: api, conversation: conversation) else { continue }
+            if let image = thumbnails.object(forKey: from as NSString) { cache(image, key: to) }
         }
     }
 
-    private static func cacheKey(_ photo: Photo, api: BackendClient) -> String {
-        [api.record.instanceId, api.record.deviceId, photo.id, photo.url].joined(separator: "\u{0}")
+    private static func cacheKey(_ photo: Photo, api: BackendClient, linked: Bool = false, conversation: ConversationTarget? = nil) -> String? {
+        var parts = [api.imageCacheID.uuidString, photo.id, photo.url]
+        if photo.threadAttachment == true || linked {
+            guard let conversation else { return nil }
+            parts += [photo.threadAttachment == true ? "attachment" : "link", conversation.environmentId, conversation.threadId]
+        }
+        return parts.joined(separator: "\u{0}")
     }
 
     private static func cache(_ image: CGImage, key: String) {
         thumbnails.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+    }
+
+    private static func cacheOriginal(_ data: Data, key: String) {
+        guard data.count <= 12 * 1024 * 1024 else { return }
+        originals.setObject(data as NSData, forKey: key as NSString, cost: data.count)
     }
 
     @concurrent nonisolated private static func decode(_ data: Data, edge: Int) async throws -> CGImage {
@@ -108,7 +143,7 @@ struct AttachmentImage: View {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: edge
-              ] as CFDictionary) else { throw TotError.message("Image unavailable") }
+              ] as CFDictionary) else { throw TotError.message("This image could not be decoded.") }
         return image
     }
 }

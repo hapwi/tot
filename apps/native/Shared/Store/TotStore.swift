@@ -38,7 +38,7 @@ final class TotStore {
     private var threadCurrent = false
     @ObservationIgnored private var windowTarget: ConversationTarget?
     private var threadWindow: ConversationWindow?
-    @ObservationIgnored private var conversationSocket: ConversationSocket?
+    private var conversationSocket: ConversationSocket?
     @ObservationIgnored private var lastWrite: Task<ConversationSocket.Receipt, Error>?
     private(set) var directInFlight: Set<String> = []
     private var startingTurns: Set<String> = []
@@ -1481,7 +1481,7 @@ final class TotStore {
         return url
     }
 
-    var linkedImagesReady: Bool { threadCurrent }
+    var imageConversation: ConversationSocket? { conversationSocket }
 
     func linkedImage(_ path: String) async throws -> Data {
         guard let channel = conversationSocket else { throw TotError.message("Reconnect to load this image.") }
@@ -1503,7 +1503,7 @@ final class TotStore {
             guard let echo = optimistic[message.id] else { continue }
             guard message.hasUserContent(from: echo) else { continue }
             if let api, let uploaded = echo.photos, let saved = message.photos {
-                AttachmentImage.carryPreviews(from: uploaded, to: saved, api: api)
+                AttachmentImage.carryPreviews(from: uploaded, to: saved, api: api, conversation: conversationSocket?.target)
             }
             optimistic.removeValue(forKey: message.id)
         }
