@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
-import { effectiveWorkflow } from "../src/hapstack-context.ts";
+import { effectiveWorkflow, readPinnedWorkflow } from "../src/hapstack-context.ts";
 import { HapstackUpdates } from "../src/hapstack-updates.ts";
 import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
@@ -2800,6 +2800,77 @@ function signedWorkerFixture(t: test.TestContext) {
     f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
   return { ...f, botId, call };
 }
+
+test("project dispatch sends a matching Hap Mode route and the worker reads the original pin", async (t) => {
+  const f = signedWorkerFixture(t);
+  const original = f.store.all("work", "id=?", "input")[0];
+  const pin = effectiveWorkflow(f.store);
+  assert.ok(pin.enabled);
+  const oldDiscoveryBytes = Buffer.byteLength(readPinnedWorkflow(pin));
+  const cases = [
+    { request: "Fix the crash on reconnect.", task: "Fix the crash and verify reconnect.", role: "implementation" },
+    { request: "Why does reconnect fail?", task: "Investigate why reconnect fails.", role: "research" },
+    { request: "Patch to 100.", task: "Patch to 100.\nKeep changes in the fixture's checkout.", role: "implementation",
+      route: "patcher", skill: "patcher", file: "SKILL.md" },
+    { request: "Patch to 100, then ship.", task: "Patch to 100.", role: "implementation",
+      route: "patcher", skill: "patcher", file: "SKILL.md", staged: true },
+    { request: "Ship this.", task: "Ship this.", role: "implementation",
+      route: "ship", skill: "ship", file: "SKILL.md" },
+    { request: "Ship this.", task: "Fix the crash first.", role: "implementation" },
+    { request: "Fix the crash. Do not ship.", task: "Ship this.", role: "implementation" },
+    { request: "Patch to 100.", task: "Investigate the current score.", role: "research" },
+    { request: "Update the changelog.", task: "Update the changelog.", role: "implementation" },
+  ];
+  for (const [i, { request, task, role, route, skill, file, staged }] of cases.entries()) {
+    const threadId = f.catalog.delegationThreadId = `workflow-worker-${i}`;
+    f.store.put("work", { ...original, request });
+    const { result } = await f.call("delegate_task", { task, role, clientRequestId: threadId });
+    assert.equal(result.isError, undefined);
+    const prompt = result.structuredContent.task;
+    if (!route) {
+      assert.equal(prompt, task);
+      continue;
+    }
+    const hint = prompt.slice(task.length + 2);
+    assert.equal(prompt, `${task}\n\n${hint}`);
+    assert.ok(hint.startsWith(`Pinned Hap Mode route: ${route}. Use tot_skills {action:"read",id:"hapstack:${skill}",file:"${file}"}.`));
+    assert.equal(hint.includes("report verified checks before any shipping step"), Boolean(staged));
+    assert.equal(hint.includes('id:"hapstack:ship"'), route === "ship");
+    const runId = `workflow-run-${i}`;
+    f.projections.set(threadId, nativeProjection({
+      thread: nativeThread(threadId, { projectId: "project", activeProviderThreadId: "provider-thread" }),
+      runs: [nativeRun(runId, threadId, "running", { providerThreadId: "provider-thread" })],
+      providerThreads: f.parent.providerThreads,
+    }));
+    const read = await f.invoke("tot_skills", { action: "read", id: `hapstack:${skill}`, file },
+      { threadId, kind: "project-apps" });
+    assert.equal(read.result.isError, undefined, JSON.stringify(read.result));
+    assert.equal(read.result.structuredContent.revision, pin.bundle.commit);
+    assert.equal(read.result.content[1].text, readPinnedWorkflow(pin, `${skill}/${file}`));
+    assert.equal(f.store.get(`project-worker-workflow-supplied:native:${threadId}`)?.version, pin.bundle.version);
+    assert.match(read.result.content[1].text, /runtime\.md/);
+    t.diagnostic(`${route}${staged ? " first" : ""}: ${oldDiscoveryBytes} entry bytes vs ${Buffer.byteLength("\n\n" + hint)} route bytes, excluding the unchanged skill and runtime files`);
+  }
+  const task = "Patch to 100.";
+  f.store.put("work", { ...original, request: task });
+  const threads = [undefined, { threadId: f.botId, runtimeProviderSessionId: "bot-session" },
+    { threadId: "workflow-worker-2", kind: "project-apps" }];
+  for (const enabled of [true, false]) {
+    f.store.set("preferences", { hapstack: enabled });
+    const { result } = await f.call("delegate_task", {
+      role: "implementation", task, clientRequestId: `workflow-toggle-${enabled}`,
+    });
+    assert.equal(result.isError, undefined);
+    if (enabled) assert.match(result.structuredContent.task, /Pinned Hap Mode route: patcher/);
+    else assert.equal(result.structuredContent.task, `${task}\n\nHapstack is off for this assignment. Follow repository rules without it.`);
+    for (const claims of threads) {
+      const read = await f.invoke("tot_skills", { action: "read", id: "hapstack:hap-mode" }, claims);
+      if (enabled) assert.equal(read.result.structuredContent?.revision, pin.bundle.commit, JSON.stringify(read.result));
+      else assert.equal(read.result.isError, true);
+      assert.equal((await f.invoke("tot_skills", { action: "read", id: "builtin:shadcn" }, claims)).result.structuredContent?.id, "builtin:shadcn");
+    }
+  }
+});
 
 test("Tot's signed project catalog reads exact PRs without exposing another project's data or old names", async (t) => {
   const f = signedWorkerFixture(t);
