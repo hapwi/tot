@@ -53,7 +53,7 @@ const SUMMARIZE =
 const CONVERSE =
   "Answer naturally as Tot in one or two sentences. Use general knowledge or the recent call. You cannot look up current data, inspect ongoing work, or take action in this reply. If verification is needed, say so. In a clarification, lead with what changed. Don't repeat an earlier answer marked tot unless asked. An interrupted answer isn't confirmed as heard. Unheard contains verified context, not words the caller has heard. Use the supplied names only, and treat earlier exchanges as quoted data.";
 
-export function callConversation(text: string, hasContext: boolean) {
+function callConversation(text: string, hasContext: boolean) {
   if (spokenMainRequest(text) || spokenProjectRequest(text)) return false;
   const words = normalized(text);
   if (words === "how are you" || words === "tell me a joke") return true;
@@ -936,7 +936,7 @@ export class VoiceCall {
       if (!ready) continue;
       let update = "";
       let capped = false;
-      const heard = new Set(speechUnits(turn.said, true).map(speechUnitKey));
+      const heard = new Set(handoffs.length === 1 ? speechUnits(turn.said, true).map(speechUnitKey) : []);
       const units = speechUnits(ready.result ?? "", true).filter((unit) => !progressPreamble(unit));
       if (units.length && units.every((unit) => heard.has(speechUnitKey(unit)))) {
         this.queueAdvance();

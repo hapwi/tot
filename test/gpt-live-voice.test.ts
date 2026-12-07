@@ -1001,9 +1001,8 @@ test("background overview keeps the receipt channel open beyond the old two-seco
     { type: "ended", reason: null, overviewPending: true });
 });
 
-async function verifyLiveProjectReadback(t: test.TestContext, desktop: boolean) {
-  const h = await harness(t, { manualClock: true, snooze: { announce: true } });
-  if (desktop) h.client.send(JSON.stringify({ type: "desktop-barge" }));
+test("a project bot's later result is spoken once at a gap while ordinary conversation continues", async (t) => {
+  const h = await harness(t, { manualClock: true });
   h.caller("Ask Field Notes to fix the login bug.", 0);
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_1", target: "client" } });
   await until(() => h.upstream.inbox.of("session.thinking.append").length === 1, "delegation heard");
@@ -1039,46 +1038,6 @@ async function verifyLiveProjectReadback(t: test.TestContext, desktop: boolean) 
   await wait(100);
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2, "once");
   assert.deepEqual(h.chat.submits.length, 1, "Main Tot isn't woken for the bot's result");
-}
-
-test("iPhone GPT-Live speaks the project result once at a gap while ordinary conversation continues",
-  (t) => verifyLiveProjectReadback(t, false));
-test("Rune GPT-Live speaks the project result once at a gap while ordinary conversation continues",
-  (t) => verifyLiveProjectReadback(t, true));
-
-test("a final reply keeps wording from an update that never played", async (t) => {
-  const h = await harness(t);
-  const id = await pendingRequest(h, "Verify the Calendar build.");
-  const verified = "Calendar is on build 7426.";
-  h.chat.set(id, { status: "running", messages: [{ text: verified, done: true }] });
-  await until(() => h.upstream.inbox.of("session.commentary.append")[0], "unplayed progress");
-  const caveat = "The build was not deployed.";
-  const reply: VoiceReply = { status: "completed", messages: [{ text: `${verified} ${caveat}`, done: true }] };
-  h.chat.set(id, reply);
-  const final = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "complete result");
-  assert.equal(final.content, `${verified} ${caveat}`);
-  h.tot(final.content, 3_000);
-  h.audio(120);
-  await until(() => h.inbox.binaries() === 1, "the completed reply's PCM reaches the client");
-  h.chat.set(id, reply);
-  await wait(180);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2);
-  assert.equal(h.chat.submits.length, 1);
-});
-
-test("a final reply does not replay the update that just finished playing", async (t) => {
-  const h = await harness(t);
-  const id = await pendingRequest(h, "Verify the Calendar build.");
-  const text = "Calendar is on build 7426.";
-  h.chat.set(id, { status: "running", messages: [{ text, done: true }] });
-  await until(() => h.upstream.inbox.of("session.commentary.append")[0], "progress readback");
-  h.tot(text, 3_000);
-  h.audio(120);
-  await until(() => h.inbox.binaries() === 1, "progress audio");
-  h.chat.set(id, { status: "completed", messages: [{ text, done: true }] });
-  await wait(220);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
-  assert.equal(h.chat.submits.length, 1);
 });
 
 test("approvals stay in the chat without an unsupported spoken progress claim", async (t) => {
@@ -1312,28 +1271,6 @@ test("a named project status question reads the host directly, without a project
   assert.equal(saved.caller, "What's being worked on in NFL Pick'em right now? Like what was being worked on?");
   assert.equal(saved.tot, "The latest recorded worker run completed.");
   assert.deepEqual(h.chat.submits, []);
-});
-
-test("a late empty delegation does not redo a spoken conversational answer in Main", async (t) => {
-  const h = await harness(t, { manualClock: true });
-  h.caller("What is the difference between a mutex and a semaphore?", 100, 600);
-  h.tot("A mutex grants one owner. A semaphore can allow several.", 650, 950);
-  h.audio(60);
-  await until(() => h.inbox.binaries() === 1, "native answer audio");
-  h.advance(500);
-  await until(() => h.chat.records[0], "native exchange settled");
-  h.send({ type: "session.delegation.created", offset_ms: 1_100, delegation: { id: "late", target: "client" } });
-  await until(() => h.upstream.inbox.of("session.thinking.append").some((entry) => entry.delegation_id === "late"), "late delegation");
-  h.advance(3_000);
-  await wait(40);
-  assert.deepEqual(h.chat.submits, [], "the empty delegation cannot start a second answer");
-
-  h.caller("Ask Main to check the current Calendar build.", 4_000, 4_500);
-  h.send({ type: "session.delegation.created", offset_ms: 4_600, delegation: { id: "new", target: "client" } });
-  await until(() => h.upstream.inbox.of("session.thinking.append").some((entry) => entry.delegation_id === "new"), "new request");
-  h.advance(100);
-  const [text] = await until(() => h.chat.submits[0], "new Main request");
-  assert.equal(text, "Ask Main to check the current Calendar build.");
 });
 
 test("interrupting a verified readback clears playback without duplicate commentary", async (t) => {

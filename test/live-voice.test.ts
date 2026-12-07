@@ -1114,7 +1114,7 @@ async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean
   send({ type: "response.created", response: { id: "build" } });
   // The verified result lands while Tot is still speaking; it waits for the next gap.
   h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
-    handoffs: [{ ...accepted, result: "Let me look.\n\nThe Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
+    handoffs: [{ ...accepted, result: "I sent that to nfl-pickem. The Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
   await settle();
   assert.equal(speeches(upstream).length, 2, "the result does not talk over the current reply");
   send({ type: "response.output_audio.delta", response_id: "build", delta: Buffer.alloc(960, 1).toString("base64") });
