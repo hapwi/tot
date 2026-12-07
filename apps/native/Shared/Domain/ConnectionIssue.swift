@@ -130,3 +130,9 @@ struct HostUpdateTracker: Equatable, Sendable {
         return nil
     }
 }
+
+enum TranscriptJumpVisibility {
+    static func isVisible(landed: Bool, following: Bool, atEnd: Bool, latestIsReadable: Bool?) -> Bool {
+        landed && !following && !atEnd && latestIsReadable != true
+    }
+}

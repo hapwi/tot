@@ -104,7 +104,22 @@ extension ProtocolChecks {
         check(tracker.markSnapshotReceived(forUpdateID: "upd-2"))
         check(tracker.finishRestoreIfReady(restoredSnapshot: false, hostConnected: true, projecting: false, conversationReady: true))
         check(tracker.title(phase: "Connected", hasConnectionIssue: false) == nil && tracker.current == nil)
-        print("Saved conversation: result restoration without a task list, secret and approval exclusion, host update state tracking, and actionable connection errors passed")
+
+        // Jump to latest must stay hidden whenever the scroll view is already at the end,
+        // even if floating dock cards (like a host-update pill stacked above AgentsBar) cover
+        // the bottom edge of the latest message and make latestIsReadable false.
+        check(!TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: true, latestIsReadable: false),
+              "At the physical end with overlapping dock cards, Jump to latest must not appear.")
+        check(!TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: true, latestIsReadable: true))
+        check(!TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: true, latestIsReadable: nil))
+        check(!TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: false, latestIsReadable: true),
+              "When only the empty card slot sits below a readable latest message, Jump to latest stays hidden.")
+        check(TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: false, latestIsReadable: false),
+              "Scrolled into older history with unread content below must show Jump to latest.")
+        check(TranscriptJumpVisibility.isVisible(landed: true, following: false, atEnd: false, latestIsReadable: nil))
+        check(!TranscriptJumpVisibility.isVisible(landed: true, following: true, atEnd: false, latestIsReadable: false))
+        check(!TranscriptJumpVisibility.isVisible(landed: false, following: false, atEnd: false, latestIsReadable: false))
+        print("Saved conversation: result restoration without a task list, secret and approval exclusion, host update state tracking, jump-to-latest visibility, and actionable connection errors passed")
     }
 
     static func imageReply() {
