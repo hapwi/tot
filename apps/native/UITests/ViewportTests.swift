@@ -1546,6 +1546,9 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(mainBotHeader.label, "Message from Field Notes · Project bot")
         XCTAssertLessThan(mainBotHeader.frame.minX, midX - 40, "Verified project bot handoff in Main must align on the left")
         XCTAssertLessThan(mainBotHeader.frame.midX, midX)
+        let mainInset = app.descendants(matching: .any)["tot.agent-bubble.main-bot-handoff"].firstMatch
+        XCTAssertTrue(mainInset.exists, "Main handoffs keep their inset")
+        XCTAssertEqual(mainInset.frame.minX, mainBotHeader.frame.minX, accuracy: 2)
 
         let mainUnknownHeader = app.descendants(matching: .any)["tot.sender.main-unverified"].firstMatch
         XCTAssertTrue(mainUnknownHeader.waitForExistence(timeout: 5))
@@ -1563,18 +1566,20 @@ final class ViewportTests: XCTestCase {
         let projectReplyHeader = app.descendants(matching: .any)["tot.reply.sender.proj-reply"].firstMatch
         XCTAssertTrue(projectReplyHeader.waitForExistence(timeout: 5))
         XCTAssertLessThan(projectReplyHeader.frame.minX, midX - 40, "Project bot reply must align on the left")
+        XCTAssertFalse(app.descendants(matching: .any)["tot.agent-bubble.proj-reply"].firstMatch.exists,
+                       "A provider reply is not an incoming agent handoff")
 
         let projectExpected: [(String, String)] = [
-            ("tot.sender.proj-unknown", "Message from Unknown agent"),
-            ("tot.sender.proj-worker", "Message from Layout worker"),
-            ("tot.sender.proj-persona", "Message from Scout · Persona"),
-            ("tot.sender.proj-other-bot", "Message from Calendar · Project bot"),
-            ("tot.sender.proj-main-handoff", "Message from Tot · Main"),
+            ("proj-unknown", "Message from Unknown agent"),
+            ("proj-worker", "Message from Layout worker"),
+            ("proj-persona", "Message from Scout · Persona"),
+            ("proj-other-bot", "Message from Calendar · Project bot"),
+            ("proj-main-handoff", "Message from Tot · Main"),
         ]
         capture("sender-project-chat-bottom")
         let projectScroll = app.scrollViews["tot.channel.transcript"]
         for (identifier, expectedLabel) in projectExpected {
-            let header = app.descendants(matching: .any)[identifier].firstMatch
+            let header = app.descendants(matching: .any)["tot.sender.\(identifier)"].firstMatch
             for _ in 0..<6 where !header.exists || !header.isHittable || header.frame.minY < 90 {
                 projectScroll.swipeDown(velocity: .slow)
             }
@@ -1582,6 +1587,9 @@ final class ViewportTests: XCTestCase {
             XCTAssertEqual(header.label, expectedLabel)
             XCTAssertLessThan(header.frame.minX, midX - 40, "\(identifier) must align on the left in user-writable project chat")
             XCTAssertLessThan(header.frame.midX, midX)
+            let inset = app.descendants(matching: .any)["tot.agent-bubble.\(identifier)"].firstMatch
+            XCTAssertTrue(inset.exists, "\(identifier) keeps its inset")
+            XCTAssertEqual(inset.frame.minX, header.frame.minX, accuracy: 2)
         }
         capture("sender-project-chat-top")
 

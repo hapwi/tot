@@ -509,9 +509,11 @@ struct WorkerThreadView: View {
             case .leading:
                 VStack(alignment: .leading, spacing: 8) {
                     MessageSenderHeader(sender: sender, identifier: "tot.sender.\(item.id)")
-                    MessageAttachments(photos: displayedPhotos, published: true)
-                    if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
-                    moreText(item)
+                    AgentMessageInset(id: item.id) {
+                        MessageAttachments(photos: displayedPhotos, published: true)
+                        if !text.isEmpty { ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9)) }
+                        moreText(item)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .contain)
