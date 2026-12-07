@@ -2,6 +2,76 @@ import XCTest
 
 @MainActor
 final class ViewportTests: XCTestCase {
+    func testAgentAttachmentOpensDirectly() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ATTACHMENT_FIXTURE": "1"]
+        app.launch()
+
+        func open(_ name: String) {
+            let attachment = app.buttons["Open " + name]
+            XCTAssertTrue(attachment.waitForExistence(timeout: 8), name)
+            attachment.tap()
+        }
+        func text(_ content: String) -> XCUIElement {
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", content)).firstMatch
+        }
+        let share = app.buttons["Save or share file"]
+        func checkFile() {
+            XCTAssertTrue(share.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Preview file"].exists, "Opening a published file must show its contents without a second tap")
+        }
+        func done() { app.buttons["Done"].firstMatch.tap() }
+
+        open("Agent draft.md")
+        checkFile()
+        XCTAssertTrue(text("A fixture sentence from the agent.").exists)
+        capture("agent-markdown-first-tap")
+        done()
+
+        open("Notes.txt")
+        checkFile()
+        XCTAssertTrue(text("Plain text from the agent.").exists)
+        done()
+
+        open("Restricted.md")
+        XCTAssertTrue(text("Attachment access denied.").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Try again"].exists)
+        XCTAssertFalse(share.exists)
+        done()
+
+        open("Screenshot.png")
+        XCTAssertTrue(app.images["Screenshot.png"].waitForExistence(timeout: 8))
+        done()
+
+        app.buttons["Project files"].tap()
+        open("Field Notes.rtf")
+        checkFile()
+        let rtfVisible = app.textViews["Document from the agent."].waitForExistence(timeout: 8)
+        capture("project-rtf-first-tap")
+        XCTAssertTrue(rtfVisible)
+        done()
+
+        open("Field Notes.pdf")
+        checkFile()
+        let pdfContent = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Page one: preparation and scope.")).firstMatch
+        let pdfVisible = pdfContent.waitForExistence(timeout: 8)
+        capture("project-pdf-first-tap")
+        XCTAssertTrue(pdfVisible)
+        done()
+        app.buttons["Close project files"].tap()
+
+        open("Export.bin")
+        checkFile()
+        XCTAssertTrue(text("No preview available").exists)
+        XCTAssertTrue(text("Save or share the file to use it in another app.").exists)
+        share.tap()
+        let save = app.cells.matching(NSPredicate(format: "label == %@", "Save to Files")).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        capture("agent-unsupported-file-share")
+    }
+
     private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false,
                         voicePreviewText: String? = nil, teamQuestion: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()

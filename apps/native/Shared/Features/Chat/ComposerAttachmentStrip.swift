@@ -30,7 +30,7 @@ struct ComposerAttachmentStrip: View {
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("tot.composer.attachments")
             .sheet(item: $preview) { photo in
-                NavigationStack { AttachmentViewer(photo: photo, opensFilePreview: true) }.sheetSizing()
+                NavigationStack { AttachmentViewer(photo: photo) }.sheetSizing()
             }
         }
     }
