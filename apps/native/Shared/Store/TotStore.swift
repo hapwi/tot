@@ -162,6 +162,11 @@ final class TotStore {
         }
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer", "agents:operate"])
+            if ProcessInfo.processInfo.environment["TOT_UI_ANSWER_FIXTURE"] == "1", let connection {
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [QuestionAnswerFixtureHost.self]
+                api = BackendClient(record: connection, configuration: config)
+            }
             if ProcessInfo.processInfo.environment["TOT_UI_ATTACHMENT_FIXTURE"] == "1" {
                 let config = URLSessionConfiguration.ephemeral
                 config.protocolClasses = [AttachmentFixtureHost.self]
@@ -192,9 +197,10 @@ final class TotStore {
 
     #if DEBUG
     func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false, teamQuestion: Bool = false, extraProjectQuestion: Bool = false, activityCount: Int? = nil) {
-        // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
+        let questionKey = ProcessInfo.processInfo.environment["TOT_UI_ANSWER_FIXTURE"] == "1"
+            ? QuestionAnswerFixtureHost.key : "fixture-question"
         let pending: [[String: Any]] = question ? [[
-            "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
+            "key": questionKey, "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
             "summary": "Tot needs a decision before continuing.",
             "questions": [
                 ["id": "scope", "header": "Scope", "question": "Which scope should the change cover?",

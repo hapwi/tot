@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import os
 
 /// Isolated native layout fixture. It never reads credentials or contacts a host.
 struct ViewportFixtureView: View {
@@ -374,6 +375,57 @@ final class UsageLimitsFixtureHost: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
             headerFields: ["X-Tot-Instance": Self.record.instanceId])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class QuestionAnswerFixtureHost: URLProtocol, @unchecked Sendable {
+    static let key = "fixture-answer-\(UUID().uuidString)"
+    private static let sent = OSAllocatedUnfairLock(initialState: false)
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let instance = request.value(forHTTPHeaderField: "X-Tot-Instance") else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let pairs = [
+            ["question": "Which scope should the change cover?", "answer": "Narrow"],
+            ["question": "Anything else to keep in mind?", "answer": "Keep the preview intact."]
+        ]
+        var body: [String: Any] = [:]
+        var status = 200
+        switch (request.httpMethod, url.path) {
+        case ("POST", "/api/coordinator/answer"):
+            let data = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open(); defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 2048)
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                return Data(bytes.prefix(max(0, count)))
+            }
+            let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            let answers = payload?["answers"] as? [String: [String: [String]]]
+            if payload?["key"] as? String == Self.key, payload?["schemaHash"] as? String == "fixture-schema",
+               answers == ["scope": ["answers": ["Narrow"]], "notes": ["answers": ["Keep the preview intact."]]] {
+                Self.sent.withLock { $0 = true }
+            } else { status = 400; body = ["error": "Unexpected fixture question payload"] }
+        case ("GET", "/api/state"):
+            let text = pairs.map { ($0["question"] ?? "") + "\n" + ($0["answer"] ?? "") }.joined(separator: "\n\n")
+            let messages: [[String: Any]] = Self.sent.withLock { $0 } ? [
+                ["id": "async-answer:fixture", "role": "user", "text": text,
+                 "created_at": "2026-10-31T10:05:00Z", "questionAnswers": pairs]
+            ] : []
+            body = ["instanceId": instance, "preferences": [:], "messages": messages]
+        default: break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": instance, "Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
         client?.urlProtocolDidFinishLoading(self)

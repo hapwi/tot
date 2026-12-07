@@ -1088,6 +1088,37 @@ final class ViewportTests: XCTestCase {
         capture("docked-question-reader-unmoved")
     }
 
+    func testSubmittedQuestionShowsSeparatePromptsAndAnswers() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_ANSWER_FIXTURE"] = "1"
+        app.launch()
+        let question = app.buttons["Question"]
+        XCTAssertTrue(question.waitForExistence(timeout: 8))
+        question.tap()
+        let send = app.buttons["tot.request-dock.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Narrow")).firstMatch.tap()
+        let notes = app.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        notes.tap()
+        notes.typeText("Keep the preview intact.")
+        capture("question-before-submission")
+        restoreSoftwareKeyboard(app, field: notes, settling: send)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        capture("question-with-keyboard")
+        send.tap()
+        let message = app.descendants(matching: .any)["tot.message.async-answer:fixture"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertFalse(send.exists)
+        capture("question-after-submission")
+        XCTAssertTrue(message.staticTexts["Which scope should the change cover?"].exists)
+        XCTAssertTrue(message.staticTexts["Narrow"].exists)
+        XCTAssertTrue(message.staticTexts["Anything else to keep in mind?"].exists)
+        XCTAssertTrue(message.staticTexts["Keep the preview intact."].exists)
+    }
+
     /// Scrolls into history and pins one visible row by its own identifier. An element taken from
     /// `allElementsBoundByIndex` re-resolves by index, so it would follow whichever row the lazy
     /// stack puts at that index after the next layout.

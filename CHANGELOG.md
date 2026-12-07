@@ -5,6 +5,7 @@
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
+- Rune’s Send answer button is more compact, and chat separates submitted questions from your answers.
 
 ### Development and packaging
 
@@ -27,7 +28,7 @@
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
-- Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
+- Question cards show the prompt first, with compact choices, room to type, and a smaller, centered Send answer button. Chat separates submitted questions from your answers.
 - Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
