@@ -1,11 +1,26 @@
-const hostDate = /^(?:what(?:'s| is) (?:today's date|the (?:current )?date(?: today)?)|what (?:day|date) is (?:it(?: today)?|today)|(?:tell me|give me) (?:today's date|the current date))$/iu;
-const hostDateTime = /^(?:what(?:'s| is) (?:the )?(?:current )?(?:date and time|time and date)(?: right now| now| today)?|(?:tell me|give me) (?:the )?(?:current )?date and time)$/iu;
-const hostTime = /^(?:what(?:'s| is) (?:the (?:current )?time|the time right now)|what time is it(?: now| right now)?|(?:tell me|give me) the current time)$/iu;
+const hostDate =
+  /^(?:(?:do you (?:happen to )?know )?(?:what(?:'s| is) (?:today's date|the (?:current )?date(?: today)?|today)|what (?:day|date) (?:is it|it is|is today|today is)(?: today)?|what today's date is|today's date|the (?:current )?date(?: today)?)|(?:tell me|give me) (?:today's date|the (?:current )?date(?: today)?))$/iu;
+const hostDateTime =
+  /^(?:(?:do you (?:happen to )?know )?(?:what(?:'s| is) (?:the )?(?:current )?(?:date and time|time and date)(?: right now| now| today)?|what (?:the )?(?:current )?(?:date and time|time and date) is(?: right now| now| today)?|(?:the )?(?:current )?(?:date and time|time and date)(?: right now| now| today)?)|(?:tell me|give me) (?:the )?(?:current )?(?:date and time|time and date))$/iu;
+const hostTime =
+  /^(?:(?:do you (?:happen to )?know )?(?:what(?:'s| is) (?:the (?:current )?time(?: right now| now)?|the time right now)|what time (?:is it|it is)(?: now| right now)?|the (?:current )?time(?: right now| now)?)|(?:tell me|give me) (?:the )?(?:current )?time)$/iu;
 
 export const hostTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+export function formatHostClock(
+  now: number,
+  hostZone: string,
+  options: Intl.DateTimeFormatOptions,
+  requestedZone?: string,
+) {
+  const zone = requestedZone?.trim() || undefined;
+  const formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: zone ?? hostZone });
+  const resolved = formatter.resolvedOptions().timeZone;
+  return `It’s ${formatter.format(now)} in ${zone ? resolved : `the Tot host’s time zone, ${resolved}`}.`;
+}
+
 export function clockQuestion(text: string, hostZone: string) {
-  let question = text.trim().replace(/’/gu, "'").replace(/[.!?]+$/u, "").replace(
+  let question = text.trim().replace(/[’‘]/gu, "'").replace(/[.!?]+$/u, "").replace(
     /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would) you )+/iu, "",
   ).replace(/(?:,? please)$/iu, "");
   const zone = / in (UTC|[a-z_+-]+(?:\/[a-z0-9_+-]+)+)$/iu.exec(question);
@@ -15,9 +30,9 @@ export function clockQuestion(text: string, hostZone: string) {
     : hostTime.test(question) ? { timeStyle: "short" } : null;
   if (!options) return null;
   try {
-    const formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: zone?.[1] ?? hostZone });
-    const timeZone = formatter.resolvedOptions().timeZone;
-    return (now: number) => `It’s ${formatter.format(now)} in ${zone ? timeZone : `the Tot host’s time zone, ${timeZone}`}.`;
+    // Validate the zone eagerly so invalid IANA names never match the direct clock route.
+    formatHostClock(0, hostZone, options, zone?.[1]);
+    return (now: number) => formatHostClock(now, hostZone, options, zone?.[1]);
   } catch (error) {
     if (error instanceof RangeError) return null;
     throw error;

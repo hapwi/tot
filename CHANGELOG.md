@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live Voice keeps ordinary conversation, follow-ups, host lookups, live web search, and direct registered project handoffs in the call instead of creating unnecessary Main chat model turns. Conversational replies retain fresh session context and host clock readings, and natural date and time wording hits the direct host clock path.
 - Live Voice reads back available results from the project work you asked for, even when the project bot’s reply only points you to the thread.
 
 ## 2.4.0 - 2026-12-07

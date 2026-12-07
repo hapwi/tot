@@ -45,6 +45,7 @@ import { VoiceKey } from "./voice/voice-key.ts";
 import { voiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
 import { startVoiceCall } from "./voice/session.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
+import { openAIVoiceWebSearch } from "./voice/web-search.ts";
 import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
@@ -1492,6 +1493,7 @@ const server = createServer(async (req, res) => {
                 const spoken = units.filter((unit) => safeMemoryText(unit)).slice(0, 3).join(" ");
                 return spoken ? spoken.slice(0, 700) : null;
               },
+              searchWeb: openAIVoiceWebSearch(() => voiceKey.read()?.key, pairing.instanceId),
             })
             : null;
           if (!voiceChat) {

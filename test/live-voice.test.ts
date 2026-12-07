@@ -521,11 +521,26 @@ test("a fresh call stays quiet until the caller speaks, then picks up the last e
 
   send({ type: "input_audio_buffer.committed", item_id: "follow-up" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "follow-up", transcript: "What happened with that?" });
+  const converse = await upstream.inbox.event("response.create");
+  assert.equal(converse.response.tool_choice, "auto");
+  assert.deepEqual(JSON.parse(spokenText(converse)).recent, anchor);
+  assert.equal(h.chat.submits.length, 0, "follow-up stays in Realtime until it requests Main");
+  const askMain = {
+    id: "fc-main",
+    type: "function_call",
+    status: "completed",
+    call_id: "call-follow-up",
+    name: "ask_main_tot",
+    arguments: JSON.stringify({ reason: "Check NFL Pick'em deploy status in Main." }),
+  };
+  send({ type: "response.created", response: { id: "r-converse", metadata: converse.response.metadata } });
+  send({ type: "response.output_item.done", response_id: "r-converse", item: askMain });
+  send({ type: "response.done", response: { id: "r-converse", status: "completed", metadata: converse.response.metadata, output: [askMain] } });
   const [text, id] = await inbox.until(() => h.chat.submits[0], "follow-up");
-  assert.equal(text, "What happened with that?", "Main Tot resolves the follow-up in its own session");
+  assert.equal(text, "What happened with that?", "Main Tot receives the caller's exact follow-up words");
   assert.equal(h.chat.records.length, 0);
   h.chat.set(id!, { status: "completed", messages: [{ text: "I heard you asking for the version. Production is on 0.36.0 at commit 7c146ad.", done: true }] });
-  const recap = await upstream.inbox.event("response.create");
+  const recap = await upstream.inbox.event("response.create", (event) => event.event_id !== converse.event_id);
   assert.deepEqual(JSON.parse(recap.response.input[0].content[0].text), {
     assistantName: "Tot",
     callerName: "Hap",
@@ -827,7 +842,7 @@ test("a conversational clarification stays in Realtime and does not claim interr
   };
   const started = (id: string, request: string) =>
     send({ type: "response.created", response: { id, metadata: { tot_request: request } } });
-  const first = "As long as nobody is talking back and forth, the connection itself doesn't cost anything, right?";
+  const first = "Ask Main whether the connection itself costs anything when nobody is talking.";
   const clarification = "No, I mean, like just connected in general, like using it.";
   say("first", first);
   const [, workId] = await inbox.until(() => h.chat.submits[0], "Main verification request");
@@ -847,7 +862,9 @@ test("a conversational clarification stays in Realtime and does not claim interr
   say("clarification", clarification);
   const next = await upstream.inbox.event("response.create", (event) => event.event_id !== initial.event_id);
   assert.deepEqual(next.response.reasoning, { effort: "low" });
-  assert.equal(next.response.tool_choice, "none");
+  assert.equal(next.response.tool_choice, "auto");
+  assert.match(next.response.instructions, /Keep voice answers brief\./);
+  assert.match(next.response.instructions, /The caller's saved name is "Pat"/);
   const context = JSON.parse(spokenText(next));
   assert.equal(context.request, clarification);
   assert.equal(context.callerName, "Pat");
@@ -1354,7 +1371,7 @@ test("readback keeps sentences intact and sends excess prose to the chat", async
   await inbox.event("state", (event) => event.phase === "listening" && event.caption !== null);
 
   send({ type: "input_audio_buffer.committed", item_id: "oversized" });
-  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "oversized", transcript: "Anything else?" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "oversized", transcript: "Check the build logs." });
   const [, nextId] = await inbox.until(() => h.chat.submits[1], "second submission");
   h.chat.set(nextId!, { status: "completed", messages: [{ text: `${detail.slice(0, -1)} ${detail.slice(0, -1)} ${excess}`, done: true }] });
   const next = await upstream.inbox.until(
@@ -1384,7 +1401,7 @@ test("readback requests minimal reasoning on supported models without changing V
     send({ type: "input_audio_buffer.speech_stopped", item_id });
     await inbox.event("state", (event) => event.phase === "waiting");
     send({ type: "input_audio_buffer.committed", item_id });
-    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Is it ready?" });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Check the build." });
     const [, id] = await inbox.until(() => h.chat.submits[item_id === "reasoning" ? 0 : 1], "submission");
     h.chat.set(id!, { status: "completed", messages: [{ text: "It's ready.", done: true }] });
     const result = await upstream.inbox.event("response.create");
@@ -1408,7 +1425,7 @@ test("usage diagnostics emit only provider counts, including interrupted readbac
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
   const transcript = { type: "conversation.item.input_audio_transcription.completed", item_id: "private-item",
-    transcript: "Is it ready?", usage: { type: "duration", seconds: 1.25, key: "omit-me" } };
+    transcript: "Check the build.", usage: { type: "duration", seconds: 1.25, key: "omit-me" } };
   send({ type: "input_audio_buffer.committed", item_id: transcript.item_id });
   send(transcript);
   send(transcript);

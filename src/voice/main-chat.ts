@@ -18,7 +18,12 @@ export function mainVoiceChat(
   emit: Parameters<VoiceCallThreads["open"]>[1],
   mayUseDevice: () => boolean,
   device?: VoiceDeviceGrant,
-  options: { ownerKnown?: boolean; projectId?: string; releaseNotes?: VoiceChat["releaseNotes"] } = {},
+  options: {
+    ownerKnown?: boolean;
+    projectId?: string;
+    releaseNotes?: VoiceChat["releaseNotes"];
+    searchWeb?: VoiceChat["searchWeb"];
+  } = {},
 ): VoiceChat | null {
   const session = chat.session();
   if (!chat.active() || !session?.threadId.startsWith("tot-chat:") || !mayUseDevice()) return null;
@@ -194,6 +199,67 @@ export function mainVoiceChat(
     call.put({ id: messageId, caller: request, tot: entry.reply.messages[0]?.text });
     return { id: messageId };
   };
+  const dispatchProjectHandoff = (
+    projectName: string,
+    text: string,
+    messageId: string,
+    mayDispatch: () => boolean,
+    explicitProject: boolean,
+  ): Promise<{ id: string } | { answer: string; saved?: true }> | null => {
+    if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
+    if (direct.has(messageId)) return Promise.resolve({ id: messageId });
+    const registry = chat.store.get("connection");
+    const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
+      chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
+    const bots = available ? chat.actAs?.projectBots() : undefined;
+    const find = (normalized: string) => bots?.filter((bot) => [bot.name, bot.projectIdentity?.folder]
+      .some((name) => name && spokenProjectName(name) === normalized)) ?? [];
+    const normalized = spokenProjectName(projectName);
+    const hasProjectSuffix = normalized.endsWith(" project");
+    let matches = find(normalized);
+    if (!matches.length && hasProjectSuffix)
+      matches = find(normalized.replace(/^the /, "").slice(0, -" project".length));
+    if (matches.length > 1) {
+      const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
+      return Promise.resolve({ answer: folders.length === matches.length && folders.length <= 4
+        ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
+        : "I found more than one project with that name. Which checkout did you mean?" });
+    }
+    const bot = matches[0];
+    const delivery = chat.actAs?.delivery;
+    if (!bot) return explicitProject || hasProjectSuffix
+      ? Promise.resolve({ answer: bots ? "I couldn’t match that name to a registered project. What’s it called in Channels?"
+        : "I can’t see the registered projects on this host right now." })
+      : null;
+    if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
+    return (async () => {
+      const assertAllowed = () => assertHandoffAllowed(mayDispatch);
+      try {
+        assertAllowed();
+      } catch (error) {
+        return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project." };
+      }
+      const sourceMessageId = `project-bot:${messageId}:${bot.id}`;
+      const entry: { text: string; error?: string } = { text };
+      direct.set(messageId, entry);
+      call.put({ id: messageId, caller: text, status: "Project delivery not yet confirmed." });
+      try {
+        await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
+          fromTot: true, projectConversation: true, voiceReadback: true, mayDispatch: assertAllowed,
+        });
+        if (!handoffs(messageId).length) entry.error = `I couldn’t confirm that ${bot.name} got the request.`;
+      } catch (error) {
+        const pending = chat.store.get<{ sourceMessageId?: string }[]>(`act-as-pending:${bot.id}`) ?? [];
+        const message = error instanceof Error ? error.message.slice(0, 200) : "";
+        const rejected = error instanceof Error && "publicTag" in error && error.publicTag === "OrchestrationV2DispatchCommandError";
+        entry.error = !rejected && pending.some((item) => item.sourceMessageId === sourceMessageId)
+          ? `I couldn’t confirm that ${bot.name} got the request. Check the project chat before trying again.`
+          : message || `I couldn’t send the request to ${bot.name}.`;
+      }
+      if (!ended && current()) updateProject(messageId, entry);
+      return { id: messageId };
+    })();
+  };
   return {
     context: {
       project,
@@ -219,6 +285,16 @@ export function mainVoiceChat(
         return notes;
       },
     } : {}),
+    ...(options.searchWeb ? {
+      async searchWeb(query: string, signal?: AbortSignal) {
+        assertCurrent();
+        if (!safeMemoryText(query))
+          return { ok: false as const, error: "I won’t search the web with text that may contain a credential." };
+        const result = await options.searchWeb!(query, signal);
+        assertCurrent();
+        return result;
+      },
+    } : {}),
     observe(entry) { if (current()) call.put(entry); },
     async record(exchange) { assertCurrent(); call.put(exchange); },
     end(interrupted) {
@@ -230,13 +306,11 @@ export function mainVoiceChat(
       if (spokenMainRequest(text)) return null;
       const request = spokenProjectRequest(text);
       if (!request) return null;
-      if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
-      if (direct.has(messageId)) return Promise.resolve({ id: messageId });
-      const registry = chat.store.get("connection");
-      const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
-        chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
-      const bots = available ? chat.actAs?.projectBots() : undefined;
       if (request.kind === "inventory") {
+        const registry = chat.store.get("connection");
+        const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
+          chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
+        const bots = available ? chat.actAs?.projectBots() : undefined;
         const names = bots?.map((bot) => bot.name);
         const answer = !names ? "I can’t see the registered projects on this host right now."
           : !names.length ? "There aren’t any projects registered in Channels."
@@ -245,53 +319,10 @@ export function mainVoiceChat(
             : `The registered projects are ${new Intl.ListFormat("en").format(names)}.`;
         return Promise.resolve({ answer });
       }
-      const find = (normalized: string) => bots?.filter((bot) => [bot.name, bot.projectIdentity?.folder]
-        .some((name) => name && spokenProjectName(name) === normalized)) ?? [];
-      const normalized = spokenProjectName(request.name);
-      const explicitProject = normalized.endsWith(" project");
-      let matches = find(normalized);
-      if (!matches.length && explicitProject)
-        matches = find(normalized.replace(/^the /, "").slice(0, -" project".length));
-      if (matches.length > 1) {
-        const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
-        return Promise.resolve({ answer: folders.length === matches.length && folders.length <= 4
-          ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
-          : "I found more than one project with that name. Which checkout did you mean?" });
-      }
-      const bot = matches[0];
-      const delivery = chat.actAs?.delivery;
-      if (!bot) return explicitProject
-        ? Promise.resolve({ answer: bots ? "I couldn’t match that name to a registered project. What’s it called in Channels?"
-          : "I can’t see the registered projects on this host right now." })
-        : null;
-      if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
-      return (async () => {
-        const assertAllowed = () => assertHandoffAllowed(mayDispatch);
-        try {
-          assertAllowed();
-        } catch (error) {
-          return { answer: error instanceof Error ? error.message : "I couldn’t send that to the project." };
-        }
-        const sourceMessageId = `project-bot:${messageId}:${bot.id}`;
-        const entry: { text: string; error?: string } = { text };
-        direct.set(messageId, entry);
-        call.put({ id: messageId, caller: text, status: "Project delivery not yet confirmed." });
-        try {
-          await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
-            fromTot: true, projectConversation: true, voiceReadback: true, mayDispatch: assertAllowed,
-          });
-          if (!handoffs(messageId).length) entry.error = `I couldn’t confirm that ${bot.name} got the request.`;
-        } catch (error) {
-          const pending = chat.store.get<{ sourceMessageId?: string }[]>(`act-as-pending:${bot.id}`) ?? [];
-          const message = error instanceof Error ? error.message.slice(0, 200) : "";
-          const rejected = error instanceof Error && "publicTag" in error && error.publicTag === "OrchestrationV2DispatchCommandError";
-          entry.error = !rejected && pending.some((item) => item.sourceMessageId === sourceMessageId)
-            ? `I couldn’t confirm that ${bot.name} got the request. Check the project chat before trying again.`
-            : message || `I couldn’t send the request to ${bot.name}.`;
-        }
-        if (!ended && current()) updateProject(messageId, entry);
-        return { id: messageId };
-      })();
+      return dispatchProjectHandoff(request.name, text, messageId, mayDispatch, false);
+    },
+    projectDelegate(projectName, text, messageId, mayDispatch) {
+      return dispatchProjectHandoff(projectName, text, messageId, mayDispatch, true)!;
     },
     async runningWork(projectName) {
       assertCurrent();
