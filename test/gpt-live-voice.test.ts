@@ -14,8 +14,8 @@ import { ProjectWorkFeed, type ProjectWorkSnapshot } from "../src/chat/project-w
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
+import { backchannel } from "../src/voice/spoken-input.ts";
 import {
-  backchannel,
   GPT_LIVE_MODEL,
   GPT_LIVE_VOICE,
   gptLiveModel,
@@ -1167,11 +1167,13 @@ test("a delayed speaker echo across a playback gap is not a new caller turn", as
   h.tot("Then share it with the team.", 900, 1_400);
   h.audio(500);
   await until(() => h.inbox.binaries() === 2, "reply resumes after the gap");
-  h.client.send(JSON.stringify({ type: "end" }));
-  await until(() => h.inbox.of("ended")[0], "ended");
   assert.deepEqual(h.chat.records, []);
   assert.equal(h.inbox.of("transcript-lines").flatMap(({ lines }) => lines)
     .some((line) => line.speaker === "you"), false);
+  h.advance(900);
+  h.caller("Save the report", 1_600, 1_800);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Save the report",
+    "the caller can repeat those words once playback is over");
 });
 
 test("a voice status question checks live work even if GPT-Live first tries to answer from chat", async (t) => {

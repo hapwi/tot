@@ -656,6 +656,29 @@ test("iPhone Realtime keeps playing through noise and echo, then yields to actua
   assert.equal(words, "Wait, check the logs before the next build.");
 });
 
+test("Realtime holds a ready reply through the pause between commit and transcription", async (t) => {
+  const h = await harness({ acknowledgeMs: 5_000 });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  send({ type: "input_audio_buffer.committed", item_id: "first" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "first", transcript: "How did the build go?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "initial question");
+  const item_id = "follow-up";
+  send({ type: "input_audio_buffer.speech_started", item_id });
+  await inbox.event("state", (event) => event.phase === "hearing");
+  send({ type: "input_audio_buffer.speech_stopped", item_id });
+  send({ type: "input_audio_buffer.committed", item_id });
+  h.chat.set(id!, { status: "completed", messages: [{ text: "The build is ready.", done: true }] });
+  assert.equal(await Promise.race([
+    upstream.inbox.event("response.create").then(() => "spoke"),
+    settle().then(() => "held"),
+  ]), "held");
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "And what about the tests?" });
+  await upstream.inbox.event("response.create");
+  const [words] = await inbox.until(() => h.chat.submits[1], "follow-up transcribed before playback");
+  assert.equal(words, "And what about the tests?");
+});
+
 const speeches = (upstream: { inbox: Inbox }) =>
   upstream.inbox.json().filter((event) => event.type === "response.create");
 const spokenText = (event: { response: { input: { content: { text: string }[] }[] } }) =>
