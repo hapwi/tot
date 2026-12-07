@@ -1571,7 +1571,7 @@ const server = createServer(async (req, res) => {
           size += part.length;
           if (size > limit)
             throw new Error(
-              "This attachment exceeds T3’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.",
+              "This attachment exceeds Tot’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.",
             );
           buffers.push(part);
         }
@@ -1615,6 +1615,13 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
+      if (url.pathname === "/api/persona-chat/read") {
+        const { environmentId, threadId, messageId } = input;
+        if (typeof environmentId !== "string" || typeof threadId !== "string" ||
+            typeof messageId !== "string" || threadId.length > 512 || messageId.length > 512)
+          return json(res, 400, { error: "Choose the exact conversation and reply." });
+        return json(res, 200, { read: personaThreads.markReplyRead(environmentId, threadId, messageId) });
+      }
       if (url.pathname === "/api/in-flight") {
         const { action, id, revision, environmentId } = input;
         if ((action !== "dismiss" && action !== "prepare-retry") ||
@@ -2982,7 +2989,16 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/native-control") {
-        const result = await controlProjectWorker(chatProvider, input, undefined, undefined, undefined, {
+        const composerSend = input.action === "follow-up" && input.runId === undefined;
+        const assertWorkerAccess = () => {
+          if (!access.device) return;
+          const device = pairing.devices().find((row) => row.deviceId === access.device!.deviceId);
+          if (!pairing.active(device) || device.tokenHash !== access.device.tokenHash ||
+              !device.scopes.includes("agents:operate") ||
+              (composerSend && !device.scopes.includes("chat:write")))
+            throw new Error("This device no longer has access to send to or operate this worker.");
+        };
+        const result = await controlProjectWorker(chatProvider, input, assertWorkerAccess, undefined, undefined, {
           deviceId: access.device?.deviceId ?? null,
         });
         if (input.action !== "read" && input.action !== "list") agentsCache = null;

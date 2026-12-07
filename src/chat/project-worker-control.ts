@@ -195,8 +195,15 @@ export async function controlProjectWorker(
   authorizeChange?: (exactRun: boolean) => Promise<string | undefined>,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
-  const { action, threadId, runId } = input;
+  const { action, threadId, runId: requestedRunId } = input;
   const photoIds = input.photos;
+  const composerSend = action === "follow-up" && requestedRunId === undefined &&
+    clientAccess !== undefined && photoIds === undefined && input.modelSelection === undefined &&
+    (input.mode === undefined || input.mode === "auto");
+  if (composerSend && (typeof input.message !== "string" || !input.message.trim() ||
+      input.message.length > 20_000 || typeof input.clientRequestId !== "string" ||
+      !/^[a-zA-Z0-9-]{16,80}$/.test(input.clientRequestId)))
+    throw new Error("Write a message for this worker thread.");
   if (photoIds !== undefined && (
     !clientAccess || action !== "follow-up" || input.mode !== "steer" ||
     input.modelSelection !== undefined || !Array.isArray(photoIds) || !photoIds.length
@@ -216,7 +223,7 @@ export async function controlProjectWorker(
     if (
       chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
       rpc.runtime().environmentId !== environmentId ||
-      ((exactControl || input.environmentId != null) && input.environmentId !== environmentId)
+      ((exactControl || composerSend || input.environmentId != null) && input.environmentId !== environmentId)
     )
       throw new Error("Choose a worker on the current Tot host.");
   };
@@ -260,11 +267,12 @@ export async function controlProjectWorker(
   current();
   const { thread, runs } = projection;
   const activeRun = runs.findLast((item) => item.status !== "queued" && !terminalRunStatuses.has(item.status));
-  const exactRead = action === "read" && typeof runId === "string";
+  const exactRead = action === "read" && typeof requestedRunId === "string";
   const latest = activeRun ??
     runs.findLast((item) => item.status !== "queued" && !(item.status === "cancelled" && item.queueHeld)) ??
     runs.at(-1);
-  const run = exactRead ? runs.find((item) => item.id === runId) : latest;
+  const run = exactRead ? runs.find((item) => item.id === requestedRunId) : latest;
+  const runId = composerSend ? latest?.id : requestedRunId;
   const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
   const inspectSettled = Boolean(botThreadId && (exactRead || (action === "resume" && run?.id === runId)));
   const target = { environmentId, threadId };
@@ -307,6 +315,11 @@ export async function controlProjectWorker(
     ...target,
     runId: run.id,
     supportsExactControl: !settled && latest?.id === run.id,
+    canSend: !settled && !stop && !owner.stopped && !continuationGate(store, owner.originId) &&
+      !(owner.taskId && continuationGate(store, owner.taskId)) &&
+      !interrupted && !queue.some((item) => item.held) &&
+      (active || (run.status !== "queued" && queue.length === 0)) &&
+      !projection.runtimeRequests.some((request) => request.status === "pending"),
     ...(settled ? { settled: true } : {}),
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
@@ -427,7 +440,7 @@ export async function controlProjectWorker(
 
   const commandKey = createHash("sha256")
     .update(JSON.stringify([
-      environmentId, threadId, runId,
+      environmentId, threadId, composerSend ? null : runId,
       input.clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
     ]))
     .digest("hex");
@@ -442,6 +455,7 @@ export async function controlProjectWorker(
     throw new Error("Choose auto, steer or restart for this follow-up.");
   const request = JSON.stringify([
     input.message, input.modelSelection, deliveryMode,
+    ...(composerSend ? [session.id, session.epoch, clientAccess!.deviceId] : []),
     ...(photoIds === undefined ? [] : [session.id, session.epoch, clientAccess!.deviceId, photoIds]),
   ]);
   const followupCommand = `tot-worker-follow-up:${commandKey}`;
@@ -681,6 +695,9 @@ export async function controlProjectWorker(
     workerOwner(chat, environmentId, thread, runId, botThreadId)?.stopped !== false
   )) throw new Error("The worker pause changed before it could continue.");
   const commandId = action === "resume" ? `tot-worker-resume:${commandKey}` : followupCommand;
+  if (composerSend && !intake) store.set(intakeKey, {
+    identity: request, threadId, environmentId, clientRequestId: input.clientRequestId as string,
+  });
   if (action === "follow-up" && deliveryMode === "steer" && requestedModel && changesActiveModel)
     throw new Error("Steering keeps the active model. Use a handoff to apply the new selection now.");
   const handoff = modelOnlyHandoff ||

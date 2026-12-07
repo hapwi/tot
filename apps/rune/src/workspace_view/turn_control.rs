@@ -48,6 +48,8 @@ pub(crate) struct WorkerDetail {
     #[serde(default)]
     supports_exact_control: bool,
     #[serde(default)]
+    can_send: bool,
+    #[serde(default)]
     queue: Vec<QueuedRun>,
     missing_worktree: Option<String>,
 }
@@ -417,6 +419,11 @@ pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
                 }
             }),
     )
+}
+
+pub(crate) fn worker_reply_target(s: &State) -> Option<(&str, &str)> {
+    let detail = s.turn_control.detail(s)?;
+    detail.can_send.then_some((&detail.thread_id, &detail.environment_id))
 }
 
 /// The composer's send button while a turn runs and the draft is empty: the same 44pt slot and

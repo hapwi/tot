@@ -4,7 +4,7 @@ struct ComposerActivity {
     enum Reply: String {
         case working = "Working"
         case starting = "Starting response"
-        case queued = "Queued on host"
+        case queued = "Queued"
         case unconfirmed = "Delivery unconfirmed"
     }
     enum Work {

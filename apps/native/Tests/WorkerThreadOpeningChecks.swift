@@ -245,6 +245,17 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
                                              position: 2, workerOrder: 3, workerProgress: true,
                                              workerContext: .init(preview: "src/worker.ts", detail: "Read", inputHidden: nil, command: nil, thought: nil, outcome: nil))
         precondition(WorkerTranscript.label(readItem) == "File read · src/worker.ts")
+        let summary = WorkerTranscript.Item(itemId: "reasoning", type: "reasoning", title: "Reasoning summary",
+                                            text: nil, status: "completed", createdBy: "agent", creationSource: "provider",
+                                            runId: "r1", position: 2, workerOrder: 3, workerProgress: true,
+                                            workerContext: .init(preview: "Check delivery", detail: nil, inputHidden: nil,
+                                                                 command: nil, thought: "summary", outcome: nil))
+        let summaryRows = WorkerTranscript.rows([msg1, act1, summary, msg2], runs: [], activeRunId: nil)
+        guard case .turn(_, let activity, _, _, _) = summaryRows[1] else {
+            preconditionFailure("Provider reasoning was omitted from the worker activity group.")
+        }
+        precondition(activity.map(\.id) == ["a1", "reasoning"])
+
         let detailJSON = Data(#"{"inputLabel":"Command","input":"git show --stat","label":"Output","state":"visible","text":"1 file changed"}"#.utf8)
         let decodedDetail = try JSONDecoder().decode(WorkerTranscript.WorkerDetail.self, from: detailJSON)
         precondition(decodedDetail.inputLabel == "Command" && decodedDetail.input == "git show --stat" && decodedDetail.text == "1 file changed")

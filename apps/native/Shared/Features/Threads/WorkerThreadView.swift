@@ -24,6 +24,11 @@ struct WorkerThreadView: View {
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     var onLatestRow: ((String?) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
+    @State private var workerDraft = ""
+    @State private var workerSendAttempt: WorkerTranscript.Echo?
+    @State private var workerEchoes: [WorkerTranscript.Echo] = []
+    @State private var sendingWorkerReply = false
+    @State private var workerSendError: String?
     private enum QuestionLookup: Equatable {
         case checking, noQuestion, unavailable
     }
@@ -60,6 +65,7 @@ struct WorkerThreadView: View {
     @State private var activityDetails: [String: WorkerTranscript.WorkerDetail] = [:]
     @State private var loadingDetails: Set<String> = []
     @State private var loadingActivity = false
+    @State private var activityRefreshPending = false
 
     private var isWorkerMessagesFirst: Bool {
         channel == nil && !WorkerThreadCache.isProjectConversation(worker)
@@ -83,6 +89,23 @@ struct WorkerThreadView: View {
     private var agent: Agent? {
         store.agents.first { $0.threadId == worker.threadId && $0.environmentId == worker.environmentId }
     }
+    private var canReplyToWorker: Bool {
+        channel == nil && fresh && !historyAccessLost && requests.isEmpty &&
+        worker.environmentId == store.personaEnvironment &&
+        store.connection?.scopes.contains("chat:write") == true &&
+        agent.map { store.canControl($0) && $0.stopMode == nil && $0.resumable != true } == true
+    }
+
+    private var visibleUnreadReply: String? {
+        guard fresh, scenePhase == .active, !userScrolling, (atEnd || latestReadable),
+              let reply = store.unreadPersonaReply(in: worker),
+              rows.contains(where: { row in
+                  if case .message(let item) = row { return item.messageId == reply && !item.running }
+                  return false
+              }) else { return nil }
+        return reply
+    }
+
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
     private var requests: [DockedRequest] {
@@ -185,9 +208,16 @@ struct WorkerThreadView: View {
         }, initial: true) { _, ids in
             if let ids { newReplies.observe(ids) }
         }
+        .task(id: visibleUnreadReply) {
+            guard let messageId = visibleUnreadReply, let api = store.api,
+                  let environmentId = worker.environmentId else { return }
+            try? await api.post("/api/persona-chat/read", [
+                "environmentId": environmentId, "threadId": worker.threadId, "messageId": messageId,
+            ])
+        }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onChange(of: rows.last?.id, initial: true) { _, id in onLatestRow?(id) }
-        .onChange(of: outgoing.last?.id) { _, id in
+        .onChange(of: (outgoing + workerEchoes).last?.id) { _, id in
             if id != nil { following = true; position.scrollTo(edge: .bottom) }
         }
         // A work-status update must not cancel the first read during navigation.
@@ -214,17 +244,18 @@ struct WorkerThreadView: View {
             )
             defer { feed.stop() }
             for await update in feed.updates {
+                let wasUpdating = activelyUpdating || activityItems.contains(where: \.running)
                 if case .history(let page, let reset) = update, store.api === api {
                     if reading {
                         await reconcileUpdate(from: api, delivered: page, reset: reset)
                     }
                     else { await read(delivered: page, reset: reset) }
-                    if usesWorkerProgress && (workerIsWorking || activelyUpdating) {
+                    if usesWorkerProgress && (wasUpdating || activelyUpdating) {
                         Task { await loadWorkerActivity(api: api) }
                     }
                 } else if case .reload(let reset) = update {
                     await reconcileUpdate(from: api, reset: reset)
-                    if usesWorkerProgress && (workerIsWorking || activelyUpdating) {
+                    if usesWorkerProgress && (wasUpdating || activelyUpdating) {
                         Task { await loadWorkerActivity(api: api) }
                     }
                 }
@@ -258,9 +289,9 @@ struct WorkerThreadView: View {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let itemsMatch = incoming.items.allSatisfy { item in
             guard let existing = byID[item.id] else { return false }
-            return existing.position == item.position &&
-                existing.status == item.status &&
-                (existing.text == item.text || (item.nextTextOffset != nil && (existing.text?.hasPrefix(item.text ?? "") ?? false)))
+            var incoming = item
+            incoming.preserveContent(from: existing)
+            return incoming == existing
         }
         guard itemsMatch else { return false }
         if incomingLast < currentLast { return true }
@@ -282,7 +313,7 @@ struct WorkerThreadView: View {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    let visible = WorkerTranscript.insertEchoes(outgoing, in: Array(rows[start...]), items: items)
+                    let visible = WorkerTranscript.insertEchoes(outgoing + workerEchoes, in: Array(rows[start...]), items: items)
                     ForEach(visible) { row in
                         transcriptRow(row)
                     }
@@ -421,6 +452,27 @@ struct WorkerThreadView: View {
                     .frame(maxWidth: 720).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.bottom, 8)
             }
+            if canReplyToWorker || !workerDraft.isEmpty || sendingWorkerReply {
+                if let workerSendError {
+                    Text(workerSendError).font(.tot(.caption)).foregroundStyle(theme.destructive)
+                        .padding(.horizontal, 16)
+                }
+                HStack(alignment: .bottom, spacing: 10) {
+                    TextField("Message worker", text: $workerDraft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .disabled(sendingWorkerReply)
+                    Button("Send to worker", systemImage: "arrow.up.circle.fill") {
+                        Task { await sendWorkerReply() }
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .disabled(!canReplyToWorker || sendingWorkerReply ||
+                              workerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(12)
+                .background(theme.card, in: .rect(cornerRadius: 14))
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             if let error {
                 HStack(alignment: .firstTextBaseline) {
                     Text(error).foregroundStyle(theme.destructive).lineLimit(4)
@@ -432,6 +484,39 @@ struct WorkerThreadView: View {
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
+        }
+    }
+
+    private func sendWorkerReply() async {
+        let text = workerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canReplyToWorker, !sendingWorkerReply, !text.isEmpty,
+              let environmentId = worker.environmentId, let api = store.api else { return }
+        let attempt = workerSendAttempt.flatMap { $0.text == text ? $0 : nil } ??
+            WorkerTranscript.Echo(id: UUID().uuidString, text: text, photos: [],
+                                  afterItem: rows.last?.id, afterPending: workerEchoes.last?.id)
+        workerSendAttempt = attempt
+        workerSendError = nil
+        sendingWorkerReply = true
+        workerEchoes.append(attempt)
+        workerDraft = ""
+        defer { sendingWorkerReply = false }
+        do {
+            struct Receipt: Decodable, Sendable { let threadId: String; let messageId: String }
+            let receipt: Receipt = try await api.postResult("/api/agent/native-control", [
+                "action": "follow-up", "threadId": worker.threadId, "environmentId": environmentId,
+                "message": text, "clientRequestId": attempt.id,
+            ])
+            guard store.api === api else { return }
+            guard receipt.threadId == worker.threadId else {
+                throw TotError.message("Tot did not confirm this worker message.")
+            }
+            workerSendAttempt = nil
+            await reconcileUpdate(from: api)
+        } catch {
+            guard store.api === api else { return }
+            workerEchoes.removeAll { $0.id == attempt.id }
+            workerDraft = text
+            workerSendError = error.localizedDescription
         }
     }
 
@@ -693,6 +778,8 @@ struct WorkerThreadView: View {
                             ProgressView().controlSize(.mini)
                             Text("Loading details…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                         }
+                    } else if !text.isEmpty && fetched?.state == "unavailable" {
+                        Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     } else if let fetched {
                         let note = switch fetched.state {
                         case "hidden": isCommand ? "Output hidden" : "Tool payload hidden"
@@ -849,9 +936,21 @@ struct WorkerThreadView: View {
     }
 
     private func loadWorkerActivity(api: BackendClient) async {
-        guard usesWorkerProgress, !loadingActivity, store.api === api else { return }
+        guard usesWorkerProgress, store.api === api else { return }
+        if loadingActivity {
+            activityRefreshPending = true
+            return
+        }
         loadingActivity = true
-        defer { loadingActivity = false }
+        defer {
+            loadingActivity = false
+            if activityRefreshPending {
+                activityRefreshPending = false
+                if !Task.isCancelled, !historyAccessLost {
+                    Task { await loadWorkerActivity(api: api) }
+                }
+            }
+        }
         do {
             let activityPage = try await WorkerThreadCache.readWorkerActivity(worker, api: api)
             guard !Task.isCancelled, store.api === api, !historyAccessLost else { return }
@@ -889,6 +988,10 @@ struct WorkerThreadView: View {
     }
 
     private func rebuildRows() {
+        if !workerEchoes.isEmpty {
+            let received = Set(items.compactMap(\.clientRequestId))
+            workerEchoes.removeAll { received.contains($0.id) }
+        }
         let merged = usesWorkerProgress
             ? WorkerTranscript.mergeWorkerActivity(messages: items, activity: activityItems)
             : items

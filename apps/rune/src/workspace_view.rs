@@ -309,7 +309,12 @@ fn persona_row(
         row = row.child(if in_flight { status_pill(s, status, c) }
             else { activity::status_slot(&s.activity, status, 13., 16., c).label(status) });
     } else {
-        row = row.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
+        let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
+        let state = side.or(primary);
+        if !state.is_some_and(|t| t.unread == Some(false)) {
+            row = row.children(unread_dot(s, side.map_or(&p.id, |t| &t.thread_id),
+                side.map_or(p.latest_reply_id.as_deref(), |t| t.latest_reply_id.as_deref()), c));
+        }
     }
     if !in_flight {
         row = row.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
@@ -869,7 +874,14 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .on_press(State::open_personas)
         .child(rail_mark(glyph(&icons::PERSONAS, 17., foreground)))
         .child(label("Personas", if s.show_personas { NAV } else { NAV_ITEM }, foreground).grow(1.));
-    if s.catalog.personas.iter().any(|p| unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c).is_some()) {
+    if s.catalog.personas.iter().any(|p| {
+        let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
+        (!primary.is_some_and(|t| t.unread == Some(false)) &&
+            unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c).is_some()) ||
+            p.threads.iter().any(|t| t.unread == Some(true) &&
+                Some(t.thread_id.as_str()) != p.thread_id.as_deref() &&
+                unread_dot(s, &t.thread_id, t.latest_reply_id.as_deref(), c).is_some())
+    }) {
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
@@ -1288,7 +1300,11 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         empty_state(c, &icons::PERSONAS, "No saved personas yet")
     } else {
         list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-            .children(s.catalog.personas.iter().map(|p| persona_row(s, p, c, 48., false, None)))
+            .children(s.catalog.personas.iter().flat_map(|p| {
+                std::iter::once(persona_row(s, p, c, 48., false, None))
+                    .chain(p.threads.iter().filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref())
+                        .map(|t| el().pl(20.).child(persona_row(s, p, c, 44., false, Some(t)))))
+            }))
     };
     panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
         .child(header)
@@ -3162,7 +3178,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
+    if (!in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()))
+        || turn_control::worker_reply_target(s).is_some() {
         if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);

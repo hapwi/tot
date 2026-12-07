@@ -4229,6 +4229,40 @@ test("missing worktree recovery requires the user and preserves worker holds and
   });
 });
 
+test("a composer message targets the worker thread and a retry survives its run changing", async (t) => {
+  const f = fixture(t);
+  const threadId = "composer-worker";
+  const first = nativeRun("first", threadId, "running");
+  const worker = nativeProjection({ thread: nativeThread(threadId), runs: [first] });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id,
+    projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
+  const input = { action: "follow-up", threadId, environmentId: "native",
+    message: "Check the mobile layout too.", clientRequestId: "worker-composer-fixture" };
+  const send = (value: unknown = input, deviceId = "device") =>
+    controlProjectWorker(f.chat, value, undefined, undefined, undefined, { deviceId });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  const dispatches: string[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, body: any) => {
+    if (method !== "orchestration.sendToThread") return request(method as never, body as never);
+    assert.deepEqual([body.threadId, body.projectId, body.mode, body.text, body.targetRunId],
+      [threadId, "project", "auto", input.message, undefined]);
+    dispatches.push(body.messageId);
+    return { threadId, messageId: body.messageId, runId: first.id, status: "running", delivery: "steered" };
+  });
+  await assert.rejects(send({ ...input, environmentId: "other" }), /current Tot host/);
+  const accepted = await send();
+  first.status = "completed";
+  worker.runs.push(nativeRun("second", threadId, "running"));
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: "second",
+    projectId: "project", originId: "input", route: "worker", dispatch: "next" });
+  assert.deepEqual(await send(), accepted);
+  await assert.rejects(send(input, "different-device"), /different message/);
+  assert.ok("messageId" in accepted);
+  assert.deepEqual(dispatches, [accepted.messageId]);
+  assert.equal(f.store.get(`worker-attachment-intake:${dispatches[0]}`)?.clientRequestId, input.clientRequestId);
+});
+
 test("worker attachment follow-ups bind ordered file-only input to the exact device and run across retry", async (t) => {
   const f = fixture(t);
   const threadId = "attachment-worker";

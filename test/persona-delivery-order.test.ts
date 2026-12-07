@@ -249,7 +249,7 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.equal(f.messages[0]?.deliveryIntent, "auto");
   assert.deepEqual(f.messages[0]?.dispatchMode, { type: "start_immediately" });
   const assignment = JSON.stringify(f.messages[0]?.context);
-  assert.match(assignment, /Use this roster when it answers the question/);
+  assert.doesNotMatch(assignment, /Project activity at dispatch/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
   assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
@@ -1643,6 +1643,7 @@ test("persona delivery receipts require the exact recipient and source conversat
   await f.threads.send("reviewer", "Review this", "original");
   assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "host"), true);
   assert.equal(await f.threads.deliveryAccepted("someone-else", "original", "thread", "host"), false);
+  await assert.rejects(f.threads.send("someone-else", "Review this", "original"), /different conversation/);
   assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "other", "host"), false);
   assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "other"), false);
   f.projection.messages.length = 0;

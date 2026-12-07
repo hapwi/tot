@@ -745,7 +745,10 @@ impl State {
                 Some((id, channel.latest_reply_id.as_deref()?))
             }
             Page::Persona { id, thread: None } => Some((id, self.persona(id)?.latest_reply_id.as_deref()?)),
-            Page::Persona { thread: Some(_), .. } => None,
+            Page::Persona { id, thread: Some(thread) } => {
+                let state = self.persona(id)?.threads.iter().find(|item| &item.thread_id == thread)?;
+                Some((thread, state.latest_reply_id.as_deref()?))
+            }
             Page::Worker { .. } | Page::WorkerReference { .. } => None,
         }
     }
@@ -975,6 +978,21 @@ impl State {
         true
     }
 
+    fn post_persona_read(&self, reply: &str) {
+        let threads = match &self.page {
+            Page::Persona { id, .. } => self.persona(id).map(|p| p.threads.as_slice()),
+            Page::Project(id) => self.catalog.project_bots.iter().find(|p| &p.id == id).map(|p| p.threads.as_slice()),
+            _ => None,
+        };
+        let Some(threads) = threads else { return; };
+        let Some(thread) = threads.iter().find(|t| t.unread == Some(true) && t.latest_reply_id.as_deref() == Some(reply)) else { return; };
+        let Some(environment) = self.catalog.environment_id.clone() else { return; };
+        let (host, thread, reply) = (self.host.clone(), thread.thread_id.clone(), reply.to_owned());
+        let _ = std::thread::Builder::new().name("tot-reply-read".into()).spawn(move || {
+            let _ = host.mark_persona_reply_read(&thread, &environment, &reply);
+        });
+    }
+
     fn mark_visible_reply_read(&mut self) -> bool {
         if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible
             || self.away_from_latest || !self.transcript_shown() || !self.history_loaded
@@ -998,6 +1016,7 @@ impl State {
             }
         }
         let (key, last) = (key.into_owned(), last.to_owned());
+        self.post_persona_read(&last);
         if let Some(store) = &self.read_receipt_store {
             match store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last) {
                 Ok(Some(receipts)) => { self.read_receipts = receipts; return true; }
@@ -1451,7 +1470,9 @@ impl State {
         self.retry_entry(None)
     }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
-        if self.page.is_worker() { return false; }
+        if self.page.is_worker() && workspace_view::turn_control::worker_reply_target(self).is_none() {
+            return false;
+        }
         let direct = self.outbox.entries(&self.page).iter()
             .find(|entry| entry.is_failed() && id.is_none_or(|wanted| entry.id == wanted))
             .filter(|entry| matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_)))
@@ -1504,7 +1525,7 @@ impl State {
             .map(|note| (page, note));
     }
     fn deliver(&mut self, mut text: String) -> bool {
-        if self.page.is_worker() || !self.can_chat { return false; }
+        if !self.can_chat { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {
@@ -1535,6 +1556,12 @@ impl State {
                 outbox::DeliveryTarget::Project(id.clone())
             }
             Page::Persona { id, thread } if self.persona(id).is_some() => outbox::DeliveryTarget::Persona { id: id.clone(), thread: thread.clone() },
+            Page::Worker { .. } => {
+                let Some((thread, environment)) = workspace_view::turn_control::worker_reply_target(self) else {
+                    return false;
+                };
+                outbox::DeliveryTarget::Worker { thread: thread.to_owned(), environment: environment.to_owned() }
+            }
             _ => return false,
         };
         let files = if with_files {
