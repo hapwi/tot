@@ -613,10 +613,13 @@ test("exact published release notes do not include drafts, mismatched tags or bu
     return Response.json(release);
   });
   const releases = new DesktopReleases("/unused/voice-notes");
-  assert.equal(await releases.publishedNotes("2.1.3"), "### Desktop\n\n- Faster history.");
+  const published = { version: "2.1.3", notes: "### Desktop\n\n- Faster history." };
+  assert.deepEqual(await releases.publishedNotes("2.1.3"), published);
+  assert.deepEqual(await releases.publishedNotes("latest"), published);
   assert.equal(await releases.publishedNotes("2.1.4"), null);
   release.draft = true;
   assert.equal(await releases.publishedNotes("2.1.3"), null);
+  assert.equal(await releases.publishedNotes("latest"), null);
   assert.equal(await releases.publishedNotes("../latest"), null);
-  assert.deepEqual(requests.map((url) => new URL(url).pathname.split("/").at(-1)), ["v2.1.3", "v2.1.4", "v2.1.3"]);
+  assert.deepEqual(requests.map((url) => new URL(url).pathname.split("/").at(-1)), ["v2.1.3", "latest", "v2.1.4", "v2.1.3", "latest"]);
 });

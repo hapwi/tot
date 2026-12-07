@@ -1487,11 +1487,11 @@ const server = createServer(async (req, res) => {
               ownerKnown: Boolean(identity.caller),
               projectId,
               async releaseNotes(version) {
-                const notes = await desktopReleases.publishedNotes(version);
-                if (!notes) return null;
-                const units = speechUnits(notes.replace(/^#{1,6}\s+.*$/gm, ""), true);
+                const release = await desktopReleases.publishedNotes(version);
+                if (!release) return null;
+                const units = speechUnits(release.notes.replace(/^#{1,6}\s+.*$/gm, ""), true);
                 const spoken = units.filter((unit) => safeMemoryText(unit)).slice(0, 3).join(" ");
-                return spoken ? spoken.slice(0, 700) : null;
+                return `Tot ${release.version}, from its published GitHub release. ${spoken ? spoken.slice(0, 700) : "There are no readable release notes."}`;
               },
               searchWeb: openAIVoiceWebSearch(() => voiceKey.read()?.key, pairing.instanceId),
             })

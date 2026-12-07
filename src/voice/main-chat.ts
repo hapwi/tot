@@ -27,6 +27,16 @@ import { referencesCallTopic, spokenMainRequest, spokenProjectName, spokenProjec
 import { speakOpenTasks, TASKS_UNAVAILABLE, voiceContextText, voiceProjectContext } from "./session-context.ts";
 import type { ProjectWorkView } from "../chat/project-work-feed.ts";
 
+const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+function projectReadQuery(name: string) {
+  const words = name.split(" ");
+  let suffix = words.length;
+  while (suffix > 0 && digitWords.includes(words[suffix - 1]!)) suffix--;
+  if (suffix === 0 || words.length - suffix < 2) return name;
+  return `${words.slice(0, suffix).join(" ")} ${words.slice(suffix).map((word) => digitWords.indexOf(word)).join("")}`;
+}
+
 export function mainVoiceChat(
   chat: T3ChatCoordinator,
   threads: VoiceCallThreads,
@@ -71,9 +81,10 @@ export function mainVoiceChat(
       (row) => !isScratchWorkspace(row.workspaceRoot) && projectAuthorized(chat.store, row.id, environmentId),
     );
   };
-  const projectAliasList = (info: { name?: string; folder?: string; repository?: string }) => {
+  const projectAliasList = (info: { name?: string; folder?: string; repository?: string }, readOnly = false) => {
     const repoParts = info.repository?.split("/").filter(Boolean) ?? [];
-    return [info.name, info.folder, repoParts.at(-1), repoParts.slice(-2).join(" ")]
+    const totApp = readOnly && info.repository === "github.com/hapwi/tot" ? ["Tot app", "main Tot app"] : [];
+    return [info.name, info.folder, repoParts.at(-1), repoParts.slice(-2).join(" "), ...totApp]
       .filter((value): value is string => Boolean(value && value.trim()));
   };
   const stripProjectAffixes = (value: string) =>
@@ -86,18 +97,21 @@ export function mainVoiceChat(
     describe: (item: T) => { name: string; folder?: string; repository?: string },
     rawQuery: string,
     activeItem?: T | null,
+    readOnly = false,
   ): { exact: T[]; close: { item: T; name: string }[] } => {
     if (/^(?:this|the current|current|active) project$/iu.test(rawQuery.trim()) && activeItem)
       return { exact: [activeItem], close: [] };
     const normalized = spokenProjectName(rawQuery);
     const stripped = stripProjectAffixes(rawQuery);
     const compact = stripped.replaceAll(" ", "");
+    const digitQuery = readOnly ? projectReadQuery(stripped) : stripped;
     const exact = items.filter((item) => {
-      const aliases = projectAliasList(describe(item)).map(spokenProjectName).filter(Boolean);
+      const aliases = projectAliasList(describe(item), readOnly).map(spokenProjectName).filter(Boolean);
       return aliases.some(
         (alias) =>
           alias === normalized ||
           (stripped && alias === stripped) ||
+          (digitQuery !== stripped && alias === digitQuery) ||
           (compact.length >= 5 && alias.replaceAll(" ", "") === compact),
       );
     });
@@ -107,7 +121,7 @@ export function mainVoiceChat(
     const close = items
       .flatMap((item) => {
         const info = describe(item);
-        const aliases = projectAliasList(info).map(spokenProjectName).filter(Boolean);
+        const aliases = projectAliasList(info, readOnly).map(spokenProjectName).filter(Boolean);
         const matched = aliases.some((alias) => {
           const aliasTokens = alias.split(" ").filter(Boolean);
           return (
@@ -128,17 +142,17 @@ export function mainVoiceChat(
   const projectId = options.projectId;
   const registeredProject = registeredProjects()?.find((project) => project.id === projectId);
   const project = registeredProject ? voiceProjectContext(registeredProject) : null;
-  const taskScope = () => {
+  const taskScope = (targetId = projectId) => {
     const registered = registeredProjects();
-    if (!registered || (projectId && !registered.some((row) => row.id === projectId))) return null;
-    return new Set(projectId ? [projectId] : registered.map((row) => row.id));
+    if (!registered || (targetId && !registered.some((row) => row.id === targetId))) return null;
+    return new Set(targetId ? [targetId] : registered.map((row) => row.id));
   };
-  const openTasks = (view: ProjectWorkView | null | undefined) => {
-    const ids = taskScope();
+  const openTasks = (view: ProjectWorkView | null | undefined, targetId = projectId) => {
+    const ids = taskScope(targetId);
     if (!view?.live || !ids) return null;
     const visible = new Set(view.snapshot.projects.filter((row) => !row.deletedAt).map((row) => row.id));
     if ([...ids].some((id) => !visible.has(id))) return null;
-    const work = activeProjectWork(chat.store, view.snapshot, projectId).filter((row) => ids.has(row.projectId));
+    const work = activeProjectWork(chat.store, view.snapshot, targetId).filter((row) => ids.has(row.projectId));
     return {
       observedAt: view.observedAt,
       titles: work.slice(0, 4).flatMap((row) => voiceContextText(row.title, 120) ?? []),
@@ -330,6 +344,7 @@ export function mainVoiceChat(
     messageId: string,
     mayDispatch: () => boolean,
     explicitProject: boolean,
+    matchingPersona?: string,
   ): Promise<{ id: string } | { answer: string; saved?: true }> | null => {
     if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
     if (direct.has(messageId)) return Promise.resolve({ id: messageId });
@@ -364,6 +379,9 @@ export function mainVoiceChat(
       ? Promise.resolve({ answer: bots ? formatProjectNotFound(projectName, matched.close)
         : "I can’t see the registered projects on this host right now." })
       : null;
+    if (matchingPersona) return Promise.resolve({
+      answer: `I found both a registered project and a persona named ${matchingPersona}. Did you mean the project or the persona?`,
+    });
     if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
     // Enforce the same self-source app-control and named-project conflict rules as text chat's tot_act_as.
     if (bot.selfSource && appControlTools(text)) {
@@ -438,7 +456,8 @@ export function mainVoiceChat(
   ): { ok: true; project: NonNullable<ReturnType<typeof registeredProjects>>[number] | null } | { ok: false; error: string } => {
     const registered = registeredProjects();
     if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
-    if (!projectName?.trim()) return { ok: true, project: registeredProject ?? null };
+    const activeProject = registered.find((row) => row.id === projectId);
+    if (!projectName?.trim()) return { ok: true, project: activeProject ?? null };
     const matched = matchNamedProjects(
       registered,
       (row) => {
@@ -446,7 +465,8 @@ export function mainVoiceChat(
         return { name: row.title, folder: identity.folder, repository: identity.repository };
       },
       projectName,
-      registeredProject,
+      activeProject,
+      true,
     );
     if (matched.exact.length === 1) return { ok: true, project: matched.exact[0]! };
     if (matched.exact.length > 1) {
@@ -486,12 +506,14 @@ export function mainVoiceChat(
     const rawQuery = input.query?.trim() ?? "";
     const needle = rawQuery ? stripProjectAffixes(rawQuery) : "";
     const compactNeedle = needle.replaceAll(" ", "");
+    const digitQuery = projectReadQuery(needle);
     const filtered = needle
       ? all.filter((entry) =>
-        projectAliasList(entry).some((alias) => {
+        projectAliasList(entry, true).some((alias) => {
           const normalized = spokenProjectName(alias);
           return (
             normalized.includes(needle) ||
+            (digitQuery !== needle && normalized.includes(digitQuery)) ||
             (compactNeedle.length >= 3 && normalized.replaceAll(" ", "").includes(compactNeedle))
           );
         }),
@@ -708,6 +730,7 @@ export function mainVoiceChat(
 
   const listPullRequestsTool = async (input: {
     project?: string;
+    allProjects?: boolean;
     state?: "open" | "merged" | "closed" | "all";
     mergedSince?: string;
     limit?: number;
@@ -720,7 +743,7 @@ export function mainVoiceChat(
       : undefined;
     let resolvedTitle: string | undefined;
     let targetIds: string[];
-    if (input.project) {
+    if (input.project || !input.allProjects) {
       const resolved = resolveRegisteredProject(input.project);
       if (!resolved.ok) return { ok: false, error: resolved.error };
       if (!resolved.project)
@@ -1168,13 +1191,16 @@ export function mainVoiceChat(
       listPersonas: listPersonasTool,
       ...(chat.actAs.delivery ? { delegatePersona: delegatePersonaTool } : {}),
     } : {}),
-    async openTasks() {
+    async openTasks(projectName) {
       try {
         assertCurrent();
-        if (!taskScope()) return TASKS_UNAVAILABLE;
+        const resolved = projectName ? resolveRegisteredProject(projectName) : null;
+        if (resolved && !resolved.ok) return TASKS_UNAVAILABLE;
+        const target = resolved?.project;
+        if (!taskScope(target?.id)) return TASKS_UNAVAILABLE;
         const view = await chat.readProjectWork(session);
         assertCurrent();
-        return speakOpenTasks(openTasks(view), project);
+        return speakOpenTasks(openTasks(view, target?.id), target ? voiceProjectContext(target) : project);
       } catch {
         return TASKS_UNAVAILABLE;
       }
@@ -1218,14 +1244,10 @@ export function mainVoiceChat(
             : `The registered projects are ${new Intl.ListFormat("en").format(names)}.`;
         return Promise.resolve({ answer });
       }
-      const projectAttempt = dispatchProjectHandoff(request.name, text, messageId, mayDispatch, false);
       const personaMatch = chat.actAs?.delivery && !spokenProjectName(request.name).endsWith(" project")
         ? resolveUserPersona(request.name) : null;
-      if (projectAttempt && personaMatch?.ok) {
-        return Promise.resolve({
-          answer: `I found both a registered project and a persona named ${personaMatch.persona.name}. Did you mean the project or the persona?`,
-        });
-      }
+      const projectAttempt = dispatchProjectHandoff(request.name, text, messageId, mayDispatch, false,
+        personaMatch?.ok ? personaMatch.persona.name : undefined);
       if (projectAttempt) return projectAttempt;
       if (personaMatch?.ok) return delegatePersonaTool(personaMatch.persona.id, text, messageId, mayDispatch);
       return null;
@@ -1236,11 +1258,15 @@ export function mainVoiceChat(
     async runningWork(projectName) {
       assertCurrent();
       const view = await chat.readProjectWork(session);
+      assertCurrent();
       if (!view) return "The host is reconnecting. I don’t have a current activity list yet.";
       const { snapshot, live } = view;
+      const registered = registeredProjects();
+      const authorized = registered && new Set(registered.map((row) => row.id));
       const visibleProjects = snapshot.projects.filter(
-        (row) => !row.deletedAt && !isScratchWorkspace(row.workspaceRoot),
+        (row) => !row.deletedAt && !isScratchWorkspace(row.workspaceRoot) && (!authorized || authorized.has(row.id)),
       );
+      const activeProject = visibleProjects.find((row) => row.id === projectId);
       const matched = projectName
         ? matchNamedProjects(
           visibleProjects,
@@ -1249,14 +1275,19 @@ export function mainVoiceChat(
             return { name: row.title, folder: named.folder, repository: named.repository };
           },
           projectName,
+          activeProject,
+          true,
         )
         : { exact: [], close: [] };
       const selected = matched.exact;
       if (projectName && selected.length !== 1) return selected.length
         ? "I found more than one matching project. Which one did you mean?"
         : formatProjectNotFound(projectName, matched.close);
-      const project = selected[0];
-      const inventory = activeProjectWork(chat.store, snapshot, project?.id);
+      if (!projectName && projectId && !activeProject)
+        return "I can’t verify current work in the active project.";
+      const project = selected[0] ?? activeProject;
+      const visibleIds = new Set(visibleProjects.map((row) => row.id));
+      const inventory = activeProjectWork(chat.store, snapshot, project?.id).filter((row) => visibleIds.has(row.projectId));
       if (!live) {
         const known = inventory.filter((thread) => thread.status !== "waiting" && thread.status !== "queued");
         const previous = known.slice(0, 3).map((thread) =>

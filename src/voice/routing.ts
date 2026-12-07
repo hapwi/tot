@@ -109,16 +109,19 @@ export function routeVoiceTurn(
     capabilities: VoiceToolCapabilities;
     active: boolean;
     hasObserve: boolean;
+    hasRecentProject?: boolean;
   },
 ): VoiceRoute {
   const { directCue, context, wallNow, timeZone, capabilities, active, hasObserve } = options;
   const immediate = directCue ?? scopedVoiceAnswer(text, context) ?? clockVoiceAnswer(text, wallNow, timeZone);
   if (immediate) return { kind: "direct_reply", answer: immediate, cue: true };
 
-  if (openTasksQuestion(text)) return { kind: "open_tasks" };
+  if (openTasksQuestion(text)) return options.hasRecentProject
+    ? { kind: "voice_agent" }
+    : { kind: "open_tasks" };
 
   if (capabilities.runningWork) {
-    if (liveWorkQuestion(text)) return { kind: "running_work" };
+    if (liveWorkQuestion(text) && !options.hasRecentProject) return { kind: "running_work" };
     const projectName = liveWorkProject(text);
     if (projectName) return { kind: "running_work", projectName };
   }
@@ -126,6 +129,9 @@ export function routeVoiceTurn(
   if (capabilities.releaseNotes) {
     const version = exactReleaseQuestion(text);
     if (version) return { kind: "release_notes", version };
+    const question = normalized(text).replace(COMMAND_PREFACE, "").trim();
+    if (/^(?:what(?:'s| is| was) (?:the )?(?:latest tot (?:release|version|update)|latest (?:release|version|update) (?:of|for) tot)|what(?:'s| is) new in (?:the )?latest tot (?:release|update))$/iu.test(question))
+      return { kind: "release_notes", version: "latest" };
   }
 
   const mainIntent = spokenMainRequest(text);
@@ -276,8 +282,12 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       type: "function",
       name: "get_open_tasks",
       description:
-        "Fetch the fresh current list of open tasks from the Tot host. Always call this instead of relying on call-start snapshots.",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
+        "Fetch fresh open tasks from the Tot host. Pass a named project or one established earlier in the call. Omit only for the call's active project or when asking about the workspace.",
+      parameters: {
+        type: "object",
+        properties: { project: { type: "string", description: "Registered project name or folder." } },
+        additionalProperties: false,
+      },
     });
   }
   if (capabilities.runningWork) {
@@ -309,7 +319,11 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
         properties: {
           project: {
             type: "string",
-            description: "Optional registered project name, folder, or repo to filter PRs to. Omit to scan across registered projects.",
+            description: "Registered project name, folder, or repo. Omit only for the active project or an explicit cross-project request.",
+          },
+          all_projects: {
+            type: "boolean",
+            description: "Set true only when the caller asks to check across registered projects.",
           },
           state: {
             type: "string",
@@ -504,13 +518,13 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
     tools.push({
       type: "function",
       name: "get_release_notes",
-      description: "Read published Tot release notes for an exact SemVer version such as 2.4.0.",
+      description: "Verify Tot's published Stable release and notes on GitHub. Use for release questions, not for installed versions or project PRs.",
       parameters: {
         type: "object",
         properties: {
           version: {
             type: "string",
-            description: "Exact Tot SemVer version, for example 2.4.0.",
+            description: "Exact Tot SemVer, for example 2.4.0, or 'latest' for the latest published Stable release.",
           },
         },
         required: ["version"],
