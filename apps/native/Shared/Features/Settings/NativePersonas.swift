@@ -443,7 +443,7 @@ struct PersonaTile: View {
     var body: some View {
         Group {
             if let projectId {
-                ProjectIconView(projectId: projectId, size: size)
+                ProjectIconView(projectId: projectId, size: size, name: store.personaName(id))
             } else {
                 ZStack {
                     theme.card

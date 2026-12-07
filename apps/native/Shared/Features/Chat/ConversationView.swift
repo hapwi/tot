@@ -535,6 +535,7 @@ private struct TranscriptRowContent: View, Equatable {
         case .day(let date): DayMarker(date: date)
         case .user(let message):
             UserMessageView(message: message, sendMotion: sendMotion, animatesEntrance: store.animatesSendEntrance(message.id))
+        case .agent(let message): AgentHandoffView(message: message)
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })

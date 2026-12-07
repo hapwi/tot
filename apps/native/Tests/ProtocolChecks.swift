@@ -55,6 +55,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--active-tasks") { try activeTasks(); return }
         if CommandLine.arguments.contains("--project-activity") { try projectActivity(); return }
         if CommandLine.arguments.contains("--project-bot-text") { try projectBotText(); return }
+        if CommandLine.arguments.contains("--sender-attribution") { try senderAttribution(); return }
         if CommandLine.arguments.contains("--settings-and-echo") { try await settingsAndEcho(); return }
         if CommandLine.arguments.contains("--phone-host-updates") { try await phoneHostUpdates(); return }
         if CommandLine.arguments.contains("--direct-steering") { try directSteeringReceipts(); return }

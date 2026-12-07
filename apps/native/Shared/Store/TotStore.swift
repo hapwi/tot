@@ -146,6 +146,17 @@ final class TotStore {
 
     init() {
         #if DEBUG
+        if ProcessInfo.processInfo.environment["TOT_UI_SENDER_FIXTURE"] == "1" {
+            let record = SenderFixtureHost.record
+            connection = record
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [SenderFixtureHost.self]
+            api = BackendClient(record: record, configuration: config)
+            draft = ComposerState(ComposerDraft())
+            phase = "Connected"
+            installSenderFixture()
+            return
+        }
         if ProcessInfo.processInfo.environment["TOT_UI_USAGE_LIMITS_FIXTURE"] == "1" {
             let record = UsageLimitsFixtureHost.record
             connection = record
@@ -288,6 +299,68 @@ final class TotStore {
     func finishViewportReconnectFixture() {
         phase = "Connected"
         installViewportFixture([ChatMessage(id: "fixture-recovered", role: "user", text: "The saved host recovered.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", photos: nil)], activity: false)
+    }
+
+    func installSenderFixture() {
+        let messages: [ChatMessage] = [
+            ChatMessage(id: "main-user-1", role: "user", text: "Can you coordinate the layout pass?",
+                        work_id: "w-1", run_id: nil, created_at: "2026-12-06T10:00:00Z", photos: nil),
+            ChatMessage(id: "main-persona-1", role: "assistant", text: "[[act-as:scout]] Checked the spacing tokens across iOS and desktop.",
+                        work_id: "w-1", run_id: "r-1", created_at: "2026-12-06T10:00:05Z", photos: nil),
+            ChatMessage(id: "main-bot-handoff", role: "agent", text: "Field Notes handed off the verified layout report.",
+                        work_id: nil, run_id: nil, created_at: "2026-12-06T10:00:10Z", photos: nil,
+                        createdBy: "agent", senderIdentity: .projectBot(id: "project-bot-field", name: "Field Notes"),
+                        senderLabel: "Field Notes"),
+            ChatMessage(id: "main-unverified", role: "agent", text: "Cross-project status update without disclosed identity.",
+                        work_id: nil, run_id: nil, created_at: "2026-12-06T10:00:15Z", photos: nil,
+                        createdBy: "agent", senderThreadId: "foreign-private-thread"),
+            ChatMessage(id: "main-tot-reply", role: "assistant", text: "Both updates are logged and ready for review.",
+                        work_id: "w-2", run_id: "r-2", created_at: "2026-12-06T10:00:20Z", photos: nil),
+        ]
+        let payload: [String: Any] = [
+            "instanceId": SenderFixtureHost.record.instanceId,
+            "preferences": ["nickname": "Tot"],
+            "coordinator": ["session": ["id": "fixture", "state": "idle", "environmentId": "fixture", "threadId": "tot-chat:main"]],
+            "discovery": [
+                "projects": [
+                    ["id": "proj-field", "title": "Field Notes", "path": "/fixture/field"],
+                    ["id": "proj-cal", "title": "Calendar", "path": "/fixture/calendar"],
+                ]
+            ],
+            "messages": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(messages)),
+            "agents": [
+                "agents": [[
+                    "threadId": "fixture-worker", "parentThreadId": "tot-project-bot:field",
+                    "title": "Layout worker", "status": "completed", "runId": "worker-run",
+                    "ownedByTot": true, "projectTitle": "Field Notes", "projectId": "proj-field",
+                    "environmentId": "fixture", "driverKind": "codex", "model": "gpt-6"
+                ]]
+            ]
+        ]
+        state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: payload))
+        activityCatalogCurrent = true
+        loadedPersonas = true
+        personaNames = [
+            "scout": "Scout",
+            "project-bot-field": "Field Notes",
+            "project-bot-cal": "Calendar",
+        ]
+        personaProfiles = [
+            "scout": PersonaProfile(id: "scout", name: "Scout", icon: nil, color: .indigo, updatedAt: "", projectId: nil),
+            "project-bot-field": PersonaProfile(id: "project-bot-field", name: "Field Notes", icon: nil, color: .teal, updatedAt: "", projectId: "proj-field"),
+            "project-bot-cal": PersonaProfile(id: "project-bot-cal", name: "Calendar", icon: nil, color: .amber, updatedAt: "", projectId: "proj-cal"),
+        ]
+        projectBotActivities = [
+            "proj-field": PersonaActivity(id: "project-bot-field", name: "Field Notes",
+                                          mainProjectThreadId: "tot-project-bot:field",
+                                          threads: [.init(threadId: "tot-project-bot:field", title: "Field Notes", working: false, attention: nil)],
+                                          workers: []),
+            "proj-cal": PersonaActivity(id: "project-bot-cal", name: "Calendar",
+                                        mainProjectThreadId: "tot-project-bot:cal",
+                                        threads: [.init(threadId: "tot-project-bot:cal", title: "Calendar", working: false, attention: nil)],
+                                        workers: []),
+        ]
+        rebuildConversation()
     }
     #endif
 
@@ -573,6 +646,63 @@ final class TotStore {
     func phoneChannel(forProjectBot id: String) -> PhoneChannel? {
         guard let entry = projectBotActivities.first(where: { $0.value.id == id }) else { return nil }
         return PhoneChannel(id: id, title: entry.value.name, projectId: entry.key, thread: nil)
+    }
+
+    func projectId(forBotID botID: String) -> String? {
+        if let projectId = personaProfiles[botID]?.projectId { return projectId }
+        return projectBotActivities.first(where: { $0.value.id == botID })?.key
+    }
+
+    func resolvedSender(for message: ChatMessage) -> ResolvedMessageSender {
+        let environment = personaEnvironment
+        let authorizedProjects = Set((state?.discovery?.projects ?? []).map(\.id))
+            .union(projectBotActivities.keys)
+        return message.resolvedMainSender(
+            mainThreadId: state?.coordinator?.session?.threadId,
+            mainName: nickname,
+            personaByThread: { threadId in
+                if let summary = personaSummaries.first(where: { $0.threadId == threadId }) {
+                    return (summary.id, summary.name)
+                }
+                if let activity = allPhonePersonaActivities.values.first(where: {
+                    $0.threads.contains(where: { $0.id == threadId })
+                }) {
+                    return (activity.id, activity.name)
+                }
+                return nil
+            },
+            projectBotByThread: { threadId in
+                guard let entry = projectBotActivities.first(where: { $0.value.mainProjectThreadId == threadId }) else {
+                    return nil
+                }
+                return (entry.value.id, entry.key, entry.value.name)
+            },
+            workerByThread: { threadId in
+                guard let agent = agents.first(where: {
+                    $0.threadId == threadId && ($0.environmentId == nil || $0.environmentId == environment)
+                }) else { return nil }
+                if let projectId = agent.projectId, !authorizedProjects.contains(projectId) {
+                    return nil
+                }
+                return (agent.projectId, agent.title)
+            },
+            projectIdForBot: { botID in projectId(forBotID: botID) }
+        )
+    }
+
+    func resolvedSender(for item: WorkerTranscript.Item, channel: PhoneChannel?, workerProjectId: String?) -> ResolvedMessageSender {
+        let scopedProjectId = channel?.projectId ?? workerProjectId
+        let scopedBot = scopedProjectId.flatMap { projectBotActivities[$0] }
+        let scopedProjectName = channel?.projectId != nil ? channel?.title : scopedBot?.name
+        let scopedBotThreadId = scopedBot?.mainProjectThreadId ?? (channel?.projectId != nil ? channel?.thread?.threadId : nil)
+        let scopedBotId = scopedBot?.id ?? (channel?.projectId != nil ? channel?.id : nil)
+        return item.resolvedSender(
+            projectId: scopedProjectId,
+            projectName: scopedProjectName,
+            projectBotThreadId: scopedBotThreadId,
+            projectBotId: scopedBotId,
+            projectIdForBot: { botID in projectId(forBotID: botID) }
+        )
     }
 
     func phoneProjectTeam(for channel: PhoneChannel) -> ProjectActivity? {

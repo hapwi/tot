@@ -1507,6 +1507,84 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(editor.value as? String, draft, "Scrolling the transcript preserves the draft")
     }
 
+    func testSenderAttributionAndAlignment() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_SENDER_FIXTURE"] = "1"
+        app.launch()
+        let midX = app.frame.midX
+
+        let mainUserBubble = app.descendants(matching: .any)["tot.bubble.main-user-1"].firstMatch
+        XCTAssertTrue(mainUserBubble.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(mainUserBubble.frame.midX, midX, "Human message in Main must align on the right")
+
+        let mainBotHeader = app.descendants(matching: .any)["tot.sender.main-bot-handoff"].firstMatch
+        XCTAssertTrue(mainBotHeader.waitForExistence(timeout: 5))
+        XCTAssertEqual(mainBotHeader.label, "Message from Field Notes · Project bot")
+        XCTAssertLessThan(mainBotHeader.frame.minX, midX - 40, "Verified project bot handoff in Main must align on the left")
+        XCTAssertLessThan(mainBotHeader.frame.midX, midX)
+
+        let mainUnknownHeader = app.descendants(matching: .any)["tot.sender.main-unverified"].firstMatch
+        XCTAssertTrue(mainUnknownHeader.waitForExistence(timeout: 5))
+        XCTAssertEqual(mainUnknownHeader.label, "Message from Unknown agent")
+        XCTAssertLessThan(mainUnknownHeader.frame.minX, midX - 40, "Unverified agent message in Main must align on the left")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "foreign-private-thread")).firstMatch.exists,
+                       "Private foreign thread ID must never appear in UI")
+        capture("sender-main-chat")
+
+        app.buttons["tot.fixture.surface.project"].tap()
+        let projectHumanBubble = app.descendants(matching: .any)["tot.channel.bubble.proj-human"].firstMatch
+        XCTAssertTrue(projectHumanBubble.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(projectHumanBubble.frame.midX, midX, "Human message in project chat must align on the right")
+
+        let projectReplyHeader = app.descendants(matching: .any)["tot.reply.sender.proj-reply"].firstMatch
+        XCTAssertTrue(projectReplyHeader.waitForExistence(timeout: 5))
+        XCTAssertLessThan(projectReplyHeader.frame.minX, midX - 40, "Project bot reply must align on the left")
+
+        let projectExpected: [(String, String)] = [
+            ("tot.sender.proj-unknown", "Message from Unknown agent"),
+            ("tot.sender.proj-worker", "Message from Layout worker"),
+            ("tot.sender.proj-persona", "Message from Scout · Persona"),
+            ("tot.sender.proj-other-bot", "Message from Calendar · Project bot"),
+            ("tot.sender.proj-main-handoff", "Message from Tot · Main"),
+        ]
+        capture("sender-project-chat-bottom")
+        let projectScroll = app.scrollViews["tot.channel.transcript"]
+        for (identifier, expectedLabel) in projectExpected {
+            let header = app.descendants(matching: .any)[identifier].firstMatch
+            for _ in 0..<6 where !header.exists || !header.isHittable || header.frame.minY < 90 {
+                projectScroll.swipeDown(velocity: .slow)
+            }
+            XCTAssertTrue(header.waitForExistence(timeout: 5), "Missing project sender header \(identifier)")
+            XCTAssertEqual(header.label, expectedLabel)
+            XCTAssertLessThan(header.frame.minX, midX - 40, "\(identifier) must align on the left in user-writable project chat")
+            XCTAssertLessThan(header.frame.midX, midX)
+        }
+        capture("sender-project-chat-top")
+
+        app.buttons["tot.fixture.surface.worker"].tap()
+        let workerPromptHeader = app.descendants(matching: .any)["tot.sender.worker-bot-prompt"].firstMatch
+        let workerPromptBubble = app.descendants(matching: .any)["tot.worker.agent-bubble.worker-bot-prompt"].firstMatch
+        XCTAssertTrue(workerPromptHeader.waitForExistence(timeout: 10))
+        XCTAssertTrue(workerPromptBubble.waitForExistence(timeout: 5))
+        XCTAssertEqual(workerPromptHeader.label, "Message from Field Notes · Project bot")
+        XCTAssertGreaterThan(workerPromptHeader.frame.maxX, midX + 40, "Verified agent header in worker thread must align on the right")
+        XCTAssertGreaterThan(workerPromptBubble.frame.midX, midX, "Agent prompt bubble in worker thread must align on the right")
+
+        let workerReplyHeader = app.descendants(matching: .any)["tot.reply.sender.worker-reply"].firstMatch
+        XCTAssertTrue(workerReplyHeader.waitForExistence(timeout: 5))
+        XCTAssertLessThan(workerReplyHeader.frame.minX, midX - 40, "Worker reply must align on the left")
+
+        let workerUnknownHeader = app.descendants(matching: .any)["tot.sender.worker-unverified-steer"].firstMatch
+        let workerUnknownBubble = app.descendants(matching: .any)["tot.worker.agent-bubble.worker-unverified-steer"].firstMatch
+        XCTAssertTrue(workerUnknownHeader.waitForExistence(timeout: 5))
+        XCTAssertTrue(workerUnknownBubble.waitForExistence(timeout: 5))
+        XCTAssertEqual(workerUnknownHeader.label, "Message from Unknown agent")
+        XCTAssertGreaterThan(workerUnknownHeader.frame.maxX, midX + 40, "Unverified agent header in worker thread must align on the right")
+        XCTAssertGreaterThan(workerUnknownBubble.frame.midX, midX, "Unverified agent bubble in worker thread must align on the right")
+        capture("sender-worker-thread")
+    }
+
     private func dismissKeyboard(_ app: XCUIApplication, towardHistory: Bool = false) {
         let editor = app.textViews["tot.composer"]
         let origin = app.coordinate(withNormalizedOffset: .zero)
