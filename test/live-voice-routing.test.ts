@@ -50,6 +50,7 @@ async function openFixture(options: {
   desktop?: boolean;
   wallNow?: () => number;
   timeZone?: string;
+  acknowledgeMs?: number;
   searchWeb?: VoiceChat["searchWeb"];
   releaseNotes?: VoiceChat["releaseNotes"];
   projectRequest?: VoiceChat["projectRequest"];
@@ -118,6 +119,7 @@ async function openFixture(options: {
     new VoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
       retryMs: 5,
       bargeMs: 25,
+      acknowledgeMs: options.acknowledgeMs ?? 60_000,
       identity: { assistant: "Tot", caller: "Hap" },
       wallNow: options.wallNow ?? (() => Date.parse("2026-12-07T15:00:00Z")),
       timeZone: options.timeZone ?? "America/Phoenix",
@@ -434,4 +436,57 @@ test("openAIVoiceWebSearch calls OpenAI Responses web_search safely and refuses 
   const denied = await search("current weather in Phoenix");
   assert.equal(denied.ok, false);
   assert.doesNotMatch(JSON.stringify(denied), /sk-fixture-secret/, "errors never leak the API key");
+});
+
+test("Realtime preserves the marin voice preset, acknowledges slow Main requests, and keeps longer in-call memory", async (t) => {
+  const f = await openFixture({ acknowledgeMs: 120 });
+  t.after(f.close);
+
+  const setup = await f.upstream.inbox.event("session.update");
+  assert.equal(
+    (setup.session as { audio?: { output?: { voice?: string } } }).audio?.output?.voice,
+    "marin",
+    "Realtime keeps the v2.3.1 marin voice preset",
+  );
+
+  // A slow Main request (not just externalLookupQuestion) gets one brief acknowledgement without delaying the answer.
+  f.say("slow-main", "Check the build.");
+  const [, workId] = await f.inbox.until(() => f.submits[0], "Main submission");
+  f.setReply(`main-${workId}`, { status: "running", messages: [] });
+  const ack = await f.upstream.inbox.until(() => f.responses()[0], "slow Main acknowledgement");
+  assert.equal(ack.response.input[0].content[0].text, "Let me take a look.");
+  f.send({ type: "response.created", response: { id: "r-ack", metadata: ack.response.metadata } });
+  f.send({ type: "response.output_audio.delta", response_id: "r-ack", delta: Buffer.alloc(480, 1).toString("base64") });
+  f.send({ type: "response.done", response: { id: "r-ack", status: "completed", metadata: ack.response.metadata } });
+
+  f.setReply(`main-${workId}`, { status: "completed", messages: [{ text: "The build is green.", done: true }] });
+  const answer = await f.upstream.inbox.until(() => f.responses()[1], "Main answer after ack");
+  f.send({ type: "response.created", response: { id: "r-ans", metadata: answer.response.metadata } });
+  f.send({ type: "response.output_audio.delta", response_id: "r-ans", delta: Buffer.alloc(480, 2).toString("base64") });
+  f.send({ type: "response.done", response: { id: "r-ans", status: "completed", metadata: answer.response.metadata } });
+  await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, "listening after Main answer");
+
+  // Multi-turn call memory retains more than 3 turns and keeps settled cue answers even without audio_transcript.done.
+  let responseIndex = 2;
+  const finishTurn = async (id: string, transcript: string, spoken?: string) => {
+    f.say(id, transcript);
+    const req = await f.upstream.inbox.until(() => f.responses()[responseIndex], `response for ${id}`);
+    const rid = `r-${responseIndex++}`;
+    f.send({ type: "response.created", response: { id: rid, metadata: req.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: rid, delta: Buffer.alloc(480, 3).toString("base64") });
+    if (spoken) f.send({ type: "response.output_audio_transcript.done", response_id: rid, transcript: spoken });
+    f.send({ type: "response.done", response: { id: rid, status: "completed", metadata: req.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `settled ${id}`);
+    return req;
+  };
+  await finishTurn("t2", "Do you know today's date?");
+  await finishTurn("t3", "What's a good name for a cache?", "PocketCache.");
+  await finishTurn("t4", "Give me one more option.", "QuickShelf.");
+  const followUp = await finishTurn("t5", "Comparing those to the build result, which fits best?", "QuickShelf fits best.");
+  const recent = JSON.parse(followUp.response.input[0].content[0].text).recent as { caller: string; tot?: string }[];
+  assert.equal(recent.length, 4, "in-call memory retains more than 3 turns");
+  assert.equal(recent[0]!.caller, "Check the build.");
+  assert.equal(recent[0]!.tot, "The build is green.", "settled answer preserves spoken update even without transcript.done");
+  assert.match(recent[1]!.tot ?? "", /Monday, December 7, 2026/, "settled cue preserves host clock answer");
+  assert.match(followUp.response.instructions, /friendly teammate|stock filler|Great question/i);
 });
