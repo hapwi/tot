@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scopedHistoryFrame, scopedHistoryPage } from "../src/chat/thread-history-delta.ts";
+import { boundScopedHistoryPage, scopedHistoryFrame, scopedHistoryPage } from "../src/chat/thread-history-delta.ts";
 
 const row = (position: number, text = "r".repeat(500)) => ({ position, itemId: `row-${position}`, text });
 const page = (items: ReturnType<typeof row>[], meta: Record<string, unknown> = {}) => {
@@ -8,6 +8,18 @@ const page = (items: ReturnType<typeof row>[], meta: Record<string, unknown> = {
   assert.ok(valid);
   return valid;
 };
+
+test("a byte budget preserves the newest complete row and never skips the next older page", () => {
+  const original = page([row(20, "界".repeat(100)), row(25, "界".repeat(100))], {
+    hasMore: false, historyBefore: null, nextPosition: 25,
+  });
+  assert.equal(boundScopedHistoryPage(original, 1024, 2048), original);
+  assert.deepEqual(boundScopedHistoryPage(original, 200, 1024), {
+    items: [original.items[1]], hasMore: true, historyBefore: 25, nextPosition: 25,
+  });
+  assert.equal(boundScopedHistoryPage(original, 200, 250), null, "a single row above the hard cap retains fallback");
+  assert.deepEqual(original.items.map(({ position }) => position), [20, 25], "paging never mutates the original window");
+});
 
 test("a rolling window can trim, append and change metadata without retransmitting retained rows", () => {
   const source = page(Array.from({ length: 50 }, (_, position) => row(position)), { nextPosition: 49, stale: true });

@@ -5,6 +5,11 @@ type Page = Record<string, unknown> & { items: Row[] };
 type Base = { sequence: number; page: Page };
 type Patch = { base: number; drop: number; keep: number; items: Row[]; meta?: Record<string, unknown> };
 
+export const maxThreadHistoryFrameBytes = 128 * 1024;
+const preferredCompactBytes = 48 * 1024;
+// Leave room for the frame envelope and a pagination cursor inserted by trimming.
+const compactEnvelopeBytes = 128;
+
 export function scopedHistoryPage(value: unknown): Page | null {
   if (!isRecord(value) || !Array.isArray(value.items)) return null;
   let previous = -1;
@@ -18,6 +23,33 @@ export function scopedHistoryPage(value: unknown): Page | null {
     previous = item.position;
   }
   return value as Page;
+}
+
+// Keep the full newest row. Previous rows remain available by position through the
+// existing page endpoint, even though the stream only needs a rolling tail.
+export function boundScopedHistoryPage(page: Page, preferredBytes: number, maxBytes: number): Page | null {
+  const { items, ...meta } = page;
+  const metadataBytes = Buffer.byteLength(JSON.stringify({ ...meta, items: [] }));
+  if (metadataBytes > maxBytes) return null;
+  if (!items.length) return page;
+  let first = items.length - 1;
+  let used = metadataBytes + Buffer.byteLength(JSON.stringify(items[first]));
+  if (used > maxBytes) return null;
+  while (first > 0) {
+    const size = 1 + Buffer.byteLength(JSON.stringify(items[first - 1]));
+    if (used + size > preferredBytes) break;
+    used += size;
+    first--;
+  }
+  if (!first) return page;
+  return { ...meta, items: items.slice(first), hasMore: true, historyBefore: items[first]!.position };
+}
+
+export function boundedRecentHistory(value: unknown): Page | null {
+  const page = scopedHistoryPage(value);
+  return page && boundScopedHistoryPage(
+    page, preferredCompactBytes - compactEnvelopeBytes, maxThreadHistoryFrameBytes - compactEnvelopeBytes,
+  );
 }
 
 export function scopedHistoryFrame(previous: Base | undefined, sequence: number, page: Page) {

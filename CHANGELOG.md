@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Long project and worker conversations load a smaller recent window and keep receiving replies without repeatedly reloading history. Older messages remain available when you scroll back.
+
 ## 2.6.0 - 2026-12-07
 
 - iPhone shows separate server and hosting app versions and distinguishes the two install steps.

@@ -15,16 +15,18 @@ const arms = ["invalidation", "content", "compact", "delta-floor"] as const;
 type Arm = (typeof arms)[number];
 const count = Number(process.env.TOT_DELIVERY_SAMPLES ?? 35);
 const size = Number(process.env.TOT_DELIVERY_TEXT_BYTES ?? 512);
+const initialSize = Number(process.env.TOT_DELIVERY_HISTORY_TEXT_BYTES ?? size);
 assert.ok(Number.isSafeInteger(count) && count >= 7 && Number.isSafeInteger(size) && size > 0);
+assert.ok(Number.isSafeInteger(initialSize) && initialSize > 0);
 const threadId = "fixture";
-const row = (position: number) => ({ id: `reply-${position}`, itemId: `reply-${position}`, role: "assistant", position, text: "x".repeat(size) });
+const row = (position: number, bytes = size) => ({ id: `reply-${position}`, itemId: `reply-${position}`, role: "assistant", position, text: "x".repeat(bytes) });
 const checkerPath = process.env.TOT_DELIVERY_T3_STATE;
 const checker = checkerPath ? await import(pathToFileURL(resolve(checkerPath)).href) : null;
 const timestamp = "2026-10-20T00:00:00Z";
 const checkerMessage = (message: ReturnType<typeof row>) => ({ ...message, threadId, runId: null,
   nodeId: null, attachments: [], streaming: false, createdAt: timestamp, updatedAt: timestamp });
 const chunk = (body: unknown) => JSON.stringify({ _tag: "Chunk", requestId: "1", values: [body] });
-const rows = Array.from({ length: 60 }, (_, position) => row(position));
+const rows = Array.from({ length: 60 }, (_, position) => row(position, initialSize));
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const channels = new Set<Socket>();
 let emit!: (item: ChatThreadEvent) => void;
@@ -66,6 +68,8 @@ const host = createServer(async (req, res) => {
     ...(req.url !== "/invalidation" ? { content: { load: snapshot, compact: req.url === "/compact" } } : {}),
   }));
 });
+// The proxy may still be draining a shaped response after the origin has written its last byte.
+host.keepAliveTimeout = 30_000;
 const ws = new WebSocketServer({ server: host, path: "/delta-floor" });
 ws.on("connection", (peer) => {
   if (!checker) { peer.send(JSON.stringify({ rows: rows.slice(-50) })); return; }
@@ -110,7 +114,22 @@ const http = `http://127.0.0.1:${proxyPort}`;
 const signal = AbortSignal.timeout(120_000);
 let checkerState = checker?.initialThreadStreamState;
 const exact = (frame: string) => JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
-let compactPage: { sequence: number; page: { items: ReturnType<typeof row>[] } };
+type RecentPage = { items: ReturnType<typeof row>[]; hasMore?: boolean; historyBefore?: number };
+let compactPage: { sequence: number; page: RecentPage } | undefined;
+let compactOpening: { verifiedMs: number; bytes: number; refetched: boolean } | undefined;
+const recent = async (): Promise<RecentPage> => {
+  const response = await fetch(`${http}/recent`, { signal });
+  assert.equal(response.status, 200);
+  return response.json();
+};
+const assertTail = ({ items, hasMore, historyBefore }: RecentPage) => {
+  assert.ok(items.length > 0 && items.length <= 50);
+  assert.deepEqual(items, rows.slice(-items.length));
+  if (items.length < 50) {
+    assert.equal(hasMore, true);
+    assert.equal(historyBefore, items[0]!.position);
+  }
+};
 const subscribe = async (arm: Arm) => {
   if (arm === "delta-floor") {
     const peer = new WebSocket(`ws://127.0.0.1:${proxyPort}/${arm}`);
@@ -123,6 +142,7 @@ const subscribe = async (arm: Arm) => {
     } else assert.equal(opened.rows.length, 50);
     return { next: async () => String((await once(peer, "message", { signal }))[0]), close: () => peer.terminate() };
   }
+  const started = performance.now();
   const response = await fetch(`${http}/${arm}`, { signal });
   assert.equal(response.status, 200);
   const reader = response.body!.getReader();
@@ -140,24 +160,29 @@ const subscribe = async (arm: Arm) => {
     return frame;
   };
   const opening = await next();
-  assert.match(opening, arm === "compact" ? /event: thread-history-v1/ : arm === "content" ? /event: thread-history/ : /event: thread-changed/);
+  if (initialSize === size)
+    assert.match(opening, arm === "compact" ? /event: thread-history-v1/ : arm === "content" ? /event: thread-history/ : /event: thread-changed/);
   if (arm === "compact") {
-    compactPage = exact(opening);
-    assert.equal(compactPage.page.items.length, 50);
+    compactPage = opening.includes("event: thread-history-v1") ? exact(opening) : undefined;
+    const refetched = !compactPage;
+    const page = compactPage?.page ?? await recent();
+    assertTail(page);
+    compactOpening = {
+      verifiedMs: performance.now() - started,
+      bytes: Buffer.byteLength(opening) + (refetched ? Buffer.byteLength(JSON.stringify(page)) : 0),
+      refetched,
+    };
   }
   return { next, close: () => reader.cancel() };
 };
 try {
-  for (const [lag, rate] of [[0, 0], [25, 0], [75, 0], [75, 50_000]]) {
+  const links = process.env.TOT_DELIVERY_CONSTRAINED_ONLY ? [[75, 50_000]] : [[0, 0], [25, 0], [75, 0], [75, 50_000]];
+  for (const [lag, rate] of links) {
     oneWay = lag;
     bytesPerSecond = rate;
     const readers = Object.fromEntries(await Promise.all(arms.map(async (arm) => [arm, await subscribe(arm)]))) as
       Record<Arm, Awaited<ReturnType<typeof subscribe>>>;
-    const recent = async () => {
-      const response = await fetch(`${http}/recent`, { signal });
-      assert.equal(response.status, 200);
-      return response.json();
-    };
+    assert.ok(compactOpening, "compact stream verified its initial window");
     assert.equal((await recent()).items.length, 50);
     const samples = [];
     for (let index = 0; index < count + 3; index++) {
@@ -171,9 +196,11 @@ try {
         const arrived = performance.now();
         let received;
         let bytes = Buffer.byteLength(frame);
-        if (arm === "invalidation") {
-          assert.match(frame, /event: thread-changed/);
+        const refetched = frame.startsWith("event: thread-changed");
+        if (refetched) {
           const page = await recent();
+          if (arm === "compact") compactPage = undefined;
+          assertTail(page);
           received = page.items.at(-1);
           bytes += Buffer.byteLength(JSON.stringify(page));
         } else if (arm === "content") {
@@ -181,13 +208,18 @@ try {
         } else if (arm === "compact") {
           const delta = exact(frame);
           assert.equal(delta.v, 1);
-          assert.equal(delta.base, compactPage.sequence);
-          assert.ok(delta.sequence > delta.base && !delta.reset);
-          const { items: old, ...meta } = compactPage.page;
-          const items = [...old.slice(delta.drop, delta.drop + delta.keep), ...delta.items];
-          assert.deepEqual(items, rows.slice(-50));
-          compactPage = { sequence: delta.sequence, page: { ...(delta.meta ?? meta), items } };
-          received = items.at(-1);
+          if (delta.page) {
+            compactPage = { sequence: delta.sequence, page: delta.page };
+          } else {
+            assert.ok(compactPage);
+            assert.equal(delta.base, compactPage.sequence);
+            assert.ok(delta.sequence > delta.base && !delta.reset);
+            const { items: old, ...meta } = compactPage.page;
+            const items = [...old.slice(delta.drop, delta.drop + delta.keep), ...delta.items];
+            compactPage = { sequence: delta.sequence, page: { ...(delta.meta ?? meta), items } };
+          }
+          assertTail(compactPage.page);
+          received = compactPage.page.items.at(-1);
         } else if (checker) {
           checkerState = checker.applyThreadStreamItem(checkerState, JSON.parse(frame).values[0]);
           assert.equal(checkerState.sequence, message.position + 1);
@@ -197,7 +229,7 @@ try {
           received = JSON.parse(frame);
         }
         assert.deepEqual(received, message);
-        return { arm, arrivalMs: arrived - started, verifiedMs: performance.now() - started, bytes };
+        return { arm, arrivalMs: arrived - started, verifiedMs: performance.now() - started, bytes, refetched };
       });
       rows.push(message);
       emit({ kind: "event", sequence: rows.length, event: { type: "message.updated", payload: {} } });
@@ -207,11 +239,11 @@ try {
       } }) : JSON.stringify(message);
       for (const peer of ws.clients) peer.send(update);
       const delivery = await Promise.all(deliveries);
-      assert.equal(historyReads - before, 3, "one projection for each Tot arm, none for the checker");
+      assert.equal(historyReads - before, 2 + delivery.filter((sample) => sample.refetched).length);
       if (index >= 3) samples.push({ delivery, projectionMs });
     }
-    console.log(JSON.stringify({ oneWayMs: lag, bytesPerSecond: rate, count, textBytes: size,
-      checkerReducer: Boolean(checker), failures: 0, samples }));
+    console.log(JSON.stringify({ oneWayMs: lag, bytesPerSecond: rate, count, textBytes: size, initialTextBytes: initialSize,
+      checkerReducer: Boolean(checker), failures: 0, compactOpening, samples }));
     await Promise.all(Object.values(readers).map((reader) => reader.close()));
     await delay(20);
   }
