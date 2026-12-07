@@ -2037,6 +2037,18 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   await assert.rejects(voice.submit("Ask Main to review again.", "voice-fixture-paused"), /Tot is stopped/);
   assert.equal(commands.length, 1, "the stopped guard admits no new send");
   f.store.delete(`chat-automation:${f.session.id}`);
+  await voice.record!({ id: "nicolette-topic", caller: "We were talking about Nicolette." });
+  const follow = "What was the latest in that project?";
+  await voice.submit(follow, "voice-nicolette-follow");
+  const followSend = commands.find((command) => command.messageId === "voice-nicolette-follow");
+  assert.equal(followSend?.text.startsWith(`${follow}\n\n`), true);
+  assert.match(followSend?.text ?? "", /We were talking about Nicolette/);
+  assert.match(followSend?.text ?? "", /Not a new request/);
+  assert.doesNotMatch(followSend?.text ?? "", /Phoenix/);
+  const named = "What was the latest in the Nicolette project?";
+  await voice.submit(named, "voice-nicolette-named");
+  const namedSend = commands.find((command) => command.messageId === "voice-nicolette-named");
+  assert.equal(namedSend?.text, named);
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
     commands.push(command);
     throw new Error("Fixture lost the Main delivery receipt");

@@ -1035,3 +1035,128 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
     assert.equal(payload6.recent.at(-1).unheard, "Nothing else is open on alpha-0002.", `${label} interrupted conversation retains unheard context`);
   }
 });
+
+test("a live project update uses this call's Main chat on desktop and iPhone", async (t) => {
+  const live: VoiceToolCapabilities = {
+    openTasks: true,
+    runningWork: true,
+    releaseNotes: true,
+    shippedUpdate: true,
+    projects: true,
+    searchWeb: true,
+    shareToMain: true,
+    memory: true,
+    projectFiles: true,
+    pullRequests: true,
+  };
+  const route = (text: string) => routeVoiceTurn(text, {
+    directCue: null,
+    context: null,
+    wallNow: () => Date.parse("2026-12-07T15:00:00Z"),
+    timeZone: "America/Phoenix",
+    capabilities: live,
+    active: true,
+    hasObserve: true,
+  });
+  assert.deepEqual(route("What was the latest in the Nicolette project?"), { kind: "main_chat", lookup: null });
+  assert.deepEqual(route("What's the latest in NFL Pick'em?"), { kind: "main_chat", lookup: null });
+  assert.deepEqual(route("Ask Nicolette for the latest update"), { kind: "main_chat", lookup: null });
+  assert.deepEqual(route("What's the latest shipped update for Nicolette?"), { kind: "shipped_update", projectName: "nicolette" });
+  assert.deepEqual(route("Ask Nicolette to tell me the latest"), { kind: "project_handoff", name: "Nicolette" });
+  assert.deepEqual(route("How does git merge differ from git rebase?"), { kind: "voice_agent" });
+  assert.deepEqual(route("What's the latest Node.js LTS release?"), { kind: "voice_agent" });
+  assert.deepEqual(route("What's the weather in Denver?"), { kind: "voice_agent" });
+
+  for (const desktop of [false, true]) {
+    const label = desktop ? "Rune desktop" : "iPhone";
+    let shipped = 0;
+    const f = await openFixture({
+      desktop,
+      acknowledgeMs: 30,
+      shippedUpdate: async () => {
+        shipped += 1;
+        return { ok: true, result: "voice release read" };
+      },
+      listProjects: async () => ({ ok: true, result: JSON.stringify({ projects: [{ name: "Nicolette" }] }) }),
+      projectRequest: async () => ({ answer: "direct handoff should not run" }),
+      searchWeb: async () => ({ ok: true, text: "unused", sources: [] }),
+    });
+    t.after(f.close);
+    f.say("nicolette", "What was the latest in the Nicolette project?");
+    const [request, id] = await f.inbox.until(() => f.submits[0], `${label} Main lookup`);
+    assert.equal(request, "What was the latest in the Nicolette project?");
+    assert.equal(shipped, 0, `${label} does not answer a project update from the voice release read`);
+    const ack = await f.upstream.inbox.until(() => f.responses()[0], `${label} acknowledgement`);
+    assert.equal(ack.response.input[0].content[0].text, "Let me take a look.");
+    assert.equal(ack.response.tool_choice, "none");
+    f.send({ type: "response.created", response: { id: "ack", metadata: ack.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "ack", delta: Buffer.alloc(480, 1).toString("base64") });
+    f.client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+    await f.inbox.event("flush");
+    assert.equal(f.submits.length, 1, `${label} interrupting the acknowledgement does not submit again`);
+    const result = "Nicolette’s latest verified merge is Admin V2. No published release was verified.";
+    f.setReply(`main-${id}`, {
+      status: "completed",
+      messages: [{ text: result, done: true }],
+    });
+    const spoken = await f.upstream.inbox.until(() => f.responses()[1], `${label} spoken result`);
+    const spokenContext = JSON.parse(spoken.response.input[0].content[0].text);
+    assert.equal(spokenContext.request, "What was the latest in the Nicolette project?");
+    assert.equal(spokenContext.update, result);
+    f.send({ type: "response.created", response: { id: "result", metadata: spoken.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "result", delta: Buffer.alloc(480, 2).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "result", transcript: result });
+    f.send({ type: "response.done", response: { id: "result", status: "completed", metadata: spoken.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((event) => event.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${label} listening after result`);
+
+    f.say("chat", "How does git merge differ from git rebase?");
+    const chat = await f.upstream.inbox.until(() => f.responses()[2], `${label} ordinary conversation`);
+    assert.equal(chat.response.tool_choice, "auto");
+    assert.equal(f.submits.length, 1, `${label} ordinary conversation stays on the voice model`);
+    assert.match(chat.response.instructions, /interrupt/);
+    f.send({ type: "response.created", response: { id: "chat", metadata: chat.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "chat", delta: Buffer.alloc(480, 3).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "chat", transcript: "Merge keeps the branch. Rebase replays the commits." });
+    f.send({ type: "response.done", response: { id: "chat", status: "completed", metadata: chat.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((event) => event.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${label} listening after chat`);
+
+    f.say("nfl", "What's the latest in NFL Pick'em?");
+    const [nfl] = await f.inbox.until(() => f.submits[1], `${label} second project lookup`);
+    assert.equal(nfl, "What's the latest in NFL Pick'em?");
+    assert.equal(f.submits.length, 2);
+    assert.equal(shipped, 0);
+  }
+});
+
+test("a spoken lookup promise is not the answer and still reaches Main once", async (t) => {
+  const f = await openFixture({
+    desktop: true,
+    searchWeb: async () => ({ ok: true, text: "unused", sources: [] }),
+    listProjects: async () => ({ ok: true, result: "{\"projects\":[]}" }),
+  });
+  t.after(f.close);
+  const question = "How would you cache a roster?";
+  f.say("cache", question);
+  const first = await f.upstream.inbox.until(() => f.responses()[0], "voice conversation");
+  assert.equal(first.response.tool_choice, "auto");
+  const promise = "Got it—I’ll pull the latest published update for that project and then summarize it.";
+  f.send({ type: "response.created", response: { id: "promise", metadata: first.response.metadata } });
+  f.send({ type: "response.output_audio_transcript.done", response_id: "promise", transcript: promise });
+  f.send({ type: "response.done", response: {
+    id: "promise",
+    status: "completed",
+    metadata: first.response.metadata,
+    output: [{ type: "message", content: [{ transcript: promise }] }],
+  } });
+  const [request] = await f.inbox.until(() => f.submits[0], "promise escalates to Main");
+  assert.equal(request, question);
+  assert.equal(f.submits.length, 1);
+  f.send({ type: "response.done", response: {
+    id: "promise",
+    status: "completed",
+    metadata: first.response.metadata,
+    output: [{ type: "message", content: [{ transcript: promise }] }],
+  } });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(f.submits.length, 1, "a repeated completion does not submit the lookup again");
+});

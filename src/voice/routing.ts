@@ -89,6 +89,22 @@ const DIRECT_READ_FILE_COMMAND =
 const EXPLICIT_EXTERNAL_PROJECT =
   /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would) you )*(?:ask|tell|message|send a message to) .+|what(?:'s| is) the latest in /iu;
 
+/**
+ * Project updates, research, and coordination belong to this call's Main Tot chat.
+ * Narrow release reads and explicit "ask X to Y" handoffs are classified earlier.
+ */
+export function deeperMainWork(text: string) {
+  const question = normalized(text).replace(COMMAND_PREFACE, "").replace(/[.!?]+$/gu, "").trim();
+  if (!question) return false;
+  if (/^what(?:'s| is| was) the latest (?:thing |news |word )?(?:in|on|from|about) /iu.test(question)) return true;
+  if (/^what(?:'s| is| was) going on (?:in|on|with) /iu.test(question)) return true;
+  if (/^(?:any |the latest )?(?:updates?|status|progress) (?:on|for|from) /iu.test(question)) return true;
+  if (/^(?:catch me up on|check in with) /iu.test(question)) return true;
+  if (/^(?:ask|tell|message) (?!main\b).+ (?:for|about) (?:the |an |a )?(?:latest |current )?(?:update|status|progress)\b/iu.test(question)) return true;
+  if (/^(?:research|look into|dig into|coordinate with|follow up with) /iu.test(question)) return true;
+  return false;
+}
+
 function isDirectMainCommand(text: string, capabilities: VoiceToolCapabilities) {
   const command = normalized(text).replace(COMMAND_PREFACE, "").trim();
   if (!command) return false;
@@ -173,6 +189,8 @@ export function routeVoiceTurn(
     }
     return { kind: "voice_agent" };
   }
+
+  if (deeperMainWork(text)) return { kind: "main_chat", lookup: null };
 
   if (isDirectMainCommand(text, capabilities) || (!capabilities.projects && EXPLICIT_EXTERNAL_PROJECT.test(text.trim()))) {
     return { kind: "main_chat", lookup: null };
@@ -649,7 +667,7 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
     type: "function",
     name: "ask_main_tot",
     description:
-      "Escalate the caller's request to Main Tot ONLY when it genuinely needs capabilities voice does not have directly: interactive desktop browser tabs, connected third-party apps/plugins, shell/code/git/PR/deploy execution outside a named project bot, UI visuals or theme edits, persona creation/editing, routine deletion or webhooks, or an action governed by Main approvals. Never call for ordinary conversation, explanations, or questions answerable with your other voice tools.",
+      "Hand this call's Main Tot chat the caller's request when it needs deeper thinking, research, a project update, or coordination, and also for work voice cannot do directly: interactive desktop browser tabs, connected third-party apps, shell or code execution outside a named project bot, visuals, persona editing, routine deletion, or an approval. Say nothing in that response. Never use it for ordinary conversation or a question another voice tool can verify.",
     parameters: {
       type: "object",
       properties: {

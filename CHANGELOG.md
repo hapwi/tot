@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice sends a project update, or any question that needs deeper thinking or coordination, to that call’s Main Tot chat and speaks the result. Interrupting the short acknowledgement does not cancel the lookup. Ordinary conversation stays in the call.
+
 ## 2.7.0 - 2026-12-07
 
 - Paired iPhones can open the details of a worker's activity, including the available command output.

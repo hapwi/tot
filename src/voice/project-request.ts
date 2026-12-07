@@ -40,3 +40,9 @@ export function spokenMainRequest(text: string): "main" | "display" | null {
 }
 
 export const referencesCallTopic = (text: string) => mainReference.test(text.trim());
+
+/** A follow-up that points at the previous exchange, without naming a new subject. */
+export function needsVoiceCallContext(text: string) {
+  if (referencesCallTopic(text)) return false;
+  return /\b(?:that|this|it|again|the same)\b/iu.test(text);
+}
