@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- PDFs in chat open directly in Tot’s viewer when you click the attachment.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Project work
@@ -25,6 +26,7 @@
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
+- Tap a file in chat to see its contents immediately. If your iPhone can’t preview it, you can still save or share it to open in another app.
 - Screenshot previews can open while chat is still syncing and reuse the image already loaded in chat. Failed previews show an error and a Try again button.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.

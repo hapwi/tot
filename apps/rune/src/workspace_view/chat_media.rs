@@ -207,7 +207,7 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
         document: (!image).then(|| document_preview::classify(&file.name, &file.mime_type)),
     });
     if !image {
-        document_preview::load_text(s);
+        document_preview::open_sent(s);
         return;
     }
     let host = s.host.clone();
