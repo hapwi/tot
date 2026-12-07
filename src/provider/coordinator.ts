@@ -158,7 +158,7 @@ const tools = [
   {
     name: "tot_attach_file",
     description:
-      "Give the user files you made, as cards they can open in Tot and download: PDF, Markdown, text, CSV/TSV, JSON, HTML, code, Word/Excel/PowerPoint (.docx/.xlsx/.pptx), ZIP, audio or video. Write the file in Tot's workspace first, then send 1–4 absolute paths (text up to 10 MiB, others up to 50 MiB). Use this whenever the user asks for a document, export, report or file; for screenshots and pictures use tot_attach_image. Confirm only files that posted.",
+      "Give the user files you made, as cards they can open in Tot and download: PDF, Markdown, text, CSV/TSV, JSON, HTML, code, Word/Excel/PowerPoint (.docx/.xlsx/.pptx), ZIP, audio or video. For PDF generation, put temporary HTML and renderer profiles in a fresh subdirectory of the configured temp directory (nodeRepl.tmpDir in node_repl), not /tmp. Keep the renderer's inherited temp environment. If a scratch write fails with EDQUOT, ENOSPC or errno -122, verify the configured location before retrying. Save and reopen the final file in Tot's workspace, then pass 1–4 absolute paths (text up to 10 MiB, others up to 50 MiB). Use this for a requested document, export, report or file. Use tot_attach_image for screenshots and pictures. Confirm only files that posted.",
     inputSchema: schema(
       { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
       ["paths"],
