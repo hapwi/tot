@@ -196,14 +196,17 @@ struct LiveVoiceCallScreen: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityIdentifier("tot.voice.minimize")
             }
+            .padding(.horizontal, 24)
             VStack(spacing: 16) {
                 CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
                 Text(store.nickname).font(.tot(.title, weight: .semibold))
             }
             .padding(.top, 8)
+            .padding(.horizontal, 24)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("tot.voice.identity")
             LiveVoiceStatus(voice: voice, compact: false)
+                .padding(.horizontal, 24)
             Group {
                 if let end = voice.summaryStartedAt {
                     let elapsed = Duration.seconds(max(0, Int(end.timeIntervalSince(startedAt))))
@@ -233,24 +236,7 @@ struct LiveVoiceCallScreen: View {
                 }
                 let lines = voice.visibleLines
                 if !lines.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            ForEach(lines) { line in
-                                let name = line.speaker == .tot ? store.nickname : "You"
-                                transcriptLine(name, line.text)
-                                    .accessibilityLabel(name)
-                                    .accessibilityValue(line.text)
-                                    .accessibilityIdentifier(line.speaker == .tot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                    }
-                    .frame(maxHeight: .infinity)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .defaultScrollAnchor(.bottom)
-                    .defaultScrollAnchor(.center, for: .alignment)
-                    .accessibilityIdentifier("tot.voice.caption")
+                    LiveVoiceTranscript(lines: lines, nickname: store.nickname)
                 } else if !voice.phase.ending {
                     Text("This call stays separate. A summary goes to Main when you end it.")
                         .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
@@ -259,6 +245,7 @@ struct LiveVoiceCallScreen: View {
             }
             .frame(maxWidth: 440, maxHeight: .infinity)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
+            .padding(.horizontal, 16)
             HStack(spacing: 34) {
                 if voice.isSnoozed {
                     callControl("Wake", icon: .call, id: "tot.voice.wake") { voice.wake() }
@@ -272,7 +259,7 @@ struct LiveVoiceCallScreen: View {
             }
             .padding(.bottom, 24)
         }
-        .padding(.horizontal, 24).padding(.top, 10)
+        .padding(.top, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { theme.background.ignoresSafeArea() }
         .contentShape(.rect)
@@ -284,17 +271,6 @@ struct LiveVoiceCallScreen: View {
             minimize()
         })
         .accessibilityAction(.escape, minimize)
-    }
-
-    private func transcriptLine(_ speaker: String, _ words: String) -> some View {
-        VStack(spacing: 3) {
-            Text(speaker).font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
-            Text(words).font(.tot(.callout)).foregroundStyle(theme.foreground)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func callControl(_ label: String, icon: TotIcon, id: String,
@@ -314,6 +290,66 @@ struct LiveVoiceCallScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
+    }
+}
+
+private struct LiveVoiceTranscript: View {
+    @Environment(\.conversationTheme) private var theme
+    @State private var overflow: Edge.Set = []
+    let lines: [LiveVoice.Line]
+    let nickname: String
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                ForEach(lines) { line in
+                    let isTot = line.speaker == .tot
+                    let name = isTot ? nickname : "You"
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name).font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                        Text(line.text).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(name)
+                    .accessibilityValue(line.text)
+                    .accessibilityIdentifier(isTot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
+                    .padding(.leading, isTot ? 0 : 20)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .frame(maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+            let visible = geometry.visibleRect
+            let height = geometry.contentSize.height
+            guard height > visible.height + 2 else { return [] }
+            var edges: Edge.Set = []
+            if visible.minY > 2 { edges.insert(.top) }
+            if visible.maxY < height - 2 { edges.insert(.bottom) }
+            return edges
+        } action: { _, edges in
+            overflow = edges
+        }
+        .overlay(alignment: .top) { fade(.top) }
+        .overlay(alignment: .bottom) { fade(.bottom) }
+        .accessibilityIdentifier("tot.voice.caption")
+    }
+
+    private func fade(_ edge: Edge.Set) -> some View {
+        LinearGradient(colors: [theme.background, theme.background.opacity(0)],
+                       startPoint: edge == .top ? .top : .bottom,
+                       endPoint: edge == .top ? .bottom : .top)
+            .frame(height: 16)
+            .opacity(overflow.contains(edge) ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
