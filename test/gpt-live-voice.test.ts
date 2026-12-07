@@ -960,39 +960,48 @@ test("approvals stay in the chat without an unsupported spoken progress claim", 
   assert.equal(h.inbox.of("state").at(-1)!.phase, "needs-input");
 });
 
-test("echo, a local cue and caller captions never flush GPT-Live playback", async (t) => {
-  const h = await harness(t);
-  h.tot("The deploy finished and every check passed on the first try.", 100);
-  // GPT-Live keeps streaming speech until `talking` is cleared.
-  let talking = true;
-  const stream = (async () => {
-    while (talking) {
-      h.audio(40);
-      await wait(15);
-    }
-  })();
-  await until(() => h.inbox.binaries() >= 2, "playback");
-  // Desktop's local speech cue alone is weak evidence.
-  h.client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
-  // Tot's own words heard back through the speakers, then a single short sound.
-  h.caller("every check passed", 600);
-  h.caller(" mm", 900);
-  await wait(150);
-  assert.equal(h.inbox.of("flush").length, 0, "echo and a lone sound are not an interruption");
-  // The caller really talks, but GPT-Live keeps speaking: its choice stands.
-  h.caller(" wait, hold on", 1_000);
-  await wait(150);
-  assert.equal(h.inbox.of("flush").length, 0, "no flush while GPT-Live keeps talking");
-  // GPT-Live stops sending speech. Let its queued PCM drain and relay the next reply.
-  talking = false;
-  await stream;
-  await wait(100);
-  assert.equal(h.inbox.of("flush").length, 0);
-  const priorFrames = h.inbox.binaries();
-  h.tot("Sure, go ahead.", 1_600);
-  h.audio(100);
-  await until(() => h.inbox.binaries() > priorFrames, "next reply after the caller interrupts");
-});
+for (const client of ["iPhone", "Rune desktop"]) {
+  test(`${client} can interrupt ongoing GPT-Live audio and still send the new speech`, async (t) => {
+    const h = await harness(t, { manualClock: true });
+    const instructions = () => h.upstream.inbox.of("session.instructions.append");
+    if (client === "Rune desktop") h.client.send(JSON.stringify({ type: "desktop-barge" }));
+    h.advance(300);
+    h.tot("The deploy finished and every check passed on the first try.", 300, 680);
+    h.audio(1_200);
+    await until(() => h.inbox.binaries() === 1, "queued speech");
+    h.advance(450);
+    if (client === "Rune desktop") h.client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+    const firstWords = Buffer.alloc(960, 3);
+    h.client.send(firstWords);
+    await until(() => h.upstream.inbox.of("session.input_audio.append").some(({ audio }) =>
+      audio === firstWords.toString("base64")), "the caller's first audio reaches GPT-Live");
+    h.caller("Could", 390, 530);
+    await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Could", "partial caller caption");
+    assert.equal(h.inbox.of("flush").length, 0, "one incomplete word is not enough to stop playback");
+    h.caller(" we switch topics?", 530, 710);
+    h.audio(30);
+    await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Could we switch topics?", "new request caption");
+    assert.equal(h.inbox.of("flush").length, 1, "confirmed caller speech clears the playing reply");
+    const stop = await until(() => instructions()[0], "stop instruction");
+    assert.equal(stop.delegation_id, null);
+
+    const continuedSpeech = Buffer.alloc(960, 4);
+    h.client.send(continuedSpeech);
+    await until(() => h.upstream.inbox.of("session.input_audio.append").some(({ audio }) =>
+      audio === continuedSpeech.toString("base64")), "microphone stays open after the flush");
+    h.caller(" About tomorrow.", 720, 750);
+    h.advance(220);
+    h.tot("Sure, let's talk about tomorrow.", 950, 970);
+    h.audio(50);
+    await until(() => h.inbox.binaries() >= 2, "next reply plays");
+    const played = h.inbox.items.filter(({ binary }) => binary).map(({ data }) => Buffer.byteLength(data as Buffer));
+    assert.deepEqual(played, [48 * 1_200, 48 * 50], "the interrupted reply's in-flight tail never plays");
+    assert.equal(h.inbox.of("flush").length, 1);
+    assert.equal(instructions().length, 1, "one interruption requests one stop");
+    assert.equal(h.upstream.inbox.of("response.create").length, 0, "GPT-Live owns the next reply");
+    assert.deepEqual(h.chat.submits, [], "ordinary conversation doesn't start a Main reply");
+  });
+}
 
 test("weak overlap evidence never flushes, even once GPT-Live goes quiet", async (t) => {
   const h = await harness(t);
