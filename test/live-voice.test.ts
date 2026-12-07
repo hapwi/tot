@@ -16,6 +16,7 @@ import { join } from "node:path";
 import {
   conversationalReply,
   InputTurns,
+  lookupPromise,
   progressPreamble,
   VoiceCall,
   VoiceSockets,
@@ -97,6 +98,9 @@ test("only a bare progress preamble is held back", () => {
   for (const unit of ["Let me check with you first: staging or production?", "I’m checking the Phoenix forecast against the alert feed.",
     "I sent that to Field Notes.", "On it.", "Which branch should I deploy?"])
     assert.equal(progressPreamble(unit), false, unit);
+  assert.equal(lookupPromise("Got it—I’ll pull the latest published update for that project and then summarize it."), true);
+  assert.equal(lookupPromise("Nicolette’s latest verified merge is Admin V2."), false);
+  assert.equal(lookupPromise("I’m checking the Phoenix forecast against the alert feed."), false);
 });
 
 test("speech units only release text that streaming can no longer change", () => {

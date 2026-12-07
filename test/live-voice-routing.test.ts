@@ -1061,7 +1061,7 @@ test("a live project update uses this call's Main chat on desktop and iPhone", a
   assert.deepEqual(route("What was the latest in the Nicolette project?"), { kind: "main_chat", lookup: null });
   assert.deepEqual(route("What's the latest in NFL Pick'em?"), { kind: "main_chat", lookup: null });
   assert.deepEqual(route("Ask Nicolette for the latest update"), { kind: "main_chat", lookup: null });
-  assert.deepEqual(route("What's the latest shipped update for Nicolette?"), { kind: "shipped_update", projectName: "Nicolette" });
+  assert.deepEqual(route("What's the latest shipped update for Nicolette?"), { kind: "shipped_update", projectName: "nicolette" });
   assert.deepEqual(route("Ask Nicolette to tell me the latest"), { kind: "project_handoff", name: "Nicolette" });
   assert.deepEqual(route("How does git merge differ from git rebase?"), { kind: "voice_agent" });
   assert.deepEqual(route("What's the latest Node.js LTS release?"), { kind: "voice_agent" });

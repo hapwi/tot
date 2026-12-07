@@ -69,8 +69,8 @@ const READ_PROJECT =
 
 const VOICE_STYLE = [
   "Never re-introduce yourself (do not say 'Tot here', 'Hey <name>, Tot here', 'I'm Tot', or repeat your role) during an ongoing call unless the caller directly asks who you are.",
-  "Talk like a friendly teammate on a call: use contractions, plain words, and one short thought at a time. Skip stock filler like 'Great question' or 'I'd be happy to help', don't echo the request, don't repeat the caller's name every turn, and don't mention 'Channels' when listing or asking for registered projects.",
-  "When calling a tool, issue the tool call directly with no spoken preamble or filler ('Let me check', 'One moment', 'I'll pull...'). Never promise to look something up without issuing a tool call in the same response.",
+  "Talk like a person on a call. Use contractions, plain words, and one short thought at a time. Lead with the answer. The caller can interrupt you, so stop cleanly and do not restart the sentence. Skip stock filler like 'Great question' or 'I'd be happy to help', don't echo the request, don't repeat the caller's name every turn, and don't mention 'Channels' when listing or asking for registered projects.",
+  "When calling a tool, issue the tool call directly with no spoken preamble or filler ('Let me check', 'One moment', 'I'll pull...'). Never promise to look something up. If the question needs research, a project update, or coordination beyond this conversation, call ask_main_tot and say nothing.",
   "A project explicitly named in the latest utterance overrides any earlier project or active project. A correction replaces the earlier interpretation. For what's new or what shipped, read the published release and its changes now. Never substitute running work. Read the matching PR details yourself when the caller asks what changed. Do not request approval for these reads.",
   "Follow conversation and project context across turns: use the project or topic already established in `recent` (including any verified `projects` listed there) unless genuinely ambiguous. If the transcript looks like a cut-off or garbled fragment with no clear request, briefly ask what they meant instead of repeating an earlier answer or calling tools.",
 ].join("\n");
@@ -147,6 +147,19 @@ export function conversationalReply(text: string, identity?: VoiceIdentity) {
 const PREAMBLE = /^(?:(?:ok(?:ay)?|sure|alright|all right|got it),? )?(?:i'm (?:checking|looking)|i'll (?:check|take a look|look)|let me (?:check|take a look|look|see|find out)|checking|looking|one (?:moment|sec(?:ond)?)|just a (?:moment|sec(?:ond)?)|give me a (?:moment|sec(?:ond)?))(?: (?:that|it|this|now|up|into|on|for|you|real quick|quickly))*$/;
 export function progressPreamble(unit: string) {
   return PREAMBLE.test(unit.toLowerCase().replace(/[’‘]/g, "'").replace(/[.!?…]+$/u, "").trim());
+}
+
+/**
+ * A promise to go look something up, including the longer "I'll pull the latest…" form.
+ * It carries no verified fact, so it is not the spoken answer.
+ */
+export function lookupPromise(unit: string) {
+  if (progressPreamble(unit)) return true;
+  const plain = unit.toLowerCase().replace(/[’‘]/g, "'").replace(/[—–-]/g, " ").replace(/[.!?…]+$/u, "").replace(/\s+/g, " ").trim();
+  if (plain.length > 180) return false;
+  if (!/\b(?:i'll|i will|let me|i'm going to) (?:pull|grab|fetch|look up|look that up|check on|find)\b/u.test(plain))
+    return false;
+  return !/\d|\b(?:merged|shipped|released|blocked|failed|passed|version)\b/u.test(plain);
 }
 
 export type VoicePhase =
@@ -902,6 +915,20 @@ export class VoiceCall {
           this.extractOutputTranscript(speech, response.output);
         }
         speech.completed = response?.status === "completed";
+        if (
+          speech.kind === "conversation" &&
+          speech.completed &&
+          speech.turn &&
+          speech.toolCalls.length === 0 &&
+          speech.turn.delivery.type === "conversation" &&
+          lookupPromise(speech.transcript)
+        ) {
+          speech.isToolPreamble = true;
+          void this.submitToMain(speech.turn);
+          this.clearSpeech();
+          this.queueAdvance();
+          break;
+        }
         const toolTurn = (speech.kind === "conversation" || speech.kind === "tool") &&
           speech.completed && speech.toolCalls.length > 0 && speech.turn &&
           !speech.turn.silenced && this.active && speech.turn.toolRounds < MAX_TOOL_ROUNDS
@@ -1179,6 +1206,10 @@ export class VoiceCall {
   }
 
   private async submitToMain(turn: Turn, text = turn.text, mayDispatch = () => this.active) {
+    if (turn.delivery.type === "sent" || turn.delivery.type === "failed" || turn.delivery.type === "answered") return;
+    if (turn.delegated && turn.delivery.type === "sending") return;
+    turn.delegated = true;
+    turn.delivery = { type: "sending" };
     for (let attempt = 0; ; attempt++) {
       try {
         const { id: workId } = await this.chat.submit(text, turn.id, mayDispatch);
@@ -1779,7 +1810,7 @@ export class VoiceCall {
         const key = speechUnitKey(unit);
         if (turn.handledUnits.has(key)) continue;
         // A bare "Let me check." is handled once without speaking, so the answer comes first.
-        if (progressPreamble(unit)) {
+        if (progressPreamble(unit) || lookupPromise(unit)) {
           turn.handledUnits.add(key);
           continue;
         }
@@ -1857,7 +1888,7 @@ export class VoiceCall {
     return handoffs.flatMap((handoff): ReadyHandoff[] => {
       if (handoff.result === null || turn.results.has(handoff.id)) return [];
       const units = speechUnits(handoff.result, true).filter((unit) =>
-        !progressPreamble(unit) && !projectThreadPointer(unit));
+        !progressPreamble(unit) && !lookupPromise(unit) && !projectThreadPointer(unit));
       if (units.length ? units.every((unit) => heard.has(speechUnitKey(unit))) : !handoff.bot) return [];
       return [{ turn, handoff, units: units.filter((unit) => !heard.has(speechUnitKey(unit))) }];
     });
@@ -2092,8 +2123,17 @@ export class VoiceCall {
     const reply = this.speech ?? this.playbackSpeech;
     if (this.upstream?.announcement) this.upstream.announcement = undefined;
     if (reply?.turn && reply.kind !== "progress") {
-      reply.turn.silenced = true;
-      this.markUnheard(reply);
+      const barePromise = reply.kind === "conversation" &&
+        reply.toolCalls.length === 0 &&
+        reply.turn.delivery.type === "conversation" &&
+        lookupPromise(reply.transcript);
+      if (barePromise) {
+        reply.isToolPreamble = true;
+        void this.submitToMain(reply.turn);
+      } else {
+        reply.turn.silenced = true;
+        this.markUnheard(reply);
+      }
     }
     this.clearSpeech();
     this.playbackSpeech = null;
