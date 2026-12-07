@@ -1149,6 +1149,46 @@ test("explicit Live Voice sends use the registered project bot without starting 
   await request(text, "ended-voice-request");
   assert.equal(voice.reply("ended-voice-request")?.messages[0]?.text, "The call ended before I could send that.");
   assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
+
+  // Realtime tool delegation and live web search enforce the same stop, disambiguation, credential and device guards.
+  endDuringSnapshot = false;
+  callOpen = true;
+  response = "accept";
+  let deviceAllowed = true;
+  const searchQueries: string[] = [];
+  const toolVoice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed, undefined, {
+    async searchWeb(query) {
+      searchQueries.push(query);
+      return { ok: true, text: `Verified result for ${query}`, sources: [] };
+    },
+  })!;
+  assert.deepEqual(
+    await toolVoice.projectDelegate!("Calendar", "Have Calendar fix the date picker.", "tool-ambiguous", () => true),
+    { answer: "I found more than one project with that name. Did you mean calendar-web or calendar-ios?" },
+  );
+  assert.deepEqual(
+    await toolVoice.projectDelegate!("Scope", "Have Scope check the build.", "tool-unknown", () => true),
+    { answer: "I couldn’t match that name to a registered project. What’s it called in Channels?" },
+  );
+  assert.deepEqual(
+    await toolVoice.projectDelegate!("calendar-web", "Have Calendar Web fix the date picker.", "tool-delegated", () => true),
+    { id: "tool-delegated" },
+  );
+  assert.deepEqual(
+    await toolVoice.projectDelegate!("calendar-web", "Have Calendar Web fix the date picker.", "tool-delegated", () => true),
+    { id: "tool-delegated" },
+  );
+  assert.equal(commands.length, 4, "tool delegation is idempotent on replay");
+  assert.deepEqual(await toolVoice.searchWeb!("latest Node.js LTS"), {
+    ok: true,
+    text: "Verified result for latest Node.js LTS",
+    sources: [],
+  });
+  const secretSearch = await toolVoice.searchWeb!("token sk-proj-1234567890abcdefghijklmnop");
+  assert.equal(secretSearch.ok, false);
+  assert.deepEqual(searchQueries, ["latest Node.js LTS"]);
+  deviceAllowed = false;
+  await assert.rejects(toolVoice.searchWeb!("current weather"), /no longer connected/);
 });
 
 async function verifyVoiceProjectResult(
