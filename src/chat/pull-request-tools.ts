@@ -1,0 +1,148 @@
+import { GitHubPullRequests } from "../github-pull-requests.ts";
+import type { PullRequestActivity, PullRequestDetail } from "../../backend/packages/contracts/src/pullRequest.ts";
+import { parseChangeRequestUrl } from "../../backend/packages/shared/src/changeRequestUrl.ts";
+import { projectAuthorized } from "../connections.ts";
+import { safeMemoryText } from "../personal-memory.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
+import type { T3ChatCoordinator } from "./coordinator.ts";
+import { projectIdentity } from "./specialist-routing.ts";
+
+export const readPullRequestTool: McpTool = {
+  name: "tot_pr_read",
+  description: "Read one exact registered project's pull request. Returns its head, state and checks. Add body, discussion or a bounded diff only when useful. Omit the number for the current linked PR in a worker.",
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      projectId: { type: "string" },
+      number: { type: "integer", minimum: 1 },
+      url: { type: "string" },
+      include: { type: "array", items: { enum: ["body", "discussion", "diff"] }, maxItems: 3 },
+      diffOffset: { type: "integer", minimum: 0, description: "Continue an explicitly requested GitHub diff at nextDiffOffset." },
+    },
+  },
+};
+
+export const createPullRequestTool: McpTool = {
+  name: "tot_pr_create",
+  description: "Open or reuse a GitHub PR from your already-pushed, assigned branch and link it to this worker. Only for an authorized PR. Never pushes, merges or changes an existing PR. Read the receipt before retrying.",
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      title: { type: "string", maxLength: 240 },
+      body: { type: "string", maxLength: 16000 },
+      base: { type: "string", description: "Exact target branch. Omit for the repository’s default." },
+      headSha: { type: "string", description: "Exact checked local HEAD that was pushed." },
+      draft: { type: "boolean" },
+    },
+    required: ["title", "body", "headSha"],
+  },
+};
+
+export type TotPullRequestRef = { projectId: string; host: string; repository: string; number: number };
+
+export const safePrText = (value: string, limit: number) =>
+  safeMemoryText(value) ? value.slice(0, limit) : "[Credential-like text omitted]";
+
+export function readExactPullRequest(
+  rpc: T3ChatCoordinator["rpc"], ref: TotPullRequestRef, guard: () => void,
+): Promise<PullRequestDetail> {
+  guard();
+  return rpc.request("pullRequests.detail", ref).then((result) => {
+    guard();
+    if (result.projectId !== ref.projectId || result.repository.toLowerCase() !== ref.repository.toLowerCase() ||
+        result.number !== ref.number)
+      throw new Error("The forge returned a different pull request. Nothing was changed.");
+    return result;
+  });
+}
+
+export async function readTotPullRequest(
+  chat: Pick<T3ChatCoordinator, "store" | "rpc">,
+  input: Record<string, unknown>,
+  scope: { environmentId: string; projectId?: string; linkedUrl?: string },
+  guard: () => void,
+) {
+  const url = input.url ?? (input.number === undefined ? scope.linkedUrl : undefined);
+  const parsed = typeof url === "string" && url.length <= 2048 ? parseChangeRequestUrl(url) : null;
+  if (url !== undefined && !parsed) throw new Error("Choose a valid pull request URL.");
+  const number = parsed?.number ?? input.number;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 ||
+      (parsed && input.number !== undefined && input.number !== number))
+    throw new Error("Choose an exact pull request number.");
+  const includes = input.include ?? [];
+  if (!Array.isArray(includes) || includes.length > 3 ||
+      includes.some((section) => !["body", "discussion", "diff"].includes(section)))
+    throw new Error("Choose body, discussion or diff.");
+  const offset = input.diffOffset ?? 0;
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
+    throw new Error("Continue the diff at its returned offset.");
+  if (scope.projectId && input.projectId !== undefined && input.projectId !== scope.projectId)
+    throw new Error("Read your assigned project, or hand the explicitly requested question to its project bot.");
+  const requested = scope.projectId ?? input.projectId;
+  const environmentId = scope.environmentId;
+  const repoOf = (project: Parameters<typeof projectIdentity>[0]) =>
+    projectIdentity(project).repository?.toLowerCase();
+  const locator = parsed && `${parsed.host}/${parsed.repository}`.toLowerCase();
+  const verify = () => {
+    guard();
+    if (chat.rpc.runtime().environmentId !== environmentId)
+      throw new Error("The Tot host changed before pull request lookup.");
+  };
+  verify();
+  const candidates = (await chat.rpc.projectSnapshot()).filter((project) =>
+    !project.deletedAt && projectAuthorized(chat.store, project.id, environmentId) &&
+    (requested !== undefined ? project.id === requested : locator && repoOf(project) === locator));
+  verify();
+  const project = candidates.length === 1 ? candidates[0] : null;
+  const repo = project && repoOf(project);
+  if (!project || !repo || (locator && repo !== locator))
+    throw new Error("Choose the exact registered project that owns this pull request.");
+  const [host, ...path] = repo.split("/");
+  const ref = { projectId: project.id, host: host!, repository: path.join("/"), number };
+  const current = () => {
+    verify();
+    if (!projectAuthorized(chat.store, project.id, environmentId))
+      throw new Error("This project is no longer accessible.");
+  };
+  // The typical read uses a single request. Discussion is fetched only after the exact identity is verified.
+  const detail = await readExactPullRequest(chat.rpc, ref, current);
+  const [discussion, diff] = await Promise.all([
+    includes.includes("discussion")
+      ? chat.rpc.request("pullRequests.activity", ref).catch(() => null) as Promise<PullRequestActivity | null>
+      : Promise.resolve(null),
+    includes.includes("diff") && host === "github.com"
+      ? new GitHubPullRequests(chat.store).diff(project.id, number, ref.repository).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  current();
+  const patch = diff && safeMemoryText(diff.patch) ? diff.patch : null;
+  const checks = detail.checks ?? [];
+  return {
+    projectId: project.id, number, repository: ref.repository,
+    url: safePrText(detail.url, 500), title: safePrText(detail.title, 240), state: detail.state,
+    draft: detail.isDraft, headSha: detail.headSha, mergeability: detail.mergeability,
+    head: detail.headBranch, base: detail.baseBranch, changedFiles: detail.changedFiles,
+    checks: checks.slice(0, 12).map(({ name, status, required }) => ({ name: safePrText(name, 100), status, required })),
+    checkCount: checks.length,
+    ...(includes.includes("body") ? { body: safePrText(detail.body, 3000), bodyTruncated: detail.body.length > 3000 } : {}),
+    ...(includes.includes("diff") ? (patch !== null ? {
+      diff: patch.slice(offset, offset + 5000), nextDiffOffset: offset + 5000 < patch.length ? offset + 5000 : null,
+    } : { diffUnavailable: true, ...(diff ? { diffRedacted: true } : {}) }) : {}),
+    ...(includes.includes("discussion") && !discussion ? { discussionUnavailable: true } : {}),
+    ...(discussion ? {
+      discussion: discussion.comments.slice(-6).map(({ kind, body, url }) =>
+        ({ kind, body: safePrText(body, 440), url: url && safePrText(url, 360) })),
+      unresolvedThreads: discussion.reviewThreads.filter((item) => !item.isResolved).length,
+      discussionTruncated: discussion.commentsTruncated || discussion.reviewThreadsTruncated ||
+        discussion.comments.length > 6,
+    } : {}),
+  };
+}
+
+
+export function authorizesOpeningPullRequest(request: string) {
+  // This shortcut is for direct user instructions. Prohibitions and conditional approvals stay with the normal workflow.
+  if (/\b(?:don['’]t|do not|never|without|not yet|hold|wait|until|before|unless|after|once)\b[^.?!\n]{0,80}\b(?:PR|pull request|push|publish|open|create)\b/iu.test(request))
+    return false;
+  return /(?:^|[.!?;\n]|\band\s+)(?:\s*(?:please|then|can you|could you))?\s*(?:(?:ask|tell) [^.?!\n]{1,80}? to )?(?:open|create|file|raise|submit)\b[^.?!\n]{0,44}\b(?:PR|pull request)\b/iu.test(request);
+}

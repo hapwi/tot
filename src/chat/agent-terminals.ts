@@ -146,14 +146,15 @@ function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner |
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned sessions visible in Tot’s Agent terminals. Use start for persistent dev servers, not a provider shell. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
+    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
     previewGuidance,
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["start", "list", "read", "stop", "restart", "pages"] },
+      action: { type: "string", enum: ["scripts", "start", "list", "read", "stop", "restart", "pages"] },
       name: { type: "string" },
       command: { type: "string" },
+      scriptId: { type: "string", description: "Start one saved project script by its exact ID. Don’t also pass a command." },
       interactiveShell: { type: "boolean" },
       threadId: { type: "string" },
       terminalId: { type: "string" },
@@ -764,10 +765,39 @@ export class AgentTerminals {
       return state;
     }
     const restart = args.action === "restart";
+    const targetOwner = async () => {
+      const owner = target === thread.id ? thread
+        : (await this.rpc.request("orchestration.getThreadProjection", { threadId: target })).thread;
+      guard();
+      if (owner.id !== target || owner.deletedAt || owner.archivedAt || (projectId && owner.projectId !== projectId))
+        throw new Error("Choose an active thread in the authorized project.");
+      return owner;
+    };
+    if (args.action === "scripts") {
+      const owner = await targetOwner();
+      const project = (await this.rpc.projectSnapshot()).find((row) => row.id === owner.projectId && !row.deletedAt);
+      if (!project) throw new Error("The thread’s project is unavailable.");
+      const scripts = await this.rpc.previewScripts(project);
+      guard();
+      return { threadId: target, scripts: scripts.map(({ id, name }) => ({ id, name })) };
+    }
     if (!restart && args.action !== "start") throw new Error("Select a supported terminal action.");
     if (!writable)
       throw new Error("Starting or restarting a terminal requires a full-access execution thread.");
-    const { command } = args;
+    const ownerForScript = args.scriptId === undefined ? undefined : await targetOwner();
+    let command = args.command;
+    let scriptName: string | undefined;
+    if (args.scriptId !== undefined) {
+      if (restart || command !== undefined || typeof args.scriptId !== "string" || !ownerForScript)
+        throw new Error("Choose one saved script to start, without a second command.");
+      const project = (await this.rpc.projectSnapshot()).find((row) => row.id === ownerForScript.projectId && !row.deletedAt);
+      if (!project) throw new Error("The thread’s project is unavailable.");
+      const script = (await this.rpc.previewScripts(project)).find(({ id }) => id === args.scriptId);
+      guard();
+      if (!script) throw new Error("Choose a saved script ID from this project.");
+      command = script.command;
+      scriptName = "script-" + script.id.replace(/[^a-z0-9_-]/gi, "-").slice(0, 40);
+    }
     if (
       typeof command !== "string" ||
       !command.trim() ||
@@ -803,7 +833,7 @@ export class AgentTerminals {
         this.starting.delete(key);
       }
     }
-    const { name } = args;
+    const name = args.name ?? scriptName;
     if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,47}$/.test(name))
       throw new Error("Provide a short terminal name.");
     const prefix = "tot-agent:" + name + ":";
@@ -822,11 +852,7 @@ export class AgentTerminals {
           status: existing.status,
           reused: true,
         };
-      const owner =
-        target === thread.id
-          ? thread
-          : (await this.rpc.request("orchestration.getThreadProjection", { threadId: target }))
-              .thread;
+      const owner = ownerForScript ?? await targetOwner();
       if (
         owner.id !== target ||
         (projectId && owner.projectId !== projectId) ||

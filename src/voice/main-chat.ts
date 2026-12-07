@@ -1,3 +1,4 @@
+import { readExactPullRequest } from "../chat/pull-request-tools.ts";
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
 import { actingFor } from "../acting-for.ts";
@@ -772,11 +773,11 @@ export function mainVoiceChat(
     const receipt = resolved.project && prReceipts.get(`${resolved.project.id}:${number}`);
     if (!receipt) return { ok: false, error: "Find that pull request in this project first." };
     const { projectId, host, repository } = receipt;
-    const detail = await chat.rpc.request("pullRequests.detail", { projectId, host, repository, number });
-    assertCurrent();
-    if (detail.projectId !== projectId || detail.repository.toLowerCase() !== repository.toLowerCase() ||
-        detail.number !== number || !registeredProjects()?.some((row) => row.id === projectId))
-      return { ok: false, error: "I couldn’t verify which project those pull request details belong to." };
+    const detail = await readExactPullRequest(chat.rpc, { projectId, host, repository, number }, () => {
+      assertCurrent();
+      if (!registeredProjects()?.some((row) => row.id === projectId))
+        throw new VoiceRequestBlocked("That project is no longer accessible.");
+    });
     return { ok: true, result: JSON.stringify({
       project: projectLabel(resolved.project!.id, resolved.project!.title), number, state: detail.state,
       title: safeMemoryText(detail.title) ? detail.title.slice(0, 140) : "(redacted title)",

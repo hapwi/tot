@@ -46,8 +46,6 @@ import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
 import {
   privateWorkflowGuidance,
   requestWorkflow,
-  workerHapmodeGuidance,
-  workerWorkflowVersion,
 } from "../hapstack-context.ts";
 import { savedProjectModel } from "./requested-provider.ts";
 import {
@@ -1422,23 +1420,9 @@ export class NativeMcp {
       assertCurrent();
       assertWorkerControl?.();
       workerReport?.assertCurrent();
-      const pin = (delegate || followup) && bot?.sourceWorkId
-        ? requestWorkflow(this.chat.store, bot.sourceWorkId) : null;
+      if ((delegate || followup) && bot?.sourceWorkId)
+        requestWorkflow(this.chat.store, bot.sourceWorkId);
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
-      const pinKey = (thread: string) => `project-worker-workflow:${environmentId}:${thread}`;
-      const pinVersion = pin && workerWorkflowVersion(pin);
-      let previousPin: string | null = null;
-      if (followup && typeof args.threadId === "string") {
-        previousPin = this.chat.store.get<string>(pinKey(args.threadId));
-        if (!previousPin) {
-          // Older hosts included the pin on each accepted project-worker dispatch.
-          const owner = actingFor(this.chat.store, { environmentId, threadId: args.threadId });
-          const prior = owner?.dispatch.startsWith("project-bot-delegate:") &&
-            this.chat.store.get(`work-hapstack-state:${owner.originId}`);
-          if (prior) previousPin = workerWorkflowVersion(prior);
-        }
-      }
-      const workflow = pin && pinVersion !== previousPin ? workerHapmodeGuidance(pin, true) : null;
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)
@@ -1450,7 +1434,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(args.task, projection.thread, workflow,
+              task: projectWorkerBrief(args.task,
                 workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task)),
             }
           : workerReport
@@ -1464,9 +1448,6 @@ export class NativeMcp {
                         .update(JSON.stringify(afterCurrent ? [bot.sourceWorkId, args.threadId, args.message] :
                           ["auto", bot.sourceWorkId, args.threadId, args.message, args.userEvidence ?? null]))
                         .digest("hex").slice(0, 40) }
-                    : {}),
-                  ...(followup && workflow && typeof args.message === "string"
-                    ? { message: `${args.message}\n\n${workflow}` }
                     : {}),
                 }
               : args;
@@ -1505,13 +1486,6 @@ export class NativeMcp {
           typeof threadId === "string" &&
           (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
         ) {
-          if (pinVersion && (!delegate || !this.chat.store.get(pinKey(threadId)))) {
-            this.chat.store.set(pinKey(threadId), pinVersion);
-            if (pin?.enabled && workflow && typeof (delegate ? args.task : args.message) === "string")
-              this.chat.store.set(`project-worker-workflow-supplied:${environmentId}:${threadId}`, {
-                environmentId, threadId, version: pin.bundle.version, suppliedAt: new Date().toISOString(),
-              });
-          }
           const originRunId = projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.originRunId;
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,

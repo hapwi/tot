@@ -1,3 +1,10 @@
+import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
+import { authorizesOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { GitHubPullRequests } from "../github-pull-requests.ts";
+import { projectIdentity } from "./specialist-routing.ts";
+import { safeMemoryText } from "../personal-memory.ts";
+import { projectBoard, projectBoardTool } from "./project-board.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
 import { retiredContributorId } from "../../backend/packages/shared/src/retiredProjectSession.ts";
 import { workerTools, type WorkerGateway } from "../worker-gateway.ts";
 import { workerForCapability } from "../worker-capability.ts";
@@ -137,7 +144,8 @@ export async function appConnectionGateway(
     const native = chat.nativeMcp.client(claims);
     // Native lists and calls authenticate at the backend themselves. Local handlers
     // still need a live credential check before using any session or app grants.
-    const name = body.method === "tools/call" && isRecord(body.params) ? body.params.name : null;
+    const suppliedName = body.method === "tools/call" && isRecord(body.params) ? body.params.name : null;
+    const name = typeof suppliedName === "string" ? nativeTotToolName(suppliedName) : null;
     const nativeCall =
       typeof name === "string" &&
       !name.startsWith("app_") &&
@@ -145,6 +153,9 @@ export async function appConnectionGateway(
       !isIssueTool(name) &&
       name !== terminalTool.name &&
       name !== sharedSkillTool.name &&
+      name !== projectBoardTool.name &&
+      name !== readPullRequestTool.name &&
+      name !== createPullRequestTool.name &&
       !isShadcnTool(name) &&
       name !== personaCollaborationTool.name &&
       name !== workerQaWaitTool.name &&
@@ -204,10 +215,10 @@ export async function appConnectionGateway(
       const advisory = await consultationFor(session.projection);
       if (advisory) {
         chat.personaCollaboration.assertChild(advisory);
-        return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: [
+        return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: exposeTotTools([
           ...tools.filter((tool) => consultationToolAllowed(tool.name)),
           ...((advisory.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
-        ] } });
+        ]) } });
       }
       // The provider can discover tools before its thread becomes active in the projection.
       // Listing the built-ins only needs its authenticated native catalog. Calls still check the run.
@@ -223,7 +234,7 @@ export async function appConnectionGateway(
         session.projection.thread.lineage.parentThreadId.startsWith("tot-project-bot:");
       projectAliases.set(native, catalog.aliases);
       result = {
-        tools: [
+        tools: exposeTotTools([
           ...catalog.tools.filter(
             (tool) =>
               !isShadcnTool(tool.name) &&
@@ -234,6 +245,9 @@ export async function appConnectionGateway(
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
+          ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool] : []),
+          ...(session.projection.thread.projectId && session.projection.thread.runtimeMode === "full-access" &&
+            session.projection.thread.interactionMode !== "plan" ? [createPullRequestTool] : []),
           ...(projectWorker ? [workerQaWaitTool] : []),
           terminalTool,
           sharedSkillTool,
@@ -241,14 +255,14 @@ export async function appConnectionGateway(
           ...(consultation ? [personaCollaborationTool] : []),
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? connectedTools : []),
-        ],
+        ]),
       };
     } else if (
       body.method === "tools/call" &&
       isRecord(body.params) &&
       typeof body.params.name === "string"
     ) {
-      const name = body.params.name;
+      const name = nativeTotToolName(body.params.name);
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
       if (consultationThread) localRequest = true;
@@ -320,6 +334,92 @@ export async function appConnectionGateway(
           structuredContent: value,
           content: [{ type: "text", text: JSON.stringify(value) }],
         };
+      } else if (name === readPullRequestTool.name || name === createPullRequestTool.name) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        const { thread } = projection;
+        const run = projection.runs.findLast((row) => row.providerThreadId === source.id &&
+          ["preparing", "starting", "running", "waiting"].includes(row.status));
+        if (!run || !thread.projectId || thread.deletedAt || thread.archivedAt || thread.settledAt)
+          throw new Error("Choose an active registered project worker.");
+        const scope = { environmentId: identity.environmentId, projectId: thread.projectId };
+        const current = () => {
+          if (chat.rpc.runtime().environmentId !== identity.environmentId || !chat.active() ||
+              chat.store.get(`stopped-run:${run.id}`))
+            throw new Error("This project run ended or stopped.");
+        };
+        let value: unknown;
+        if (name === readPullRequestTool.name) {
+          value = await readTotPullRequest(chat, args, {
+            ...scope, linkedUrl: thread.linkedPullRequest?.url ?? thread.branchPullRequest?.url,
+          }, current);
+        } else {
+          const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
+          const request = owner && chat.work(owner.originId)?.request;
+          const verify = async () => {
+            current();
+            const [{ projection: latest, source: provider }] = await Promise.all([currentSession(), native.rpc("ping", {})]);
+            if (!owner || !request || !authorizesOpeningPullRequest(request) || owner.projectId !== scope.projectId ||
+                owner.stopped || continuationGate(chat.store, owner.originId) ||
+                (owner.taskId && continuationGate(chat.store, owner.taskId)) ||
+                latest.thread.projectId !== scope.projectId || latest.thread.runtimeMode !== "full-access" ||
+                latest.thread.interactionMode === "plan" || latest.thread.worktreePath !== thread.worktreePath ||
+                !latest.runs.some((row) => row.id === run.id && row.providerThreadId === provider.id &&
+                  ["preparing", "starting", "running", "waiting"].includes(row.status)) ||
+                (chat.store.get("chat-access-ceiling") ?? "full-access") !== "full-access")
+              throw new Error("Opening a PR directly needs an active full-access worker and an explicit request to open it. Other work can continue.");
+            current();
+          };
+          const { title, body: description, headSha, base, draft } = args;
+          if (!safeMemoryText(title) || !title.trim() || title.length > 240 ||
+              typeof description !== "string" || description.length > 16000 ||
+              (description && !safeMemoryText(description)) ||
+              typeof headSha !== "string" || !/^[a-f0-9]{40}$/u.test(headSha) ||
+              (base !== undefined && typeof base !== "string") || (draft !== undefined && typeof draft !== "boolean"))
+            throw new Error("Supply a PR title, clean body and exact checked SHA.");
+          const project = (await chat.rpc.projectSnapshot()).find((row) => row.id === scope.projectId && !row.deletedAt);
+          const repository = project && /^github\.com\/([\w.-]+\/[\w.-]+)$/iu.exec(projectIdentity(project).repository ?? "")?.[1];
+          if (!repository) throw new Error("The worker must have an exact registered GitHub repository.");
+          await verify();
+          const receipt = await new GitHubPullRequests(chat.store).openWorkerPullRequest({
+            projectId: scope.projectId, repository, worktreePath: thread.worktreePath,
+            title, body: description, headSha,
+            ...(typeof base === "string" ? { base } : {}), ...(typeof draft === "boolean" ? { draft } : {}),
+          }, verify);
+          let linked = false;
+          if (!receipt.warning) {
+            try {
+              await verify();
+              const link = await native.rpc("tools/call", { name: "link_pull_request", arguments: { url: receipt.url } });
+              linked = !link.isError;
+            } catch { /* Preserve the actual PR receipt if the thread can't be linked. */ }
+          }
+          value = { ...receipt, linked, ...(!linked ? { next: "Use the existing PR URL. Do not recreate it." } : {}) };
+        }
+        result = { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+      } else if (name === projectBoardTool.name) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        const thread = projection.thread;
+        const run = projection.runs.findLast((row) => row.providerThreadId === source.id &&
+          ["preparing", "starting", "running", "waiting"].includes(row.status));
+        if (!run || !thread.projectId || thread.deletedAt || thread.archivedAt || thread.settledAt)
+          throw new Error("The project board needs an active project worker.");
+        const owner = args.action === "set" || args.action === "clear"
+          ? await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id) : null;
+        const assertCurrent = () => {
+          if (!chat.active() || chat.store.get(`stopped-run:${run.id}`) ||
+              ((args.action === "set" || args.action === "clear") &&
+                (!owner || owner.projectId !== thread.projectId || owner.stopped ||
+                  continuationGate(chat.store, owner.originId) ||
+                  (owner.taskId && continuationGate(chat.store, owner.taskId)))))
+            throw new Error("This project assignment ended, stopped or is held.");
+        };
+        const value = await projectBoard(chat, {
+          environmentId: identity.environmentId, projectId: thread.projectId,
+          threadId: thread.id, runId: run.id,
+        }, args, assertCurrent);
+        result = { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
       } else if (name === sharedSkillTool.name) {
         localRequest = true;
         const { projection, source } = await currentSession();
@@ -336,6 +436,13 @@ export async function appConnectionGateway(
             continuationGate(chat.store, owner.originId) || (owner.taskId && continuationGate(chat.store, owner.taskId)))
           throw new Error("The worker's accepted request changed, stopped or was held.");
         result = callSharedSkill(chat.store, owner.originId, args);
+        if (args.action === "read" && args.id === "hapstack:hap-mode" && (args.file === undefined || args.file === "SKILL.md")) {
+          const pin = requestWorkflow(chat.store, owner.originId);
+          if (pin.enabled) chat.store.set(`project-worker-workflow-supplied:${identity.environmentId}:${thread.id}`, {
+            environmentId: identity.environmentId, threadId: thread.id,
+            version: pin.bundle.version, suppliedAt: new Date().toISOString(),
+          });
+        }
       } else if (isShadcnTool(name)) {
         localRequest = true;
         const { projection, source } = await currentSession();

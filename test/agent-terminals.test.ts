@@ -520,3 +520,37 @@ test("a project bot can directly start its checkout server and manage same-proje
   assert.match(String(calls.at(-1)?.arg.data), /vp run build/);
   await assert.rejects(service.stop("worker", undefined), /managed terminal/);
 });
+
+test("a saved script starts in the exact worker checkout and Plan never runs it", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "tot-script-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const worktree = await realpath(dir);
+  const thread = { id: "worker", projectId: "project", worktreePath: worktree,
+    interactionMode: "default", runtimeMode: "full-access" };
+  let cwd = "";
+  let stdout = "";
+  const terminal = new AgentTerminals({
+    projectSnapshot: async () => [{ id: "project", workspaceRoot: "/registered" }],
+    previewScripts: async () => [{ id: "check", name: "Check", command: "printf '%s:%s' ok \"$PWD\"" }],
+    request: async (method: string, input: { cwd: string; data: string },
+      options?: { onItem: (value: unknown) => void; signal: AbortSignal }) => {
+      if (method === "subscribeTerminalMetadata") {
+        options!.onItem({ type: "snapshot", terminals: [] });
+        return;
+      }
+      if (method === "terminal.open") cwd = input.cwd;
+      else if (method === "terminal.write")
+        stdout = execFileSync("/bin/sh", ["-c", input.data.trim()], { encoding: "utf8", cwd });
+      else assert.fail("Unexpected terminal RPC " + method);
+    },
+  } as unknown as T3ChatClient);
+  const projection = { thread } as unknown as Parameters<AgentTerminals["call"]>[0];
+  assert.deepEqual(await terminal.call(projection, { action: "scripts" }, false, () => {}), {
+    threadId: "worker", scripts: [{ id: "check", name: "Check" }],
+  });
+  await terminal.call(projection, { action: "start", scriptId: "check" }, false, () => {});
+  assert.equal(stdout, "ok:" + worktree);
+  thread.interactionMode = "plan";
+  await assert.rejects(terminal.call(projection, { action: "start", scriptId: "check" }, false, () => {}), /full-access execution/);
+});
