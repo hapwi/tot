@@ -1,3 +1,4 @@
+import { speechUnits } from "./voice/speakable.ts";
 import { readFile } from "node:fs/promises";
 import { totFactProof } from "./worker-facts.ts";
 import { changeMemory, memoryPage } from "./memory-settings.ts";
@@ -168,6 +169,7 @@ import {
   listMemory,
   rememberFact,
   rememberedOwnerName,
+  safeMemoryText,
 } from "./personal-memory.ts";
 import { syncPullRequests } from "./pull-requests.ts";
 import { WorkerGateway } from "./worker-gateway.ts";
@@ -1479,20 +1481,29 @@ const server = createServer(async (req, res) => {
           return pairing.active(current) && current.tokenHash === device.tokenHash &&
             current.origin === device.origin && current.scopes.includes("chat:write");
         };
+        const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
         const ticket = voiceSockets.ticket((client, closed) => {
           const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
             store.get("coordinator-backend") !== "paused"
             ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
               if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
                 client.send(JSON.stringify({ type: "transcript", turns }));
-            }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash })
+            }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash }, {
+              ownerKnown: Boolean(identity.caller),
+              async releaseNotes(version) {
+                const notes = await desktopReleases.publishedNotes(version);
+                if (!notes) return null;
+                const units = speechUnits(notes.replace(/^#{1,6}\s+.*$/gm, ""), true);
+                const spoken = units.filter((unit) => safeMemoryText(unit)).slice(0, 3).join(" ");
+                return spoken ? spoken.slice(0, 700) : null;
+              },
+            })
             : null;
           if (!voiceChat) {
             client.close(1008, "Voice access changed");
             queueMicrotask(closed);
             return { end: () => client.close() };
           }
-          const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
           const call = engine === "gpt-live"
             ? new LiveVoiceCall(client, () => {

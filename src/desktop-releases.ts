@@ -160,7 +160,7 @@ export class DesktopReleases {
   constructor(directory: string) {
     this.directory = directory;
   }
-  private async api(path: string, slurp = false) {
+  private async api(path: string, slurp = false, timing = { fetchMs: 10_000, ghMs: 20_000 }) {
     // Open-source releases need no GitHub account. Private installs use the host's gh login.
     try {
       let url: string | null = `https://api.github.com/repos/${repository}/${path}`;
@@ -169,7 +169,7 @@ export class DesktopReleases {
         const response: Response = await fetch(url, {
           headers: { accept: "application/vnd.github+json" },
           redirect: "error",
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(timing.fetchMs),
           cache: "no-store",
         });
         if (!response.ok) throw new Error("Private or unavailable release.");
@@ -188,7 +188,7 @@ export class DesktopReleases {
       const { stdout } = await exec(
         "gh",
         ["api", ...(slurp ? ["--paginate", "--slurp"] : []), `repos/${repository}/${path}`],
-        { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
+        { timeout: timing.ghMs, maxBuffer: 8 * 1024 * 1024 },
       );
       const data = JSON.parse(stdout);
       this.privateAccessUntil = Date.now() + 60000;
@@ -224,6 +224,19 @@ export class DesktopReleases {
       // Retained for older desktop clients.
       ...releaseNotes(release),
     };
+  }
+  async publishedNotes(version: string) {
+    if (!stableVersion(version)) return null;
+    const tag = `v${version}`;
+    const cached = Date.now() - this.checked < 60_000
+      ? this.releases.find((release) => release.tag_name === tag)
+      : undefined;
+    const release = publishedRelease([cached ?? await this.api(`releases/tags/${tag}`, false, {
+      fetchMs: 2_000, ghMs: 5_000,
+    })]);
+    if (release?.tag_name !== tag) return null;
+    // Source hashes and build attempts are provenance, not changes shipped to the user.
+    return release.body?.split(/^\s*(?:Source|Attempt):/m, 1)[0]?.trim() || null;
   }
   async asset(tag: string, name: string) {
     if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))

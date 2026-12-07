@@ -2880,7 +2880,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 let overview = voice_overview_message(message, body);
                 let content = result_cards::markdown(overview.map_or(body, |(_, _, body)| body), &prose, &c, s, &entry, &palette.id, message);
-                if main_assistant && !same_speaker_group {
+                if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -2900,7 +2900,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     item = item.child(heading);
                 } else {
-                    if speaker != assistant && !same_speaker_group {
+                    if overview.is_none() && speaker != assistant && !same_speaker_group {
                         item = item.child(role_pill(speaker, &c));
                     }
                     if earlier_request {
@@ -2909,14 +2909,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                 }
                 if let Some((duration, interrupted, _)) = overview {
-                    let mut heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center()
+                    let heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center().justify_center()
                         .child(glyph(&icons::PHONE, 14., c.secondary).a11y_hidden())
                         .child(label("Voice call overview", LABEL, c.text))
                         .child(label(duration, META, c.secondary));
-                    if interrupted { heading = heading.child(label("Interrupted", META, c.waiting)); }
-                    item = item.child(heading);
-                }
-                if !body.is_empty() {
+                    let card = col().key(format!("{entry}/voice-overview-card")).w_full().gap(10.).px(14.).py(14.)
+                        .child(heading.w_full())
+                        .children(interrupted.then(|| row().w_full().justify_center().child(label("Interrupted", META, c.waiting))))
+                        .child(content.w_full());
+                    item = item.child(well(card, &c, 14.));
+                } else if !body.is_empty() {
                     item = item.child(content.w_full());
                 }
                 if !message.photos.is_empty() {

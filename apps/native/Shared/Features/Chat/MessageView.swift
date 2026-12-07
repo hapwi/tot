@@ -245,7 +245,7 @@ struct ResponseView: View {
                 switch part {
                 case .text(let message):
                     let text = message.visibleText
-                    if heads.contains(message.id), message.personaSetup == nil { SpeakerHeader(speaker: message.speaker) }
+                    if heads.contains(message.id), message.personaSetup == nil, !message.isVoiceOverview { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [], published: true)
                         ForEach(message.artifacts ?? []) { artifact in
@@ -288,7 +288,7 @@ struct ResponseView: View {
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(speakerName(messages.first?.speaker ?? .tot))
+        .accessibilityLabel(messages.first?.isVoiceOverview == true ? "Voice call overview" : speakerName(messages.first?.speaker ?? .tot))
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
     }
 
@@ -304,6 +304,7 @@ struct ResponseView: View {
         var previous = continues
         for part in parts {
             guard case .text(let message) = part, WorkerResult(message) == nil, message.hasContent else { continue }
+            if message.isVoiceOverview { previous = nil; continue }
             if message.speaker != previous { heads.insert(message.id) }
             previous = message.speaker
         }

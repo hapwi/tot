@@ -105,6 +105,20 @@ pub struct CallTurn {
     pub tot: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speaker {
+    You,
+    Tot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct SpokenLine {
+    pub id: String,
+    pub speaker: Speaker,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub phase: Phase,
@@ -113,6 +127,7 @@ pub struct Snapshot {
     pub captions: Option<Vec<(bool, String)>>,
     pub notice: Option<String>,
     pub transcript: Vec<CallTurn>,
+    pub transcript_lines: Option<Vec<SpokenLine>>,
     pub muted: bool,
     connected_at: Option<Instant>,
     pub elapsed_seconds: Option<u64>,
@@ -137,6 +152,7 @@ impl Snapshot {
             captions: None,
             notice: None,
             transcript: Vec::new(),
+            transcript_lines: None,
             muted: false,
             connected_at: None,
             elapsed_seconds: None,
@@ -891,6 +907,15 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             snapshot.notice = event["notice"].as_str().map(str::to_owned);
             snapshot.ready = event["ready"] == true;
             snapshot.retry_reply = event["retryReply"] == true;
+            None
+        }
+        Some("transcript-lines") => {
+            if let Ok(lines) = serde_json::from_value::<Vec<SpokenLine>>(event["lines"].clone())
+                && lines.len() <= 40
+                && lines.iter().map(|line| &line.id).collect::<std::collections::HashSet<_>>().len() == lines.len()
+            {
+                snapshot.transcript_lines = Some(lines);
+            }
             None
         }
         Some("transcript") => {

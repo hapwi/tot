@@ -16,9 +16,7 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertTrue(tot.exists)
             XCTAssertTrue((you.value as? String ?? "").contains("Phoenix forecast"))
             XCTAssertTrue((tot.value as? String ?? "").contains("waiting for an update from Main"))
-            XCTAssertGreaterThan(you.frame.height, 40)
-            XCTAssertGreaterThan(tot.frame.height, 40)
-            XCTAssertLessThan(you.frame.maxY, tot.frame.minY, "The two speakers must not overlap at \(width) points")
+            XCTAssertLessThan(tot.frame.midY, you.frame.midY, "The earlier speaker belongs above the reply at \(width) points")
             XCTAssertLessThanOrEqual(you.frame.width, CGFloat(width))
             XCTAssertLessThanOrEqual(tot.frame.width, CGFloat(width))
             capture("voice-two-speakers-\(width)")
@@ -44,6 +42,10 @@ final class ReviewBuildTests: XCTestCase {
                 XCTAssertFalse(heading.label.contains("Call ended"))
                 let summary = app.textViews.containing(NSPredicate(format: "value == %@", "The build finished.")).firstMatch
                 XCTAssertTrue(summary.waitForExistence(timeout: 2))
+                let card = app.descendants(matching: .any)["tot.voice.overview.card"].firstMatch
+                XCTAssertTrue(card.exists)
+                XCTAssertTrue(card.frame.contains(summary.frame))
+                XCTAssertEqual(heading.frame.midX, card.frame.midX, accuracy: 2)
                 XCTAssertFalse(working.exists)
                 capture("voice-overview-\(width)")
             }

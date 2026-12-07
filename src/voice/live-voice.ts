@@ -152,6 +152,7 @@ export type VoiceChat = {
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
   runningWork?(projectName?: string): Promise<string>;
+  releaseNotes?(version: string): Promise<string | null>;
   lastLiveStart?(): number | undefined;
   liveStarted?(at: number): void;
   projectRequest?(text: string, id: string, mayDispatch: () => boolean):

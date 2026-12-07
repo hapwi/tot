@@ -376,6 +376,15 @@ fn transcript(shown: &Snapshot, c: &Colors) -> El {
         .child(label(text, META, c.text).w_full().wrap_anywhere());
     let mut log = col().key("voice-transcript").label("Call transcript")
         .w_full().h(96.).gap(8.).px(4.).scroll(ScrollSpec { stick_bottom: true });
+    if let Some(lines) = &shown.transcript_lines {
+        if !lines.is_empty() {
+            for entry in lines {
+                let name = if entry.speaker == crate::voice::Speaker::Tot { "Tot" } else { "You" };
+                log = log.child(line(name, &entry.text).key(&entry.id));
+            }
+            return log;
+        }
+    }
     for turn in &shown.transcript {
         let mut exchange = col().key(&turn.id).w_full().gap(6.).child(line("You", &turn.caller));
         if let Some(text) = &turn.tot { exchange = exchange.child(line("Tot", text)); }

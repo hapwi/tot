@@ -15,6 +15,7 @@ Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s 
 - GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a text-model turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - Ask about a project, request a lookup, or tell Tot what you want it to do. You don't need to say “Ask Main.” Requests that need Main's tools use its regular intake and appear there with their results. Main can coordinate under its normal permissions, approvals, and stop rules. A feasibility question doesn't approve a change. For slow work, Tot gives a short acknowledgement at a pause, then speaks meaningful verified updates and the result.
 - Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” can go straight to that registered project bot. If the project name matches more than one checkout, Tot asks which one.
+- Ask what an exact Tot version changed to hear its published release notes. This read-only lookup does not wait for Main. If the release cannot be verified, Tot says so.
 - Plain questions about today's date or the time use Tot's host clock. Tot identifies the host's time zone unless you name a supported zone such as UTC. Live Voice does not receive the device's location or time zone. Name a city for a forecast if Tot does not know which one you mean.
 - Say “Put that in Main chat” to share a finished call-only answer without asking for it again. If the request already went through Main, its answer is already there and isn't posted twice.
 - GPT-Live is asked to listen without interjections and let you finish your thought. The model decides when to speak. A pause does not stop the waveform or mean a reply is coming. You can keep talking or interrupt to correct something.
@@ -26,7 +27,7 @@ Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s 
 
 ### What the call and Main show
 
-The call keeps spoken turns in order, even when caption fragments arrive late or repeat. Partial captions are visible while you talk. The call keeps settled exchanges separate from Main. Words captured just before End can appear in the overview, but are not dispatched as a new request.
+The call keeps spoken turns in order, even when caption fragments arrive late or repeat. Partial captions are visible while you talk. Non-speech markers, such as a transcribed sigh, are not treated as words. The call keeps settled exchanges separate from Main. Words captured just before End can appear in the overview, but are not dispatched as a new request.
 
 At the end, Tot asks Main’s selected text model to synthesize the recent captured turns into a short overview, decisions, takeaways, and open items. This is a separate request with no tools or access to Main history. Tot filters suspected credentials before sending the text. It does not send audio, put the transcript in Main, or save the transcript for retry. The next real Main turn can use the posted overview as context.
 

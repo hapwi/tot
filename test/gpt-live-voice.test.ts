@@ -418,7 +418,7 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   const h = await harness(t, {
     snooze: { announce: false },
     wrapChat: (chat) => {
-      const call = threads.open(binding, () => {}, () => overviewClock);
+      const call = threads.open(binding, () => {}, () => overviewClock, undefined, true);
       return {
         submit: chat.submit.bind(chat), reply: chat.reply.bind(chat), subscribe: chat.subscribe.bind(chat),
         observe: call.put, end: call.end,
@@ -447,6 +447,8 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   assert.deepEqual(h.inbox.of("summarizing"), [{ type: "summarizing" }]);
   assert.match(h.inbox.of("ended")[0]!.reason, /retry posting the overview/);
   assert.equal(synthesis.length, 1);
+  assert.match(JSON.stringify(synthesis), /"ownerKnown":true/);
+  assert.doesNotMatch(JSON.stringify(synthesis), /Pete/, "the recap does not need the owner’s name");
   assert.match(JSON.stringify(synthesis), /Staging is our agreed target.*Keep production unchanged.*When should the rollout happen/);
   assert.equal(posts[0]!.text, [
     "**Voice call overview** · 1m 15s",
@@ -1583,4 +1585,73 @@ test("explicit readback retry uses the verified result without dispatching work 
   assert.equal(h.inbox.of("state").at(-1)?.retryReply, undefined);
   assert.equal(h.chat.submits.length, 1);
   assert.equal(h.upstreams.length, 1);
+});
+
+test("call transcript follows speech offsets across settlement and reconnect", async (t) => {
+  const h = await harness(t, { manualClock: true, snooze: { announce: false } });
+  const lines = () => h.inbox.of("transcript-lines").at(-1)?.lines?.map(
+    ({ speaker, text }: { speaker: string; text: string }) => [speaker, text],
+  );
+  h.tot("Hello there.", 0, 300);
+  h.caller("What was", 400, 600);
+  await until(() => lines()?.length === 2, "greeting and partial question", 750);
+  assert.deepEqual(lines(), [["tot", "Hello there."], ["you", "What was"]]);
+  h.tot("It passed.", 950, 1100);
+  h.caller(" the result?", 650, 850);
+  h.tot("It passed.", 950, 1100);
+  const first = [["tot", "Hello there."], ["you", "What was the result?"], ["tot", "It passed."]];
+  await until(() => lines()?.at(-2)?.[1] === "What was the result?", "late partial arrived");
+  assert.deepEqual(lines(), first);
+  h.advance(200);
+  await until(() => h.chat.records.length === 1, "first exchange settles");
+  assert.deepEqual(lines(), first, "settlement neither repeats nor removes visible words");
+  h.upstream.socket.close();
+  await until(() => h.inbox.of("state").at(-1)?.phase === "snoozed", "provider loss");
+  h.client.send(JSON.stringify({ type: "wake" }));
+  await until(() => h.upstreams[1], "reconnected provider");
+  h.latest({ type: "session.started", session: { id: "sess_2" } });
+  h.latest({ type: "session.input_transcript.delta", delta: "And the second check?", start_ms: 0, end_ms: 400 });
+  h.latest({ type: "session.output_transcript.delta", delta: "It passed.", start_ms: 450, end_ms: 600 });
+  await until(() => lines()?.length === 5, "fresh session with reset offsets");
+  assert.deepEqual(lines(), [...first, ["you", "And the second check?"], ["tot", "It passed."]]);
+  const ids = h.inbox.of("transcript-lines").at(-1)!.lines.map(({ id }: { id: string }) => id);
+  assert.equal(new Set(ids).size, 5, "a reset provider clock does not reuse row IDs");
+});
+
+test("voice strips sigh annotations from dispatch without stripping spoken words", async (t) => {
+  const h = await harness(t);
+  h.caller("[sigh]Look up the latest status. I heard a sigh.", 0, 400);
+  h.send({ type: "session.delegation.created", offset_ms: 500, delegation: { id: "sigh-fixture", target: "client" } });
+  const submitted = await until(() => h.chat.submits[0], "Main handoff");
+  assert.equal(submitted[0], "Look up the latest status. I heard a sigh.");
+});
+
+test("an exact Tot release question reads the published notes without a Main handoff", async (t) => {
+  let lookups = 0;
+  const h = await harness(t, { manualClock: true, wrapChat: (chat) => Object.assign(chat, {
+    releaseNotes: async (version: string) => {
+      lookups++;
+      assert.equal(version, "2.1.3");
+      return "It improves preference recall.";
+    },
+  }) });
+  h.caller("Alright, so what does2.1.3 fix?", 0, 300);
+  h.send({ type: "session.delegation.created", offset_ms: 400, delegation: { id: "release-fixture", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "delegation arrived");
+  h.advance(800);
+  await until(() => lookups || h.chat.submits.length, "routing decision");
+  assert.deepEqual({ localLookups: lookups, mainSubmissions: h.chat.submits.length },
+    { localLookups: 1, mainSubmissions: 0 });
+  const result = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "verified release readback");
+  assert.match(result.content, /preference recall/);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 1, "release audio forwarded");
+  h.send({ type: "session.delegation.created", offset_ms: 400, delegation: { id: "release-fixture", target: "client" } });
+  h.caller("Deploy Tot version 2.1.3.", 900, 1200);
+  h.send({ type: "session.delegation.created", offset_ms: 1300, delegation: { id: "action-fixture", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append").length === 2, "work delegation arrived");
+  h.advance(800);
+  await until(() => h.chat.submits.length === 1, "action follows normal Main intake");
+  assert.equal(h.chat.submits[0]?.[0], "Deploy Tot version 2.1.3.");
+  assert.equal(lookups, 1);
 });

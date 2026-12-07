@@ -231,12 +231,15 @@ struct LiveVoiceCallScreen: View {
                 } else if voice.isSnoozed && voice.resultReady {
                     Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 }
-                if !voice.transcript.isEmpty {
+                if let lines = voice.transcriptLines, !lines.isEmpty {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(voice.transcript) { turn in
-                                transcriptLine("You", turn.caller)
-                                if let response = turn.tot { transcriptLine(store.nickname, response) }
+                            ForEach(lines) { line in
+                                let name = line.speaker == .tot ? store.nickname : "You"
+                                transcriptLine(name, line.text)
+                                    .accessibilityLabel(name)
+                                    .accessibilityValue(line.text)
+                                    .accessibilityIdentifier(line.speaker == .tot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -244,27 +247,41 @@ struct LiveVoiceCallScreen: View {
                     .scrollBounceBehavior(.basedOnSize)
                     .defaultScrollAnchor(.bottom)
                     .accessibilityIdentifier("tot.voice.caption")
-                }
-                ForEach(voice.captions) { caption in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(caption.fromTot ? store.nickname : "You")
-                            .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                } else if voice.transcriptLines == nil && (!voice.transcript.isEmpty || !voice.captions.isEmpty) {
+                    if !voice.transcript.isEmpty {
                         ScrollView {
-                            Text(caption.text).font(.tot(.callout)).foregroundStyle(theme.foreground)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(voice.transcript) { turn in
+                                    transcriptLine("You", turn.caller)
+                                    if let response = turn.tot { transcriptLine(store.nickname, response) }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .scrollBounceBehavior(.basedOnSize)
                         .defaultScrollAnchor(.bottom)
+                        .accessibilityIdentifier("tot.voice.caption")
                     }
-                    .frame(maxHeight: 94)
-                    .layoutPriority(1)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(caption.fromTot ? store.nickname : "You")
-                    .accessibilityValue(caption.text)
-                    .accessibilityIdentifier(caption.fromTot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
-                }
-                if voice.transcript.isEmpty && voice.captions.isEmpty && !voice.phase.ending {
+                    ForEach(voice.captions) { caption in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(caption.fromTot ? store.nickname : "You")
+                                .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                            ScrollView {
+                                Text(caption.text).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .defaultScrollAnchor(.bottom)
+                        }
+                        .frame(maxHeight: 94)
+                        .layoutPriority(1)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(caption.fromTot ? store.nickname : "You")
+                        .accessibilityValue(caption.text)
+                        .accessibilityIdentifier(caption.fromTot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
+                    }
+                } else if !voice.phase.ending {
                     Text("This call stays separate. A summary goes to Main when you end it.")
                         .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                         .multilineTextAlignment(.center)

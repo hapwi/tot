@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension ChatMessage {
+    var isVoiceOverview: Bool {
+        role == "assistant" && sourceID.hasPrefix("voice-call-overview:") &&
+            visibleText.hasPrefix("**Voice call overview** · ") && visibleText.contains("\n\n")
+    }
+}
+
 /// Published host media has a message-scoped URL. Ordinary Markdown keeps the native renderer.
 struct PublishedMessageBody: View, Equatable {
     let message: ChatMessage
@@ -9,7 +16,7 @@ struct PublishedMessageBody: View, Equatable {
     /// Reply order is kept: prose, host media and native result cards interleave as written.
     private var overview: (duration: String, interrupted: Bool, summary: String)? {
         let text = message.visibleText
-        guard message.role == "assistant", message.sourceID.hasPrefix("voice-call-overview:"),
+        guard message.isVoiceOverview,
               let separator = text.range(of: "\n\n") else { return nil }
         let heading = text[..<separator.lowerBound]
         let prefix = "**Voice call overview** · "
@@ -79,11 +86,16 @@ struct PublishedMessageBody: View, Equatable {
     }
 
     var body: some View {
-        let overview = overview
-        let content = parts(overview?.summary ?? message.visibleText)
         if let overview {
-            VoiceOverviewHeading(duration: overview.duration, interrupted: overview.interrupted)
+            VoiceOverviewCard(duration: overview.duration, interrupted: overview.interrupted) {
+                rendered(parts(overview.summary))
+            }
+        } else {
+            rendered(parts(message.visibleText))
         }
+    }
+
+    private func rendered(_ content: [Part]) -> some View {
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
             case .text(let text):
@@ -98,6 +110,27 @@ struct PublishedMessageBody: View, Equatable {
 
 }
 
+private struct VoiceOverviewCard<Content: View>: View {
+    @Environment(\.conversationTheme) private var theme
+    let duration: String
+    let interrupted: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VoiceOverviewHeading(duration: duration, interrupted: interrupted)
+                .frame(maxWidth: .infinity)
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.voice.overview.card")
+    }
+}
+
 private struct VoiceOverviewHeading: View {
     @Environment(\.conversationTheme) private var theme
     let duration: String
@@ -106,7 +139,7 @@ private struct VoiceOverviewHeading: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) { title; detail }
-            VStack(alignment: .leading, spacing: 4) { title; detail }
+            VStack(spacing: 4) { title; detail }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("tot.voice.overview")
