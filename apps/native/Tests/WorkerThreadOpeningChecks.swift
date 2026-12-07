@@ -240,6 +240,14 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
         precondition(merged.map(\.id) == ["m1", "a1", "m2"])
         precondition(merged.last?.text == "Reply")
         precondition(WorkerTranscript.label(act1) == "cargo test")
+        let readItem = WorkerTranscript.Item(itemId: "a2", type: "dynamic_tool", title: "File read", text: nil,
+                                             status: "completed", createdBy: "agent", creationSource: "provider", runId: "r1",
+                                             position: 2, workerOrder: 3, workerProgress: true,
+                                             workerContext: .init(preview: "src/worker.ts", detail: "Read", inputHidden: nil, command: nil, thought: nil, outcome: nil))
+        precondition(WorkerTranscript.label(readItem) == "File read · src/worker.ts")
+        let detailJSON = Data(#"{"inputLabel":"Command","input":"git show --stat","label":"Output","state":"visible","text":"1 file changed"}"#.utf8)
+        let decodedDetail = try JSONDecoder().decode(WorkerTranscript.WorkerDetail.self, from: detailJSON)
+        precondition(decodedDetail.inputLabel == "Command" && decodedDetail.input == "git show --stat" && decodedDetail.text == "1 file changed")
     }
 
     private struct FixturePage: Encodable {

@@ -149,7 +149,8 @@ pub(crate) struct WorkerLog {
     pub initialized: bool,
     pub running: bool,
     pub next_refresh: f64,
-    pub detail: Option<ActivityDetail>,
+    pub details: Vec<ActivityDetail>,
+    detail_read_target: Option<String>,
     detail_read: ForegroundRead<Result<WorkerDetail, HistoryError>>,
     retained_rows: usize,
     read: ForegroundRead<Result<HistoryPage, HistoryError>>,
@@ -201,37 +202,95 @@ impl WorkerLog {
         })
     }
 
+    pub fn detail(&self, id: &str) -> Option<&ActivityDetail> {
+        self.details.iter().find(|detail| detail.id == id)
+    }
+
+    #[cfg(test)]
+    pub fn detail_mut(&mut self, id: &str) -> Option<&mut ActivityDetail> {
+        self.details.iter_mut().find(|detail| detail.id == id)
+    }
+
+    pub fn has_open_detail_in(&self, ids: &[String]) -> bool {
+        self.details.iter().any(|detail| ids.contains(&detail.id))
+    }
+
     pub fn toggle_detail(&mut self, id: &str) {
-        let close = self.detail.as_ref().is_some_and(|detail| detail.id == id);
-        self.close_detail();
-        if !close {
-            self.detail = Some(ActivityDetail {
-                id: id.to_owned(), content: None, failed: false, observed_active: false, next_read: 0.,
-            });
+        if let Some(index) = self.details.iter().position(|detail| detail.id == id) {
+            self.details.remove(index);
+            if self.detail_read_target.as_deref() == Some(id) {
+                self.detail_read.cancel();
+                self.detail_read_target = None;
+            }
+            return;
+        }
+        self.details.push(ActivityDetail {
+            id: id.to_owned(), content: None, failed: false, observed_active: false, next_read: 0.,
+        });
+    }
+
+    pub fn close_details_in(&mut self, ids: &[String]) {
+        self.details.retain(|detail| !ids.contains(&detail.id));
+        if self.detail_read_target.as_ref().is_some_and(|id| ids.contains(id)) {
+            self.detail_read.cancel();
+            self.detail_read_target = None;
         }
     }
 
     pub fn close_detail(&mut self) {
         self.detail_read.cancel();
-        self.detail = None;
+        self.detail_read_target = None;
+        self.details.clear();
     }
 
-    pub fn update_detail(&mut self, host: &Host, thread: &str, active: bool, now: f64, wake: Option<Waker>) {
-        let Some(detail) = self.detail.as_mut() else { return };
-        if self.detail_read.is_pending() { return; }
-        let settled = detail.observed_active && !active;
-        if !settled && (now < detail.next_read || !active && !detail.failed && detail.content.is_some()) {
-            return;
+    fn step_is_active(&self, id: &str, messages: &[Message], earlier: &[Message]) -> Option<bool> {
+        self.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev())
+            .chain(messages.iter().rev()).chain(earlier.iter().rev())
+            .filter_map(|row| row.worker_activity.as_ref())
+            .find(|step| step.id == id).map(|step| step.active)
+    }
+
+    pub fn update_details(
+        &mut self,
+        host: &Host,
+        thread: &str,
+        messages: &[Message],
+        earlier: &[Message],
+        now: f64,
+        wake: Option<Waker>,
+    ) -> bool {
+        let states: Vec<Option<bool>> = self.details.iter()
+            .map(|detail| self.step_is_active(&detail.id, messages, earlier))
+            .collect();
+        let any_active = states.iter().any(|state| *state == Some(true));
+        if self.detail_read.is_pending() { return any_active; }
+        let mut pick: Option<(usize, u8, bool)> = None;
+        for (index, (detail, active)) in self.details.iter().zip(states).enumerate() {
+            let Some(active) = active else { continue };
+            let settled = detail.observed_active && !active;
+            if !settled && (now < detail.next_read || !active && !detail.failed && detail.content.is_some()) {
+                continue;
+            }
+            let priority = if detail.content.is_none() { 0 } else if settled { 1 } else { 2 };
+            if pick.is_none_or(|(_, best, _)| priority < best) {
+                pick = Some((index, priority, active));
+            }
         }
-        detail.observed_active = active;
-        detail.next_read = now + if detail.failed { 5. } else { 1. };
-        let (host, thread, id) = (host.clone(), thread.to_owned(), detail.id.clone());
-        self.detail_read.request_async(async move { host.read_worker_detail(&thread, &id).await }, wake);
+        if let Some((index, _, active)) = pick {
+            let detail = &mut self.details[index];
+            detail.observed_active = active;
+            detail.next_read = now + if detail.failed { 5. } else { 1. };
+            let (host, thread, id) = (host.clone(), thread.to_owned(), detail.id.clone());
+            self.detail_read_target = Some(id.clone());
+            self.detail_read.request_async(async move { host.read_worker_detail(&thread, &id).await }, wake);
+        }
+        any_active
     }
 
     pub fn poll_detail(&mut self) -> Option<Result<bool, HistoryError>> {
         let result = self.detail_read.take(|| Err(HistoryError::BackendUnavailable))?;
-        let detail = self.detail.as_mut()?;
+        let target = self.detail_read_target.take()?;
+        let detail = self.details.iter_mut().find(|detail| detail.id == target)?;
         Some(match result {
             Ok(content) => {
                 let changed = detail.failed || detail.content.as_ref() != Some(&content);
@@ -244,12 +303,10 @@ impl WorkerLog {
         })
     }
 
-    pub fn detail_is_active(&self, messages: &[Message], earlier: &[Message]) -> Option<bool> {
-        let target = &self.detail.as_ref()?.id;
-        self.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev())
-            .chain(messages.iter().rev()).chain(earlier.iter().rev())
-            .filter_map(|row| row.worker_activity.as_ref())
-            .find(|step| &step.id == target).map(|step| step.active)
+    #[cfg(test)]
+    pub fn detail_is_active(&self, id: &str, messages: &[Message], earlier: &[Message]) -> Option<bool> {
+        self.detail(id)?;
+        self.step_is_active(id, messages, earlier)
     }
 
     fn insert(&mut self, page: HistoryPage, pinned: impl Fn(&Message) -> bool) {
@@ -307,7 +364,7 @@ impl WorkerLog {
         let count = self.segments.iter().map(|segment| segment.rows.len()).sum::<usize>();
         let mut excess = count.saturating_sub(ACTIVITY_PAGE_SIZE + self.retained_rows);
         if excess == 0 { return; }
-        let detail = self.detail.as_ref().map(|detail| detail.id.as_str());
+        let detail_ids: Vec<String> = self.details.iter().map(|detail| detail.id.clone()).collect();
         for segment in std::mem::take(&mut self.segments) {
             let trim = excess.min(segment.rows.len());
             excess -= trim;
@@ -320,7 +377,7 @@ impl WorkerLog {
             let mut keep = vec![false; trim];
             let half = ACTIVITY_PAGE_SIZE / 2;
             for (index, row) in segment.rows.iter().take(trim + half).enumerate() {
-                if pinned(row) || detail.is_some_and(|id| row.id.as_deref() == Some(id)) {
+                if pinned(row) || row.id.as_ref().is_some_and(|id| detail_ids.contains(id)) {
                     keep[index.saturating_sub(half)..(index + half).min(trim)].fill(true);
                 }
             }

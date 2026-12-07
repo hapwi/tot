@@ -609,17 +609,40 @@ struct WorkerThreadView: View {
         }
     }
 
+    private func detailHeading(_ base: String, truncated: Bool?, redacted: Bool?) -> String {
+        switch (truncated == true, redacted == true) {
+        case (true, true): "\(base) · Partial · Redacted"
+        case (true, false): "\(base) · Partial"
+        case (false, true): "\(base) · Redacted"
+        case (false, false): base
+        }
+    }
+
+    private func activityIcon(_ item: WorkerTranscript.Item) -> String {
+        if item.type == "command_execution" || item.workerContext?.command == true { return "terminal" }
+        if item.type == "reasoning" { return "brain" }
+        if item.type == "file_change" || item.title == "File edit" { return "pencil.line" }
+        if item.type == "file_search" || item.title == "File search" { return "magnifyingglass" }
+        if item.title == "File read" { return "doc.text" }
+        if item.type == "web_search" || item.title == "Web search" || item.title == "Fetch web page" { return "globe" }
+        return "wrench"
+    }
+
     private func activityView(_ item: WorkerTranscript.Item, text: String) -> some View {
         let open = expanded.contains(item.id)
         let hasLazyDetail = item.workerProgress == true && item.itemId != nil
         let expandable = !text.isEmpty || hasLazyDetail
         let fetched = activityDetails[item.id]
+        let inputText = (fetched?.input ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let detailText = (fetched?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCommand = item.type == "command_execution" || item.workerContext?.command == true
+        let isMonospaced = isCommand || item.type == "dynamic_tool" || item.type == "file_change" || item.type == "file_search"
         return VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard expandable else { return }
                 toggle(item.id)
-                if hasLazyDetail, expanded.contains(item.id), let itemId = item.itemId, activityDetails[item.id] == nil {
+                if hasLazyDetail, expanded.contains(item.id), let itemId = item.itemId,
+                   activityDetails[item.id] == nil || item.running {
                     Task { await loadWorkerDetail(item: item, itemId: itemId) }
                 }
             } label: {
@@ -627,11 +650,7 @@ struct WorkerThreadView: View {
                     Group {
                         if item.running { ProgressView().controlSize(.mini) }
                         else if item.failed { Image(systemName: "exclamationmark.circle").foregroundStyle(theme.destructive) }
-                        else {
-                            Image(systemName: item.type == "command_execution" ? "terminal"
-                                  : item.type == "file_change" ? "pencil.line"
-                                  : item.type == "reasoning" ? "brain" : "wrench")
-                        }
+                        else { Image(systemName: activityIcon(item)) }
                     }.frame(width: 16)
                     Text(WorkerTranscript.label(item)).lineLimit(1)
                         .foregroundStyle(item.failed ? theme.destructive : theme.foreground.opacity(0.85))
@@ -650,10 +669,23 @@ struct WorkerThreadView: View {
             .disabled(!expandable)
             if open {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !detailText.isEmpty {
-                        Text(verbatim: detailText).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    if !inputText.isEmpty {
+                        Text(detailHeading(fetched?.inputLabel ?? (isCommand ? "Command" : "Input"),
+                                           truncated: fetched?.inputTruncated, redacted: fetched?.inputRedacted))
+                            .font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
+                        Text(verbatim: inputText).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    } else if !text.isEmpty {
+                    }
+                    if !detailText.isEmpty {
+                        if let label = fetched?.label, !label.isEmpty {
+                            Text(detailHeading(label, truncated: fetched?.truncated, redacted: fetched?.redacted))
+                                .font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
+                        }
+                        Text(verbatim: detailText)
+                            .font(isMonospaced ? .system(.caption, design: .monospaced) : .tot(.footnote))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if !text.isEmpty && !hasLazyDetail {
                         Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else if loadingDetails.contains(item.id) {
@@ -663,12 +695,15 @@ struct WorkerThreadView: View {
                         }
                     } else if let fetched {
                         let note = switch fetched.state {
-                        case "hidden": item.type == "command_execution" ? "Output hidden" : "Tool payload hidden"
+                        case "hidden": isCommand ? "Output hidden" : "Tool payload hidden"
                         case "empty": "No output"
                         case "waiting": "Waiting for output…"
-                        default: "No additional detail recorded"
+                        default: inputText.isEmpty ? "No additional detail recorded" : "No output recorded"
                         }
                         Text(note).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    } else if !text.isEmpty {
+                        Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         Text("No additional detail recorded").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     }
@@ -824,6 +859,11 @@ struct WorkerThreadView: View {
             if next != activityItems {
                 activityItems = next
                 rebuildRows()
+            }
+            for item in next where expanded.contains(item.id) && item.workerProgress == true {
+                guard let itemId = item.itemId else { continue }
+                let stale = item.running || activityDetails[item.id]?.state == "waiting"
+                if stale { Task { await loadWorkerDetail(item: item, itemId: itemId) } }
             }
         } catch {
             if case TotError.http(let status, _) = error, [401, 403, 404].contains(status) {
