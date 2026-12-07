@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Follow-up lookups in Realtime Live Voice can answer sooner and skip “Let me check” when the answer is already ready.
+
 ## 2.3.1 - 2026-12-07
 
 - Agent messages have their inset bubbles again and stay left-aligned with their sender in desktop and iPhone chats.
