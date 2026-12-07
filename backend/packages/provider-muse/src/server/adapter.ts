@@ -41,7 +41,11 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { restrictProjectLeadTools, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  restrictProjectLeadTools,
+  buildRuntimeInstructions,
+  selectTurnRuntimeInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
   MuseApproval,
@@ -306,6 +310,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         updatedAt: now,
         lastError: null,
       };
+      let lastRuntimeInstructions: { sessionId: string | undefined; text: string } | null = null;
       const events = yield* Queue.unbounded<
         ProviderAdapter.ProviderAdapterV2Event,
         ProviderAdapter.ProviderAdapterV2Error | Cause.Done
@@ -1953,6 +1958,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         if (continuation) return;
         yield* Effect.gen(function* () {
           if (compact) {
+            lastRuntimeInstructions = null;
             const result = yield* request("session/compact", {}, true, nativeId).pipe(
               Effect.flatMap((value) => decode(MuseCompactResult, value)),
             );
@@ -1965,20 +1971,27 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 `Muse returned an unsupported compaction status: ${result.status}`,
               );
           } else {
+            const fullRuntimeInstructions = buildRuntimeInstructions({
+              threadId: turnInput.threadId,
+              workspace: turnInput.runtimePolicy.cwd,
+              harness: "Muse Code",
+              model: session.model ?? undefined,
+              reasoningEffort: effort,
+            });
+            const priorRuntimeInstructions = lastRuntimeInstructions;
+            const runtimeInstructions = selectTurnRuntimeInstructions(
+              fullRuntimeInstructions,
+              priorRuntimeInstructions && priorRuntimeInstructions.sessionId === nativeSessionId
+                ? priorRuntimeInstructions.text
+                : undefined,
+            );
             const result = yield* request(
               "turn/start",
               {
                 input: [
-                  {
-                    type: "text",
-                    text: buildRuntimeInstructions({
-                      threadId: turnInput.threadId,
-                      workspace: turnInput.runtimePolicy.cwd,
-                      harness: "Muse Code",
-                      model: session.model ?? undefined,
-                      reasoningEffort: effort,
-                    }),
-                  },
+                  ...(runtimeInstructions !== undefined
+                    ? [{ type: "text" as const, text: runtimeInstructions }]
+                    : []),
                   ...parts,
                 ],
                 displayText: turnInput.message.text || "Image attachment",
@@ -1991,6 +2004,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               true,
               nativeId,
             ).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
+            if (result.turnId === nativeId && runtimeInstructions !== undefined) {
+              lastRuntimeInstructions = { sessionId: nativeSessionId, text: runtimeInstructions };
+            }
             if (result.turnId !== nativeId) {
               yield* eventPermit.withPermits(1)(
                 failHost(new Error("Muse admitted an unowned turn")),

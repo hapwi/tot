@@ -58,6 +58,7 @@ import {
   restrictProjectLeadTools, isTotProjectLead,
   buildRuntimeInstructions,
   isTotCoordinatorRuntime,
+  selectTurnRuntimeInstructions,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -896,6 +897,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         const liveAgent = yield* Ref.make<CursorLiveAgent | null>(null);
         const activeTurn = yield* Ref.make<ActiveCursorTurn | null>(null);
         const planIds = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact["id"]>());
+        const runtimeInstructionStates = yield* Ref.make(new Map<string, string>());
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
@@ -2139,7 +2141,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         ) {
           const rawText = turnInput.message.text;
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
-            return "/compress";
+            return {
+              message: "/compress" as string | SDKUserMessage,
+              runtimeInstructions: undefined as string | undefined,
+              resetRuntimeInstructions: true,
+            };
           }
           if (hasCursorSkillMention(rawText) && cursorSkillNames === undefined) {
             const skills = yield* discoverCursorSkills(
@@ -2166,6 +2172,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             }),
             runOrdinal: turnInput.runOrdinal,
             hasT3Mcp: mcpServers !== undefined,
+            threadId: turnInput.threadId,
           });
           const images = yield* Effect.forEach(
             turnInput.message.attachments.filter(isProviderNativeImageAttachment),
@@ -2201,13 +2208,36 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               detail: "Cursor turn requires non-empty text or attachments.",
             });
           }
-          const text = `${userText}\n\n${buildRuntimeInstructions({ harness: "Cursor", model: turnInput.modelSelection.model, workspace: turnInput.runtimePolicy.cwd, threadId: turnInput.threadId })}`;
-          return images.length === 0
-            ? text
-            : ({
-                text,
-                images,
-              } satisfies SDKUserMessage);
+          const fullRuntimeInstructions = buildRuntimeInstructions({
+            harness: "Cursor",
+            model: turnInput.modelSelection.model,
+            workspace: turnInput.runtimePolicy.cwd,
+            threadId: turnInput.threadId,
+          });
+          const previousRuntimeInstructions = (yield* Ref.get(runtimeInstructionStates)).get(
+            nativeThreadId(turnInput.providerThread),
+          );
+          const runtimeInstructions = selectTurnRuntimeInstructions(
+            fullRuntimeInstructions,
+            previousRuntimeInstructions,
+          );
+          const text =
+            runtimeInstructions === undefined
+              ? userText
+              : userText.length === 0
+                ? runtimeInstructions
+                : `${userText}\n\n${runtimeInstructions}`;
+          return {
+            message:
+              images.length === 0
+                ? text
+                : ({
+                    text,
+                    images,
+                  } satisfies SDKUserMessage),
+            runtimeInstructions,
+            resetRuntimeInstructions: false,
+          };
         });
 
         const startTurn = Effect.fn("CursorAdapterV2.startTurn")(
@@ -2228,7 +2258,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               runtimePolicy: turnInput.runtimePolicy,
             });
             const mcpServers = cursorMcpServers(yield* mcpSessions.read(turnInput.threadId));
-            const message = yield* resolveUserMessage(turnInput, mcpServers);
+            const { message, runtimeInstructions, resetRuntimeInstructions } =
+              yield* resolveUserMessage(turnInput, mcpServers);
             const pendingUpdates: Array<InteractionUpdate> = [];
             let context: ActiveCursorTurn | null = null;
             // MCP send overrides replace the ambient servers loaded when the agent opens.
@@ -2247,6 +2278,19 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 return handleInteractionUpdate(context, update);
               },
             });
+            if (resetRuntimeInstructions) {
+              yield* Ref.update(runtimeInstructionStates, (current) => {
+                const updated = new Map(current);
+                updated.delete(agentId);
+                return updated;
+              });
+            } else if (runtimeInstructions !== undefined) {
+              yield* Ref.update(runtimeInstructionStates, (current) => {
+                const updated = new Map(current);
+                updated.set(agentId, runtimeInstructions);
+                return updated;
+              });
+            }
             const startedAt = yield* DateTime.now;
             const completed = yield* Deferred.make<void, never>();
             const providerTurnId = idAllocator.derive.providerTurn({

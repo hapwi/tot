@@ -94,4 +94,37 @@ describe("T3 orchestration provider instructions", () => {
     assert.notInclude(withoutMcp, "## T3 Code browser");
     assert.notInclude(withoutMcp, "T3 Code orchestration");
   });
+
+  it("omits coordinator routing and duplicate browser text for Tot private workers and personas", () => {
+    const priorGateway = process.env.TOT_CHAT_GATEWAY_URL;
+    process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
+    try {
+      const workerSystem = t3OrchestrationSystemPrompt(true, "thread:delegated-task:abc");
+      assert.isUndefined(workerSystem);
+      const personaSystem = t3OrchestrationSystemPrompt(true, "tot-persona:helper");
+      assert.isUndefined(personaSystem);
+      const leadSystem = t3OrchestrationSystemPrompt(true, "tot-project-bot:repo");
+      assert.include(leadSystem ?? "", "## Tot tool routing");
+
+      const workerAcp = t3AcpPromptWithInstructions({
+        prompt: "Run the check.",
+        state: { interactionMode: "default", hasT3Mcp: true },
+        threadId: "thread:delegated-task:abc",
+      });
+      assert.notInclude(workerAcp, "## Tot tool routing");
+      assert.notInclude(workerAcp, "For public information, use the available web search");
+      assert.include(workerAcp, "ACP fallback:");
+
+      const workerCursor = t3OrchestrationPromptForFirstRun({
+        prompt: "Run the check.",
+        runOrdinal: 1,
+        hasT3Mcp: true,
+        threadId: "thread:delegated-task:abc",
+      });
+      assert.equal(workerCursor, "Run the check.");
+    } finally {
+      if (priorGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+      else process.env.TOT_CHAT_GATEWAY_URL = priorGateway;
+    }
+  });
 });

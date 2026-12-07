@@ -24,21 +24,52 @@ Ordinary coding tasks need no T3 tools.
 - Never use \`preview_*\` to verify or show your own edit, even a frontend edit or an open tab. Do not repeat preview calls from an earlier turn. Use them only when the current request asks for browser work or names a page or tab. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
-  ? "\n\n## Tot tool routing\n\nTot coordinators keep execution in separate threads so the conversation stays available. For authorized research, browser investigations and host/SSH checks, use delegate_task with mode async and a stable clientRequestId. Omit target and runtimeMode to inherit settings; discover capabilities only when an explicit target needs discovery. These children retain native execution tools. A missing foreground shell is not a blocker. Do not substitute spawn_agent or worker_delegate_task for this route.\n\nTot routes project work to its project bot. The project bot uses delegate_task for independent assignments and t3_thread_send in mode auto to steer the worker that owns a correction. A new research review is a new delegate_task; never confuse its childThreadId with a project worker. Task-UI bookkeeping belongs to Tot's own controls.\n\nDispatch all ready independent assignments before acknowledging and ending the foreground turn. Completion wakes Tot; never poll running tasks or create watchers to wait. Keep taskId for result reads and cancellation. Queued or accepted is not completed. Reconcile uncertain acceptance using saved IDs, without duplicate dispatch.\n\nPass concise task-specific context, not conversation history. Preserve user authority, approval modes, stops, holds and exact thread/run/environment identities. Never change model or widen permissions to get past a failure. Report actual dispatch, approval, tool or connection failures accurately. Secrets use request_secret, never chat.\n"
-  : `
+const TOT_ORCHESTRATION_INSTRUCTIONS =
+  "\n\n## Tot tool routing\n\nTot coordinators keep execution in separate threads so the conversation stays available. For authorized research, browser investigations and host/SSH checks, use delegate_task with mode async and a stable clientRequestId. Omit target and runtimeMode to inherit settings; discover capabilities only when an explicit target needs discovery. These children retain native execution tools. A missing foreground shell is not a blocker. Do not substitute spawn_agent or worker_delegate_task for this route.\n\nTot routes project work to its project bot. The project bot uses delegate_task for independent assignments and t3_thread_send in mode auto to steer the worker that owns a correction. A new research review is a new delegate_task; never confuse its childThreadId with a project worker. Task-UI bookkeeping belongs to Tot's own controls.\n\nDispatch all ready independent assignments before acknowledging and ending the foreground turn. Completion wakes Tot; never poll running tasks or create watchers to wait. Keep taskId for result reads and cancellation. Queued or accepted is not completed. Reconcile uncertain acceptance using saved IDs, without duplicate dispatch.\n\nPass concise task-specific context, not conversation history. Preserve user authority, approval modes, stops, holds and exact thread/run/environment identities. Never change model or widen permissions to get past a failure. Report actual dispatch, approval, tool or connection failures accurately. Secrets use request_secret, never chat.\n";
+
+const T3_ORCHESTRATION_INSTRUCTIONS = `
 
 ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
-export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
-  ? "For public information, use the available web search or fetch tool first. Use tot_browser_* when web search or fetch cannot retrieve the needed evidence, or when the user requests the browser or a website interaction. Use the authenticated device/host binding; no silent device fallback. Prefer semantic refs and bounded text snapshots; request images only for visual evidence. A timeout is not cancellation or proof an action failed. html_preview checks HTML; html_render publishes it."
-  : `
+export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
+  ? TOT_ORCHESTRATION_INSTRUCTIONS
+  : T3_ORCHESTRATION_INSTRUCTIONS;
+
+const TOT_BROWSER_TOOL_INSTRUCTIONS =
+  "For public information, use the available web search or fetch tool first. Use tot_browser_* when web search or fetch cannot retrieve the needed evidence, or when the user requests the browser or a website interaction. Use the authenticated device/host binding; no silent device fallback. Prefer semantic refs and bounded text snapshots; request images only for visual evidence. A timeout is not cancellation or proof an action failed. html_preview checks HTML; html_render publishes it.";
+
+const T3_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
 
 When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 `;
+
+export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
+  ? TOT_BROWSER_TOOL_INSTRUCTIONS
+  : T3_BROWSER_TOOL_INSTRUCTIONS;
+
+/**
+ * In Tot mode, coordinator routing applies only to coordinators and project bots.
+ * Private delegated workers, personas, and voice calls do not orchestrate other threads.
+ */
+export function shouldIncludeTotOrchestrationInstructions(threadId?: string): boolean {
+  if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId) return true;
+  return !/^(thread:delegated-task:|tot-persona:|tot-voice-call:)/.test(threadId);
+}
+
+function activeOrchestrationInstructions(): string {
+  return process.env.TOT_CHAT_GATEWAY_URL
+    ? TOT_ORCHESTRATION_INSTRUCTIONS
+    : T3_ORCHESTRATION_INSTRUCTIONS;
+}
+
+function activeBrowserToolInstructions(): string {
+  return process.env.TOT_CHAT_GATEWAY_URL
+    ? TOT_BROWSER_TOOL_INSTRUCTIONS
+    : T3_BROWSER_TOOL_INSTRUCTIONS;
+}
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
@@ -65,6 +96,7 @@ export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
+  readonly threadId?: string;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
@@ -74,14 +106,18 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
+  const includeOrchestration = shouldIncludeTotOrchestrationInstructions(input.threadId);
+  // In Tot mode, runtimeInstructions already carries full browser guidance for every thread
+  // except project bots (which carry their own browser guidance), so avoid sending a second copy.
+  const includeBrowser = !process.env.TOT_CHAT_GATEWAY_URL;
   const instructions = [
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(includeBrowser ? [activeBrowserToolInstructions().trim()] : []),
+          ...(includeOrchestration ? [activeOrchestrationInstructions().trim()] : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
@@ -93,19 +129,27 @@ export function t3AcpPromptWithInstructions(input: {
  * Keep the wrapper explicit so it cannot be mistaken for text authored by the user.
  */
 function prependT3OrchestrationInstructions(prompt: string): string {
-  return `<t3_code_orchestration_instructions>${T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
+  return `<t3_code_orchestration_instructions>${activeOrchestrationInstructions().trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
 }
 
 export function t3OrchestrationPromptForFirstRun(input: {
   readonly prompt: string;
   readonly runOrdinal: number;
   readonly hasT3Mcp: boolean;
+  readonly threadId?: string;
 }): string {
-  return input.runOrdinal === 1 && input.hasT3Mcp
+  return input.runOrdinal === 1 &&
+    input.hasT3Mcp &&
+    shouldIncludeTotOrchestrationInstructions(input.threadId)
     ? prependT3OrchestrationInstructions(input.prompt)
     : input.prompt;
 }
 
-export function t3OrchestrationSystemPrompt(hasT3Mcp: boolean): string | undefined {
-  return hasT3Mcp ? T3_CODE_ORCHESTRATION_INSTRUCTIONS : undefined;
+export function t3OrchestrationSystemPrompt(
+  hasT3Mcp: boolean,
+  threadId?: string,
+): string | undefined {
+  return hasT3Mcp && shouldIncludeTotOrchestrationInstructions(threadId)
+    ? activeOrchestrationInstructions()
+    : undefined;
 }

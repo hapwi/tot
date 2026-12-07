@@ -1,5 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off - test fixture writes isolated temporary policy files.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { buildRuntimeInstructions, totChatApplicationInstructions } from "./runtimeInstructions.ts";
+import {
+  buildRuntimeInstructions,
+  selectTurnRuntimeInstructions,
+  totChatApplicationInstructions,
+} from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
   it("separates default project workers from optional helper subagents", () => {
@@ -42,5 +50,59 @@ describe("buildRuntimeInstructions", () => {
     const instructions = buildRuntimeInstructions({ harness: "Cursor", model });
     expect(instructions).toContain("through the Cursor harness.");
     expect(instructions).not.toContain("reasoning effort");
+  });
+
+  it("places static coordinator blocks before the volatile policy file and scopes role guidance", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tot-runtime-tier-"));
+    const priorGateway = process.env.TOT_CHAT_GATEWAY_URL;
+    const priorFile = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+    process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
+    const file = join(dir, "instructions.txt");
+    const workspace = join(dir, "workspace");
+    process.env.TOT_CHAT_INSTRUCTIONS_FILE = file;
+    try {
+      writeFileSync(file, "SHARED_CORE\nVOLATILE_V1");
+      const first = totChatApplicationInstructions(workspace, "tot-chat:main");
+      writeFileSync(file, "SHARED_CORE\nVOLATILE_V2");
+      const second = totChatApplicationInstructions(workspace, "tot-chat:main");
+      const marker = "SHARED_CORE\n";
+      const splitIndex = first.indexOf(marker);
+      expect(splitIndex).toBeGreaterThan(0);
+      expect(second.slice(0, splitIndex + marker.length)).toBe(
+        first.slice(0, splitIndex + marker.length),
+      );
+      expect(first.endsWith("VOLATILE_V1")).toBe(true);
+      expect(second.endsWith("VOLATILE_V2")).toBe(true);
+      expect(first).not.toContain("tot_shadcn_skill");
+      expect(first).not.toContain("PR links.");
+
+      const delegated = totChatApplicationInstructions("/projects/example", "thread:delegated-task:1");
+      expect(delegated).not.toContain("App references.");
+      expect(delegated).toContain("tot_shadcn_skill");
+      expect(delegated).toContain("PR links.");
+      expect(delegated).toContain("Batch independent read-only tool calls");
+    } finally {
+      if (priorGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+      else process.env.TOT_CHAT_GATEWAY_URL = priorGateway;
+      if (priorFile === undefined) delete process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+      else process.env.TOT_CHAT_INSTRUCTIONS_FILE = priorFile;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips unchanged per-turn runtime instructions only in Tot mode", () => {
+    const priorGateway = process.env.TOT_CHAT_GATEWAY_URL;
+    try {
+      delete process.env.TOT_CHAT_GATEWAY_URL;
+      expect(selectTurnRuntimeInstructions("instr-v1", "instr-v1")).toBe("instr-v1");
+
+      process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
+      expect(selectTurnRuntimeInstructions("instr-v1", undefined)).toBe("instr-v1");
+      expect(selectTurnRuntimeInstructions("instr-v1", "instr-v1")).toBeUndefined();
+      expect(selectTurnRuntimeInstructions("instr-v2", "instr-v1")).toBe("instr-v2");
+    } finally {
+      if (priorGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+      else process.env.TOT_CHAT_GATEWAY_URL = priorGateway;
+    }
   });
 });
