@@ -1,3 +1,4 @@
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   ProviderDriverKind,
@@ -46,6 +47,7 @@ const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
+  turns: { ...AcpProviderCapabilitiesV2.turns, supportsActiveSteering: true },
   sessions: {
     ...AcpProviderCapabilitiesV2.sessions,
     supportsModelSwitchInSession: true,
@@ -157,6 +159,10 @@ export function makeAntigravityAcpAdapterFlavor(
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilitiesV2,
+    steersWithPrompt: ({ agentInfo, protocolVersion }) => {
+      const version = agentInfo?.version.trim().match(/^(?:v|agy_acp_server_)?(\d+\.\d+\.\d+)/u)?.[1];
+      return protocolVersion === 1 && version !== undefined && compareSemverVersions(version, "1.5.0") >= 0;
+    },
     watchPromptOutcome: (sessionId) =>
       watchAntigravityPromptOutcome(options.profileDirectory, sessionId),
     makeRuntime,
