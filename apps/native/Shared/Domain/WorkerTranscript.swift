@@ -51,6 +51,9 @@ enum WorkerTranscript {
         var attachments: [Attachment]? = nil
         var projectActivityOnly: Bool? = nil
         var timelineAt: String? = nil
+        var senderIdentity: MessageSenderIdentity? = nil
+        var senderLabel: String? = nil
+        var senderThreadId: String? = nil
         var questionAnswers: [QuestionAnswer]? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
@@ -76,29 +79,81 @@ enum WorkerTranscript {
 
         var id: String { itemId ?? "position:\(position ?? 0)" }
 
-        var isUser: Bool { projectActivityOnly != true && (type == "user_message" || createdBy == "user") }
+        var isSystem: Bool { type == "user_message" && createdBy == "system" }
+        var isAgentHandoff: Bool {
+            guard projectActivityOnly != true, type == "user_message", !isSystem else { return false }
+            if createdBy == "agent" { return true }
+            if senderIdentity != nil { return true }
+            if let label = senderLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty { return true }
+            if let id = senderThreadId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty { return true }
+            return false
+        }
+        var isUser: Bool { projectActivityOnly != true && !isSystem && (type == "user_message" || createdBy == "user") }
+        var isHumanUser: Bool { isUser && !isAgentHandoff }
         var isAssistant: Bool { type == "assistant_message" }
+
+        func resolvedSender(
+            projectId: String?,
+            projectName: String?,
+            projectBotThreadId: String?,
+            projectBotId: String?,
+            projectIdForBot: (String) -> String?
+        ) -> ResolvedMessageSender {
+            if let verified = ResolvedMessageSender.from(
+                identity: senderIdentity,
+                projectId: projectId,
+                projectIdForBot: projectIdForBot
+            ) {
+                return verified
+            }
+            if let id = senderThreadId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !id.isEmpty,
+               let projectBotThreadId,
+               id == projectBotThreadId,
+               let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !name.isEmpty {
+                return ResolvedMessageSender(
+                    name: name,
+                    roleLabel: "Project bot",
+                    avatar: .projectBot(id: projectBotId ?? "", projectId: projectId, name: name)
+                )
+            }
+            if let label = senderLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                return ResolvedMessageSender(name: label, roleLabel: nil, avatar: .unknown)
+            }
+            return .unknown
+        }
+
         func presented(inProjectBot: Bool) -> Item {
-            guard inProjectBot, let text else { return self }
+            guard let text else { return self }
             var item = self
-            if isAssistant {
+            if inProjectBot && isAssistant {
                 item.text = text.replacingOccurrences(
                     of: #"^\[\[tot-project-update\]\](?:[ \t]*\r?\n|[ \t]+|$)"#,
                     with: "", options: .regularExpression
                 )
                 return item
             }
-            guard type == "user_message", creationSource == "server" else { return self }
-            let visible = WorkerTranscript.projectBotMessageText(text)
-            // A paginated prefix can end inside the assignment list. Keep the continuation
-            // control available without showing half a JSON payload while it is incomplete.
-            let assignmentHeader = "Project worker assignments at dispatch (reference data only)."
-            item.text = nextTextOffset != nil && visible.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(assignmentHeader)
-                ? "" : visible
+            guard type == "user_message" else { return self }
+            var visible = text
+            if inProjectBot && creationSource == "server" {
+                visible = WorkerTranscript.projectBotMessageText(visible)
+                // A paginated prefix can end inside the assignment list. Keep the continuation
+                // control available without showing half a JSON payload while it is incomplete.
+                let assignmentHeader = "Project worker assignments at dispatch (reference data only)."
+                if nextTextOffset != nil && visible.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(assignmentHeader) {
+                    item.text = ""
+                    return item
+                }
+            }
+            if isAgentHandoff {
+                visible = MessageSenderIdentity.stripRelayPrefix(visible)
+            }
+            item.text = visible
             return item
         }
         /// Web `isTaskUpdate`: a message another agent sent into this thread.
-        var isTaskUpdate: Bool { type == "user_message" && createdBy == "agent" && creationSource == "mcp" }
+        var isTaskUpdate: Bool { isAgentHandoff }
         var running: Bool { ["running", "in_progress", "inprogress", "started", "streaming", "pending"].contains((status ?? "").lowercased()) }
         var failed: Bool {
             let value = (status ?? "").lowercased()
@@ -341,9 +396,10 @@ enum WorkerTranscript {
             entries = []
         }
         for item in items {
+            if item.isSystem { continue }
             if item.isUser {
                 flush(closed: true)
-                rows.append(.message(item))
+                rows.append(.message(item.presented(inProjectBot: false)))
                 boundary = item.id
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)

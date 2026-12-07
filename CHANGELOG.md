@@ -17,6 +17,7 @@
 
 ### iPhone development build
 
+- User-writable Main, project, and persona chats show verified agent sender names and icons (or "Unknown agent" when unverified) on the left while keeping only your messages on the right. Read-only worker threads keep agent-origin messages on the right with their verified sender headers and worker replies on the left.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.

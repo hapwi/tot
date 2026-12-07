@@ -520,6 +520,193 @@ final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+struct SenderFixtureView: View {
+    enum Surface: String, CaseIterable { case main = "Main", project = "Project", worker = "Worker" }
+    @State private var surface: Surface = .main
+    @State private var voice = LiveVoice()
+
+    private let projectChannel = TotStore.PhoneChannel(
+        id: "project-bot-field",
+        title: "Field Notes",
+        projectId: "proj-field",
+        thread: WorkerReference(threadId: "tot-project-bot:field", environmentId: "fixture", title: "Field Notes", status: "completed")
+    )
+    private let workerReference = WorkerReference(
+        threadId: "fixture-worker",
+        environmentId: "fixture",
+        title: "Layout worker",
+        status: "completed",
+        driverKind: "codex",
+        model: "gpt-6",
+        projectTitle: "Field Notes"
+    )
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch surface {
+                case .main:
+                    ConversationView(openActivity: {})
+                case .project:
+                    PhoneChannelView(channel: projectChannel, hostID: SenderFixtureHost.record.instanceId,
+                                     openChannels: {}, openTeam: { _ in },
+                                     voice: voice, openVoice: {}, callDock: AnyView(EmptyView()))
+                case .worker:
+                    WorkerThreadView(worker: workerReference)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 8) {
+                    ForEach(Surface.allCases, id: \.self) { option in
+                        Button(option.rawValue) { surface = option }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("tot.fixture.surface.\(option.rawValue.lowercased())")
+                    }
+                }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial)
+            }
+        }
+    }
+}
+
+final class SenderFixtureHost: URLProtocol, @unchecked Sendable {
+    static let record = ConnectionRecord(
+        endpoint: "https://sender.fixture.invalid",
+        instanceId: "00000000-0000-4000-8000-000000000045",
+        origin: "https://sender.fixture.invalid",
+        deviceId: "fixture",
+        accessToken: "fixture",
+        expiresAt: 4102444800000,
+        scopes: ["read", "chat:write"]
+    )
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "sender.fixture.invalid"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let threadId = query.first(where: { $0.name == "threadId" })?.value
+        let isUpdates = query.first(where: { $0.name == "updates" })?.value == "1"
+        if isUpdates {
+            let response = HTTPURLResponse(url: url, statusCode: 501, httpVersion: nil,
+                headerFields: ["X-Tot-Instance": Self.record.instanceId, "Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(#"{"error":"fixture"}"#.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let body: [String: Any]
+        let status: Int
+        switch (request.httpMethod, url.path, threadId) {
+        case ("GET", "/api/agent", "tot-project-bot:field"):
+            status = 200
+            body = [
+                "artifacts": [],
+                "hasMore": false,
+                "thread": ["title": "Field Notes", "status": "completed"],
+                "recentRuns": [],
+                "items": [
+                    [
+                        "itemId": "proj-main-handoff", "type": "user_message",
+                        "createdBy": "user", "creationSource": "server", "status": "completed",
+                        "position": 0, "timelineAt": "2026-12-06T10:00:00.000Z",
+                        "senderIdentity": ["kind": "main", "name": "Tot"], "senderLabel": "Tot",
+                        "text": "The iPhone screenshot shows a project handoff on the right side."
+                    ],
+                    [
+                        "itemId": "proj-other-bot", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "server", "status": "completed",
+                        "position": 1, "timelineAt": "2026-12-06T10:00:01.000Z",
+                        "senderIdentity": ["kind": "projectBot", "id": "project-bot-cal", "name": "Calendar"],
+                        "senderLabel": "Calendar",
+                        "text": "Calendar handed off the shared date formatter update."
+                    ],
+                    [
+                        "itemId": "proj-persona", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "mcp", "status": "completed",
+                        "position": 2, "timelineAt": "2026-12-06T10:00:02.000Z",
+                        "senderIdentity": ["kind": "persona", "id": "scout", "name": "Scout"],
+                        "senderLabel": "Scout",
+                        "text": "Scout verified the avatar fallback contrast."
+                    ],
+                    [
+                        "itemId": "proj-worker", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "mcp", "status": "completed",
+                        "position": 3, "timelineAt": "2026-12-06T10:00:03.000Z",
+                        "senderIdentity": ["kind": "worker", "name": "Layout worker"],
+                        "senderLabel": "Layout worker",
+                        "text": "Layout worker finished checking the transcript margins."
+                    ],
+                    [
+                        "itemId": "proj-unknown", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "mcp", "status": "completed",
+                        "position": 4, "timelineAt": "2026-12-06T10:00:04.000Z",
+                        "text": "Unverified sender note without identity metadata."
+                    ],
+                    [
+                        "itemId": "proj-human", "type": "user_message",
+                        "createdBy": "user", "creationSource": "mobile", "status": "completed",
+                        "position": 5, "timelineAt": "2026-12-06T10:00:05.000Z",
+                        "text": "Keep only my messages on the right."
+                    ],
+                    [
+                        "itemId": "proj-reply", "type": "assistant_message",
+                        "createdBy": "agent", "creationSource": "provider", "status": "completed",
+                        "position": 6, "timelineAt": "2026-12-06T10:00:06.000Z",
+                        "text": "Understood. Every agent message now sits on the left."
+                    ],
+                ],
+            ]
+        case ("GET", "/api/agent", "fixture-worker"):
+            status = 200
+            body = [
+                "artifacts": [],
+                "hasMore": false,
+                "thread": ["title": "Layout worker", "status": "completed"],
+                "recentRuns": [],
+                "items": [
+                    [
+                        "itemId": "worker-bot-prompt", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "server", "status": "completed",
+                        "position": 0,
+                        "senderIdentity": ["kind": "projectBot", "id": "project-bot-field", "name": "Field Notes"],
+                        "senderLabel": "Field Notes",
+                        "text": "Inspect the project chat message alignment."
+                    ],
+                    [
+                        "itemId": "worker-reply", "type": "assistant_message",
+                        "createdBy": "agent", "creationSource": "provider", "status": "completed",
+                        "position": 1,
+                        "text": "Worker reply stays on the left side."
+                    ],
+                    [
+                        "itemId": "worker-unverified-steer", "type": "user_message",
+                        "createdBy": "agent", "creationSource": "mcp", "status": "completed",
+                        "position": 2,
+                        "text": "Follow-up from an unverified agent."
+                    ],
+                ],
+            ]
+        default:
+            status = 404
+            body = ["error": "Unexpected sender fixture request."]
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": Self.record.instanceId, "Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 struct BrowserFixtureView: View {
     @State private var open = true
     @State private var browser = BrowserModel()
