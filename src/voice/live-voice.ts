@@ -10,8 +10,7 @@ import { LiveVoiceUsage } from "./usage.ts";
 /**
  * Live Voice keeps the call logic on the host. A client streams 24 kHz mono PCM16 frames over a
  * ticketed WebSocket and plays the frames it receives. GPT-Live calls run in `gpt-live.ts`; this
- * Realtime engine remains only as the explicit `TOT_OPENAI_VOICE_ENGINE=realtime` rollback. It
- * relays audio to OpenAI Realtime,
+ * Realtime engine relays audio to OpenAI Realtime,
  * handles short conversational cues, submits finished transcripts to Tot Chat in spoken order,
  * and relays new results. Clients render the state snapshots below.
  */
@@ -25,7 +24,8 @@ const CONTEXT_TURNS = 3;
 const CONTEXT_CHARS = 320;
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
 const MAX_FRAME = 64 * 1024;
-const realtimeModel = () => process.env.TOT_OPENAI_VOICE_MODEL?.trim() || "gpt-realtime-2.1";
+export const REALTIME_MODEL = "gpt-realtime-2.1";
+export const realtimeModel = (env = process.env) => env.TOT_OPENAI_VOICE_MODEL?.trim() || REALTIME_MODEL;
 const readbackReasoningModels = new Set(["gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]);
 export const WORKING = new Set([
   "saved",
@@ -276,8 +276,7 @@ type Speech = {
   requestedAt: number;
 };
 
-export function openAIVoiceUpstream(key: string, instanceId: string) {
-  const model = realtimeModel();
+export function openAIVoiceUpstream(key: string, instanceId: string, model = realtimeModel()) {
   return new WebSocket(`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`, {
     headers: {
       Authorization: `Bearer ${key}`,
@@ -339,7 +338,7 @@ export class VoiceCall {
   private needsInput = false;
   private readonly input = new InputTurns();
   private readonly usage = new LiveVoiceUsage();
-  private readonly minimalReadbackReasoning = readbackReasoningModels.has(realtimeModel());
+  private readonly minimalReadbackReasoning: boolean;
   private readonly turns: Turn[] = [];
   /** Finished turns still waiting on an accepted project handoff's result. */
   private readonly watches: Turn[] = [];
@@ -385,11 +384,13 @@ export class VoiceCall {
       onClose?: () => void;
       identity?: VoiceIdentity;
       onLatency?: (latency: VoiceLatency) => void;
+      model?: string;
     } = {},
   ) {
     this.client = client;
     this.upstream = upstream;
     this.chat = chat;
+    this.minimalReadbackReasoning = readbackReasoningModels.has(options.model ?? realtimeModel());
     this.identity = options.identity ?? null;
     // Quoted only in a later recap; nothing is spoken or sent to OpenAI when the call opens.
     this.anchor = (chat.recent?.() ?? []).slice(-CONTEXT_TURNS).map((entry) => ({

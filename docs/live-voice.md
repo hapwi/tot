@@ -1,6 +1,6 @@
 # Live Voice
 
-Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows live captions for each speaker separately from the settled transcript. **End** closes the call panel and stops the microphone. A status in chat shows that Tot is preparing an overview in the background. Tot posts one overview with a phone icon, the duration, takeaways, and open items. It is not a transcript and does not start a Main reply. The host holds the OpenAI key and the GPT-Live connection.
+Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows live captions for each speaker separately from the settled transcript. **End** closes the call panel and stops the microphone. A status in chat shows that Tot is preparing an overview in the background. Tot posts one overview with a phone icon, the duration, takeaways, and open items. It is not a transcript and does not start a Main reply. The host holds the OpenAI key and manages the voice connection.
 
 On Rune desktop, open the sidebar and select the phone beside **Tot chat** to start Live Voice. The microphone in the composer is for dictation instead.
 
@@ -10,7 +10,7 @@ On Rune desktop, open the sidebar and select the phone beside **Tot chat** to st
 
 ## How Tot talks on a call
 
-Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
+Live Voice defaults to OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. GPT-Realtime has its own voice and turn-taking behavior.
 
 - GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a text-model turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - Ask about a project, request a lookup, or tell Tot what you want it to do. You don't need to say “Ask Main.” Requests that need Main's tools use its regular intake and appear there with their results. Main can coordinate under its normal permissions, approvals, and stop rules. A feasibility question doesn't approve a change. For slow work, Tot gives a short acknowledgement at a pause, then speaks meaningful verified updates and the result.
@@ -46,7 +46,7 @@ On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without you
 
 ## Use your own OpenAI API key
 
-Live Voice uses your own OpenAI API key (BYOK). The key needs access to GPT-Live (`gpt-live-1.1`).
+Live Voice uses your own OpenAI project API key for either model. The project needs access to the selected API and model, and Realtime also uses the configured transcription model. ChatGPT subscriptions and Codex sign-in don't provide this key or guarantee model access. [OpenAI project model permissions](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform), [ChatGPT and API billing](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
 
 ### In Settings (recommended)
 
@@ -79,11 +79,11 @@ Use the saved key unless you need to override it for one run.
 
 ## Models
 
-The default is GPT-Live 1.1 (`gpt-live-1.1`) over the host's GPT-Live WebSocket, with the Marin voice. `TOT_OPENAI_VOICE_MODEL` overrides the model and must name a GPT-Live model.
+Open **Settings → Providers → Live Voice** on Rune desktop or iPhone to choose **GPT-Live 1.1** (`gpt-live-1.1`) or **GPT-Realtime 2.1** (`gpt-realtime-2.1`). The choice is saved on the host and applies to new calls on both devices. An open or snoozed call keeps the model it started with. Switching models doesn't change the key or your chat model.
 
-To roll back to the previous Realtime engine, set `TOT_OPENAI_VOICE_ENGINE=realtime` on the host and restart it. It uses `gpt-realtime-2.1` and `gpt-transcribe`, overridable with `TOT_OPENAI_VOICE_MODEL` and `TOT_OPENAI_VOICE_TRANSCRIBE_MODEL`, and behaves as in Tot 1.8.0, without snooze. A call uses one engine and one paid session at a time. Tot never falls back from one engine to the other.
+**Use host default** is the initial setting. It uses GPT-Live 1.1 unless the host has configured `TOT_OPENAI_VOICE_ENGINE` or `TOT_OPENAI_VOICE_MODEL`. Use this setting to restore existing environment overrides after comparing models. Realtime uses `gpt-transcribe` unless `TOT_OPENAI_VOICE_TRANSCRIBE_MODEL` is set, and doesn't support snooze. A call uses one engine and one paid session at a time. Tot never falls back from one engine to the other. [GPT-Live 1.1](https://developers.openai.com/api/docs/models/gpt-live-1.1), [GPT-Realtime 2.1](https://developers.openai.com/api/docs/models/gpt-realtime-2.1)
 
-GPT-Live decides when to speak from continuous input audio. Its WebSocket has no per-reply completion or interruption event. Tot queues the PCM in order and uses transcript offsets for chat, not as playback markers. Realtime rollback has separate VAD, response completion, and cancellation events. OpenAI recommends WebRTC for new voice integrations. Tot's host-mediated WebSocket keeps its current native audio path and the API key on the host. [OpenAI GPT-Live migration guide](https://developers.openai.com/api/docs/guides/live-migration), [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets), [OpenAI Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations)
+GPT-Live decides when to speak from continuous input audio. Its WebSocket has no per-reply completion or interruption event. Tot queues the PCM in order and uses transcript offsets for chat, not as playback markers. Realtime has separate voice activity, response completion, and cancellation events. OpenAI recommends WebRTC for new voice integrations. Tot's host-mediated WebSocket keeps its current native audio path and the API key on the host. [OpenAI GPT-Live migration guide](https://developers.openai.com/api/docs/guides/live-migration), [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets), [OpenAI Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
 ## Usage
 

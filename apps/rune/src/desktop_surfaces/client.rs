@@ -593,6 +593,17 @@ impl DesktopClient {
         self.post_json("/api/voice/key", &body)
     }
 
+    pub fn fetch_voice_settings(&self) -> Result<VoiceSettings, String> {
+        self.get_json("/api/voice/settings")
+    }
+
+    pub fn save_voice_model(&self, model: Option<&str>) -> Result<VoiceSettings, String> {
+        if !self.scopes.can_write_settings {
+            return Err("Changing the voice model requires settings:write access.".into());
+        }
+        self.post_json("/api/voice/settings", &json!({ "model": model }))
+    }
+
     pub fn set_provider_update_checks(&self, enabled: bool) -> Result<ProvidersSnapshot, String> {
         if !self.scopes.can_write_settings {
             return Err("Changing provider settings requires settings:write access.".into());

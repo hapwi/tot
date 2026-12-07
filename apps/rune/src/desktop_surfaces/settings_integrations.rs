@@ -95,8 +95,36 @@ pub fn settings_providers_body<S: 'static>(
 
     // 1. Lead model section (main conversation model + backing provider)
     body = body.child(lead_model_section(s, write, c, mutating));
-    if let Some(status) = &s.voice_key {
-        body = body.child(voice_key_section(s, status, mutating, write, c));
+    if s.voice_settings.is_some() || s.voice_key.is_some() {
+        let mut section = col().key("voice-key-section").w_full().gap(8.)
+            .child(txt("LIVE VOICE", SECTION_TITLE, c.text));
+        if let Some(settings) = &s.voice_settings {
+            let disabled = mutating || !scopes.can_write_settings;
+            let mut choices = col().w_full().gap(2.);
+            for (id, label) in std::iter::once((None, "Use host default"))
+                .chain(settings.models.iter().map(|model| (Some(model.id.as_str()), model.label.as_str())))
+            {
+                let key = format!("voice-model-{}", id.unwrap_or("default"));
+                let selected = settings.selection.as_deref() == id;
+                let id = id.map(str::to_owned);
+                let item = picker_row(key, label.into(), label, None, selected, disabled, false, c)
+                    .on_press(move |root: &mut S| write(root).save_voice_model(id.clone()));
+                choices = choices.child(item);
+            }
+            let detail = if settings.selection.is_none() {
+                format!("Host default: {}. Changes apply to the next call.", settings.effective_label)
+            } else {
+                "Changes apply to the next call on desktop or iPhone.".into()
+            };
+            section = section.child(card_box(col().w_full().padding(12.).gap(8.)
+                .child(txt("Voice model", LABEL, c.text))
+                .child(choices)
+                .child(txt(&detail, META, c.secondary).w_full().wrap()), c, 10.));
+        }
+        if let Some(status) = &s.voice_key {
+            section = section.child(voice_key_card(s, status, mutating, write, c));
+        }
+        body = body.child(section);
     }
 
     let toolbar = |title: &str, count: Option<usize>, updates: usize| {
@@ -261,7 +289,7 @@ pub fn settings_providers_body<S: 'static>(
 
 /// The OpenAI API key the host uses for Live Voice. It is typed here, sent once to the host and
 /// stored there; the host only ever reports whether one is set.
-fn voice_key_section<S: 'static>(
+fn voice_key_card<S: 'static>(
     s: &DesktopSurfacesState,
     status: &VoiceKeyStatus,
     busy: bool,
@@ -276,11 +304,11 @@ fn voice_key_section<S: 'static>(
         ),
         (true, false) => (
             "Key saved",
-            "Live Voice uses this key on the Tot host with GPT-Live, which bills per connected minute, including silence. Replace or remove it at any time.",
+            "Live Voice uses this key for either model. OpenAI bills GPT-Live by connected time and GPT-Realtime by tokens.",
         ),
         _ => (
             "Not set",
-            "Live Voice sends call audio from the Tot host to OpenAI GPT-Live with your own API key, billed per connected minute. The key stays on the host.",
+            "Live Voice sends call audio from the Tot host to OpenAI. Both models use your OpenAI API key, which stays on the host.",
         ),
     };
     let can_save = !busy && !s.voice_key_input.text.trim().is_empty();
@@ -341,12 +369,7 @@ fn voice_key_section<S: 'static>(
     if !from_env {
         card = card.child(actions);
     }
-    col()
-        .key("voice-key-section")
-        .w_full()
-        .gap(8.)
-        .child(txt("LIVE VOICE", SECTION_TITLE, c.text))
-        .child(card_box(card, c, 10.))
+    card_box(card, c, 10.)
 }
 
 fn divider(c: &ThemeColors) -> El {

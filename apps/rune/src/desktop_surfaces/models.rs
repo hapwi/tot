@@ -750,6 +750,20 @@ pub struct VoiceKeyStatus {
     pub source: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSettings {
+    pub selection: Option<String>,
+    pub effective_label: String,
+    pub models: Vec<VoiceModel>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct VoiceModel {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersSnapshot {
