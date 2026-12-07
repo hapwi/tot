@@ -8,6 +8,7 @@
 
 - Project Team opens with Snoozed collapsed and shows its count. Working rows put the spinner beside the title and keep stop and delete in the worker thread.
 - Workers waiting for a shared checkout stay under Snoozed and continue in the same thread after a verified handback.
+- Agent updates show on the left with their sender in Main, project, and persona chats. Only your own messages appear on the right.
 - A host update waits for active work to save its provider session and retries the same update when safe. It no longer reports this wait as a failed install.
 - Worker threads now show readable command text, tool names and targets, and expanded command input, tool payloads, diffs, search results, and provider-exposed thinking summaries across multiple open rows while keeping secret redaction, private-reasoning protection, and fast messages-first loading.
 - Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.

@@ -356,7 +356,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let mut user_counts: HashMap<&str, usize> = HashMap::new();
         let mut identified_text = HashSet::new();
         for msg in messages {
-            if msg.role == "user" {
+            if msg.is_own_message() {
                 seen_ids.extend(msg.id.as_deref());
                 seen_ids.extend(msg.delivery_id.as_deref());
                 if msg.id.is_some() || msg.delivery_id.is_some() {
@@ -561,6 +561,12 @@ mod tests {
         let h1 = user_msg("ping", None);
         outbox.reconcile(&"p", [&h1]);
         assert_eq!(outbox.entries(&"p").len(), 1);
+        assert_eq!(outbox.entries(&"p")[0].id, id2);
+
+        let agent: Message = serde_json::from_value(json!({
+            "role": "user", "createdBy": "agent", "text": "ping"
+        })).unwrap();
+        outbox.reconcile(&"p", [&h1, &agent]);
         assert_eq!(outbox.entries(&"p")[0].id, id2);
 
         let h2 = user_msg("ping", None);
