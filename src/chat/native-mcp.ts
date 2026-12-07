@@ -47,6 +47,7 @@ import {
   privateWorkflowGuidance,
   requestWorkflow,
 } from "../hapstack-context.ts";
+import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
 import { savedProjectModel } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
@@ -1420,8 +1421,12 @@ export class NativeMcp {
       assertCurrent();
       assertWorkerControl?.();
       workerReport?.assertCurrent();
-      if ((delegate || followup) && bot?.sourceWorkId)
-        requestWorkflow(this.chat.store, bot.sourceWorkId);
+      const pin = (delegate || followup) && bot?.sourceWorkId
+        ? requestWorkflow(this.chat.store, bot.sourceWorkId)
+        : null;
+      const workflow = delegate && pin && bot?.sourceWorkId && typeof args.task === "string"
+        ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", args.task, args.role)
+        : "";
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
@@ -1434,8 +1439,10 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(args.task,
-                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task)),
+              task: projectWorkerBrief(args.task, [
+                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
+                workflow,
+              ].filter(Boolean).join("\n\n")),
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
