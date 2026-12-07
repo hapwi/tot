@@ -1151,6 +1151,88 @@ test("explicit Live Voice sends use the registered project bot without starting 
   assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
 });
 
+test("a voice project result is readable before its ordered Main relay", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const threadId = "tot-project-bot:calendar";
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { environmentId: "native", projects: [
+    { id: "project", title: "Calendar", workspaceRoot: "/fixtures/calendar" },
+  ] });
+  f.store.set("project-bot-relay-started-at", 0);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const bot = actAs.recipient("project:project");
+  const project = nativeProjection({ thread: nativeThread(threadId, { creationSource: "server" }) });
+  f.projections.set(threadId, project);
+  actAs.bindThread(bot.id, threadId);
+  f.store.set(`act-as-thread-project:${threadId}`, "project");
+  f.store.set(`act-as-project-thread:${bot.id}:project`, threadId);
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [f.parent.thread, project.thread] }));
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const delivery = actAs.delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => delivery.close());
+  const check = () => (delivery as unknown as { check(): Promise<void> }).check();
+  const dispatches: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    dispatches.push(command);
+    return { sequence: dispatches.length };
+  });
+  const relays: string[] = [];
+  t.mock.method(f.chat, "recordFact", async (fact: { messageId: string; text: string }, guard?: () => void) => {
+    guard?.();
+    relays.push(fact.text);
+    return { messageId: fact.messageId };
+  });
+  let deviceAllowed = true;
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
+  const workId = "voice-calendar-fixture";
+  const request = "Ask Main to verify Calendar's build and report back.";
+  await voice.submit(request, workId);
+  const send = () => actAs.command({ action: "send", id: bot.id, message: request }, workId);
+  const sent = await send() as { messageId: string; threadId: string; delivered: boolean };
+  assert.equal(sent.threadId, threadId);
+  assert.equal(sent.delivered, true);
+
+  project.runs.push(nativeRun("project-start", threadId, "completed", { userMessageId: sent.messageId }));
+  project.messages.push(nativeMessage(sent.messageId, { threadId, runId: "project-start", text: request }));
+  const worker = { id: "fixture-task", origin: "app_owned", threadId, runId: "project-start",
+    childThreadId: "calendar-worker", status: "running", completionWake: "always",
+    completionDelivery: { state: "pending" } } as ChatSubagent;
+  project.subagents.push(worker);
+  await check();
+  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Calendar", result: null }]);
+
+  worker.status = "completed";
+  worker.completionDelivery = { ...worker.completionDelivery!, state: "delivered" };
+  const result = "Calendar verified build 7426 locally. Nothing was deployed.";
+  const outcome = nativeRun("project-wake", threadId, "running", { ordinal: 2, userMessageId: "worker-wake" });
+  project.runs.push(outcome);
+  project.messages.push(
+    nativeMessage("worker-wake", { threadId, runId: outcome.id, createdBy: "agent", creationSource: "server",
+      delegatedCompletion: { parentRunId: "project-start", generation: 1, taskIds: [worker.id] } }),
+    nativeMessage("progress", { threadId, runId: outcome.id, role: "assistant", text: "The verification is underway." }),
+  );
+  await check();
+  assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, null, "worker completion and bot progress are not the bot result");
+
+  outcome.status = "completed";
+  project.messages.push(nativeMessage("verified-answer", { threadId, runId: outcome.id, role: "assistant", text: result }));
+  await check();
+  assert.deepEqual(relays, [], "a newer Main turn still owns Main's posting order");
+  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Calendar", result }],
+    "the active call can speak the exact completed project reply without waiting for Main");
+  assert.equal(voiceFixture(f.chat)!.reply(workId), null, "a different call cannot borrow the receipt");
+  deviceAllowed = false;
+  assert.equal(voice.reply(workId), null, "a revoked device cannot read the result");
+
+  f.store.set("chat-session:session", { ...f.session, activeRunId: null, activeInputId: null, state: "idle" });
+  await check();
+  await check();
+  await send();
+  assert.deepEqual(relays, [`[[act-as:${bot.id}]]\n\n${result}`]);
+  assert.equal(dispatches.filter((command) => command.type === "message.dispatch" && command.threadId === threadId).length, 1);
+});
+
 test("voice exchanges stay local until End and only one passive overview survives a lost receipt", async (t) => {
   const f = fixture(t, "tot-chat:session");
   f.store.set("chat-t3-runtime", { environmentId: "native" });

@@ -368,6 +368,38 @@ export class PersonaThreads {
   private completedBeforeProjectRelay(run: Run) {
     return Boolean(run.completedAt && Date.parse(run.completedAt) < this.projectRelayStart);
   }
+
+  /** A voice result is ready when the owning bot settles, regardless of Main's posting order. */
+  private retainVoiceResult(id: string, pending: Pending, projection: ChatProjection, run: Run) {
+    const { messageId, threadId, sourceWorkId } = pending;
+    const { store } = this.main;
+    const environmentId = this.main.session()?.environmentId;
+    const bot = this.actAs.threadOwner(threadId);
+    const owner = environmentId && actingFor(store, { environmentId, threadId, messageId });
+    const key = `act-as-voice-result:${messageId}`;
+    if (!environmentId || !bot?.projectId || bot.id !== id || projection.thread.id !== threadId ||
+        projection.thread.projectId !== bot.projectId || projection.thread.archivedAt || projection.thread.deletedAt ||
+        !projectAuthorized(store, bot.projectId, environmentId) ||
+        !owner || owner.route !== "persona" || owner.originId !== sourceWorkId || owner.projectId !== bot.projectId ||
+        owner.stopped || store.get(key)) return;
+    const anchor = projectBotOriginRun(projection, run.id);
+    const outcome = anchor && projectBotOutcomeRun(projection, anchor.id);
+    if (!outcome) return;
+    const stopped = store.get(`stopped-run:${anchor.id}`) || store.get(`stopped-run:${outcome.id}`) ||
+      anchor.delegatedCompletion?.disposition === "stopped" || outcome.delegatedCompletion?.disposition === "stopped";
+    const mixed = anchor.userMessageId !== messageId || projection.messages.some((message) =>
+      message.runId === outcome.id && message.role === "user" && message.id !== outcome.userMessageId);
+    const text = !stopped && !mixed && outcome.status === "completed"
+      ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id).at(-1)?.text.trim()
+      : undefined;
+    store.set(key, {
+      anchorRunId: anchor.id,
+      runId: outcome.id,
+      text: stopped ? "The project request was stopped."
+        : outcome.status !== "completed" ? `The project reply ended as ${outcome.status}. Check the project conversation.`
+        : text && safeMemoryText(text) ? text.slice(0, 2000) : "See the project conversation for the result.",
+    });
+  }
   working(id: string) {
     return (
       Boolean(this.starting.get(id)) || this.pending(id).some((item) => !item.awaitingAcceptance)
@@ -1916,24 +1948,14 @@ export class PersonaThreads {
             (message) => message.role === "user" && message.runId === observedRunId,
           );
           const privateTurn = newestInput && this.main.store.get(`project-conversation:${newestInput.id}`);
+          if (projectBot && pending.voiceReadback && terminalRunStatuses.has(run.status))
+            this.retainVoiceResult(id, pending, projection, run);
           if (pending.projectConversation || privateTurn) {
             if (!terminalRunStatuses.has(run.status)) continue;
             // Replies, progress, files and images are already present in the project transcript.
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
-            const text = pending.voiceReadback
-              ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
-                .at(-1)?.text.trim()
-              : undefined;
             this.main.store.transaction(() => {
-              if (pending.voiceReadback)
-                this.main.store.set(`act-as-result:${pending.messageId}`, {
-                  text: (text && safeMemoryText(text) ? text.slice(0, 2000) : undefined) ??
-                    (outcome.status === "completed" ? "The result is in the project conversation." : `The project reply ended as ${outcome.status}.`),
-                  delivered: true,
-                  runId: outcome.id,
-                  messageId: pending.messageId,
-                });
               this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status);
               this.main.store.set(`act-as-pending:${id}`,
                 this.pending(id).filter((entry) => entry.messageId !== pending.messageId));

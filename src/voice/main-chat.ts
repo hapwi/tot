@@ -80,7 +80,7 @@ export function mainVoiceChat(
     return true;
   };
   const direct = new Map<string, { text: string; error?: string }>();
-  // Only this caller’s accepted delivery and final project reply are eligible for readback.
+  // Only this caller's accepted delivery and its settled project reply are eligible for readback.
   const voiceReceipts = chat.store.db.prepare(
     "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
   );
@@ -104,11 +104,15 @@ export function mainVoiceChat(
         };
         if (!botId || typeof threadId !== "string" || !threadId ||
             messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
-        const result = chat.store.get<{ text?: unknown; delivered?: unknown }>(`act-as-result:${messageId}`);
+        const owner = chat.actAs?.threadOwner(threadId);
+        if (owner?.id !== botId || !registeredProjects()?.some((project) => project.id === owner.projectId)) return [];
+        const result = chat.store.get<{ text: string; runId: string; anchorRunId: string }>(`act-as-voice-result:${messageId}`);
+        const stopped = chat.store.get(`stop:${workId}`) || (result && (
+          chat.store.get(`stopped-run:${result.anchorRunId}`) || chat.store.get(`stopped-run:${result.runId}`)));
         return [{
           id: messageId,
           bot: typeof persona === "string" ? persona : "",
-          result: result?.delivered === true && typeof result.text === "string" ? result.text : null,
+          result: stopped ? "The project request was stopped." : result?.text ?? null,
         }];
       });
   };
@@ -363,7 +367,7 @@ export function mainVoiceChat(
     },
     subscribe(listener) {
       return chat.store.subscribe((_table, key) => {
-        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:") ||
+        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-voice-result:") ||
             (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
               _table === "work" || _table === "messages")))
           listener();

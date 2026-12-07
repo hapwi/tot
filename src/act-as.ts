@@ -638,6 +638,7 @@ export class ActAs {
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
           acknowledgeInMain: mainHandoff && !voiceHandoff,
+          voiceReadback: voiceHandoff,
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
           ...(workerBriefEvidence?.length ? { workerBriefEvidence } : {}),
         },
