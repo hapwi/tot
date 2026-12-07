@@ -99,6 +99,7 @@ import {
   buildRuntimeInstructions,
   isTotProjectLead,
   restrictProjectLeadTools,
+  selectTurnRuntimeInstructions,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -1517,6 +1518,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         const promptInstructionStates = yield* Ref.make(new Map<string, T3AcpInstructionState>());
+        const runtimeInstructionStates = yield* Ref.make(new Map<string, string>());
         const runtimeRestartRequired = yield* Ref.make(false);
         const runtimeTeardownState = yield* Ref.make<AcpRuntimeTeardownState>({ _tag: "Idle" });
         const runtimeCallbackGeneration = yield* Ref.make(0);
@@ -6350,6 +6352,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
+            threadId: turnInput.threadId,
             ...(previousInstructionState === undefined
               ? {}
               : { previousState: previousInstructionState }),
@@ -6396,16 +6399,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               detail: "ACP turn requires non-empty text or attachments",
             });
           }
-          prompt.push({
-            type: "text",
-            text: buildRuntimeInstructions({
-              threadId: turnInput.threadId,
-              workspace: turnInput.runtimePolicy.cwd,
-              harness: flavor.runtimeHarness ?? driver,
-              model: turnInput.modelSelection.model,
-            }),
+          const fullRuntimeInstructions = buildRuntimeInstructions({
+            threadId: turnInput.threadId,
+            workspace: turnInput.runtimePolicy.cwd,
+            harness: flavor.runtimeHarness ?? driver,
+            model: turnInput.modelSelection.model,
           });
-          return { prompt, instructionState: text === messageText ? undefined : instructionState };
+          const previousRuntimeInstructions = (yield* Ref.get(runtimeInstructionStates)).get(
+            sessionId,
+          );
+          const runtimeInstructions = selectTurnRuntimeInstructions(
+            fullRuntimeInstructions,
+            previousRuntimeInstructions,
+          );
+          if (runtimeInstructions !== undefined) {
+            prompt.push({
+              type: "text",
+              text: runtimeInstructions,
+            });
+          }
+          return {
+            prompt,
+            instructionState: text === messageText ? undefined : instructionState,
+            runtimeInstructions,
+          };
         });
 
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
@@ -6692,12 +6709,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
             yield* runtime.prompt({ prompt: promptParts!.prompt }).pipe(
               Effect.tap(() =>
-                Ref.update(promptInstructionStates, (current) => {
-                  if (promptParts?.instructionState === undefined) return current;
-                  const updated = new Map(current);
-                  updated.set(requestedSessionId, promptParts.instructionState);
-                  return updated;
-                }),
+                Effect.all([
+                  Ref.update(promptInstructionStates, (current) => {
+                    if (promptParts?.instructionState === undefined) return current;
+                    const updated = new Map(current);
+                    updated.set(requestedSessionId, promptParts.instructionState);
+                    return updated;
+                  }),
+                  Ref.update(runtimeInstructionStates, (current) => {
+                    if (promptParts?.runtimeInstructions === undefined) return current;
+                    const updated = new Map(current);
+                    updated.set(requestedSessionId, promptParts.runtimeInstructions);
+                    return updated;
+                  }),
+                ]),
               ),
               // Wire settlement precedes the completion callback's permit request so
               // settled-soft classification can observe the native return even when
@@ -7418,6 +7443,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         yield* Ref.set(activeSelection, null);
                         yield* Ref.set(activeInteractionMode, null);
                         yield* Ref.set(promptInstructionStates, new Map());
+                        yield* Ref.set(runtimeInstructionStates, new Map());
                         yield* Ref.set(providerTurns, new Map());
                         yield* Ref.set(snapshot, {
                           order: [],

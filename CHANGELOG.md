@@ -9,6 +9,7 @@
 
 ### Development and packaging
 
+- Simplified Tot coordinator, project-bot, and worker instructions with explicit stable/volatile tiers, role-scoped guidance, parallel tool-call batching, and per-turn runtime instruction deduplication on ACP, Cursor, and Muse sessions.
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 

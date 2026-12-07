@@ -963,7 +963,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           { permission: "*", pattern: "*", action: "deny" },
           ...(hasT3Mcp ? [{ permission: `${mcpSession.serverName ?? "t3-code"}_*`, pattern: "*", action: "allow" as const }] : []),
         ] : undefined;
-        const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(hasT3Mcp);
+        const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(hasT3Mcp, input.threadId);
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({

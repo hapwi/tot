@@ -144,7 +144,7 @@ import {
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   buildRuntimeInstructions,
   isTotCoordinatorRuntime,
@@ -1197,7 +1197,7 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           workspace: input.cwd,
           ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-        }) + (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
+        }) + (t3OrchestrationSystemPrompt(input.mcpServers !== undefined, input.threadId) ?? ""),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
     ...(projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
