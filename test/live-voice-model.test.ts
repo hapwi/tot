@@ -21,14 +21,13 @@ import { VoiceSettings } from "../src/voice/settings.ts";
 type Setup = {
   type: string;
   session: {
-    model?: string;
     type?: string;
-    audio?: { input?: { turn_detection?: { type: string } } };
+    audio?: { input?: { turn_detection?: { type: string }; transcription?: { model: string } } };
   };
 };
 
 test(
-  "saved voice models reach their own protocol through a Tot call ticket",
+  "legacy selections use Realtime through the call ticket and settings changes leave the call open",
   { timeout: 5000 },
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "tot-voice-model-"));
@@ -63,17 +62,37 @@ test(
       });
     });
 
-    const settings = new VoiceSettings(store, {});
+    const env = {
+      TOT_OPENAI_VOICE_ENGINE: "gpt-live",
+      TOT_OPENAI_VOICE_MODEL: "gpt-realtime-1.5",
+      TOT_OPENAI_VOICE_TRANSCRIBE_MODEL: "fixture-transcription",
+    };
+    const settings = new VoiceSettings(store, env);
+    assert.equal(new VoiceSettings(store, {}).status().effectiveLabel, "GPT-Realtime 2.1");
+    assert.equal(new VoiceSettings(store, {
+      TOT_OPENAI_VOICE_ENGINE: "gpt-live",
+      TOT_OPENAI_VOICE_MODEL: "gpt-live-1.1",
+    }).callConfig().model, "gpt-realtime-2.1");
+    assert.throws(() => new VoiceSettings(store, {
+      TOT_OPENAI_VOICE_MODEL: "gpt-5",
+    }).callConfig(), /must name an OpenAI Realtime voice model/);
     assert.equal(settings.status().selection, null);
-    assert.equal(settings.status().effectiveLabel, "GPT-Live 1.1");
+    assert.equal(settings.status().effectiveLabel, "Host-configured Realtime model");
+    store.set("live-voice-model", "gpt-live-1.1");
+    assert.deepEqual(new VoiceSettings(store, env).status(), {
+      selection: "gpt-realtime-2.1",
+      effectiveLabel: "GPT-Realtime 2.1",
+      models: [{ id: "gpt-realtime-2.1", label: "GPT-Realtime 2.1" }],
+    });
+    assert.equal(store.get("live-voice-model"), "gpt-live-1.1", "reading settings does not rewrite the store");
     const chat: VoiceChat = {
       submit: async () => ({ id: "fixture" }),
       reply: () => null,
       subscribe: () => () => {},
     };
-    const host = { key: "fixture-key", readKey: () => "fixture-key", instanceId: "fixture-host" };
+    const host = { readKey: () => "fixture-key", instanceId: "fixture-host" };
     const open = async (changeAfterTicket?: () => void) => {
-      const config = new VoiceSettings(store, {}).callConfig();
+      const config = settings.callConfig();
       const ticket = sockets.ticket((client, onClose) =>
         startVoiceCall(client, chat, config, host, {
           onClose,
@@ -81,16 +100,12 @@ test(
         }),
       );
       changeAfterTicket?.();
-      const handshake = new Promise<{ url: string; authorization?: string; setup: Setup }>(
+      const handshake = new Promise<{ url: string; authorization?: string; setup: Setup; socket: WebSocket }>(
         (resolve) => {
           provider.once("connection", (socket, req) => {
-            socket.on("message", (data) => {
+            socket.once("message", (data) => {
               const setup = JSON.parse(String(data));
-              if (setup.type === "session.start" || setup.type === "session.update") {
-                resolve({ url: req.url!, authorization: req.headers.authorization, setup });
-              } else if (setup.type === "session.close") {
-                socket.send(JSON.stringify({ type: "session.closed", session: {} }));
-              }
+              resolve({ url: req.url!, authorization: req.headers.authorization, setup, socket });
             });
           });
         },
@@ -101,23 +116,26 @@ test(
       );
       clients.add(client);
       await once(client, "open");
-      const actual = await handshake;
-      client.close();
-      return actual;
+      return { ...await handshake, client };
     };
 
-    settings.save("gpt-live-1.1");
-    const live = await open(() => settings.save("gpt-realtime-2.1"));
-    assert.equal(live.url, "/v1/live/sessions");
-    assert.equal(live.authorization, "Bearer fixture-key");
-    assert.equal(live.setup.type, "session.start");
-    assert.equal(live.setup.session.model, "gpt-live-1.1");
-
-    const realtime = await open();
+    const realtime = await open(() => settings.save(null));
     assert.equal(realtime.url, "/v1/realtime?model=gpt-realtime-2.1");
-    assert.equal(realtime.authorization, live.authorization);
+    assert.equal(realtime.authorization, "Bearer fixture-key");
     assert.equal(realtime.setup.type, "session.update");
     assert.equal(realtime.setup.session.type, "realtime");
     assert.equal(realtime.setup.session.audio?.input?.turn_detection?.type, "semantic_vad");
+    assert.equal(realtime.setup.session.audio?.input?.transcription?.model, "fixture-transcription");
+    realtime.socket.send(JSON.stringify({ type: "session.updated" }));
+    const next = await open();
+    assert.equal(next.url, "/v1/realtime?model=gpt-realtime-1.5");
+    assert.equal(next.authorization, realtime.authorization);
+    assert.equal(next.setup.type, "session.update");
+    const forwarded = once(realtime.socket, "message");
+    realtime.client.send(Buffer.from([1, 2, 3, 4]));
+    assert.deepEqual(JSON.parse(String((await forwarded)[0])), {
+      type: "input_audio_buffer.append",
+      audio: "AQIDBA==",
+    });
   },
 );

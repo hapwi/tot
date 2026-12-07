@@ -1579,10 +1579,9 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
 #[test]
 fn live_voice_model_picker_saves_on_the_host() {
     let models = serde_json::json!([
-        { "id": "gpt-live-1.1", "label": "GPT-Live 1.1" },
         { "id": "gpt-realtime-2.1", "label": "GPT-Realtime 2.1" }
     ]);
-    let initial = serde_json::json!({ "selection": null, "effectiveLabel": "GPT-Live 1.1", "models": models });
+    let initial = serde_json::json!({ "selection": null, "effectiveLabel": "GPT-Realtime 2.1", "models": models });
     let (origin, handle) = spawn_disposable_http(move |method, path, body| {
         if path == "/__shutdown" { return (200, "{}".into()); }
         if (method, path) != ("POST", "/api/voice/settings") { return (404, "{}".into()); }
@@ -1607,10 +1606,11 @@ fn live_voice_model_picker_saves_on_the_host() {
     );
     rt.frame(0.);
     let items = rt.elements();
-    for (key, label) in [("default", "Use host default"), ("gpt-live-1.1", "GPT-Live 1.1"), ("gpt-realtime-2.1", "GPT-Realtime 2.1")] {
+    for (key, label) in [("default", "Use host default"), ("gpt-realtime-2.1", "GPT-Realtime 2.1")] {
         let key = format!("voice-model-{key}");
         assert!(items.iter().any(|el| el.key.as_deref() == Some(&key) && el.label.as_deref() == Some(label)));
     }
+    assert!(!items.iter().any(|el| el.key.as_deref() == Some("voice-model-gpt-live-1.1")));
     click_key(&mut rt, "voice-model-gpt-realtime-2.1");
     assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Saving voice model…"));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

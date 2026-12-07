@@ -7,6 +7,7 @@ import { harnessPerformanceEnabled } from "../chat/harness-performance.ts";
 import { speechUnits } from "./speakable.ts";
 import { backchannel, bargeWords, matchesPlayback, normalized, spokenInput } from "./spoken-input.ts";
 import { LiveVoiceUsage } from "./usage.ts";
+import { REALTIME_MODEL } from "./settings.ts";
 import { hostTimeZone } from "./clock.ts";
 import { spokenMainRequest, spokenProjectRequest } from "./project-request.ts";
 import {
@@ -16,8 +17,7 @@ import {
 
 /**
  * Live Voice keeps the call logic on the host. A client streams 24 kHz mono PCM16 frames over a
- * ticketed WebSocket and plays the frames it receives. GPT-Live calls run in `gpt-live.ts`; this
- * Realtime engine relays audio to OpenAI Realtime,
+ * ticketed WebSocket and plays the frames it receives. The host relays audio to OpenAI Realtime,
  * handles short conversational cues, submits finished transcripts to Tot Chat in spoken order,
  * and relays new results. Clients render the state snapshots below.
  */
@@ -32,8 +32,6 @@ const CONTEXT_CHARS = 320;
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
 const MAX_FRAME = 64 * 1024;
 const LOOKUP_PROGRESS_INTERVAL_MS = 30_000;
-export const REALTIME_MODEL = "gpt-realtime-2.1";
-export const realtimeModel = (env = process.env) => env.TOT_OPENAI_VOICE_MODEL?.trim() || REALTIME_MODEL;
 const readbackReasoningModels = new Set(["gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]);
 export const WORKING = new Set([
   "saved",
@@ -124,19 +122,15 @@ export type VoicePhase =
   | "needs-input"
   | "speaking"
   | "closing"
-  /** GPT-Live only, for clients that opted in: no provider session and the microphone off. */
   | "snoozed"
-  /** GPT-Live only: a brief output-only session speaking a ready result, microphone off. */
   | "announcing";
 export type VoiceState = {
   type: "state";
   phase: VoicePhase;
   caption: { speaker: "you" | "tot"; text: string } | null;
-  captions?: NonNullable<VoiceState["caption"]>[];
   notice: string | null;
   /** Snoozed with a verified result waiting to be heard. */
   ready?: boolean;
-  retryReply?: boolean;
 };
 export type SpokenLine = { id: string; speaker: "you" | "tot"; text: string };
 export const MAX_TRANSCRIPT_LINES = 40;
@@ -179,8 +173,7 @@ export type VoiceChat = {
   /** Reads live project activity, never a cached chat summary. */
   runningWork?(projectName?: string): Promise<string>;
   releaseNotes?(version: string): Promise<string | null>;
-  lastLiveStart?(): number | undefined;
-  liveStarted?(at: number): void;
+  started?(at: number): void;
   projectRequest?(text: string, id: string, mayDispatch: () => boolean):
     Promise<{ id: string } | { answer: string; saved?: true }> | null;
   reply(workId: string): VoiceReply | null;
@@ -221,8 +214,8 @@ export function finishVoiceClient(
   void overview.then(complete, () => complete("failed"));
 }
 
-/** A running call of either engine. */
 export type VoiceSession = { end(reason: string | null): void };
+type VoiceTimer = "acknowledge" | "announce" | "barge" | "connect" | "finish" | "idle" | "playback";
 type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number; bargeMs: number; acknowledgeMs: number; now: () => number };
 const defaultTiming: Timing = {
   connectMs: 15_000,
@@ -312,7 +305,7 @@ type Speech = {
   requestedAt: number;
 };
 
-export function openAIVoiceUpstream(key: string, instanceId: string, model = realtimeModel()) {
+export function openAIVoiceUpstream(key: string, instanceId: string, model: string) {
   return new WebSocket(`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`, {
     headers: {
       Authorization: `Bearer ${key}`,
@@ -324,7 +317,7 @@ export function openAIVoiceUpstream(key: string, instanceId: string, model = rea
   });
 }
 
-function sessionUpdate(context: string) {
+function sessionUpdate(context: string, transcriptionModel: string) {
   return {
     type: "session.update",
     session: {
@@ -336,7 +329,7 @@ function sessionUpdate(context: string) {
           format: { type: "audio/pcm", rate: 24_000 },
           noise_reduction: { type: "near_field" },
           transcription: {
-            model: process.env.TOT_OPENAI_VOICE_TRANSCRIBE_MODEL?.trim() || "gpt-transcribe",
+            model: transcriptionModel,
           },
           turn_detection: {
             type: "semantic_vad",
@@ -366,15 +359,24 @@ export function pendingSpeech(pending: VoicePending) {
   return pending.voice ? prompt : `${prompt} You can answer in the chat.`;
 }
 
+type ReadyHandoff = { turn: Turn; handoff: VoiceHandoff; units: string[] };
+type Upstream = {
+  socket: WebSocket;
+  mode: "initial" | "wake" | "call" | "announce";
+  announcement?: ReadyHandoff;
+  wakeAfterPlayback?: true;
+};
+
 export class VoiceCall {
   private interrupted = false;
-  private phase: "connecting" | "open" | "closing" | "closed" = "connecting";
+  private phase: "connecting" | "open" | "snoozed" | "closing" | "closed" = "connecting";
   private hearing = false;
   private awaitingCommit = false;
   private needsInput = false;
   private readonly input = new InputTurns();
   private readonly usage = new LiveVoiceUsage();
   private readonly minimalReadbackReasoning: boolean;
+  private readonly transcriptionModel: string;
   private readonly turns: Turn[] = [];
   /** Finished turns still waiting on an accepted project handoff's result. */
   private readonly watches: Turn[] = [];
@@ -401,7 +403,7 @@ export class VoiceCall {
   private sent = "";
   private submissions: Promise<void> = Promise.resolve();
   private advanceQueued = false;
-  private readonly timers = new Map<"acknowledge" | "barge" | "connect" | "finish" | "idle" | "playback", NodeJS.Timeout>();
+  private readonly timers = new Map<VoiceTimer, NodeJS.Timeout>();
   private readonly unsubscribe: () => void;
   private readonly timing: Timing;
   /** Settles once every transcript released during the call has been delivered or given up. */
@@ -410,7 +412,11 @@ export class VoiceCall {
   }
 
   private readonly client: WebSocket;
-  private readonly upstream: WebSocket;
+  private readonly openUpstream: () => WebSocket;
+  private upstream: Upstream | null = null;
+  private snoozePolicy: "off" | "quiet" | "announce" = "off";
+  private snoozeRequested = false;
+  private readonly triedAnnouncements = new Set<string>();
   private readonly chat: VoiceChat;
   private readonly onClose?: () => void;
   private readonly onLatency?: (latency: VoiceLatency) => void;
@@ -421,7 +427,7 @@ export class VoiceCall {
 
   constructor(
     client: WebSocket,
-    upstream: WebSocket,
+    openUpstream: () => WebSocket,
     chat: VoiceChat,
     options: Partial<Timing> & {
       onClose?: () => void;
@@ -430,12 +436,14 @@ export class VoiceCall {
       timeZone?: string;
       onLatency?: (latency: VoiceLatency) => void;
       model?: string;
+      transcriptionModel?: string;
     } = {},
   ) {
     this.client = client;
-    this.upstream = upstream;
+    this.openUpstream = openUpstream;
     this.chat = chat;
-    this.minimalReadbackReasoning = readbackReasoningModels.has(options.model ?? realtimeModel());
+    this.minimalReadbackReasoning = readbackReasoningModels.has(options.model ?? REALTIME_MODEL);
+    this.transcriptionModel = options.transcriptionModel ?? "gpt-transcribe";
     this.identity = options.identity ?? null;
     this.wallNow = options.wallNow ?? Date.now;
     this.timeZone = options.timeZone ?? hostTimeZone();
@@ -448,31 +456,95 @@ export class VoiceCall {
     this.onClose = options.onClose;
     this.onLatency = options.onLatency;
     this.unsubscribe = chat.subscribe(() => this.queueAdvance());
-    this.timer("connect", this.timing.connectMs, () =>
-      this.close("OpenAI voice took too long to connect. Try again."),
-    );
-    upstream.on("open", () => this.upstreamSend(sessionUpdate(
-      voiceSessionContext(this.identity, this.chat.context ?? null, this.wallNow(), this.timeZone),
-    )));
-    upstream.on("message", (data, binary) => {
-      if (!binary) this.upstreamEvent(data);
-    });
-    upstream.on("unexpected-response", (_request, response) => {
-      response.resume();
-      this.close(upstreamFailure(response.statusCode));
-    });
-    upstream.on("error", () => this.close(upstreamFailure(undefined)));
-    upstream.on("close", () =>
-      this.close(
-        this.phase === "connecting"
-          ? upstreamFailure(undefined)
-          : "Voice lost its connection to OpenAI. Your chat is unaffected.",
-      ),
-    );
     client.on("message", (data, binary) => this.clientMessage(data, binary));
     client.on("error", () => client.terminate());
     client.on("close", () => this.finish(true));
+    this.connect("initial");
     this.emit();
+  }
+
+  private connect(mode: Upstream["mode"], announcement?: ReadyHandoff) {
+    if (this.upstream) return;
+    this.phase = "connecting";
+    this.notice = null;
+    let socket: WebSocket;
+    try {
+      socket = this.openUpstream();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : upstreamFailure(undefined);
+      if (mode === "initial") {
+        queueMicrotask(() => this.close(reason));
+        return;
+      }
+      return this.snooze(reason);
+    }
+    const upstream = { socket, mode, announcement };
+    this.upstream = upstream;
+    const lost = (reason: string) => {
+      if (this.upstream !== upstream) return;
+      if (upstream.mode === "wake" || upstream.mode === "announce") return this.snooze(reason);
+      this.close(reason);
+    };
+    this.timer("connect", this.timing.connectMs, () =>
+      lost("OpenAI voice took too long to connect. Try again."),
+    );
+    socket.on("open", () => {
+      if (this.upstream !== upstream) return;
+      this.upstreamSend(sessionUpdate(
+        voiceSessionContext(this.identity, this.chat.context ?? null, this.wallNow(), this.timeZone),
+        this.transcriptionModel,
+      ));
+    });
+    socket.on("message", (data, binary) => {
+      if (!binary && this.upstream === upstream) this.upstreamEvent(data);
+    });
+    socket.on("unexpected-response", (_request, response) => {
+      response.resume();
+      lost(upstreamFailure(response.statusCode));
+    });
+    socket.on("error", () => lost(upstreamFailure(undefined)));
+    socket.on("close", () => lost(this.phase === "connecting"
+      ? upstreamFailure(undefined)
+      : "Voice lost its connection to OpenAI. Your chat is unaffected."));
+    this.emit();
+  }
+
+  private retireUpstream(graceful: boolean) {
+    const socket = this.upstream?.socket;
+    this.upstream = null;
+    if (graceful && socket?.readyState === WebSocket.OPEN) socket.close(1000);
+    else socket?.terminate();
+  }
+
+  private snooze(reason: string | null = null) {
+    this.phase = "snoozed";
+    this.snoozeRequested = false;
+    this.notice = reason;
+    this.caption = null;
+    this.early = [];
+    this.earlyBytes = 0;
+    this.interrupt(true);
+    this.playbackSpeech = null;
+    for (const timer of ["acknowledge", "announce", "barge", "connect", "idle"] as const)
+      this.clearTimer(timer);
+    this.retireUpstream(false);
+    this.clientSend({ type: "mic", on: false });
+    this.emit();
+    if (reason === null) this.queueAdvance();
+  }
+
+  private wake() {
+    if (this.upstream?.mode === "announce") {
+      if (this.phase === "connecting") {
+        this.upstream.mode = "wake";
+        this.upstream.announcement = undefined;
+      } else {
+        this.upstream.wakeAfterPlayback = true;
+      }
+      this.queueAdvance();
+    } else if (this.phase === "snoozed") {
+      this.connect("wake");
+    }
   }
 
   /** Ends the call immediately, for example when the device loses access. */
@@ -484,6 +556,7 @@ export class VoiceCall {
     if (this.phase === "closing" || this.phase === "closed") return;
     const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
     if (binary) {
+      if (this.phase === "snoozed" || this.upstream?.mode === "announce") return;
       if (!bytes.length || bytes.length > MAX_FRAME || bytes.length % 2) return;
       if (this.phase === "connecting") {
         if (this.earlyBytes + bytes.length > EARLY_AUDIO_LIMIT) return;
@@ -495,7 +568,7 @@ export class VoiceCall {
       return;
     }
     if (bytes.length > 1024) return;
-    let command: { type?: unknown; interrupted?: unknown; backgroundOverview?: unknown } | null;
+    let command: { type?: unknown; interrupted?: unknown; backgroundOverview?: unknown; announce?: unknown } | null;
     try {
       command = JSON.parse(bytes.toString("utf8"));
     } catch {
@@ -507,6 +580,15 @@ export class VoiceCall {
       this.finish(command?.interrupted === true);
     }
     else if (type === "desktop-barge") this.desktopBarge = true;
+    else if (type === "snooze-capable") {
+      this.snoozePolicy = command?.announce === true ? "announce" : "quiet";
+    }
+    else if (type === "snooze" && this.snoozePolicy !== "off" &&
+        this.phase === "open" && this.upstream?.mode === "call") {
+      this.snoozeRequested = true;
+      this.queueAdvance();
+    }
+    else if (type === "wake") this.wake();
     else if (type === "interrupt") {
       // The desktop app stops Tot when it hears the caller talk over it. The caller's words
       // follow, so hold the next reply until OpenAI hears them or the wait runs out.
@@ -527,16 +609,28 @@ export class VoiceCall {
     if (!event || typeof event.type !== "string") return;
     const itemId = typeof event.item_id === "string" ? event.item_id : "";
     switch (event.type) {
-      case "session.updated":
-        if (this.phase !== "connecting") break;
+      case "session.updated": {
+        if (this.phase !== "connecting" || !this.upstream) break;
+        const upstream = this.upstream;
         this.phase = "open";
         this.clearTimer("connect");
+        if (upstream.mode === "announce" && upstream.announcement) {
+          this.speakResult(upstream.announcement);
+          this.timer("announce", 45_000, () => this.snooze("The result is ready in the chat."));
+          this.queueAdvance();
+          break;
+        }
+        if (upstream.mode === "initial") this.chat.started?.(this.wallNow());
+        if (upstream.mode === "wake") this.clientSend({ type: "mic", on: true });
+        upstream.mode = "call";
         for (const frame of this.early)
           this.upstreamSend({ type: "input_audio_buffer.append", audio: frame.toString("base64") });
         this.early = [];
         this.earlyBytes = 0;
         this.resetIdle();
+        this.queueAdvance();
         break;
+      }
       case "input_audio_buffer.speech_started":
         if (this.phase !== "open" || (itemId && this.input.finished(itemId)) ||
             this.repeatedCaptionEvent(event.event_id)) break;
@@ -660,7 +754,10 @@ export class VoiceCall {
       case "error": {
         const { code, event_id: failedRequest } = (event.error as { code?: unknown; event_id?: unknown } | undefined) ?? {};
         if (code === "response_cancel_not_active") break;
-        if (this.phase === "connecting") return this.close(upstreamFailure(undefined));
+        if (this.phase === "connecting") {
+          return this.upstream?.mode === "initial"
+            ? this.close(upstreamFailure(undefined)) : this.snooze(upstreamFailure(undefined));
+        }
         if (this.phase === "closing") this.awaitingCommit = false;
         else this.notice = "Voice hit a problem. Keep talking or end the call.";
         if (this.speech && !this.speech.id && (!failedRequest || failedRequest === this.speech.request)) {
@@ -716,8 +813,12 @@ export class VoiceCall {
     this.resetIdle();
     // Route finalized input in spoken order, independently of the playback queue.
     this.submissions = this.submissions.then(() => {
-      if (!turn.lookup || this.phase === "open") return this.deliver(turn);
+      if (!turn.lookup || this.active) return this.deliver(turn);
     });
+  }
+
+  private get active() {
+    return this.phase !== "closing" && this.phase !== "closed";
   }
 
   private async deliver(turn: Turn) {
@@ -745,7 +846,7 @@ export class VoiceCall {
       return;
     }
     this.settlePlayback();
-    if (!turn.lookup && this.phase === "open" && callConversation(turn.text,
+    if (!turn.lookup && this.active && callConversation(turn.text,
       this.contextBefore(turn).some((entry) => entry.tot || entry.interrupted))) {
       turn.delivery = { type: "conversation" };
       this.queueAdvance();
@@ -753,7 +854,7 @@ export class VoiceCall {
     }
     for (let attempt = 0; ; attempt++) {
       try {
-        const { id: workId } = await this.chat.submit(turn.text, turn.id, () => this.phase === "open");
+        const { id: workId } = await this.chat.submit(turn.text, turn.id, () => this.active);
         turn.delivery = { type: "sent", workId };
         break;
       } catch (error) {
@@ -784,8 +885,26 @@ export class VoiceCall {
   /** Speak finished updates on the oldest turn, never partial message drafts. */
   private advance() {
     this.settlePlayback();
+    if (this.phase === "snoozed") {
+      const ready = this.snoozePolicy === "announce"
+        ? this.readyHandoff([...this.watches, ...this.turns], this.triedAnnouncements) : undefined;
+      if (ready) {
+        this.triedAnnouncements.add(ready.handoff.id);
+        this.connect("announce", ready);
+      }
+      return;
+    }
+    if (this.upstream?.mode === "announce") {
+      if (this.phase !== "open" || this.speaking) return;
+      if (!this.upstream.wakeAfterPlayback) return this.snooze(this.notice);
+      this.upstream.mode = "call";
+      this.clearTimer("announce");
+      this.clientSend({ type: "mic", on: true });
+      this.resetIdle();
+    }
     if (this.phase !== "open" || this.hearing || this.awaitingCommit || this.input.unfinished ||
         (this.speaking && !this.unstartedProgress) || this.timers.has("barge")) return;
+    if (this.snoozeRequested && !this.speaking) return this.snooze();
     this.needsInput = false;
     this.clearTimer("acknowledge");
     const cueIndex = this.turns.findIndex((turn) => turn.cue !== null && !turn.lookup);
@@ -924,38 +1043,51 @@ export class VoiceCall {
       this.watches.push(turn);
   }
 
+  private handoffs(turn: Turn) {
+    return turn.delivery.type === "sent" ? this.chat.reply(turn.delivery.workId)?.handoffs ?? [] : [];
+  }
+
+  private unreadHandoffs(turn: Turn) {
+    const handoffs = this.handoffs(turn);
+    const heard = new Set(handoffs.length === 1 ? speechUnits(turn.said, true).map(speechUnitKey) : []);
+    return handoffs.flatMap((handoff): ReadyHandoff[] => {
+      if (handoff.result === null || turn.results.has(handoff.id)) return [];
+      const units = speechUnits(handoff.result, true).filter((unit) => !progressPreamble(unit));
+      if (units.length ? units.every((unit) => heard.has(speechUnitKey(unit))) : !handoff.bot) return [];
+      return [{ turn, handoff, units: units.filter((unit) => !heard.has(speechUnitKey(unit))) }];
+    });
+  }
+
+  private readyHandoff(turns: Turn[], skip?: ReadonlySet<string>) {
+    for (const turn of turns) {
+      const ready = this.unreadHandoffs(turn).find(({ handoff }) => !skip?.has(handoff.id));
+      if (ready) return ready;
+    }
+  }
+
   /** Speaks one new project result for a finished turn, once, from the bot's posted reply. */
   private nextResult() {
     for (const turn of [...this.watches]) {
-      const reply = turn.delivery.type === "sent" ? this.chat.reply(turn.delivery.workId) : null;
-      const handoffs = reply?.handoffs ?? [];
-      const ready = handoffs.find((handoff) => handoff.result !== null && !turn.results.has(handoff.id));
-      if (ready) turn.results.add(ready.id);
-      if (!reply || handoffs.every((handoff) => turn.results.has(handoff.id)))
+      const ready = this.unreadHandoffs(turn)[0];
+      if (ready) turn.results.add(ready.handoff.id);
+      if (!this.handoffs(turn).some((handoff) => handoff.result === null) && !this.unreadHandoffs(turn).length)
         this.watches.splice(this.watches.indexOf(turn), 1);
-      if (!ready) continue;
-      let update = "";
-      let capped = false;
-      const heard = new Set(handoffs.length === 1 ? speechUnits(turn.said, true).map(speechUnitKey) : []);
-      const units = speechUnits(ready.result ?? "", true).filter((unit) => !progressPreamble(unit));
-      if (units.length && units.every((unit) => heard.has(speechUnitKey(unit)))) {
-        this.queueAdvance();
-        continue;
-      }
-      for (const unit of units) {
-        if (heard.has(speechUnitKey(unit))) continue;
-        if (update.length + unit.length + 1 > SPOKEN_LIMIT) {
-          capped = true;
-          break;
-        }
-        update = update ? `${update} ${unit}` : unit;
-      }
-      if (!update) {
-        if (!ready.bot) continue;
-        return this.speak(turn, `${ready.bot} replied. The details are in the chat.`);
-      }
-      return this.recap(turn, update, { projectBot: ready.bot || undefined, moreInChat: capped });
+      if (ready) return this.speakResult(ready);
     }
+  }
+
+  private speakResult({ turn, handoff, units }: ReadyHandoff) {
+    let update = "";
+    let capped = false;
+    for (const unit of units) {
+      if (update.length + unit.length + 1 > SPOKEN_LIMIT) {
+        capped = true;
+        break;
+      }
+      update = update ? `${update} ${unit}` : unit;
+    }
+    if (!update) return this.speak(turn, `${handoff.bot} replied. The details are in the chat.`);
+    return this.recap(turn, update, { projectBot: handoff.bot || undefined, moreInChat: capped });
   }
 
   /** Reports one turn's critical-path latency at its first answer audio. */
@@ -1067,6 +1199,12 @@ export class VoiceCall {
     const reply = this.playbackSpeech;
     if (!reply?.completed || Date.now() < this.playbackUntil) return;
     this.playbackSpeech = null;
+    const announcement = this.upstream?.announcement;
+    if (announcement && reply.turn === announcement.turn) {
+      announcement.turn.results.add(announcement.handoff.id);
+      for (const unit of announcement.units) announcement.turn.handledUnits.add(speechUnitKey(unit));
+      if (this.upstream) this.upstream.announcement = undefined;
+    }
     if (reply.kind === "progress" || !reply.turn || !reply.transcriptFinal || !reply.transcript) return;
     const turn = reply.turn;
     turn.said = `${turn.said} ${reply.transcript}`.trim().slice(-CONTEXT_CHARS);
@@ -1100,6 +1238,7 @@ export class VoiceCall {
     if (this.speech) this.upstreamSend({ type: "response.cancel",
       ...(this.speech.id ? { response_id: this.speech.id } : {}) });
     const reply = this.speech ?? this.playbackSpeech;
+    if (this.upstream?.announcement) this.upstream.announcement = undefined;
     if (reply?.turn && reply.kind !== "progress") {
       reply.turn.silenced = true;
       this.markUnheard(reply);
@@ -1116,7 +1255,7 @@ export class VoiceCall {
     if (this.phase === "closing" || this.phase === "closed") return;
     this.settlePlayback();
     this.interrupted = interrupted;
-    if (this.phase === "connecting") return this.close(null);
+    if (this.phase === "connecting" || this.phase === "snoozed") return this.close(null);
     this.phase = "closing";
     this.interrupt(true);
     if (this.hearing) {
@@ -1142,21 +1281,22 @@ export class VoiceCall {
     this.timers.clear();
     this.unsubscribe();
     const overview = this.chat.end?.(this.interrupted || reason !== null);
-    if (this.upstream.readyState === WebSocket.OPEN) this.upstream.close(1000);
-    else this.upstream.terminate();
+    this.retireUpstream(true);
     finishVoiceClient(this.client, reason, overview, this.onClose, this.backgroundOverview);
   }
 
   private resetIdle() {
-    if (this.phase !== "open") return;
+    if (this.phase !== "open" || this.upstream?.mode !== "call") return;
     this.timer("idle", this.timing.idleMs, () => {
-      if (this.hearing || this.speaking || this.turns.length || this.input.unfinished)
+      if (this.hearing || this.speaking || this.awaitingCommit || this.input.unfinished)
         return this.resetIdle();
+      if (this.snoozePolicy !== "off") return this.snooze();
+      if (this.turns.length) return this.resetIdle();
       this.close("Voice ended after 2 minutes of quiet.");
     });
   }
 
-  private timer(name: "acknowledge" | "barge" | "connect" | "finish" | "idle" | "playback", ms: number, run: () => void) {
+  private timer(name: VoiceTimer, ms: number, run: () => void) {
     this.clearTimer(name);
     const timer = setTimeout(() => {
       this.timers.delete(name);
@@ -1166,12 +1306,17 @@ export class VoiceCall {
     this.timers.set(name, timer);
   }
 
-  private clearTimer(name: "acknowledge" | "barge" | "connect" | "finish" | "idle" | "playback") {
+  private clearTimer(name: VoiceTimer) {
     clearTimeout(this.timers.get(name));
     this.timers.delete(name);
   }
 
   private state(): VoiceState {
+    if (this.upstream?.mode === "announce" && (this.phase === "open" || this.phase === "connecting"))
+      return { type: "state", phase: "announcing", caption: this.caption, notice: this.notice };
+    if (this.phase === "snoozed")
+      return { type: "state", phase: "snoozed", caption: null, notice: this.notice,
+        ready: Boolean(this.readyHandoff([...this.watches, ...this.turns])) };
     const phase: VoicePhase =
       this.phase === "connecting"
         ? "connecting"
@@ -1237,7 +1382,8 @@ export class VoiceCall {
   }
 
   private upstreamSend(event: object) {
-    if (this.upstream.readyState === WebSocket.OPEN) this.upstream.send(JSON.stringify(event));
+    const socket = this.upstream?.socket;
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
   }
 }
 

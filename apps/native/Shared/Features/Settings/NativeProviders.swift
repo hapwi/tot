@@ -153,7 +153,7 @@ private struct NativeVoiceModelSettings: View {
                     if let error = model.error { Text(error).font(.footnote).foregroundStyle(theme.destructive) }
                 } header: { Text("Live Voice") } footer: {
                     Text((settings.selection == nil ? "Host default: \(settings.effectiveLabel). " : "")
-                         + "Changes apply to the next call on desktop or iPhone. The OpenAI API key stays on the host.")
+                         + "Changes apply to new calls on desktop and iPhone. Open or snoozed calls keep their model. The OpenAI API key stays on the host.")
                 }.listRowBackground(theme.card)
             } else if let error = model.error {
                 Section("Live Voice") {

@@ -304,11 +304,11 @@ fn voice_key_card<S: 'static>(
         ),
         (true, false) => (
             "Key saved",
-            "Live Voice uses this key for either model. OpenAI bills GPT-Live by connected time and GPT-Realtime by tokens.",
+            "OpenAI Realtime uses this key for Live Voice. The key stays on this Tot host.",
         ),
         _ => (
             "Not set",
-            "Live Voice sends call audio from the Tot host to OpenAI. Both models use your OpenAI API key, which stays on the host.",
+            "Add an OpenAI API key to use Realtime for Live Voice. Call audio is sent from the host, and the key stays here.",
         ),
     };
     let can_save = !busy && !s.voice_key_input.text.trim().is_empty();
