@@ -65,6 +65,8 @@ pub struct Channel {
     #[serde(skip_serializing)]
     pub working: bool,
     #[serde(default, skip_serializing)]
+    pub starting: bool,
+    #[serde(default, skip_serializing)]
     pub image_generations: Vec<ImageGeneration>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -373,6 +375,8 @@ impl Channel {
             Some("Working")
         } else if self.queued {
             Some("Queued")
+        } else if self.starting {
+            Some("Starting")
         } else {
             None
         }

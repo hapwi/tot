@@ -4,6 +4,7 @@
 
 - Live Voice recognizes project names with numbers spoken digit by digit and keeps follow-up task and pull request lookups on the right project. It asks before sending to a name shared by a project and a persona, and checks GitHub for the latest published Tot release.
 - Tot can close a clean, finished worker checkout after a completed rebase or branch switch. After a switch it verifies both tips reached the default branch, preserves both branches, and returns the worker to the registered checkout without switching that checkout's branch.
+- On iPhone, project and persona messages appear without a separate “Sending…” line. On iPhone and desktop, a project response that is starting no longer appears queued, and Main distinguishes messages waiting to send from messages queued on the host.
 
 ## 2.5.1 - 2026-12-07
 

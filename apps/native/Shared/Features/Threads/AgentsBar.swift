@@ -3,7 +3,8 @@ import SwiftUI
 struct ComposerActivity {
     enum Reply: String {
         case working = "Working"
-        case queued = "Queued"
+        case starting = "Starting response"
+        case queued = "Queued on host"
         case unconfirmed = "Delivery unconfirmed"
     }
     enum Work {

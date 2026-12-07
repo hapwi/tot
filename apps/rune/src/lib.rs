@@ -1635,8 +1635,7 @@ impl State {
         let send = self.send_started.get(&Page::Main)?;
         let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
         match entry.map(|entry| &entry.status) {
-            Some(EntryStatus::Failed(_)) => return None,
-            Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
+            Some(EntryStatus::Failed(_) | EntryStatus::Queued) => return None,
             _ => {}
         }
         if send.receipt_phase == Some(SendPhase::Unconfirmed) {

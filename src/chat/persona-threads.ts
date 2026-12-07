@@ -141,7 +141,7 @@ type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCo
 };
 type ProjectBotPhase = {
   activeRunId: string | null;
-  state: "working" | "waiting" | "idle";
+  state: "starting" | "working" | "waiting" | "idle";
   queued: boolean;
   startedAt: string | null;
 };
@@ -562,9 +562,8 @@ export class PersonaThreads {
       const phase = this.liveProjectBotPhases.get(thread.threadId) ??
         this.projectBotPhases.get(thread.threadId);
       const working = projectBot ? phase?.state === "working" : thread.working;
-      const queued = projectBot && (phase?.queued ?? pending.some(
-        (item) => item.threadId === thread.threadId && !item.awaitingAcceptance && !item.runId,
-      ));
+      const queued = projectBot && phase?.queued;
+      const starting = phase?.state === "starting";
       const waiting = phase?.state === "waiting" || (!working && waitingParents.has(thread.threadId));
       return {
         ...thread,
@@ -572,6 +571,7 @@ export class PersonaThreads {
         working,
         executing: this.workspaceWorkers != null && this.liveProjectBotPhases.get(thread.threadId)?.state === "working",
         startedAt: projectBot ? phase?.startedAt ?? null : thread.startedAt,
+        ...(starting ? { starting: true as const } : {}),
         ...(queued ? { queued: true as const } : {}),
         ...(waiting ? { waitingForWorkers: true } : {}),
       };
@@ -579,6 +579,7 @@ export class PersonaThreads {
     return {
       activeRunId: visibleThreads.find(thread => thread.threadId === this.actAs.threadOf(id))?.activeRunId ?? null,
       working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),
+      ...(visibleThreads.some((thread) => thread.starting) ? { starting: true as const } : {}),
       ...(visibleThreads.some((thread) => thread.queued) ? { queued: true as const } : {}),
       startedAt: projectBot
         ? visibleThreads.find((thread) => thread.startedAt)?.startedAt ?? null
@@ -1571,8 +1572,9 @@ export class PersonaThreads {
       const replyChanged = !owner.projectBot && !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
       const status = thread.activityRunStatus ?? thread.status;
-      const state = status === "running" ? "working" : status === "waiting" ? "waiting" : "idle";
-      const queued = awaitingProjectRunStart(status) || thread.status === "queued";
+      const state = status === "running" ? "working" : status === "waiting" ? "waiting"
+        : status === "starting" || status === "preparing" ? "starting" : "idle";
+      const queued = thread.status === "queued";
       const startedAt = state === "working"
         ? (thread.activityRunStatus ? thread.activityRunStartedAt : thread.latestRunStartedAt) ?? null
         : null;
@@ -1840,9 +1842,10 @@ export class PersonaThreads {
           const previewProject = projectBot ? projection.thread.projectId : undefined;
           if (projectBot) {
             const workingRun = projection.runs.findLast((run) => run.status === "running");
+            const starting = projection.runs.some((run) => run.status === "starting" || run.status === "preparing");
             const waiting = projection.runs.some(waitingForDelegation);
-            const state = workingRun ? "working" : waiting ? "waiting" : "idle";
-            const queued = projection.runs.some((run) => awaitingProjectRunStart(run.status));
+            const state = workingRun ? "working" : starting ? "starting" : waiting ? "waiting" : "idle";
+            const queued = projection.runs.some((run) => run.status === "queued");
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;

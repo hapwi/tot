@@ -879,7 +879,8 @@ final class TotStore {
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
         let queued = channel?.projectId != nil && thread?.queued == true
-        let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : queued ? .queued : nil)
+        let starting = thread?.starting == true && thread?.needsInput != true
+        let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : queued ? .queued : starting ? .starting : nil)
         let waiting: ComposerActivity.Work?
         if !activityCatalogCurrent && (channel == nil || channel?.projectId != nil || root != nil) {
             waiting = .unavailable

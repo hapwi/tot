@@ -526,8 +526,13 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         let reply = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
-        XCTAssertEqual(reply.label, "Queued")
+        XCTAssertEqual(reply.label, "Starting response")
         XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        capture("project-response-starting")
+        refresh(2)
+        XCTAssertEqual(reply.label, "Queued on host")
+        XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        capture("project-response-queued")
         XCTAssertTrue(teamButton.isHittable)
         teamButton.tap()
         let team = app.navigationBars["Project team"]
@@ -538,7 +543,7 @@ final class ViewportTests: XCTestCase {
         openChannel(app.buttons["tot.channels.main"])
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         XCTAssertEqual(card.label, "Work in flight", "Real held work remains reachable without a running worker")
-        refresh(2)
+        refresh(3)
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertEqual(mainComposer.frame.minY, mainY, accuracy: 2)
         XCTAssertTrue(mainComposer.isHittable)
@@ -549,6 +554,37 @@ final class ViewportTests: XCTestCase {
         XCTAssertFalse(card.exists)
         XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
         capture("project-idle-after-work")
+    }
+
+    func testProjectSendKeepsOneBubbleWhilePendingAndRestoresDraftOffline() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_SENDER_FIXTURE": "1", "TOT_UI_CHANNEL_SEND_OFFLINE": UUID().uuidString.lowercased()]
+        app.launch()
+        let project = app.buttons["tot.fixture.surface.project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        let editor = app.textViews["tot.channel.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        let text = "Keep this message offline"
+        editor.typeText(text)
+        let send = app.buttons["tot.channel.composer-action"]
+        send.tap()
+
+        let bubbles = app.textViews.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'tot.channel.bubble.' AND value == %@", text))
+        capture("project-message-awaiting-receipt")
+        XCTAssertTrue(bubbles.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(bubbles.count, 1)
+        XCTAssertEqual(send.label, "Sending message")
+        XCTAssertFalse(app.staticTexts["Sending…"].exists)
+        XCTAssertFalse(app.staticTexts["Queued on host"].exists)
+        XCTAssertTrue(bubbles.firstMatch.waitForNonExistence(timeout: 12))
+        XCTAssertEqual(editor.value as? String, text)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.staticTexts["Delivery unconfirmed. Your draft is ready to retry."].exists)
+        capture("project-message-restored-offline")
     }
 
     func testDismissingInFlightCancelsOnlyItsRead() {
