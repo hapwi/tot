@@ -8,6 +8,8 @@ import { projectIdentity } from "../chat/specialist-routing.ts";
 import { VoiceRequestBlocked, WORKING, type VoiceChat, type VoiceHandoff, type VoiceReply } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 import { referencesCallTopic, spokenMainRequest, spokenProjectName, spokenProjectRequest } from "./project-request.ts";
+import { speakOpenTasks, TASKS_UNAVAILABLE, voiceContextText, voiceProjectContext } from "./session-context.ts";
+import type { ProjectWorkView } from "../chat/project-work-feed.ts";
 
 const lastStart = new WeakMap<T3ChatCoordinator, { threadId: string; epoch: string; at: number }>();
 
@@ -17,7 +19,7 @@ export function mainVoiceChat(
   emit: Parameters<VoiceCallThreads["open"]>[1],
   mayUseDevice: () => boolean,
   device?: VoiceDeviceGrant,
-  options: { ownerKnown?: boolean; releaseNotes?: VoiceChat["releaseNotes"] } = {},
+  options: { ownerKnown?: boolean; projectId?: string; releaseNotes?: VoiceChat["releaseNotes"] } = {},
 ): VoiceChat | null {
   const session = chat.session();
   if (!chat.active() || !session?.threadId.startsWith("tot-chat:") || !mayUseDevice()) return null;
@@ -30,6 +32,33 @@ export function mainVoiceChat(
   let ended = false;
   const assertCurrent = () => {
     if (ended || !current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
+  };
+  const registeredProjects = () => {
+    const connection = chat.store.get("connection");
+    const discovery = chat.store.get("discovery");
+    return current() && connection?.owner === "tot" && connection.environmentId === environmentId &&
+      chat.store.get("chat-t3-runtime")?.environmentId === environmentId && discovery?.environmentId === environmentId
+      ? discovery.projects : null;
+  };
+  const projectId = options.projectId;
+  const registeredProject = registeredProjects()?.find((project) => project.id === projectId);
+  const project = registeredProject ? voiceProjectContext(registeredProject) : null;
+  const taskScope = () => {
+    const registered = registeredProjects();
+    if (!registered || (projectId && !registered.some((row) => row.id === projectId))) return null;
+    return new Set(projectId ? [projectId] : registered.map((row) => row.id));
+  };
+  const openTasks = (view: ProjectWorkView | null | undefined) => {
+    const ids = taskScope();
+    if (!view?.live || !ids) return null;
+    const visible = new Set(view.snapshot.projects.filter((row) => !row.deletedAt).map((row) => row.id));
+    if ([...ids].some((id) => !visible.has(id))) return null;
+    const work = activeProjectWork(chat.store, view.snapshot, projectId).filter((row) => ids.has(row.projectId));
+    return {
+      observedAt: view.observedAt,
+      titles: work.slice(0, 4).flatMap((row) => voiceContextText(row.title, 120) ?? []),
+      total: work.length,
+    };
   };
   const call = threads.open({ id, epoch, environmentId, threadId }, emit, Date.now, device, options.ownerKnown);
   const main = new Map<string, { text: string; input: string }>();
@@ -155,6 +184,22 @@ export function mainVoiceChat(
     return { id: messageId };
   };
   return {
+    context: {
+      project,
+      standingRules: voiceContextText(chat.store.get("preferences")?.customInstructions, 800),
+      openTasks: openTasks(chat.projectWorkFeed?.view(environmentId)),
+    },
+    async openTasks() {
+      try {
+        assertCurrent();
+        if (!taskScope()) return TASKS_UNAVAILABLE;
+        const view = await chat.readProjectWork(session);
+        assertCurrent();
+        return speakOpenTasks(openTasks(view), project);
+      } catch {
+        return TASKS_UNAVAILABLE;
+      }
+    },
     ...(options.releaseNotes ? {
       async releaseNotes(version: string) {
         assertCurrent();

@@ -6,6 +6,11 @@ import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { harnessPerformanceEnabled } from "../chat/harness-performance.ts";
 import { speechUnits } from "./speakable.ts";
 import { LiveVoiceUsage } from "./usage.ts";
+import { hostTimeZone } from "./clock.ts";
+import {
+  clockVoiceAnswer, externalLookupQuestion, LOOKUP_ACKNOWLEDGEMENT, openTasksQuestion, scopedVoiceAnswer, TASKS_UNAVAILABLE,
+  voiceSessionContext, type VoiceSessionContext,
+} from "./session-context.ts";
 
 /**
  * Live Voice keeps the call logic on the host. A client streams 24 kHz mono PCM16 frames over a
@@ -51,10 +56,8 @@ export type VoiceExchange = { caller: string; tot?: string; at?: number };
 const CUE_LIMIT = 80;
 
 export function voiceIntroduction(assistant: string) {
-  const name = assistant.trim().slice(0, 46) || "Tot";
-  const intro = `I’m ${name}, your personal assistant.`;
-  const withRole = `${intro} I can help with your projects.`;
-  return withRole.length <= CUE_LIMIT ? withRole : intro;
+  const name = assistant.trim().slice(0, 32) || "Tot";
+  return `I’m ${name}, your head developer and project lead.`;
 }
 
 /**
@@ -74,7 +77,8 @@ export function conversationalReply(text: string, identity?: VoiceIdentity) {
   const question = cue.replace(/^(?:hey |so |ok |okay )/, "").split(" ");
   if (names.has(question[0])) question.shift();
   const direct = question.join(" ");
-  if (direct === "who are you") return voiceIntroduction(identity?.assistant ?? "Tot");
+  if (/^(?:who are you|what(?:'s| is) your role)$/.test(direct))
+    return voiceIntroduction(identity?.assistant ?? "Tot");
   if (/^what(?:'s| is) your name$/.test(direct))
     return `I’m ${identity?.assistant ?? "Tot"}.`.slice(0, CUE_LIMIT);
   if (/^(?:what(?:'s| is) my name|who am i|do you (?:know|remember) (?:my name|who i am)|what do you call me|what should you call me)$/.test(question.join(" "))) {
@@ -145,6 +149,8 @@ export type VoiceLatency = {
 };
 /** The Tot Chat operations a call needs. `submit` must be idempotent for a repeated ID. */
 export type VoiceChat = {
+  context?: VoiceSessionContext;
+  openTasks?(): Promise<string>;
   submit(text: string, id: string, mayDispatch?: () => boolean): Promise<{ id: string }>;
   observe?(entry: { id: string; caller: string; tot?: string; status?: string }): void;
   end?(interrupted: boolean): Promise<OverviewDelivery>;
@@ -245,6 +251,7 @@ type Turn = {
   text: string;
   delivery:
     | { type: "sending" }
+    | { type: "acknowledging-lookup" }
     | { type: "answered" }
     | { type: "sent"; workId: string }
     | { type: "failed"; reason: string };
@@ -288,13 +295,13 @@ export function openAIVoiceUpstream(key: string, instanceId: string, model = rea
   });
 }
 
-function sessionUpdate() {
+function sessionUpdate(context: string) {
   return {
     type: "session.update",
     session: {
       type: "realtime",
       output_modalities: ["audio"],
-      instructions: READ_ALOUD,
+      instructions: `${READ_ALOUD}\n${context}`,
       audio: {
         input: {
           format: { type: "audio/pcm", rate: 24_000 },
@@ -345,6 +352,8 @@ export class VoiceCall {
   private readonly recentTurns: Turn[] = [];
   private readonly anchor: VoiceExchange[];
   private readonly identity: VoiceIdentity | null;
+  private readonly wallNow: () => number;
+  private readonly timeZone: string;
   private speech: Speech | null = null;
   private lastSpoken: Turn | null = null;
   private playbackUntil = 0;
@@ -383,6 +392,8 @@ export class VoiceCall {
     options: Partial<Timing> & {
       onClose?: () => void;
       identity?: VoiceIdentity;
+      wallNow?: () => number;
+      timeZone?: string;
       onLatency?: (latency: VoiceLatency) => void;
       model?: string;
     } = {},
@@ -392,7 +403,9 @@ export class VoiceCall {
     this.chat = chat;
     this.minimalReadbackReasoning = readbackReasoningModels.has(options.model ?? realtimeModel());
     this.identity = options.identity ?? null;
-    // Quoted only in a later recap; nothing is spoken or sent to OpenAI when the call opens.
+    this.wallNow = options.wallNow ?? Date.now;
+    this.timeZone = options.timeZone ?? hostTimeZone();
+    // Quoted only in a later recap, never included with startup facts.
     this.anchor = (chat.recent?.() ?? []).slice(-CONTEXT_TURNS).map((entry) => ({
       caller: entry.caller.slice(-CONTEXT_CHARS),
       ...(entry.tot ? { tot: entry.tot.slice(0, CONTEXT_CHARS) } : {}),
@@ -404,7 +417,9 @@ export class VoiceCall {
     this.timer("connect", this.timing.connectMs, () =>
       this.close("OpenAI voice took too long to connect. Try again."),
     );
-    upstream.on("open", () => this.upstreamSend(sessionUpdate()));
+    upstream.on("open", () => this.upstreamSend(sessionUpdate(
+      voiceSessionContext(this.identity, this.chat.context ?? null, this.wallNow(), this.timeZone),
+    )));
     upstream.on("message", (data, binary) => {
       if (!binary) this.upstreamEvent(data);
     });
@@ -592,17 +607,20 @@ export class VoiceCall {
   }
 
   private addTurn(text: string, heardAt: number | null = null) {
+    const cue = conversationalReply(text, this.identity ?? undefined) ??
+      scopedVoiceAnswer(text, this.chat.context ?? null) ?? clockVoiceAnswer(text, this.wallNow, this.timeZone);
     const turn: Turn = {
       id: `voice-${randomUUID()}`,
       text,
-      delivery: { type: "sending" },
+      delivery: !cue && (openTasksQuestion(text) || externalLookupQuestion(text))
+        ? { type: "acknowledging-lookup" } : { type: "sending" },
       spoken: new Set(),
       said: "",
       chars: 0,
       capped: false,
       silenced: false,
       askedInput: null,
-      cue: conversationalReply(text, this.identity ?? undefined),
+      cue,
       acknowledgeAt: Date.now() + this.timing.acknowledgeMs,
       acknowledged: false,
       results: new Set(),
@@ -618,11 +636,13 @@ export class VoiceCall {
     if (this.recentTurns.length > CONTEXT_TURNS) this.recentTurns.shift();
     this.resetIdle();
     // One chain keeps chat submissions in spoken order; retries reuse the same message ID.
-    this.submissions = this.submissions.then(() => this.deliver(turn));
+    if (turn.delivery.type === "acknowledging-lookup") this.queueAdvance();
+    else this.submissions = this.submissions.then(() => this.deliver(turn));
   }
 
   private async deliver(turn: Turn) {
-    const cue = turn.cue;
+    const cue = turn.cue ?? (openTasksQuestion(turn.text)
+      ? await this.chat.openTasks?.().catch(() => TASKS_UNAVAILABLE) ?? TASKS_UNAVAILABLE : null);
     const status = cue ? null : directWorkStatus(this.chat, turn.text);
     if (cue || status) {
       const answer = cue ?? await status!;
@@ -693,6 +713,15 @@ export class VoiceCall {
   private nextTurn() {
     while (this.turns.length) {
       const turn = this.turns[0]!;
+      if (turn.delivery.type === "acknowledging-lookup") {
+        turn.delivery = { type: "sending" };
+        turn.acknowledged = true;
+        this.speak(turn, LOOKUP_ACKNOWLEDGEMENT);
+        this.submissions = this.submissions.then(() => {
+          if (this.phase === "open") return this.deliver(turn);
+        });
+        return;
+      }
       if (turn.delivery.type === "sending") return;
       if (turn.delivery.type === "answered") { this.turns.shift(); continue; }
       if (turn.delivery.type === "failed") {

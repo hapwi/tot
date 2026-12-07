@@ -315,7 +315,7 @@ struct RootView: View {
         guard !voice.active else { expandCall(); return }
         callStarted = .now
         expandCall()
-        voice.start(api: api)
+        voice.start(api: api, projectId: phoneChannel?.projectId)
     }
 
     private func endCall() {

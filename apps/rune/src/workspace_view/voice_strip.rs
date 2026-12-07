@@ -166,7 +166,15 @@ fn call_main(s: &mut State) {
     s.voice_overview = None;
     // Tests never open the microphone or the host's voice socket.
     #[cfg(not(test))]
-    let call = VoiceCall::start(s.host.clone(), s.wake.clone());
+    let call = {
+        let project_id = match &s.page {
+            Page::Project(id) | Page::Worker { project: id, .. } => s.catalog.project_bots.iter()
+                .find(|channel| &channel.id == id)
+                .and_then(|channel| channel.project_id.clone()),
+            _ => None,
+        };
+        VoiceCall::start(s.host.clone(), s.wake.clone(), project_id)
+    };
     #[cfg(test)]
     let call = VoiceCall::connecting_fixture();
     let snapshot = call.snapshot();

@@ -4,6 +4,7 @@
 
 - On iPhone and desktop, speaking over Tot in Live Voice cuts off the current reply so you can keep talking.
 - Choose GPT-Live 1.1 or GPT-Realtime 2.1 for your next Live Voice call in Settings → Providers on desktop and iPhone.
+- Live Voice knows the host time and your selected project when a call starts. It checks open tasks again before telling you what’s still open.
 
 ## 2.2.0 - 2026-12-07
 

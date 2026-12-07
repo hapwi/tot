@@ -1449,6 +1449,10 @@ const server = createServer(async (req, res) => {
         });
       if (url.pathname === "/api/voice/call") {
         res.setHeader("Cache-Control", "no-store");
+        const voiceInput = req.headers["content-type"] === "application/json" ? await body(req, 1024) : {};
+        const projectId = voiceInput.projectId ?? undefined;
+        if (projectId !== undefined && (typeof projectId !== "string" || !projectId.trim() || projectId.length > 256))
+          return json(res, 400, { error: "Choose a registered project before starting voice." });
         const key = voiceKey.read()?.key;
         if (!key)
           return json(res, 503, {
@@ -1472,8 +1476,8 @@ const server = createServer(async (req, res) => {
           return pairing.active(current) && current.tokenHash === device.tokenHash &&
             current.origin === device.origin && current.scopes.includes("chat:write");
         };
-        const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
         const ticket = voiceSockets.ticket((client, closed) => {
+          const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
             store.get("coordinator-backend") !== "paused"
             ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
@@ -1481,6 +1485,7 @@ const server = createServer(async (req, res) => {
                 client.send(JSON.stringify({ type: "transcript", turns }));
             }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash }, {
               ownerKnown: Boolean(identity.caller),
+              projectId,
               async releaseNotes(version) {
                 const notes = await desktopReleases.publishedNotes(version);
                 if (!notes) return null;

@@ -356,7 +356,7 @@ impl VoiceCall {
         }
     }
 
-    pub fn start(host: Host, wake: Option<rune::Waker>) -> Self {
+    pub fn start(host: Host, wake: Option<rune::Waker>, project_id: Option<String>) -> Self {
         let shared = Arc::new(Mutex::new(Snapshot::connecting()));
         let (commands, inbox) = channel();
         let state = shared.clone();
@@ -368,7 +368,7 @@ impl VoiceCall {
                         wake();
                     }
                 };
-                let reason = run(&host, &state, &inbox, &notify).err();
+                let reason = run(&host, &state, &inbox, &notify, project_id.as_deref()).err();
                 if let Ok(mut snapshot) = state.lock() {
                     snapshot.ended = Some(reason);
                 }
@@ -949,13 +949,13 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
     }
 }
 
-fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notify: &dyn Fn())
+fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notify: &dyn Fn(), project_id: Option<&str>)
     -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if !authorize_microphone(|| state.lock().is_ok_and(|s| s.phase == Phase::Closing))? { return Ok(()); }
     if state.lock().is_ok_and(|snapshot| snapshot.phase == Phase::Closing) { return Ok(()); }
     let mut audio = Audio::open()?;
-    let (url, ticket) = host.voice_ticket()?;
+    let (url, ticket) = host.voice_ticket(project_id)?;
     let mut socket = connect(&url, &ticket)?;
     socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
     // A GPT-Live host may snooze this call and speak a ready result while it is snoozed.
@@ -1414,7 +1414,7 @@ mod tests {
 fn live_call_against_local_host() {
     let endpoint = std::env::var("TOT_VOICE_E2E_ENDPOINT").expect("TOT_VOICE_E2E_ENDPOINT");
     let host = Host::new(crate::host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
-    let call = VoiceCall::start(host, None);
+    let call = VoiceCall::start(host, None, None);
     let started = Instant::now();
     let mut phases = Vec::new();
     let mut captions = Vec::new();
