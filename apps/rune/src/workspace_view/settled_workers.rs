@@ -7,19 +7,10 @@ pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     }
     let expanded = s.expanded_settled.contains(&project.id);
     let id = project.id.clone();
-    let header = row().key("team-settled-toggle").w_full()
-        .min_h(if s.embedded { 44. } else { 28. })
-        .px(8.).gap(6.).items_center().radius(7.)
-        .hover_fill(c.hover).cursor(Cursor::Pointer)
-        .role("button").label(format!("Settled, {}", workers.len())).expanded(expanded)
-        .focusable(true).press_on_return()
+    let header = team_disclosure(s, c, "Settled", workers.len(), expanded).key("team-settled-toggle")
         .on_press(move |s: &mut State| {
             if !s.expanded_settled.remove(&id) { s.expanded_settled.insert(id.clone()); }
-        })
-        .child(label("Settled", SECTION, c.muted))
-        .child(label(&workers.len().to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary));
+        });
     let section = col().key("team-settled").gap(5.).w_full().pt(15.).child(header);
     if !expanded { return Some(section); }
     let mut group = well(col(), c, 11.).w_full().gap(2.).padding(3.);

@@ -245,6 +245,7 @@ struct State {
     /// The transcript is scrolled away from its latest message.
     away_from_latest: bool,
     show_team: bool,
+    expanded_snoozed: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
     show_flight_inspector: bool,
@@ -2821,6 +2822,7 @@ impl State {
             can_chat,
             can_operate: false,
             show_team: false,
+            expanded_snoozed: HashSet::new(),
             expanded_settled: HashSet::new(),
             page: Page::Main,
             catalog: Catalog::default(),

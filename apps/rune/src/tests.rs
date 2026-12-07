@@ -5144,25 +5144,28 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
 }
 
 #[test]
-fn team_worker_timer_sits_below_the_title_and_actions() {
+fn team_working_row_gives_its_title_room_and_keeps_actions_in_the_worker() {
     for width in [390., 900., 1180.] {
         let mut s = timed(state("http://127.0.0.1:1", false));
         s.page = Page::Project("project".into());
         s.show_team = true;
+        s.can_operate = true;
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         settle(&mut rt);
         let card = find(&rt, "team/child").unwrap();
         let title = find(&rt, "team-title/child").unwrap();
+        let spinner = find(&rt, "team-working/child").unwrap();
         let time = find(&rt, "elapsed/child").unwrap();
+        assert!((spinner[1] - title[1]).abs() <= 1., "{width}: spinner must align to the top of the title");
+        assert!((spinner[0] - (title[0] + title[2]) - 4.).abs() <= 1., "{width}: title should fill up to the spinner");
+        assert!((card[0] + card[2] - spinner[0] - spinner[2] - 10.).abs() <= 2., "{width}: spinner must sit at the right edge");
         assert!(time[1] >= title[1] + title[3], "{width}: timer overlaps title");
         assert!((card[0] + card[2] - time[0] - time[2] - 10.).abs() <= 2., "{width}: {card:?} {time:?}");
-        if let Some(delete) = find(&rt, "team-delete/child") {
-            assert!(time[1] >= delete[1] + delete[3]);
-            press(&mut rt, "team-delete/child");
-            settle(&mut rt);
-            assert!(find(&rt, "team-delete-cancel/child").is_some());
-            assert_eq!(rt.state.page, Page::Project("project".into()));
-        }
+        assert!(find(&rt, "team-stop/child").is_none());
+        assert!(find(&rt, "team-delete/child").is_none());
+        press(&mut rt, "team/child");
+        settle(&mut rt);
+        assert!(find(&rt, "worker-header-delete").is_some());
     }
 }
 

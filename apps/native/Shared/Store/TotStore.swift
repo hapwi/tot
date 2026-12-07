@@ -270,10 +270,17 @@ final class TotStore {
             }
             snapshot["coordinator"] = ["session": ["id": "fixture", "state": "idle", "environmentId": "fixture"]]
             activityWorkers = workers
-            let projectWorkers = workers.prefix(1).map { worker in
+            var projectWorkers = workers.prefix(1).map { worker in
                 PersonaActivity.Worker(threadId: worker.threadId, title: worker.title, status: "running",
                                        driverKind: "codex", model: "gpt-6", reasoningLabel: nil,
                                        startedAt: nil, attention: nil, paused: nil, timing: nil)
+            }
+            if ProcessInfo.processInfo.environment["TOT_UI_TEAM_SNOOZED_FIXTURE"] == "1" {
+                projectWorkers.append(PersonaActivity.Worker(
+                    threadId: "fixture-snoozed", title: "Finish the fixture checkout", status: "completed",
+                    driverKind: "codex", model: "gpt-6", reasoningLabel: nil,
+                    startedAt: nil, attention: nil, paused: nil, timing: nil,
+                    snooze: .init(kind: "checkout", until: nil, resetAt: nil, autoResume: true)))
             }
             projectBotActivities = ["fixture": PersonaActivity(id: "fixture-bot", name: "Calendar",
                 mainProjectThreadId: "fixture-project",
