@@ -14,7 +14,7 @@ import {
   type VoiceLatency,
   type VoiceReply,
 } from "../src/voice/live-voice.ts";
-import { exactReleaseQuestion, routeVoiceTurn } from "../src/voice/routing.ts";
+import { exactReleaseQuestion, routeVoiceTurn, type VoiceToolCapabilities } from "../src/voice/routing.ts";
 import { openAIVoiceWebSearch, type VoiceSearchResult } from "../src/voice/web-search.ts";
 
 class Inbox {
@@ -48,6 +48,7 @@ class Inbox {
 
 async function openFixture(options: {
   desktop?: boolean;
+  identity?: { assistant: string; caller: string | null };
   wallNow?: () => number;
   timeZone?: string;
   acknowledgeMs?: number;
@@ -57,6 +58,15 @@ async function openFixture(options: {
   projectDelegate?: VoiceChat["projectDelegate"];
   runningWork?: VoiceChat["runningWork"];
   openTasks?: VoiceChat["openTasks"];
+  recallMemory?: VoiceChat["recallMemory"];
+  rememberFact?: VoiceChat["rememberFact"];
+  readProjectFile?: VoiceChat["readProjectFile"];
+  listPullRequests?: VoiceChat["listPullRequests"];
+  listRoutines?: VoiceChat["listRoutines"];
+  manageRoutine?: VoiceChat["manageRoutine"];
+  listPersonas?: VoiceChat["listPersonas"];
+  delegatePersona?: VoiceChat["delegatePersona"];
+  usageLimits?: VoiceChat["usageLimits"];
 } = {}) {
   const submits: [string, string][] = [];
   const records: { id: string; caller: string; tot?: string; cue?: true }[] = [];
@@ -81,6 +91,15 @@ async function openFixture(options: {
     searchWeb: options.searchWeb,
     projectRequest: options.projectRequest,
     projectDelegate: options.projectDelegate,
+    recallMemory: options.recallMemory,
+    rememberFact: options.rememberFact,
+    readProjectFile: options.readProjectFile,
+    listPullRequests: options.listPullRequests,
+    listRoutines: options.listRoutines,
+    manageRoutine: options.manageRoutine,
+    listPersonas: options.listPersonas,
+    delegatePersona: options.delegatePersona,
+    usageLimits: options.usageLimits,
     observe(entry) {
       observed.push(entry);
     },
@@ -120,7 +139,7 @@ async function openFixture(options: {
       retryMs: 5,
       bargeMs: 25,
       acknowledgeMs: options.acknowledgeMs ?? 60_000,
-      identity: { assistant: "Tot", caller: "Hap" },
+      identity: options.identity ?? { assistant: "Tot", caller: "Hap" },
       wallNow: options.wallNow ?? (() => Date.parse("2026-12-07T15:00:00Z")),
       timeZone: options.timeZone ?? "America/Phoenix",
       onLatency: (latency) => latencies.push(latency),
@@ -300,7 +319,7 @@ for (const desktop of [false, true]) {
 
     const spokenSearch = await f.upstream.inbox.until(() => f.responses()[1], "tool synthesis speech");
     assert.deepEqual(searches, ["latest Node.js LTS release"], "duplicate tool item executes exactly once");
-    assert.equal(spokenSearch.response.tool_choice, "none");
+    assert.equal(spokenSearch.response.tool_choice, "auto");
     assert.deepEqual(spokenSearch.response.reasoning, { effort: "minimal" });
     const toolPayload = JSON.parse(spokenSearch.response.input[0].content[0].text);
     assert.equal(toolPayload.toolResults[0].result, "Node.js 24 is the current active LTS release.");
@@ -578,4 +597,182 @@ test("ordinary technical questions stay in Realtime instead of leaking to Main c
   await f.inbox.until(() => f.latencies.length >= 2 ? true : undefined, "tool latency recorded");
   assert.equal(f.latencies[1]?.kind, "tool");
   assert.ok(f.latencies[1]!.answerMs >= 35, `expected tool answerMs >= 35ms (elapsed ${Math.round(performance.now() - beforeSearch)}ms), got ${f.latencies[1]!.answerMs}`);
+});
+
+test("VoiceCall supports bounded multi-round tools, live caller memory updates, and honest Tot identity boundaries", async (t) => {
+  const fullCapabilities: VoiceToolCapabilities = {
+    openTasks: true,
+    runningWork: true,
+    releaseNotes: true,
+    projects: true,
+    searchWeb: true,
+    shareToMain: true,
+    memory: true,
+    rememberFact: true,
+    projectFiles: true,
+    pullRequests: true,
+    routines: true,
+    manageRoutines: true,
+    personas: true,
+    delegatePersona: true,
+    usageLimits: true,
+  };
+  const route = (text: string) => routeVoiceTurn(text, {
+    directCue: null,
+    context: null,
+    wallNow: () => Date.parse("2026-12-07T15:00:00Z"),
+    timeZone: "America/Phoenix",
+    capabilities: fullCapabilities,
+    active: true,
+    hasObserve: true,
+  });
+
+  // With memory + web search + PR + file tools enabled, read-only queries stay in voice_agent.
+  assert.deepEqual(route("What's the weather?"), { kind: "voice_agent" });
+  assert.deepEqual(route("Check open PRs"), { kind: "voice_agent" });
+  assert.deepEqual(route("Read the README file"), { kind: "voice_agent" });
+  // Execution, editing, review, and browser commands still stay on Main.
+  for (const command of ["Edit the README file", "Review the PR", "Open the browser", "Deploy it", "Check the build"]) {
+    assert.equal(route(command).kind, "main_chat", `expected main_chat for: ${command}`);
+  }
+
+  let rememberedLocation = "Denver, CO";
+  let savedName: string | null = null;
+  const searchQueries: string[] = [];
+  const routineCalls: unknown[] = [];
+  const personaDelegations: { persona: string; text: string; id: string }[] = [];
+
+  for (const platform of ["desktop", "ios"] as const) {
+    searchQueries.length = 0;
+    routineCalls.length = 0;
+    personaDelegations.length = 0;
+    savedName = null;
+
+    const f = await openFixture({
+      identity: { assistant: "Tot", caller: null },
+      recallMemory: async ({ query }) => ({
+        ok: true,
+        result: JSON.stringify({ facts: [{ key: "weather.location", value: rememberedLocation }], query }),
+      }),
+      rememberFact: async (input) => {
+        if (input.key === "owner.name" && input.value) savedName = input.value;
+        return { ok: true, result: `Saved memory ${input.key}.`, callerName: savedName };
+      },
+      searchWeb: async (query) => {
+        searchQueries.push(query);
+        return { ok: true, text: "64°F and sunny in Denver, CO.", sources: [] };
+      },
+      manageRoutine: async (input) => {
+        routineCalls.push(input);
+        return { ok: true, result: JSON.stringify({ action: input.action, title: input.title ?? "Morning briefing", enabled: false }) };
+      },
+      delegatePersona: async (persona, callerText, id) => {
+        personaDelegations.push({ persona, text: callerText, id });
+        return { ok: true, result: `I sent that to ${persona}. Their reply will appear in chat.` };
+      },
+      listPullRequests: async () => ({ ok: true, result: JSON.stringify({ count: 1, entries: [{ number: 1797, title: "Voice routing" }] }) }),
+      readProjectFile: async () => ({ ok: true, result: JSON.stringify({ path: "README.md", text: "# Tot" }) }),
+      listRoutines: async () => ({ ok: true, result: JSON.stringify({ total: 1, routines: [{ id: "r-1", title: "Morning briefing" }] }) }),
+      listPersonas: async () => ({ ok: true, result: JSON.stringify({ total: 1, personas: [{ id: "coach", name: "Coach" }] }) }),
+      usageLimits: async () => ({ ok: true, result: JSON.stringify({ limits: [] }) }),
+    });
+    t.after(f.close);
+    if (platform === "desktop") f.client.send(JSON.stringify({ type: "desktop-barge" }));
+
+    // Multi-round turn: "What's the weather?" -> recall_memory -> search_web -> spoken reply (zero Main turns).
+    f.say("w-1", "What's the weather?");
+    const first = await f.upstream.inbox.until(() => f.responses()[0], `${platform} weather round 1`);
+    const instructions = String(first.response.instructions);
+    assert.match(instructions, /voice version of Tot/i);
+    assert.match(instructions, /never claim unlimited access/i);
+    const toolNames = (first.response.tools as { name: string }[]).map((tool) => tool.name);
+    for (const expected of [
+      "recall_memory",
+      "remember_fact",
+      "list_pull_requests",
+      "read_project_file",
+      "list_routines",
+      "manage_routine",
+      "list_personas",
+      "send_to_persona",
+      "get_usage_limits",
+    ]) {
+      assert.ok(toolNames.includes(expected), `${platform} exposes ${expected}`);
+    }
+    const recallCall = {
+      id: "fc-recall",
+      type: "function_call",
+      status: "completed",
+      call_id: "call-recall",
+      name: "recall_memory",
+      arguments: JSON.stringify({ query: "weather.location" }),
+    };
+    f.send({ type: "response.created", response: { id: "r-w1", metadata: first.response.metadata } });
+    f.send({ type: "response.done", response: { id: "r-w1", status: "completed", metadata: first.response.metadata, output: [recallCall] } });
+
+    const second = await f.upstream.inbox.until(() => f.responses()[1], `${platform} weather round 2`);
+    assert.ok(Array.isArray(second.response.tools), "round 2 still allows follow-up tool call");
+    const searchCall = {
+      id: "fc-search",
+      type: "function_call",
+      status: "completed",
+      call_id: "call-search",
+      name: "search_web",
+      arguments: JSON.stringify({ query: "current weather in Denver, CO" }),
+    };
+    f.send({ type: "response.created", response: { id: "r-w2", metadata: second.response.metadata } });
+    f.send({ type: "response.done", response: { id: "r-w2", status: "completed", metadata: second.response.metadata, output: [searchCall] } });
+
+    const third = await f.upstream.inbox.until(() => f.responses()[2], `${platform} weather spoken synthesis`);
+    assert.deepEqual(searchQueries, ["current weather in Denver, CO"]);
+    assert.match(JSON.stringify(third.response.input), /64°F and sunny/);
+    f.send({ type: "response.created", response: { id: "r-w3", metadata: third.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "r-w3", delta: Buffer.alloc(480, 1).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "r-w3", transcript: "It's 64 degrees and sunny in Denver." });
+    f.send({ type: "response.done", response: { id: "r-w3", status: "completed", metadata: third.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled weather`);
+
+    // remember_fact refreshes callerName live for subsequent turns in the same call.
+    f.say("name-1", "My name is Alex.");
+    const nameReq = await f.upstream.inbox.until(() => f.responses()[3], `${platform} name save turn`);
+    const saveNameCall = {
+      id: "fc-name",
+      type: "function_call",
+      status: "completed",
+      call_id: "call-name",
+      name: "remember_fact",
+      arguments: JSON.stringify({ key: "owner.name", category: "profile", value: "Alex", evidence: "My name is Alex." }),
+    };
+    f.send({ type: "response.created", response: { id: "r-n1", metadata: nameReq.response.metadata } });
+    f.send({ type: "response.done", response: { id: "r-n1", status: "completed", metadata: nameReq.response.metadata, output: [saveNameCall] } });
+    const nameSpoken = await f.upstream.inbox.until(() => f.responses()[4], `${platform} name confirmation`);
+    assert.match(String(nameSpoken.response.instructions), /The caller's saved name is "Alex"/);
+    f.send({ type: "response.created", response: { id: "r-n2", metadata: nameSpoken.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "r-n2", delta: Buffer.alloc(480, 2).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "r-n2", transcript: "Got it, Alex." });
+    f.send({ type: "response.done", response: { id: "r-n2", status: "completed", metadata: nameSpoken.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled name`);
+
+    // Routine mutation enforces at most one routine change per spoken turn; persona delegation forwards verbatim speech once.
+    f.say("act-1", "Pause Morning briefing and ask Coach for today's plan.");
+    const actReq = await f.upstream.inbox.until(() => f.responses()[5], `${platform} routine and persona turn`);
+    const calls = [
+      { id: "fc-r1", type: "function_call", status: "completed", call_id: "call-r1", name: "manage_routine",
+        arguments: JSON.stringify({ action: "pause", title: "Morning briefing", evidence: "Pause Morning briefing" }) },
+      { id: "fc-r2", type: "function_call", status: "completed", call_id: "call-r2", name: "manage_routine",
+        arguments: JSON.stringify({ action: "pause", title: "Evening wrap", evidence: "Pause Morning briefing" }) },
+      { id: "fc-p1", type: "function_call", status: "completed", call_id: "call-p1", name: "send_to_persona",
+        arguments: JSON.stringify({ persona: "Coach", request: "reworded prompt" }) },
+      { id: "fc-p2", type: "function_call", status: "completed", call_id: "call-p2", name: "send_to_persona",
+        arguments: JSON.stringify({ persona: "Coach", request: "duplicate" }) },
+    ];
+    f.send({ type: "response.created", response: { id: "r-a1", metadata: actReq.response.metadata } });
+    f.send({ type: "response.done", response: { id: "r-a1", status: "completed", metadata: actReq.response.metadata, output: calls } });
+    const actSpoken = await f.upstream.inbox.until(() => f.responses()[6], `${platform} routine/persona synthesis`);
+    assert.equal(routineCalls.length, 1, "at most one routine mutation runs per spoken turn");
+    assert.equal(personaDelegations.length, 1, "at most one persona delegation runs per spoken turn");
+    assert.equal(personaDelegations[0]!.text, "Pause Morning briefing and ask Coach for today's plan.", "forwards verbatim caller text");
+    assert.equal(actSpoken.response.tools, undefined, "delegated turn omits tools on final confirmation");
+    assert.deepEqual(f.submits, [], `${platform} completed all supported voice tools with zero Main chat turns`);
+  }
 });

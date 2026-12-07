@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Live Voice keeps ordinary conversation, follow-ups, host lookups, live web search, and direct registered project handoffs in the call instead of creating unnecessary Main chat model turns. Conversational replies retain fresh session context, host clock readings, the `marin` voice preset, longer in-call context, and brief acknowledgements for slow requests, while natural date and time wording hits the direct host clock path.
+- Live Voice acts as the call version of Tot: ordinary conversation, follow-ups, host lookups, memory recall and saving, read-only registered project files and PRs, routines (list, pause, resume, and time-based creation), Act As persona listing and delegation, provider usage limits, live web search, and registered project handoffs stay in the call without unnecessary Main chat model turns while preserving Main's identity, permissions, stops, and approval gates. Conversational replies retain fresh session context, host clock readings, the `marin` voice preset, longer in-call context, and brief acknowledgements for slow requests, while natural date and time wording hits the direct host clock path.
 - Live Voice reads back available results from the project work you asked for, even when the project bot’s reply only points you to the thread.
 
 ## 2.4.0 - 2026-12-07

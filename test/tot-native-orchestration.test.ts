@@ -12,6 +12,7 @@ import { HapstackUpdates } from "../src/hapstack-updates.ts";
 import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
+import { RoutineScheduler } from "../src/routines.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { VoiceCallThreads } from "../src/voice/call-thread.ts";
@@ -1189,6 +1190,273 @@ test("explicit Live Voice sends use the registered project bot without starting 
   assert.deepEqual(searchQueries, ["latest Node.js LTS"]);
   deviceAllowed = false;
   await assert.rejects(toolVoice.searchWeb!("current weather"), /no longer connected/);
+});
+
+test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, secrets, stops, approvals, and idempotency", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const repoDir = join(f.directory, "cal-repo");
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(join(repoDir, "README.md"), "# Calendar App\nLocal scheduling assistant.\n", "utf8");
+  writeFileSync(join(repoDir, ".env"), "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\n", "utf8");
+
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
+  f.store.set("chat-t3-runtime", {
+    environmentId: "native",
+    workspace: join(f.directory, "workspace"),
+    baseDir: f.directory,
+  });
+  f.store.set("discovery", {
+    environmentId: "native",
+    projects: [{ id: "project-cal", title: "Calendar", workspaceRoot: repoDir }],
+  });
+
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({
+    id: "coach",
+    name: "Coach",
+    description: "Daily planning coach.",
+    instructions: "Help the user plan their day.",
+  });
+  const personaSends: { id: string; text: string; sourceMessageId?: string }[] = [];
+  actAs.delivery = {
+    async send(id, text, sourceMessageId) {
+      personaSends.push({ id, text, sourceMessageId });
+      return { delivered: true, threadId: `persona:${id}`, messageId: sourceMessageId ?? "m1" };
+    },
+    async read(id) {
+      return { id, messages: [{ role: "assistant", text: "Focus on the PR first." }] };
+    },
+    working: () => false,
+  };
+
+  const routines = f.chat.routines = new RoutineScheduler(
+    f.store,
+    {
+      ready: () => true,
+      inspect: () => ({ status: "pending", error: null }),
+      start: async () => {},
+    },
+    () => Date.parse("2026-12-07T15:00:00Z"),
+  );
+  routines.personaExists = (id) => actAs.list().some((p) => p.id === id);
+
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
+    { id: "project-cal", title: "Calendar", workspaceRoot: repoDir, deletedAt: null },
+  ]);
+  t.mock.method(f.chat.rpc, "request", async (method: string) => {
+    if (method === "pullRequests.list") {
+      return {
+        entries: [{
+          host: "github.com",
+          repository: "hapwi/calendar",
+          projectId: "project-cal",
+          projectTitle: "Calendar",
+          number: 42,
+          title: "Fix date picker",
+          url: "https://github.com/hapwi/calendar/pull/42",
+          state: "open",
+          isDraft: false,
+          baseBranch: "main",
+          headBranch: "fix/date-picker",
+          updatedAt: "2026-12-07T14:00:00Z",
+        }],
+        errors: [],
+        providers: [{ host: "github.com", configured: true, detail: null, projectCount: 1 }],
+        truncated: false,
+        nextCursors: {},
+      };
+    }
+    if (method === "server.getConfig") {
+      return { providers: [], usageLimitSources: [] };
+    }
+    return {};
+  });
+
+  let deviceAllowed = true;
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
+
+  // 1. Personal memory save + recall + verbatim evidence & secret guards.
+  const savedLoc = await voice.rememberFact!(
+    { key: "weather.location", category: "preference", value: "Denver, CO", evidence: "default weather location is Denver, CO" },
+    "voice-mem-1",
+    "Remember my default weather location is Denver, CO.",
+    () => true,
+  );
+  assert.equal(savedLoc.ok, true);
+  const savedName = await voice.rememberFact!(
+    { key: "owner.name", category: "profile", value: "Alex", evidence: "My name is Alex" },
+    "voice-mem-2",
+    "My name is Alex.",
+    () => true,
+  );
+  assert.equal(savedName.ok, true);
+  if (savedName.ok) assert.equal(savedName.callerName, "Alex");
+
+  const fabricated = await voice.rememberFact!(
+    { key: "weather.location", category: "preference", value: "Miami, FL", evidence: "default weather location is Miami" },
+    "voice-mem-3",
+    "What time is it?",
+    () => true,
+  );
+  assert.equal(fabricated.ok, false, "ungrounded evidence not in caller speech is rejected");
+
+  const secretMem = await voice.rememberFact!(
+    { key: "api.key", category: "preference", value: "sk-proj-1234567890abcdefghijklmnop", evidence: "sk-proj-1234567890abcdefghijklmnop" },
+    "voice-mem-4",
+    "Save sk-proj-1234567890abcdefghijklmnop",
+    () => true,
+  );
+  assert.equal(secretMem.ok, false, "credential-like memory is refused");
+
+  const recalled = await voice.recallMemory!({ query: "weather.location" });
+  assert.equal(recalled.ok, true);
+  if (recalled.ok) {
+    assert.match(recalled.result, /Denver, CO/);
+    assert.match(recalled.result, /"ownerName":"Alex"/);
+  }
+
+  // 2. Read-only registered project files: allows README, blocks .env secret and unregistered projects.
+  const listed = await voice.readProjectFile!({ action: "list", project: "Calendar" });
+  assert.equal(listed.ok, true);
+  if (listed.ok) assert.match(listed.result, /README\.md/);
+
+  const readme = await voice.readProjectFile!({ action: "read", project: "Calendar", path: "README.md" });
+  assert.equal(readme.ok, true);
+  if (readme.ok) assert.match(readme.result, /Local scheduling assistant/);
+
+  const envFile = await voice.readProjectFile!({ action: "read", project: "Calendar", path: ".env" });
+  assert.equal(envFile.ok, false, "secret-bearing project file is not read aloud");
+
+  const unknownProj = await voice.readProjectFile!({ action: "read", project: "OtherRepo", path: "README.md" });
+  assert.equal(unknownProj.ok, false);
+
+  // 3. Registered project pull requests.
+  const prs = await voice.listPullRequests!({ project: "Calendar", state: "open" });
+  assert.equal(prs.ok, true, prs.ok ? "" : prs.error);
+  if (prs.ok) assert.match(prs.result, /Fix date picker/);
+
+  // 4. Routines: create with verbatim evidence + idempotent retry, pause, resume, reject missing evidence.
+  const badRoutine = await voice.manageRoutine!(
+    {
+      action: "create",
+      title: "Check deploy",
+      prompt: "Check the staging deploy.",
+      scheduleType: "once",
+      runAt: "2026-12-08T16:00:00Z",
+      evidence: "fabricated quote",
+    },
+    "voice-rt-bad",
+    "Remind me tomorrow at 9 AM to check the staging deploy.",
+    () => true,
+  );
+  assert.equal(badRoutine.ok, false, "routine mutation rejects non-verbatim evidence");
+
+  const created = await voice.manageRoutine!(
+    {
+      action: "create",
+      title: "Check deploy",
+      prompt: "Check the staging deploy.",
+      scheduleType: "once",
+      runAt: "2026-12-08T16:00:00Z",
+      evidence: "Remind me tomorrow at 9 AM to check the staging deploy.",
+    },
+    "voice-rt-1",
+    "Remind me tomorrow at 9 AM to check the staging deploy.",
+    () => true,
+  );
+  assert.equal(created.ok, true);
+  // Idempotent replay with same turn ID does not create a duplicate routine.
+  const replayed = await voice.manageRoutine!(
+    {
+      action: "create",
+      title: "Check deploy",
+      prompt: "Check the staging deploy.",
+      scheduleType: "once",
+      runAt: "2026-12-08T16:00:00Z",
+      evidence: "Remind me tomorrow at 9 AM to check the staging deploy.",
+    },
+    "voice-rt-1",
+    "Remind me tomorrow at 9 AM to check the staging deploy.",
+    () => true,
+  );
+  assert.equal(replayed.ok, true);
+  assert.equal(routines.list().length, 1, "routine creation is idempotent on replay");
+
+  const paused = await voice.manageRoutine!(
+    { action: "pause", title: "Check deploy", evidence: "Pause Check deploy" },
+    "voice-rt-2",
+    "Pause Check deploy.",
+    () => true,
+  );
+  assert.equal(paused.ok, true);
+  assert.equal(routines.list()[0]?.enabled, false);
+
+  const listedRoutines = await voice.listRoutines!({});
+  assert.equal(listedRoutines.ok, true);
+  if (listedRoutines.ok) assert.match(listedRoutines.result, /Check deploy/);
+
+  // 5. Personas: list, read, delegate to saved persona, refuse project bot via persona tool.
+  const personas = await voice.listPersonas!({});
+  assert.equal(personas.ok, true);
+  if (personas.ok) assert.match(personas.result, /Coach/);
+
+  const personaRead = await voice.listPersonas!({ persona: "Coach" });
+  assert.equal(personaRead.ok, true);
+  if (personaRead.ok) assert.match(personaRead.result, /Focus on the PR first/);
+
+  const delegated = await voice.delegatePersona!("Coach", "Ask Coach for my top priority.", "voice-p-1", () => true);
+  assert.equal(delegated.ok, true);
+  assert.equal(personaSends.length, 1);
+  assert.equal(personaSends[0]?.id, "coach");
+  assert.equal(personaSends[0]?.sourceMessageId, "voice-persona:voice-p-1:coach");
+
+  const wrongTarget = await voice.delegatePersona!("Calendar", "Ask Calendar to fix it.", "voice-p-2", () => true);
+  assert.equal(wrongTarget.ok, false, "project bot is rejected by send_to_persona");
+
+  // 6. Provider usage limits read.
+  const usage = await voice.usageLimits!({});
+  assert.equal(usage.ok, true);
+  if (usage.ok) assert.match(usage.result, /Missing windows or expired snapshots|Missing or expired/);
+
+  // 7. Pending permission request, stopped host, and revoked device block ALL voice mutations & delegations.
+  let pendingApproval = true;
+  t.mock.method(f.chat, "blockingPending", () =>
+    (pendingApproval ? [{ key: "perm-1", kind: "permission", status: "pending", blocking: true }] : []) as ReturnType<T3ChatCoordinator["blockingPending"]>,
+  );
+  const blockedByApproval = await voice.manageRoutine!(
+    { action: "resume", title: "Check deploy", evidence: "Resume Check deploy" },
+    "voice-rt-blocked",
+    "Resume Check deploy.",
+    () => true,
+  );
+  assert.equal(blockedByApproval.ok, false);
+  if (!blockedByApproval.ok) assert.match(blockedByApproval.error, /pending question or permission/i);
+  const blockedMem = await voice.rememberFact!(
+    { key: "owner.note", category: "preference", value: "Likes tea", evidence: "I like tea" },
+    "voice-mem-blocked",
+    "I like tea.",
+    () => true,
+  );
+  assert.equal(blockedMem.ok, false);
+  pendingApproval = false;
+
+  // Stopped/paused Tot blocks mutations too.
+  f.store.set(`chat-automation:${f.session.id}`, { at: new Date().toISOString(), paused: true });
+  const blockedByStop = await voice.manageRoutine!(
+    { action: "resume", title: "Check deploy", evidence: "Resume Check deploy" },
+    "voice-rt-stopped",
+    "Resume Check deploy.",
+    () => true,
+  );
+  assert.equal(blockedByStop.ok, false);
+  if (!blockedByStop.ok) assert.match(blockedByStop.error, /stopped/i);
+  f.store.set(`chat-automation:${f.session.id}`, null);
+
+  // Revoked device blocks further calls.
+  deviceAllowed = false;
+  const revokedDelegation = await voice.delegatePersona!("Coach", "Ask Coach again.", "voice-p-3", () => true);
+  assert.equal(revokedDelegation.ok, false);
+  await assert.rejects(voice.recallMemory!({ query: "weather.location" }), /no longer connected/);
 });
 
 async function verifyVoiceProjectResult(
