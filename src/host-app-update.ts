@@ -76,19 +76,37 @@ export class HostAppUpdates {
         }
       : state;
   }
+  private superseded(state: HostAppUpdateState) {
+    const request = state.request;
+    if (!request || request.phase === "completed" || !this.completionReady()) return false;
+    if (request.returnToStable && state.controller?.installedChannel !== "stable") return false;
+    if (request.phase === "error") {
+      return (
+        state.controller?.version === this.version &&
+        (request.version === this.version || newerVersion(this.version, request.version)) &&
+        (!request.sourceCommit ||
+          (request.sourceCommit === state.controller.sourceCommit &&
+            request.sourceCommit === this.sourceCommit()))
+      );
+    }
+    if (newerVersion(this.version, request.version)) return true;
+    return (
+      request.phase !== "installing" &&
+      state.controller?.version === this.version &&
+      request.version === this.version &&
+      (!request.sourceCommit ||
+        (request.sourceCommit === state.controller.sourceCommit &&
+          request.sourceCommit === this.sourceCommit()))
+    );
+  }
+  private activeRequest(state: HostAppUpdateState) {
+    return active(state) && !this.superseded(state);
+  }
   view() {
     const state = this.state();
-    // A separate successful installation can supersede a failed remote attempt. Keep
-    // its history, but do not present it as a failure of the verified installed version.
-    const outdatedError =
-      state.request?.phase === "error" &&
-      state.controller?.version === this.version &&
-      (state.request.version === this.version || newerVersion(this.version, state.request.version)) &&
-      (!state.request.sourceCommit ||
-        (state.request.sourceCommit === state.controller.sourceCommit &&
-          state.request.sourceCommit === this.sourceCommit())) &&
-      (!state.request.returnToStable || state.controller.installedChannel === "stable") &&
-      this.completionReady();
+    // A separate successful installation can supersede a failed or older remote attempt. Keep
+    // its history, but do not present it as an active update or failure of the installed version.
+    const hidden = this.superseded(state);
     return {
       instanceId: this.store.get("pairing:instanceId") ?? "",
       hostName: hostname(),
@@ -97,7 +115,7 @@ export class HostAppUpdates {
       available: Boolean(state.controller && state.controller.channel !== "latest" &&
         this.now() - state.controller.seenAt < 45000),
       staging: state.controller?.staging === true,
-      request: outdatedError ? null : (state.request ?? null),
+      request: hidden ? null : (state.request ?? null),
     };
   }
   async stage(action: unknown, version: unknown, id: unknown) {
@@ -126,7 +144,7 @@ export class HostAppUpdates {
       return this.view();
     }
     if (action !== "prepare") reject(400, "Unknown update staging action.");
-    if (active(state)) {
+    if (this.activeRequest(state)) {
       if (request?.version === version && preparing(request.phase)) return this.view();
       reject(409, "Another Tot update is already in progress.");
     }
@@ -134,7 +152,7 @@ export class HostAppUpdates {
     const current = this.state();
     if (current.controller?.id !== state.controller.id || !this.view().available || !current.controller?.staging)
       reject(409, "The hosting desktop changed. Check the computer again.");
-    if (active(current)) {
+    if (this.activeRequest(current)) {
       if (current.request?.version === version && preparing(current.request.phase)) return this.view();
       reject(409, "Another Tot update is already in progress.");
     }
@@ -150,7 +168,7 @@ export class HostAppUpdates {
     if (typeof requested !== "string" || !releaseVersion(requested))
       reject(400, "Choose an exact Tot release.");
     const state = this.state();
-    if (active(state)) {
+    if (this.activeRequest(state)) {
       if (preparing(state.request!.phase))
         reject(409, "An update is being prepared. Use Tot’s prepared update controls.");
       if (state.request!.sourceCommit || (
@@ -180,7 +198,7 @@ export class HostAppUpdates {
       reject(409, changedUpdateOffer);
     // Another request may have arrived while the release catalog was refreshing.
     const current = this.state();
-    if (active(current)) return this.request(requested, latest);
+    if (this.activeRequest(current)) return this.request(requested, latest);
     if (current.controller?.channel === "latest")
       reject(409, "This host tracks Latest. Choose an update on its desktop.");
     if (current.controller?.id !== state.controller!.id || !this.view().available ||
@@ -218,6 +236,24 @@ export class HostAppUpdates {
     )
       reject(409, "Another hosting desktop owns the updater.");
     let request = state.request ? { ...state.request } : undefined;
+    if (
+      request &&
+      request.phase !== "completed" &&
+      this.superseded({
+        controller: {
+          id: input.id,
+          version: input.version,
+          seenAt: this.now(),
+          ...(channel ? { channel } : {}),
+          ...(installedChannel ? { installedChannel } : {}),
+          ...(appCommit ? { sourceCommit: appCommit } : {}),
+          ...(input.staging === true ? { staging: true as const } : {}),
+        },
+        request,
+      })
+    ) {
+      if (request.phase !== "error") request = undefined;
+    }
     if (
       request &&
       state.controller &&

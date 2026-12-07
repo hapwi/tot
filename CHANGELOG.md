@@ -8,6 +8,9 @@
 
 ### Desktop
 
+- Main chat history, catalog, and worker-activity requests now negotiate gzip compression, cutting slow-link payload size and load time.
+- Cold project opens reuse an initial SSE history snapshot without issuing a duplicate HTTP read, silent SSE drops recover on a 65-second read timeout instead of a 10-minute total timeout, and transient worker or Main timeouts retry automatically in place.
+- Worker threads start loading summarized activity immediately after the first message page lands, retain cached activity segments on warm revisits, preserve scroll position when loading earlier activity, and request `runLimit: 1` for worker-progress pages.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -17,6 +20,10 @@
 
 ### iPhone development build
 
+- Fixed iPhone repeatedly showing "Updating your Tot host" in Main chat while connected by ignoring superseded active host-update records, clearing persisted update receipts as soon as updates settle, and keeping connected background download, pause, and routine resume states out of the updating banner.
+- Fixed Main chat showing Jump to latest while already at the newest message when floating dock cards extend above the reserved slot or UIKit and SwiftUI safe-area insets differ.
+- Composer photos now show an immediate local thumbnail preview while JPEG compression and upload run in the background, with preserved upload bytes, errors, cancellation, and one-tap retries.
+- Worker threads now open messages-first (`view=worker-progress&detail=messages`) with deferred safe activity interleaving and on-demand activity details instead of collapsing 50 raw tool items into a blank screen; project chats request `view=messages` for HTTP and SSE, skip duplicate cold-open fetches, reuse verified same-session cache on worker revisits, flush idle WebSocket pools on pause, and refresh activity directly on foreground return when the conversation revision is unchanged.
 - User-writable Main, project, and persona chats show verified agent sender names and icons (or "Unknown agent" when unverified) on the left while keeping only your messages on the right. Read-only worker threads keep agent-origin messages on the right with their verified sender headers and worker replies on the left.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.

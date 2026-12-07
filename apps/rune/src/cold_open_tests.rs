@@ -879,3 +879,281 @@ fn cold_open_project_only_uses_a_saved_boundary_proven_by_its_history() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cold_main_and_catalog_negotiate_gzip_on_slow_and_normal_connections() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let words = ["alignment", "backend", "candidate", "delivery", "evidence", "fixture", "geometry",
+        "history", "intersection", "journal", "keyboard", "latency", "message", "navigation", "observer",
+        "projection", "query", "renderer", "snapshot", "transfer", "upload", "viewport", "worker"];
+    let mut seed = 29u32;
+    let main_messages: Vec<_> = (0..50).map(|index| {
+        let mut body = format!("**Main note {index}.**");
+        for _ in 0..16 {
+            body.push_str("\n\n");
+            for _ in 0..18 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                body.push_str(words[(seed >> 16) as usize % words.len()]);
+                body.push(' ');
+            }
+        }
+        body.push_str(&format!("\n\nVerified Main note {index}."));
+        json!({"role":"assistant","id":format!("main-{index}"),"text":body})
+    }).collect();
+    let main_payload = json!({"messages": main_messages, "hasOlder": true, "cursor": "older-cursor"}).to_string();
+    let project_bots: Vec<_> = (0..24).map(|i| json!({
+        "id": format!("project-{i}"), "name": format!("Project {i}"), "projectId": format!("proj-{i}"),
+        "threadId": format!("tot-project-bot:proj-{i}"), "latestReplyId": format!("reply-{i}"),
+        "workers": (0..2).map(|w| json!({
+            "threadId": format!("worker-{i}-{w}"), "title": format!("Task {w} for project {i}"),
+            "status": "running", "model": "gpt-6.2-sol", "driverKind": "codex"
+        })).collect::<Vec<_>>()
+    })).collect();
+    let catalog_payload = json!({"latestReplyId": "main-49", "projectBots": project_bots}).to_string();
+    let gzip_requests = Arc::new(AtomicUsize::new(0));
+    let gzip_seen = gzip_requests.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, observed) = mpsc::channel();
+    let main_raw_len = main_payload.len();
+    let catalog_raw_len = catalog_payload.len();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (sent, gzip_seen, main_payload, catalog_payload) = (
+                sent.clone(), gzip_seen.clone(), main_payload.clone(), catalog_payload.clone(),
+            );
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let mut accepts_gzip = false;
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 { break; }
+                    if let Some(value) = line.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("accept-encoding")).map(|(_, v)| v) {
+                        accepts_gzip |= value.to_ascii_lowercase().contains("gzip");
+                    }
+                    line.clear();
+                }
+                let (family, raw) = if path.starts_with("/api/messages?") {
+                    ("main", main_payload)
+                } else if path.starts_with("/api/act-as") {
+                    ("catalog", catalog_payload)
+                } else {
+                    let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                    return;
+                };
+                if accepts_gzip { gzip_seen.fetch_add(1, Ordering::Relaxed); }
+                let mut body = raw.into_bytes();
+                let mut encoding = "";
+                if accepts_gzip && body.len() >= 1024 {
+                    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    gz.write_all(&body).unwrap();
+                    body = gz.finish().unwrap();
+                    encoding = "Content-Encoding: gzip\r\n";
+                }
+                let started = Instant::now();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // Simulate a 500 KB/s link so transfer savings are directly observable.
+                for (index, chunk) in body.chunks(2_000).enumerate() {
+                    let due = started + Duration::from_millis(4 * (index as u64 + 1));
+                    thread::sleep(due.saturating_duration_since(Instant::now()));
+                    let _ = stream.write_all(chunk);
+                }
+                let _ = sent.send((family, started.elapsed().as_millis(), body.len()));
+            });
+        }
+    });
+    let host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    let page = host.history_page(None, false, None).unwrap();
+    let catalog = host.catalog(false, None).unwrap();
+    assert_eq!(page.messages.len(), 50);
+    assert_eq!(page.messages.last().and_then(|m| m.id.as_deref()), Some("main-49"));
+    assert_eq!(page.older, Some(host::HistoryCursor::Main("older-cursor".into())));
+    assert_eq!(catalog.project_bots.len(), 24);
+    let stats: Vec<_> = observed.try_iter().collect();
+    println!("main_raw={main_raw_len} catalog_raw={catalog_raw_len} observed={stats:?} gzip_requests={}", gzip_requests.load(Ordering::Relaxed));
+    assert_eq!(gzip_requests.load(Ordering::Relaxed), 2, "Main history and catalog must negotiate gzip");
+    let main_wire = stats.iter().find(|s| s.0 == "main").unwrap().2;
+    let catalog_wire = stats.iter().find(|s| s.0 == "catalog").unwrap().2;
+    assert!(main_wire * 4 < main_raw_len, "expected >75% gzip reduction on Main history: {main_wire} vs {main_raw_len}");
+    assert!(catalog_wire * 4 < catalog_raw_len, "expected >75% gzip reduction on catalog: {catalog_wire} vs {catalog_raw_len}");
+}
+
+#[test]
+fn cold_project_open_with_live_sse_does_not_fire_duplicate_http_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let http_reads = Arc::new(AtomicUsize::new(0));
+    let reads_seen = http_reads.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let page_json = json!({
+        "items": [{
+            "type": "assistant_message", "itemId": "project-49", "messageId": "project-49",
+            "position": 49, "text": "Latest project reply."
+        }],
+        "historyBefore": 0
+    }).to_string();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_done = done.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (reads_seen, page_json, server_done) = (reads_seen.clone(), page_json.clone(), server_done.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 { break; }
+                    line.clear();
+                }
+                if path.starts_with("/api/events?chatUpdates=1") {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n");
+                    while !server_done.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); }
+                } else if path.starts_with("/api/agent?") && path.contains("updates=1") {
+                    let frame = json!({"v": 1, "sequence": 1, "page": serde_json::from_str::<Value>(&page_json).unwrap()}).to_string();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: thread-history-v1\ndata: {frame}\n\n");
+                    while !server_done.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); }
+                } else if path.starts_with("/api/agent?") {
+                    reads_seen.fetch_add(1, Ordering::Relaxed);
+                    thread::sleep(Duration::from_millis(180));
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page_json}", page_json.len());
+                } else if path.starts_with("/api/act-as") {
+                    let body = json!({
+                        "orderedChatDelivery": true, "latestReplyId": "reply-49",
+                        "projectBots": [{"id": "project", "name": "Field Notes", "threadId": "bot-thread", "latestReplyId": "project-49"}]
+                    }).to_string();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                }
+            });
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.catalog.ordered_chat_delivery = true;
+    s.refreshed(Ok(serde_json::from_value(json!({
+        "orderedChatDelivery": true, "latestReplyId": "reply-49",
+        "projectBots": [{"id": "project", "name": "Field Notes", "threadId": "bot-thread", "latestReplyId": "project-49"}]
+    })).unwrap()));
+    s.wake = Some(Arc::new(|| {}));
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let start = Instant::now();
+    press(&mut rt, "project/project");
+    drive(&mut rt, start, "project reply visible", |rt| find(rt, "entry/project-49").is_some());
+    // Let any redundant follow-up HTTP read start if reply_changed was falsely armed.
+    let settle = Instant::now();
+    while settle.elapsed() < Duration::from_millis(350) {
+        thread::sleep(Duration::from_millis(25));
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
+    }
+    done.store(true, Ordering::Relaxed);
+    assert_eq!(http_reads.load(Ordering::Relaxed), 1, "SSE initial snapshot during cold HTTP open must not trigger a second HTTP read");
+}
+
+#[test]
+fn worker_transient_timeout_reconnects_and_recovers_in_place() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stall_once = Arc::new(AtomicBool::new(true));
+    let stall = stall_once.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let stall = stall.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 { break; }
+                    line.clear();
+                }
+                if path.starts_with("/api/agent?threadId=child") {
+                    if stall.swap(false, Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(400));
+                        return;
+                    }
+                    let body = json!({"items":[{"type":"assistant_message","itemId":"worker-ok","messageId":"worker-ok","position":1,"text":"Recovered worker reply."}]}).to_string();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                }
+            });
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.host.set_history_fixture_timeout(Duration::from_millis(120));
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    let start = Instant::now();
+    rt.state.load();
+    drive(&mut rt, start, "worker reconnect notice", |rt| matches!(rt.state.history_error, Some(HistoryNotice::Reconnecting)));
+    assert!(rt.state.history_retry.is_some(), "transient worker timeout must arm automatic retry");
+    drive(&mut rt, start, "automatic worker recovery", |rt| rt.state.messages.iter().any(|m| m.text == "Recovered worker reply."));
+    assert!(rt.state.history_error.is_none());
+}
+
+#[test]
+fn chat_updates_sse_recovers_from_silent_hang_using_read_timeout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let connections = Arc::new(AtomicUsize::new(0));
+    let seen = connections.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 { break; }
+                    line.clear();
+                }
+                let attempt = seen.fetch_add(1, Ordering::Relaxed) + 1;
+                if attempt == 1 {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n");
+                    // Stall silently without heartbeats to simulate a dropped mobile/Tailscale route.
+                    thread::sleep(Duration::from_secs(10));
+                } else {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: main\n\n");
+                    thread::sleep(Duration::from_secs(2));
+                }
+            });
+        }
+    });
+    let mut host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    host.set_sse_fixture_read_timeout(Duration::from_millis(200));
+    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {})).unwrap();
+    let start = Instant::now();
+    while !updates.take(host::chat_updates::MAIN) {
+        assert!(start.elapsed() < Duration::from_secs(3), "initial ready frame never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let hang_start = Instant::now();
+    while !updates.take(host::chat_updates::MAIN) {
+        assert!(hang_start.elapsed() < Duration::from_secs(4), "silent SSE stream never timed out and reconnected");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(connections.load(Ordering::Relaxed) >= 2);
+}

@@ -108,6 +108,7 @@ struct CachedHistory {
     earlier: Vec<Message>,
     earlier_conversation: Option<Message>,
     worker_page_seams: HashSet<String>,
+    worker_segments: Vec<worker_history::ActivitySegment>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
     prefetch_started_at: Option<Arc<OnceLock<Instant>>>,
@@ -644,6 +645,7 @@ impl State {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
+            worker_segments: Vec::new(),
             position: None, expanded: HashSet::new(), job,
             prefetch_started_at: Some(prefetch_started_at),
         });
@@ -1332,6 +1334,7 @@ impl State {
                 earlier: std::mem::take(&mut self.older_messages),
                 earlier_conversation: self.worker_earlier_conversation.take(),
                 worker_page_seams: std::mem::take(&mut self.worker_page_seams),
+                worker_segments: std::mem::take(&mut self.worker_log.segments),
                 cursor: self.older.take(),
                 loaded: self.history_loaded,
                 job: std::mem::take(&mut self.history),
@@ -1382,6 +1385,7 @@ impl State {
             self.older_messages = cached.earlier;
             self.worker_earlier_conversation = cached.earlier_conversation;
             self.worker_page_seams = cached.worker_page_seams;
+            self.worker_log.segments = cached.worker_segments;
             self.older = cached.cursor;
         }
         if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
@@ -2056,11 +2060,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             fetched = None;
             Some(page)
         }
-        (Some(_), false) if fetched.is_some() || s.history_pending() => {
-            s.reply_changed = true;
-            None
+        (Some(page), false) if fetched.is_none() && s.history_pending() && !s.history_loaded && s.history_tracking().is_none() => {
+            s.history.cancel();
+            s.worker_history.cancel();
+            Some(page)
         }
-        (page, false) => page,
+        (Some(page), false) => match &fetched {
+            Some(Ok(http_page)) if http_page.messages == page.messages && http_page.older == page.older => None,
+            Some(_) => {
+                s.reply_changed = true;
+                None
+            }
+            None if s.history_pending() => {
+                if page.messages != s.messages || page.older != s.older {
+                    s.reply_changed = true;
+                }
+                None
+            }
+            None => Some(page),
+        },
+        (None, false) => None,
     };
     if let Some(result) = fetched.or_else(|| streamed.map(Ok)) {
         match result {
@@ -2138,6 +2157,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
         changed = true;
     }
+    let loading_earlier_activity = s.worker_log.before.is_some();
     let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
         .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
         .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
@@ -2153,7 +2173,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     if let Some(result) = activity_result {
         if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
-        if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+        if s.transcript_opening.is_none()
+            && (s.away_from_latest || loading_earlier_activity)
+            && let Some((row, _)) = s.transcript_row.borrow().as_ref()
+        {
             tx.keep_on_screen(row.as_str());
             tx.keep_on_screen(reply_body_key(row));
         }
@@ -2480,15 +2503,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if history_retry_at.is_some_and(|at| now >= at) && !s.history_pending() {
         s.load();
     }
-    let activity_visible = matches!(s.page, Page::Worker { .. }) && s.window_actions.visible
-        && s.history_loaded && !s.worker_history_cached && s.transcript_opening.is_none()
+    let activity_ready = matches!(s.page, Page::Worker { .. }) && s.window_actions.visible
+        && s.history_loaded && !s.worker_history_cached
         && workspace_view::worker_transcript_shown(s) && s.history_error.is_none();
-    if activity_visible && !s.worker_log.initialized && !s.worker_log.pending()
+    if activity_ready && !s.worker_log.initialized && !s.worker_log.pending()
         && let Page::Worker { thread, .. } = &s.page {
         s.worker_log.load(&s.host, thread, None, s.wake.clone());
         s.worker_log.next_refresh = now + 2.;
         changed = true;
     }
+    let activity_visible = activity_ready && s.transcript_opening.is_none();
     let mut live_activity = false;
     if activity_visible && let Page::Worker { thread, .. } = &s.page {
         let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));

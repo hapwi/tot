@@ -42,7 +42,7 @@ export async function readThreadWindow(
       throw new Error("Invalid thread position.");
     const data = await t3.call("t3_thread_read", {
       ...base, threadId,
-      ...(options.workerMessages ? { runLimit: 1 } : {}),
+      ...(options.workerMessages || options.workerProgress ? { runLimit: 1 } : {}),
       ...(options.workerMessages && options.beforePosition === undefined ? { limit: 8 } : {}),
       ...(options.recent || options.beforePosition !== undefined ? { recent: true } : {}),
       ...(options.afterPosition === undefined ? {} : { afterPosition: options.afterPosition }),

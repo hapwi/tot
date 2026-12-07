@@ -36,6 +36,24 @@ enum WorkerTranscript {
         }
     }
 
+    struct WorkerContext: Codable, Equatable, Sendable {
+        let preview: String?
+        let detail: String?
+        let inputHidden: Bool?
+        let command: Bool?
+        let thought: String?
+        let outcome: String?
+    }
+
+    struct WorkerDetail: Codable, Equatable, Sendable {
+        let label: String?
+        let state: String?
+        let text: String?
+        let truncated: Bool?
+        let redacted: Bool?
+        let live: Bool?
+    }
+
     struct Item: Codable, Identifiable, Equatable, Sendable {
         let itemId: String?
         let type: String?
@@ -46,6 +64,9 @@ enum WorkerTranscript {
         let creationSource: String?
         let runId: String?
         let position: Int?
+        var workerOrder: Int? = nil
+        var workerProgress: Bool? = nil
+        var workerContext: WorkerContext? = nil
         var nextTextOffset: Int?
         var clientRequestId: String?
         var attachments: [Attachment]? = nil
@@ -424,8 +445,41 @@ enum WorkerTranscript {
         return rows
     }
 
+    /// Interleaves messages-first rows with deferred `worker-progress` activity using `workerOrder`.
+    /// Message rows win on matching identity or order, including while streaming.
+    static func mergeWorkerActivity(messages: [Item], activity: [Item]) -> [Item] {
+        guard !activity.isEmpty,
+              messages.allSatisfy({ $0.workerOrder != nil }),
+              activity.allSatisfy({ $0.workerOrder != nil }) else {
+            return messages
+        }
+        var seenIDs = Set(messages.map(\.id))
+        var seenOrders = Set(messages.compactMap(\.workerOrder))
+        var combined = messages
+        for item in activity where !item.isUser && !item.isAssistant {
+            guard seenIDs.insert(item.id).inserted,
+                  let order = item.workerOrder,
+                  seenOrders.insert(order).inserted else { continue }
+            combined.append(item)
+        }
+        return combined.sorted { ($0.workerOrder ?? 0) < ($1.workerOrder ?? 0) }
+    }
+
     /// Web `activityLabel`.
     static func label(_ item: Item) -> String {
+        if item.workerProgress == true {
+            if let preview = item.workerContext?.preview, !preview.isEmpty {
+                return item.workerContext?.thought != nil && item.title != nil
+                    ? "\(item.title!) · \(preview)"
+                    : preview
+            }
+            if let title = item.title, !title.isEmpty {
+                if let detail = item.workerContext?.detail, !detail.isEmpty {
+                    return "\(title) · \(detail)"
+                }
+                return title
+            }
+        }
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         switch item.type {
         case "assistant_message" where item.projectActivityOnly == true: return "Coordination reply"
@@ -543,9 +597,18 @@ enum WorkerTranscript {
         return entry.value
     }
 
-    static func projectRevisit(_ key: String, api: BackendClient) -> Entry? {
+    static func isProjectConversation(_ worker: WorkerReference) -> Bool {
+        worker.threadId.hasPrefix("tot-project-bot:")
+    }
+
+    static func revisit(_ key: String, api: BackendClient) -> Entry? {
         guard let entry = memory[key], entry.verifiedBy === api else { return nil }
+        touch(key)
         return entry.value
+    }
+
+    static func projectRevisit(_ key: String, api: BackendClient) -> Entry? {
+        revisit(key, api: api)
     }
 
     static func forget(_ key: String) {
@@ -568,11 +631,18 @@ enum WorkerTranscript {
         return saved
     }
 
-    static func recentPage(_ worker: WorkerReference, instance: String, api: BackendClient) async throws -> WorkerTranscript.Page {
+    static func viewQuery(for worker: WorkerReference, messagesFirst: Bool = false) -> String {
+        if isProjectConversation(worker) { return "&view=messages" }
+        if messagesFirst { return "&view=worker-progress&detail=messages" }
+        return ""
+    }
+
+    static func recentPage(_ worker: WorkerReference, instance: String, messagesFirst: Bool = false, api: BackendClient) async throws -> WorkerTranscript.Page {
         let host = ObjectIdentifier(api)
-        let cacheKey = key(instance: instance, worker: worker)
+        let cacheKey = key(instance: instance, worker: worker) + (messagesFirst ? ":messages" : "")
         if let task = recentReads[host]?[cacheKey] { return try await task.value }
-        let path = "/api/agent?threadId=\(query(worker))&window=recent"
+        let view = viewQuery(for: worker, messagesFirst: messagesFirst)
+        let path = "/api/agent?threadId=\(query(worker))&window=recent\(view)"
         let task = Task { try await api.get(path) as WorkerTranscript.Page }
         recentReads[host, default: [:]][cacheKey] = task
         defer {
@@ -583,17 +653,32 @@ enum WorkerTranscript {
     }
 
     static func readPage(_ worker: WorkerReference, window: WorkerTranscript.ReadWindow,
-                         api: BackendClient) async throws -> WorkerTranscript.Page {
-        switch window {
+                         messagesFirst: Bool = false, api: BackendClient) async throws -> WorkerTranscript.Page {
+        let view = viewQuery(for: worker, messagesFirst: messagesFirst)
+        return switch window {
         case .recent:
-            try await recentPage(worker, instance: api.record.instanceId, api: api)
+            try await recentPage(worker, instance: api.record.instanceId, messagesFirst: messagesFirst, api: api)
         case .before(let cursor):
-            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)")
+            try await api.get("/api/agent?threadId=\(query(worker))&beforePosition=\(cursor)\(view)")
         case .after(let cursor):
             try await WorkerTranscript.Page.forward(from: cursor) { position in
-                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)")
+                try await api.get("/api/agent?threadId=\(query(worker))&afterPosition=\(position)\(view)")
             }
         }
+    }
+
+    static func readWorkerActivity(_ worker: WorkerReference, before: Int? = nil,
+                                   api: BackendClient) async throws -> WorkerTranscript.Page {
+        let bound = before ?? ((1 << 53) - 1)
+        return try await api.get("/api/agent?threadId=\(query(worker))&view=worker-progress&beforePosition=\(bound)")
+    }
+
+    static func readWorkerDetail(_ worker: WorkerReference, itemId: String,
+                                 api: BackendClient) async throws -> WorkerTranscript.WorkerDetail? {
+        struct Response: Decodable, Sendable { let detail: WorkerTranscript.WorkerDetail? }
+        let encoded = itemId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let response: Response = try await api.get("/api/worker-activity?threadId=\(query(worker))&itemId=\(encoded)")
+        return response.detail
     }
 
     /// Disclosure changes stay in memory; transcript reads also replace the saved copy.

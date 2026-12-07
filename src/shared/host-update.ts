@@ -61,7 +61,12 @@ export function hostUpdateNotice(
   if (
     !request ||
     (request.phase === "completed" &&
-      (backendVersion !== request.version || appVersion !== request.version))
+      (backendVersion !== request.version || appVersion !== request.version)) ||
+    (request.phase !== "completed" &&
+      request.phase !== "error" &&
+      request.phase !== "installing" &&
+      backendVersion === request.version &&
+      appVersion === request.version)
   )
     return { instanceId, request: null };
   const phase = request.phase === "committing" ? "queued" : request.phase;

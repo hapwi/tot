@@ -476,3 +476,35 @@ test("a same-version Latest update completes only when both installed commits ma
   hostCommit = candidate;
   assert.equal(makeHost().controller(newDesktop).request?.phase, "completed");
 });
+
+test("superseded active update requests do not keep announcing Updating your Tot host after a newer or matching host is running", async (t) => {
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  f.controller({ requestId: id, phase: "downloading" });
+  f.controller({ requestId: id, phase: "installing" });
+  const newer = "0.6.0-alpha.8";
+  const upgraded = new HostAppUpdates(f.store, newer, async () => ({ version: newer }), () => 60000);
+  assert.equal(upgraded.view().request, null);
+  assert.equal(hostUpdateNotice(upgraded.view()).request, null);
+  const afterController = upgraded.controller({ id: "newer-desktop", version: newer });
+  assert.equal(afterController.request, null);
+
+  const f2 = await fixture(t);
+  f2.controller();
+  const queuedId = (await f2.host.request(target)).request!.id;
+  f2.controller({ requestId: queuedId, phase: "downloading" });
+  const alreadyInstalled = new HostAppUpdates(f2.store, target, async () => ({ version: target }), () => 60000);
+  const installedView = alreadyInstalled.controller({ id: "already-installed", version: target });
+  assert.equal(installedView.request, null);
+  assert.equal(hostUpdateNotice(installedView).request, null);
+  assert.equal(
+    hostUpdateNotice({
+      instanceId: "same-host",
+      backendVersion: target,
+      appVersion: target,
+      request: { id: queuedId, version: target, phase: "queued" },
+    }).request,
+    null,
+  );
+});

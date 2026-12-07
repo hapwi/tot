@@ -14,14 +14,16 @@ final class TotStore {
         didSet {
             userText.clear()
             replyLayout.clear()
+            attachmentPipeline.reset()
             retireConversationSocket()
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
             mainSend = nil
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
-            hostUpdate = api.flatMap { savedHostUpdate($0.record) }
-            settledHostUpdate = nil
-            hostUpdateNeedsSnapshot = false
+            hostUpdateTracker = HostUpdateTracker()
+            if let record = api?.record, let saved = savedHostUpdate(record) {
+                hostUpdateTracker.restorePersisted(saved)
+            }
         }
     }
     private(set) var state: BackendState?
@@ -31,6 +33,7 @@ final class TotStore {
     private(set) var busy = false
     private(set) var uploading = false
     private(set) var importingAttachments = false
+    let attachmentPipeline = ComposerAttachmentPipeline()
     @ObservationIgnored private var threadProjection: ConversationProjection?
     @ObservationIgnored private var snapshotPayload: Data?
     @ObservationIgnored private var feedID = UUID()
@@ -73,9 +76,8 @@ final class TotStore {
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false
     private(set) var connectionIssue: ConnectionIssue?
-    private var hostUpdate: BackendClient.HostUpdateNotice.Request?
-    @ObservationIgnored private var settledHostUpdate: BackendClient.HostUpdateNotice.Request?
-    @ObservationIgnored private var hostUpdateNeedsSnapshot = false
+    private var hostUpdateTracker = HostUpdateTracker()
+    var hasObservedLiveHostUpdate: Bool { hostUpdateTracker.liveObserved }
     /// Increments when an action (reply, task reference) should place the cursor in the composer.
     private(set) var composerFocusRequest = 0
     /// A durable message the transcript should scroll to (web `REPLY_JUMP_EVENT`).
@@ -917,14 +919,9 @@ final class TotStore {
         )
     }
     var reconnectingConversation: Bool { conversationConnectionTitle != nil }
-    var restoringHostUpdate: Bool { hostUpdate?.phase == .completed }
+    var restoringHostUpdate: Bool { hostUpdateTracker.restoring }
     var hostUpdateTitle: String? {
-        guard let update = hostUpdate, phase != "Pairing required" else { return nil }
-        if update.phase == .completed { return "Restoring your conversation" }
-        if update.active && (update.phase == .installing || phase != "Connected" || reconnectingConversation) {
-            return "Updating your Tot host"
-        }
-        return nil
+        hostUpdateTracker.title(phase: phase, hasConnectionIssue: connectionIssue != nil)
     }
 
     private func hostUpdateKey(_ record: ConnectionRecord) -> String {
@@ -936,36 +933,39 @@ final class TotStore {
         return try? JSONDecoder().decode(BackendClient.HostUpdateNotice.Request.self, from: data)
     }
 
+    private func clearPersistedHostUpdate(for record: ConnectionRecord) {
+        UserDefaults.standard.removeObject(forKey: hostUpdateKey(record))
+        if let data = UserDefaults.standard.data(forKey: "Tot.hostUpdateReceipt"),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           json["deviceId"] as? String == record.deviceId,
+           let view = json["view"] as? [String: Any],
+           view["instanceId"] as? String == record.instanceId {
+            UserDefaults.standard.removeObject(forKey: "Tot.hostUpdateReceipt")
+        }
+    }
+
     func observeHostUpdate(_ notice: BackendClient.HostUpdateNotice) {
-        guard let api, notice.instanceId == api.record.instanceId else { return }
-        let key = hostUpdateKey(api.record)
-        if let request = notice.request, request.active {
-            guard request != hostUpdate, !request.matches(settledHostUpdate) else { return }
-            hostUpdate = request
-            hostUpdateNeedsSnapshot = false
-            UserDefaults.standard.set(try? JSONEncoder().encode(request), forKey: key)
-        } else if let request = notice.request, request.phase == .completed, request.matches(hostUpdate) {
-            guard request != hostUpdate else { return }
-            settledHostUpdate = request
-            hostUpdate = request
-            hostUpdateNeedsSnapshot = true
-            scheduleRefresh()
-            if let channel = conversationSocket, !threadCurrent { Task { await channel.retryIfNeeded() } }
-        } else {
-            if let request = notice.request { settledHostUpdate = request }
-            hostUpdate = nil
-            hostUpdateNeedsSnapshot = false
-            UserDefaults.standard.removeObject(forKey: key)
+        guard let api else { return }
+        let result = hostUpdateTracker.observe(notice, expectedInstanceId: api.record.instanceId)
+        if let request = result.persistRequest {
+            UserDefaults.standard.set(try? JSONEncoder().encode(request), forKey: hostUpdateKey(api.record))
+        } else if result.clearPersisted {
+            clearPersistedHostUpdate(for: api.record)
+        }
+        if result.scheduleRefresh { scheduleRefresh() }
+        if result.retrySocket, let channel = conversationSocket, !threadCurrent {
+            Task { await channel.retryIfNeeded() }
         }
     }
 
     private func finishHostUpdateIfReady() {
-        guard restoringHostUpdate, !hostUpdateNeedsSnapshot, !restoredSnapshot,
-              phase == "Connected", projectionTask == nil,
-              conversationTarget == nil || (threadCurrent && threadWindow != nil),
-              let api else { return }
-        hostUpdate = nil
-        UserDefaults.standard.removeObject(forKey: hostUpdateKey(api.record))
+        guard let api, hostUpdateTracker.finishRestoreIfReady(
+            restoredSnapshot: restoredSnapshot,
+            hostConnected: phase == "Connected",
+            projecting: projectionTask != nil,
+            conversationReady: conversationTarget == nil || (threadCurrent && threadWindow != nil)
+        ) else { return }
+        clearPersistedHostUpdate(for: api.record)
     }
     var running: Bool {
         guard phase == "Connected" else { return false }
@@ -1000,7 +1000,8 @@ final class TotStore {
 
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: verifiedForDraft,
-                                  pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
+                                  pairingRequired: phase == "Pairing required", busy: busy || sending,
+                                  uploading: uploading || importingAttachments || attachmentPipeline.hasInFlight,
                                   pending: draft.pending != nil, text: draft.text.isEmpty && (draft.task != nil || draft.contextRecords != nil) ? "Context" : draft.text, photos: draft.photos.count)
     }
     var canSend: Bool { sendAvailability == .ready }
@@ -1340,6 +1341,7 @@ final class TotStore {
                     try Task.checkCancellation()
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
                     self.streamReceiving = true
+                    var refreshActivityOnly = false
                     switch event {
                     case .threadChanged, .threadHistory, .threadHistoryV1:
                         break
@@ -1367,15 +1369,25 @@ final class TotStore {
                         }
                         if self.threadWindow == nil && (frame.type == "run" || frame.type == "user") { self.scheduleRefresh() }
                     case .initialRevision, .change:
+                        if event == .change, self.hostUpdateTracker.clearStalePersistedIfUnconfirmed() {
+                            self.clearPersistedHostUpdate(for: api.record)
+                        }
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
-                        if !self.activityCatalogCurrent || self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
+                        let needsState = self.restoredSnapshot || self.state == nil ||
+                            ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState)
+                        if needsState {
                             self.scheduleRefresh(through: revision.rev)
+                        } else if !self.activityCatalogCurrent {
+                            refreshActivityOnly = true
                         }
                     }
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
                         self.connectionIssue = nil
                         self.phase = "Connected"; self.prepareConversationSocket()
+                    }
+                    if refreshActivityOnly && self.phase == "Connected" {
+                        Task { _ = await self.refreshPhoneActivity() }
                     }
                     delay = 1
                 }
@@ -1425,7 +1437,7 @@ final class TotStore {
             var retryDelay = 1
             while (self.refreshNeeded || self.refreshRevision != nil) && !Task.isCancelled {
                 do {
-                    if self.state != nil && !self.restoredSnapshot {
+                    if self.state != nil && !self.restoredSnapshot && !self.hostUpdateTracker.needsSnapshot {
                         try await Task.sleep(for: .milliseconds(self.threadCurrent ? 900 : 180))
                     }
                     self.refreshNeeded = false
@@ -1452,7 +1464,7 @@ final class TotStore {
     func refresh(resetHistory: Bool = false, forFlightDrawer: Bool = false) async throws {
         guard let api = forFlightDrawer ? phoneFlightStateAPI : api else { return }
         let query = api.record.fullControl ? "&native=1" : ""
-        let restoringUpdateID = restoringHostUpdate ? hostUpdate?.id : nil
+        let restoringUpdateID = restoringHostUpdate ? hostUpdateTracker.current?.id : nil
         let payload = try await api.getData("/api/state?messages=150" + query)
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
@@ -1508,8 +1520,7 @@ final class TotStore {
             saveAfterProjection = true
             scheduleConversation()
         }
-        if let restoringUpdateID, restoringHostUpdate, hostUpdate?.id == restoringUpdateID {
-            hostUpdateNeedsSnapshot = false
+        if let restoringUpdateID, hostUpdateTracker.markSnapshotReceived(forUpdateID: restoringUpdateID) {
             finishHostUpdateIfReady()
         }
         reconcileOutbox(next.messages)
@@ -1769,6 +1780,7 @@ final class TotStore {
         outgoingDraft.beginSubmission(id: id, personaID: recipient, personaText: body, wireText: wireText,
                                       conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId,
                                       participants: participants)
+        attachmentPipeline.reset()
         guard let pending = outgoingDraft.pending else { return }
         if target != nil, !trimmed.hasPrefix("/") {
             if let active = threadWindow?.active, threadCurrent {
@@ -2129,6 +2141,47 @@ final class TotStore {
     }
 
     private func accepted() { draft.acceptSubmission(); persist(immediately: true) }
+
+    func stageAttachments(_ action: (BackendClient) async -> Void) async {
+        guard let api, connection?.canChat == true, !uploading, draft.pending == nil else { return }
+        importingAttachments = true
+        defer { importingAttachments = false }
+        await action(api)
+    }
+
+    func enqueueAttachment(_ source: ImagePreparation.StagedInput, using api: BackendClient) {
+        guard self.api === api, connection?.canChat == true, draft.pending == nil else { return }
+        attachmentPipeline.enqueue(
+            source: source,
+            api: api,
+            existingCount: { [weak self] in self?.draft.photos.count ?? 0 },
+            existingImageBytes: { [weak self] in
+                self?.draft.photos.filter { !$0.isFile }.reduce(0) { $0 + $1.sizeBytes } ?? 0
+            },
+            isCurrentAPI: { [weak self] in self?.api === api && self?.draft.pending == nil },
+            rememberPreview: { data, photo, client in
+                await AttachmentImage.rememberUpload(data, photo: photo, api: client)
+            },
+            onReady: { [weak self] photos in
+                guard let self, self.api === api else { return }
+                self.draft.photos.append(contentsOf: photos)
+                self.persist()
+            },
+            onError: { [weak self] message in
+                guard let self, self.api === api else { return }
+                self.error = message
+            }
+        )
+    }
+
+    func retryPendingAttachment(_ id: String) {
+        error = nil
+        attachmentPipeline.retry(id: id)
+    }
+
+    func removePendingAttachment(_ id: String) {
+        attachmentPipeline.remove(id: id)
+    }
 
     func importAttachments(_ action: (BackendClient) async -> Void) async {
         guard let api, connection?.canChat == true, !uploading, draft.pending == nil else { return }

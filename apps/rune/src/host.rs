@@ -32,6 +32,7 @@ pub struct Host {
     pub(crate) cache_identity: String,
     pub(crate) read_receipt_identity: Option<String>,
     client: Client,
+    sse_client: reqwest::Client,
     history_client: reqwest::Client,
     instance: String,
     token: String,
@@ -757,6 +758,12 @@ impl Host {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
+        let sse_client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(65))
+            .build()
+            .map_err(|e| e.to_string())?;
         let history_client = reqwest::Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(15))
@@ -773,6 +780,7 @@ impl Host {
             origin,
             request_origin,
             client,
+            sse_client,
             history_client,
             instance: connection.instance_id,
             token: connection.access_token,
@@ -824,11 +832,44 @@ impl Host {
         self.instance.is_empty() || response.headers().get("x-tot-instance")
             .and_then(|value| value.to_str().ok()) == Some(self.instance.as_str())
     }
+    #[cfg(test)]
+    pub(crate) fn set_sse_fixture_read_timeout(&mut self, timeout: Duration) {
+        self.sse_client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(timeout)
+            .build()
+            .unwrap();
+    }
+    fn decode_blocking_json<T: DeserializeOwned>(
+        mut response: reqwest::blocking::Response,
+        unreadable: &str,
+    ) -> Result<T, String> {
+        use std::io::Read;
+        let gzip = response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"));
+        let mut bytes = Vec::new();
+        response.read_to_end(&mut bytes).map_err(|_| unreadable.to_owned())?;
+        let mut decoded = Vec::new();
+        let json = if gzip {
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut decoded)
+                .map_err(|_| unreadable.to_owned())?;
+            decoded.as_slice()
+        } else {
+            bytes.as_slice()
+        };
+        serde_json::from_slice(json).map_err(|_| unreadable.to_owned())
+    }
     fn execute<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
-        let response = self.response(request.header("accept", "application/json"))?;
-        response
-            .json()
-            .map_err(|_| "The host returned an unreadable response.".into())
+        let response = self.response(
+            request
+                .header("accept", "application/json")
+                .header(reqwest::header::ACCEPT_ENCODING, "gzip"),
+        )?;
+        Self::decode_blocking_json(response, "The host returned an unreadable response.")
     }
     pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
         self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
@@ -1006,7 +1047,8 @@ impl Host {
     pub fn attention(&self) -> Result<AttentionSnapshot, AttentionError> {
         let transient = |message| AttentionError { message, clear_snapshot: false };
         let response = self.send_request(self.client.get(self.origin.join("/api/in-flight").unwrap())
-            .header("accept", "application/json")).map_err(transient)?;
+            .header("accept", "application/json")
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")).map_err(transient)?;
         let status = response.status().as_u16();
         let trusted = self.instance_matches(&response);
         if matches!(status, 403 | 404) && trusted {
@@ -1023,7 +1065,7 @@ impl Host {
         let response = self.validate_response(response).map_err(|message| AttentionError {
             message, clear_snapshot: !trusted || matches!(status, 401 | 403),
         })?;
-        response.json().map_err(|_| transient("The host returned unreadable attention items.".into()))
+        Self::decode_blocking_json(response, "The host returned unreadable attention items.").map_err(transient)
     }
 
     pub fn manage_attention(&self, action: &str, id: &str, revision: &str, environment: &str) -> Result<AttentionReceipt, String> {

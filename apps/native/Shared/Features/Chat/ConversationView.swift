@@ -177,7 +177,8 @@ struct ConversationView: View {
             .onScrollGeometryChange(for: TranscriptEnd.Changes.self) { geometry in
                 TranscriptEnd(geometry).changes(dragStart: dragStartOffset)
             } action: { previous, next in
-                if tail.atEnd != next.atEnd { tail.atEnd = next.atEnd }
+                let atEnd = next.atEnd || scroller.atEnd == true
+                if tail.atEnd != atEnd { tail.atEnd = atEnd }
                 if !rows.isEmpty, !tail.landed, tail.following, next.viewportHeight > 0 {
                     if !next.settledAtEnd { moveToLatest(animated: false) }
                     // SwiftUI and UIKit can report different safe-area insets. A UIKit scroll
@@ -187,10 +188,10 @@ struct ConversationView: View {
                         tail.atEnd = true
                     }
                 }
-                if next.atEnd {
+                if atEnd {
                     if !userScrolling, !tail.following { tail.following = true }
                     if returning { returning = false }
-                    if firstDisplayedID != nil, tail.following, !userScrolling, next.settledAtEnd {
+                    if firstDisplayedID != nil, tail.following, !userScrolling, (next.settledAtEnd || scroller.settledAtEnd) {
                         firstDisplayedID = nil
                     }
                 } else if userScrolling, next.draggedIntoHistory, tail.following {
@@ -229,13 +230,14 @@ struct ConversationView: View {
                         moveToLatest(animated: false)
                     } else if wasScrolling {
                         let settled = TranscriptEnd(context.geometry)
-                        tail.atEnd = settled.atEnd
-                        if settled.atEnd || tail.latestIsReadable {
+                        let atEnd = settled.atEnd || scroller.atEnd == true
+                        tail.atEnd = atEnd
+                        if atEnd || tail.latestIsReadable {
                             newReplies.markRead()
                             tail.following = true
                             // Restore the semantic bottom edge after a manual scroll. Do this
                             // only at the physical end so a small drag never snaps back.
-                            if settled.bottom - settled.offset <= 1 {
+                            if settled.bottom - settled.offset <= 1 || scroller.settledAtEnd {
                                 if position.edge != .bottom { position.scrollTo(edge: .bottom) }
                                 firstDisplayedID = nil
                             }
@@ -268,6 +270,11 @@ struct ConversationView: View {
                         if !Task.isCancelled && !readerTookControl {
                             proxy.scrollTo(saved, anchor: .top)
                             tail.landed = true
+                            await Task.yield()
+                            if !Task.isCancelled && !readerTookControl && (scroller.atEnd == true || tail.atEnd) {
+                                tail.atEnd = true
+                                tail.following = true
+                            }
                         }
                     } else if store.restoredSnapshot && !readerTookControl { return }
                 }
@@ -327,12 +334,17 @@ struct ConversationView: View {
     private func returnToLatest() {
         newReplies.markRead()
         readerTookControl = true
-        returning = true
         userScrolling = false
         dragStartOffset = nil
         tail.following = true
         pageAnchor = nil
         scroller.view?.stopScrollingAndZooming()
+        if scroller.atEnd == true || tail.atEnd {
+            returning = false
+            tail.atEnd = true
+            return
+        }
+        returning = true
         moveToLatest(animated: !reduceMotion)
     }
 
@@ -675,10 +687,18 @@ private struct TranscriptJumpButton: View {
     let scroll: () -> Void
 
     var body: some View {
-        // The scroll end includes reserved space that may be empty. The last row and the
-        // actual dock contents tell us whether there's anything left to reveal.
-        let hasContentBelow = !(latestIsReadable ?? tail.atEnd)
-        JumpToLatestButton(visible: tail.landed && !tail.following && hasContentBelow, scroll: scroll)
+        // Hide at the physical end even if tall floating dock cards (such as connection notices
+        // stacked with AgentsBar) extend above the last row's bottom edge, while still hiding
+        // when only the empty reserved card slot sits below a fully readable latest message.
+        JumpToLatestButton(
+            visible: TranscriptJumpVisibility.isVisible(
+                landed: tail.landed,
+                following: tail.following,
+                atEnd: tail.atEnd,
+                latestIsReadable: latestIsReadable
+            ),
+            scroll: scroll
+        )
     }
 }
 

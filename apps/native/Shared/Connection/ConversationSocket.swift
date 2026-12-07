@@ -73,6 +73,7 @@ final class ConversationSocket {
         reconnect?.cancel(); reconnect = nil
         resubscribe?.cancel(); resubscribe = nil
         if let socket { disconnect(socket) }
+        session.flush {}
     }
 
     func close() {
