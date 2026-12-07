@@ -54,7 +54,9 @@ struct UserMessageView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
                     MessageAttachments(photos: files).modifier(sendContext)
-                    if !text.isEmpty {
+                    if let answers = message.questionAnswers, !answers.isEmpty {
+                        QuestionAnswerContent(answers: answers, folded: collapsible && !expanded)
+                    } else if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
                         let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground,
                             fitWidth: true, sendDestination: animates ? (sendMotion, message.id) : nil)
@@ -101,6 +103,31 @@ struct UserMessageView: View {
         SentContextMotion(animated: animates, launch: launch)
     }
 
+}
+
+struct QuestionAnswerContent: View {
+    @Environment(\.conversationTheme) private var theme
+    let answers: [QuestionAnswer]
+    var folded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Answered").font(.tot(.caption, weight: .medium)).foregroundStyle(theme.mutedForeground)
+            ForEach(answers.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: answers[index].question)
+                        .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
+                        .lineLimit(folded ? 2 : nil)
+                    Text(verbatim: answers[index].answer)
+                        .font(.tot(.body)).foregroundStyle(theme.foreground)
+                        .lineLimit(folded ? 4 : nil)
+                }
+                .textSelection(.enabled)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.answered-question")
+    }
 }
 
 private struct SentContextMotion: ViewModifier {

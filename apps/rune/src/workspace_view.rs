@@ -41,11 +41,13 @@ pub(crate) mod voice_strip;
 pub(crate) mod voice_strip {
     use super::{Colors, State};
     pub(crate) type Call = std::convert::Infallible;
+    pub(crate) type Overview = std::convert::Infallible;
     #[derive(Default)]
     pub(crate) struct OverlayPosition;
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
+    pub(super) fn overview_status(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
 }
 
@@ -1168,6 +1170,20 @@ pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&st
     } else {
         message.id.as_deref()
     }
+}
+
+fn voice_overview_message<'a>(message: &crate::transcript::Message, body: &'a str) -> Option<(&'a str, bool, &'a str)> {
+    let overview = |id: &str| id.starts_with("voice-call-overview:") ||
+        id.strip_prefix("tot-chat-message:").and_then(|id| id.split_once(':'))
+            .is_some_and(|(_, source)| source.starts_with("voice-call-overview:"));
+    if !message.delivery_id.as_deref().is_some_and(overview) && !message.id.as_deref().is_some_and(overview) { return None; }
+    let (heading, summary) = body.split_once("\n\n")?;
+    let heading = heading.strip_prefix("**Voice call overview** · ")?;
+    let (duration, interrupted) = match heading.strip_prefix("Call interrupted · ") {
+        Some(duration) => (duration, true),
+        None => (heading.strip_prefix("Call ended · ").unwrap_or(heading), false),
+    };
+    Some((duration, interrupted, summary))
 }
 
 /// A local send and its history row share the client delivery ID even if the host item ID differs.
@@ -2838,7 +2854,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c));
+                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c,
+                        message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
                 }
                 if !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
@@ -2858,7 +2875,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .help("Message saved. Tot did not resend it."));
                 }
             } else {
-                let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
+                let overview = voice_overview_message(message, body);
+                let content = result_cards::markdown(overview.map_or(body, |(_, _, body)| body), &prose, &c, s, &entry, &palette.id, message);
                 if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -2886,6 +2904,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         item = item.child(label("Earlier request", META, c.secondary)
                             .key(format!("{entry}/earlier-request")).max_lines(1));
                     }
+                }
+                if let Some((duration, interrupted, _)) = overview {
+                    let mut heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center()
+                        .child(glyph(&icons::PHONE, 14., c.secondary).a11y_hidden())
+                        .child(label("Voice call overview", LABEL, c.text))
+                        .child(label(duration, META, c.secondary));
+                    if interrupted { heading = heading.child(label("Interrupted", META, c.waiting)); }
+                    item = item.child(heading);
                 }
                 if !body.is_empty() {
                     item = item.child(content.w_full());
@@ -3053,6 +3079,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
         }
+    }
+
+    if !compact && let Some(status) = voice_strip::overview_status(s, &c) {
+        body = body.child(col().w_full().px(margin).items_center().child(col().w(column).child(status)));
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.
@@ -3462,6 +3492,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
 
 fn user_text_bubble(
     s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
+    answers: Option<&[crate::transcript::QuestionAnswer]>,
 ) -> El {
     let foldable = if handoff {
         body.chars().count() > 96 || body.lines().count() > 1
@@ -3469,13 +3500,19 @@ fn user_text_bubble(
         body.chars().count() > 460 || body.lines().count() > 7
     };
     let folded = foldable && !s.expanded_messages.contains(ident);
-    let mut copy = label(body, BUBBLE_BODY, c.text)
-        .wrap_anywhere()
-        .max_w(bubble_width - 28.)
-        .selectable(true);
-    if folded {
-        copy = copy.max_lines(if handoff { 1 } else { 4 });
-    }
+    let copy = |text: &str, style, color, limit| {
+        let line = label(text, style, color).wrap_anywhere().max_w(bubble_width - 28.).selectable(true);
+        if folded { line.max_lines(limit) } else { line }
+    };
+    let content = if let Some(answers) = answers {
+        col().gap(9.).items_start().role("group").label("Answered questions")
+            .child(label("Answered", META, c.muted))
+            .children(answers.iter().map(|pair| col().gap(3.).items_start()
+                .child(copy(&pair.question, LABEL, c.secondary, 2))
+                .child(copy(&pair.answer, BUBBLE_BODY, c.text, 4))))
+    } else {
+        copy(body, BUBBLE_BODY, c.text, if handoff { 1 } else { 4 })
+    };
     let mut bubble = col()
         .max_w(bubble_width)
         .shrink()
@@ -3489,7 +3526,7 @@ fn user_text_bubble(
         .border_gradient(1., if handoff { c.well_top } else { c.shine },
             if handoff { c.well_rim } else { c.raised })
         .items_start()
-        .child(copy);
+        .child(content);
     if foldable {
         // A quiet disclosure under the text. The same keyed control stays focused as it
         // flips, and the bubble's top holds still on screen while the text opens or
@@ -3566,7 +3603,7 @@ fn outgoing_bubble(
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {
-        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c)));
+        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c, None)));
     }
     if !entry.attachments.is_empty() {
         item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));

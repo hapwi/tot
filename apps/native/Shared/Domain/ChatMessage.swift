@@ -1,5 +1,6 @@
 import Foundation
 
+<<<<<<< HEAD
 /// Verified sender attribution emitted by the Tot host (`src/chat/thread-sender.ts`),
 /// with a lossy fallback for unrecognized kinds so forward-compatible payloads still decode.
 enum MessageSenderIdentity: Equatable, Hashable, Sendable, Codable {
@@ -151,6 +152,10 @@ enum MessageAlignment: Equatable, Sendable {
     }
 }
 
+struct QuestionAnswer: Codable, Equatable, Sendable {
+    let question, answer: String
+}
+
 struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let role: String
@@ -189,6 +194,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var senderIdentity: MessageSenderIdentity? = nil
     var senderLabel: String? = nil
     var senderThreadId: String? = nil
+    var questionAnswers: [QuestionAnswer]? = nil
 
     struct Recipient: Codable, Equatable, Sendable { let id, name: String }
     var pendingRecipient: Recipient? = nil
@@ -286,6 +292,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     }
 
     mutating func preserveUserContent(from previous: ChatMessage) {
+        questionAnswers = questionAnswers ?? previous.questionAnswers
         if presentationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text = previous.text
         }

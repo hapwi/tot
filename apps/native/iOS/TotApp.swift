@@ -12,6 +12,8 @@ struct TotApp: App {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["TOT_UI_SENDER_FIXTURE"] == "1" {
                     SenderFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_USAGE_LIMITS_FIXTURE"] == "1" {
+                    UsageLimitsFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] == "1" {
                     AppearanceSyncFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {

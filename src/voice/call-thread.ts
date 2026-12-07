@@ -50,7 +50,7 @@ function summarySource(turns: Iterable<Entry>): CallSource[] {
 function heading({ seconds, interrupted }: CallEnd) {
   const minutes = Math.floor(seconds / 60);
   const duration = minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
-  return `**Voice call overview** · ${interrupted ? "Call interrupted" : "Call ended"} · ${duration}`;
+  return `**Voice call overview** · ${interrupted ? "Call interrupted · " : ""}${duration}`;
 }
 
 function generatedOverview(call: CallEnd, source: CallSource[], result: unknown): string {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Main and Live Voice
+
+- Main can save a preference you give while it’s replying and find the saved preference even when older notes match. Live Voice can ask Main for your saved weather city.
+
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
@@ -14,7 +18,6 @@
 ### iPhone development build
 
 - User-writable Main, project, and persona chats show verified agent sender names and icons (or "Unknown agent" when unverified) on the left while keeping only your messages on the right. Read-only worker threads keep agent-origin messages on the right with their verified sender headers and worker replies on the left.
-- Open In flight and Project Team from the card above the composer, even when no workers are running. Project Team shows Settled as it opens and keeps your place when you return from a worker. In flight updates automatically without pull-to-refresh.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
@@ -22,7 +25,6 @@
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
-- Screenshot previews can open while chat is still syncing and reuse the image already loaded in chat. Failed previews show an error and a Try again button.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
@@ -30,7 +32,7 @@
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
-- Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
+- Question cards show the prompt first, with compact choices and room to type.
 - Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
@@ -75,6 +77,53 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.2 - 2026-12-07
+
+### Desktop
+
+- Rune's Send answer button is more compact, and transcripts separate submitted questions from your answers.
+- Live Voice keeps the waveform visible through pauses and acknowledges slow lookups or handoffs before speaking verified updates. Retry audio appears only when a reply was missed.
+- Ending a call closes the panel immediately. Tot chat shows when the overview is being prepared, then displays a phone icon, duration, and summary.
+
+### iPhone development source
+
+- Idle Main and project chats no longer show an empty work card. Project Team is still available from the top-right icon.
+- Closing In flight during a refresh no longer shows a red cancellation error.
+- The Send answer button is centered, and transcripts show submitted questions and answers separately.
+- Live Voice acknowledges slow work and finishes the call overview in the background.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471731159, source 8f7c6d82611a23ea36ddbd77ad3ca75f3bd746ae, 12 assets.
+-->
+
+## 2.1.1 - 2026-12-07
+
+### Chat
+
+- Tot creates PDFs in its configured scratch storage so a full shared temp quota no longer blocks the export.
+
+### Desktop
+
+- PDFs in chat open directly in Tot’s viewer when you click the attachment.
+
+### Project work
+
+- Tot snoozes unfinished Antigravity work when the provider reports a quota reset. It resumes the work once at that reset unless it was stopped or remains on hold.
+
+### iPhone development build
+
+- Open Project Team from the top-right icon or the card above the composer, even when no workers are running. Project Team opens with Settled visible and keeps your place when you return from a worker. In flight updates automatically.
+- Chat attachments open on the first tap. Screenshot previews can open while chat syncs, and failed previews offer **Try again**.
+- Provider limits refreshes Antigravity quota and distinguishes unknown quota from zero remaining.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471695243, source 217c989b624e0925631ce3216cb3a93a3dc202b0, 12 assets.
+-->
 
 ## 2.1.0 - 2026-12-06
 

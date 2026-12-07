@@ -10,6 +10,7 @@ import { isRecord } from "../../../src/shared/json";
 import type { ChatThreadEvent } from "../../../src/chat/contracts";
 import { visualContent, visualKind } from "./conversation-visuals";
 import { personaSetupMessages, type SetupPersona } from "../../../web/src/lib/persona-setup";
+import { asyncAnswerRequestId, questionAnswerPairs } from "../../../src/shared/question-answer";
 
 type VisibleItem = Projection["visibleTurnItems"][number]["item"];
 type VisibleRow = Projection["visibleTurnItems"][number];
@@ -157,6 +158,9 @@ export function receiveVisual(raw: string, thread: string, itemId: string, envir
 function window(environment: string): string | null {
   if (!projection) return null;
   const sources = new Map(projection.messages.map((m) => [m.id, m]));
+  const answers = new Map(projection.turnItems.flatMap((item) =>
+    item.type === "user_input_request" && item.questionAnswer
+      ? [[item.questionAnswer.requestId, item] as const] : []));
   const runs = new Map(projection.runs.map((r) => [r.id, r]));
   const setup = personaSetupMessages(projection.visibleTurnItems.map(({ item }) =>
     item.type === "user_message" && !item.startedAt
@@ -188,6 +192,9 @@ function window(environment: string): string | null {
         ? source.senderThreadId.trim()
         : undefined;
     const isAgent = user && (createdBy === "agent" || senderThreadId !== undefined);
+    const answerId = user && !isAgent && item.createdBy === "user" && item.creationSource === "server"
+      ? asyncAnswerRequestId(item.messageId) : undefined;
+    const answered = answerId ? answers.get(answerId) : undefined;
     const flow = setup.get(item.id);
     const photos = (source?.attachments?.length ? source.attachments : item.attachments ?? [])
       .filter((attachment) => attachment.type === "image")
@@ -205,6 +212,9 @@ function window(environment: string): string | null {
         created_at: (user ? source?.createdAt ?? item.startedAt : item.startedAt ?? source?.createdAt)
           ?? item.updatedAt,
         photos,
+        questionAnswers: answered?.threadId === sourceThreadId
+          ? questionAnswerPairs(item.text, answered.questions, answered.questionAnswer?.answers)
+          : undefined,
         streaming: item.type === "assistant_message" && item.streaming,
         ...(isAgent ? { createdBy: "agent" } : {}),
         ...(senderThreadId ? { senderThreadId } : {}),

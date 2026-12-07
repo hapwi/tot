@@ -5261,7 +5261,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 });
 
 it.layer(layerTest)("usage-limit recovery", (it) => {
-  it.effect.each(["reset", "pause", "no-reset", "authority-reconnect"] as const)(
+  it.effect.each(["reset", "pause", "no-reset", "authority-reconnect", "pending-approval"] as const)(
     "sweeps an owned worker from persisted run state after %s",
     (scenario) => Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5348,9 +5348,33 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       assert.equal(armed.thread.limitRecovery?.resetAt ?? null, reset);
       assert.equal(armed.thread.snoozedUntil === null ? null : DateTime.formatIso(armed.thread.snoozedUntil), reset);
       assert.lengthOf(armed.runs, 1);
+      yield* TestClock.adjust("59 seconds");
+      yield* beforeRestart();
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+      if (scenario === "pending-approval") {
+        const createdAt = yield* DateTime.now;
+        yield* events.write({ events: [{
+          type: "runtime-request.updated",
+          id: EventId.make(`approval:${threadId}`),
+          threadId,
+          nodeId: source.rootNodeId,
+          occurredAt: createdAt,
+          payload: {
+            id: RuntimeRequestId.make(`approval:${threadId}`),
+            nodeId: source.rootNodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "permission",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt,
+            resolvedAt: null,
+          },
+        }] });
+      }
       held = scenario === "pause";
       unavailable = scenario === "authority-reconnect";
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("1 second");
       const reconnected = yield* makeSweep;
       yield* reconnected();
       if (unavailable) {
@@ -5367,11 +5391,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.deepEqual(after.runs[1]?.modelSelection, source.modelSelection);
         assert.equal(after.runs[1]?.providerThreadId, provider.id);
       }
+      if (scenario === "pending-approval") {
+        assert.equal(after.runtimeRequests[0]?.status, "pending");
+      }
       assert.deepEqual(calls[0] ?? null, reset === null ? null : {
         projectId, parentThreadId, threadId, runIds: [source.id], originalTaskId: taskId,
       });
       assert.lengthOf(calls, scenario === "reset" ? 2 : scenario === "pause" ? 4 :
-        scenario === "authority-reconnect" ? 3 : 0);
+        scenario === "authority-reconnect" ? 3 : scenario === "pending-approval" ? 1 : 0);
       if (scenario === "pause") yield* orchestrator.dispatch({
         type: "thread.archive", commandId: CommandId.make(`archive:${threadId}`), threadId,
       });

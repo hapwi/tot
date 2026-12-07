@@ -483,15 +483,21 @@ export function searchPersonalMemory(
   // A project may also recall matching personal preferences, never another project's history.
   const shared = sharedPreferences && projectId !== workspace;
   const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
+  const key = query.trim().toLowerCase();
+  const exactKey = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(key);
+  const exactFirst = exactKey
+    ? "CASE WHEN kind='fact' AND entity=? THEN CASE WHEN scope=? THEN 0 ELSE 1 END ELSE 2 END,"
+    : "";
   return store.db
     .prepare(
       `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ?
         AND (scope IN (${marks}) ${shared ? "OR (scope=? AND kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.category IN ('profile','preference')))" : ""})
         AND ((kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.status IN ('current','open')))
           OR (kind='journal' AND EXISTS (SELECT 1 FROM memory_journal j WHERE j.id=entity AND j.kind NOT IN ('profile','preference','decision','commitment','project'))))
-        ORDER BY rank LIMIT ?`,
+        ORDER BY ${exactFirst} rank LIMIT ?`,
     )
-    .all(match, ...scopes, ...(shared ? [workspace] : []), Math.min(20, Math.max(1, limit)))
+    .all(match, ...scopes, ...(shared ? [workspace] : []), ...(exactKey ? [key, projectId] : []),
+      Math.min(20, Math.max(1, limit)))
     .filter((row) => safeMemoryText(row.text));
 }
 export function memorySearchTerms(query: string) {
@@ -682,11 +688,14 @@ export function factEnvelope(response: string) {
     return { text: response, blocks: [] };
   return { text: prefix.trimEnd(), blocks: match ? [match[1]] : [] };
 }
+type MemoryWork = Pick<WorkRow, "id" | "project_id" | "request" | "run_id">;
+
 export function applyMemoryCandidates(
   store: Store,
-  work: Pick<WorkRow, "id" | "project_id" | "request" | "run_id">,
+  work: MemoryWork,
   response: string,
   itemId?: string,
+  steering: readonly MemoryWork[] = [],
 ) {
   const result: { saved: number; forgotten: number; rejected: number; review?: number } = { saved: 0, forgotten: 0, rejected: 0 };
   const { text: visible, blocks } = factEnvelope(response);
@@ -716,20 +725,26 @@ export function applyMemoryCandidates(
         const category = typeof candidate.category === "string" ? candidate.category : "";
         const value = typeof candidate.value === "string" ? candidate.value : "";
         const quote = candidate.evidence;
-        const shortNameReply =
-          category === "profile" && candidate.key === "owner.name" && quote === value &&
-          value.length > 0 && work.request.split(/\n\n<tot-act-as>/, 1)[0]?.trim() === value;
-        if (typeof quote !== "string" || (quote.length < 4 && !shortNameReply) || quote.length > 2000)
+        if (typeof quote !== "string" || quote.length > 2000)
           throw Error("Missing source quote.");
-        const paragraphs = work.request
-          .replace(/```[\s\S]*?```/g, "")
-          .replace(/^>.*$/gm, "")
-          .split(/\n\s*\n/);
-        const userSource = paragraphs.find(
-          (paragraph) =>
-            paragraph.includes(quote) &&
-            !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph),
-        );
+        const shortName = category === "profile" && candidate.key === "owner.name" && quote === value && value.length > 0;
+        if (quote.length < 4 && !shortName) throw Error("Missing source quote.");
+        let sourceWork = work;
+        let userSource: string | undefined;
+        for (const input of [work, ...steering]) {
+          if (input.project_id !== work.project_id || input.run_id !== work.run_id) continue;
+          if (quote.length < 4 && input.request.split(/\n\n<tot-act-as>/, 1)[0]?.trim() !== value) continue;
+          userSource = input.request
+            .replace(/```[\s\S]*?```/g, "")
+            .replace(/^>.*$/gm, "")
+            .split(/\n\s*\n/)
+            .find((paragraph) => paragraph.includes(quote) &&
+              !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph));
+          if (userSource) {
+            sourceWork = input;
+            break;
+          }
+        }
         const kind = userSource
           ? candidate.correction &&
             /\b(?:actually|correction|instead|from now on|no longer|rather than|change|switch)\b/i.test(
@@ -783,9 +798,9 @@ export function applyMemoryCandidates(
         ))
           throw Error("Routing memory needs an explicitly authorized, non-sensitive project topic.");
         const source: MemorySource = {
-          kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote,
+          kind, reference: `${sourceWork.id}:${itemId ?? sourceWork.run_id}`, quote,
           ...(candidate.routing === true ? { routing: true } : {}),
-          ...(category === "commitment" && candidate.forThisRequest === true ? { workId: work.id } : {}),
+          ...(category === "commitment" && candidate.forThisRequest === true ? { workId: sourceWork.id } : {}),
         };
         const saved = rememberFact(store, {
           ...candidate,
@@ -797,7 +812,7 @@ export function applyMemoryCandidates(
         if (saved.saved) {
           result.saved++;
           journalEntry(store, {
-            id: hash(work.id + candidate.key + candidate.value),
+            id: hash(sourceWork.id + candidate.key + candidate.value),
             projectId,
             kind: category,
             text: value,

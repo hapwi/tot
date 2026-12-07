@@ -17,6 +17,7 @@ import { workerForCapability } from "../src/worker-capability.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
 import { showResultCards, rememberNativePullRequests } from "../src/chat/result-cards.ts";
+import { memoryProfile } from "../src/personal-memory.ts";
 
 function fixture(t: test.TestContext) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -123,6 +124,29 @@ test("native intake is observed once, including steering, without dispatching an
   );
   assert.equal(store.all("messages", "id=?", id)[0].work_id, "user");
   assert.equal(store.get("chat-intake:user"), null);
+});
+
+test("Main saves a weather default from the user's steering message on the same run", (t) => {
+  const { store, chat } = fixture(t);
+  chat.receiveRun(nativeRun("run", "thread", "running", { userMessageId: "user" }));
+  chat.receiveMessage(user);
+  const answer = nativeMessage("answer", {
+    id: "answer", threadId: "thread", role: "assistant", runId: "run", streaming: true,
+    createdAt: "2026-10-19T01:00:01Z", text: "I’ll",
+  });
+  chat.receiveMessage(answer);
+  const preference = "Use Boise as my default city for weather.";
+  chat.receiveMessage(nativeMessage("steer", {
+    ...user, id: "steer", text: preference, createdAt: "2026-10-19T01:00:02Z",
+  }));
+  chat.receiveMessage({
+    ...answer, streaming: false, updatedAt: "2026-10-19T01:00:03Z",
+    text: "I’ll use that default.\n<tot-facts>" + JSON.stringify([
+      { key: "weather.location", category: "preference", value: "Boise", evidence: preference },
+    ]) + "</tot-facts>",
+  });
+  assert.deepEqual(memoryProfile(store, { query: "weather.location" }).facts.map((fact) =>
+    [fact.value, fact.source.reference]), [["Boise", "steer:answer"]]);
 });
 
 test("native selection retains the exact model options; old or non-user messages cannot create work", (t) => {

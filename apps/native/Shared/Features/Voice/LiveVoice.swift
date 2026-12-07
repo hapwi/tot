@@ -53,6 +53,8 @@ final class LiveVoice {
     private(set) var resultReady = false
     private(set) var retryReplyAvailable = false
     private(set) var summaryStartedAt: Date?
+    private(set) var overviewWorking = false
+    var overviewNotice: String?
     var isSnoozed: Bool { phase == .snoozed || phase == .announcing }
     /// Why the last call ended on its own, until dismissed or another call starts.
     var endedReason: String?
@@ -86,6 +88,8 @@ final class LiveVoice {
         resultReady = false
         summaryStartedAt = nil
         endedReason = nil
+        overviewWorking = false
+        overviewNotice = nil
         playedConnectionTone = false
         observeAudioSession()
         deadline = Task { [weak self] in
@@ -124,7 +128,7 @@ final class LiveVoice {
                 }
             } catch {
                 guard let self, self.call == id else { return }
-                self.stop(reason: self.phase.ending ? nil : Self.reason(for: error))
+                self.stop(reason: Self.reason(for: error))
             }
         }
     }
@@ -154,14 +158,15 @@ final class LiveVoice {
         guard active, !phase.ending else { return }
         guard connected else { return stop(reason: nil) }
         phase = .closing
+        overviewWorking = true
         stopAudio()
         deadline?.cancel()
-        send(["type": "end"])
+        send(["type": "end", "backgroundOverview": true])
         let id = call
         deadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(7))
+            try? await Task.sleep(for: .seconds(68))
             guard let self, self.call == id else { return }
-            self.stop(reason: nil)
+            self.stop(reason: "Couldn’t confirm the overview. Check Tot chat for the result.")
         }
     }
 
@@ -238,13 +243,21 @@ final class LiveVoice {
             case "summarizing":
                 beginSummary()
             case "ended":
-                stop(reason: event["reason"] as? String)
+                receiveEnd(reason: event["reason"] as? String, pending: event["overviewPending"] as? Bool == true)
             default:
                 break
             }
         @unknown default:
             break
         }
+    }
+
+    private func receiveEnd(reason: String?, pending: Bool) {
+        let legacyPending = overviewWorking && reason == "Tot is still finishing the overview. Check Main for the result."
+        if pending || legacyPending {
+            overviewNotice = "Tot is still preparing the overview. Check Tot chat for the result."
+        }
+        stop(reason: legacyPending ? nil : reason)
     }
 
     private func beginSummary() {
@@ -310,7 +323,12 @@ final class LiveVoice {
         captions = []
         transcript = []
         notice = nil
-        endedReason = reason
+        if overviewWorking {
+            if let reason { overviewNotice = reason }
+            overviewWorking = false
+        } else {
+            endedReason = reason
+        }
     }
 
     private func stopAudio() {
@@ -346,7 +364,7 @@ final class LiveVoice {
     }
 
     private func interrupted(_ reason: String) {
-        guard active else { return }
+        guard active, !phase.ending else { return }
         send(["type": "end", "interrupted": true])
         stop(reason: reason)
     }
@@ -366,7 +384,10 @@ final class LiveVoice {
                     Caption(fromTot: true, text: "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main.")]
     }
 
-    func showFixtureSummary() { beginSummary() }
+    func finishFixtureOverview(failed: Bool) {
+        beginSummary()
+        receiveEnd(reason: failed ? "Tot couldn’t generate an overview." : nil, pending: false)
+    }
     #endif
 }
 #endif

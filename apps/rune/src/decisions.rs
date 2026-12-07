@@ -2493,27 +2493,30 @@ where
         };
         let mut submit = row()
             .key(format!("decision-submit/{}", card.id.stable_key()))
-            .min_h(hit_h)
-            .px(14.)
+            .h(hit_h)
             .items_center()
-            .radius(8.)
-            .continuous_corners()
+            .justify_center()
             .role("button")
             .label(button_text)
             .focusable(true)
             .disabled(!ready);
+        let face = row()
+            .h(if narrow { 32. } else { 28. })
+            .px(12.)
+            .items_center()
+            .justify_center()
+            .radius(8.)
+            .continuous_corners();
         if ready {
             submit = submit
-                .fill(c.text)
-                .hover_fill(c.text.alpha(0.88))
                 .cursor(Cursor::Pointer)
-                .child(lbl(button_text, LABEL, c.card))
+                .child(face.fill(c.text).hover_fill(c.text.alpha(0.88))
+                    .child(lbl(button_text, LABEL, c.card)))
                 .on_press(move |s: &mut S| access(s).submit_question(&id));
         } else {
             submit = submit
-                .fill(c.pill)
-                .border_gradient(1., c.edge_top, c.edge)
-                .child(lbl(button_text, LABEL, c.muted));
+                .child(face.fill(c.pill).border_gradient(1., c.edge_top, c.edge)
+                    .child(lbl(button_text, LABEL, c.muted)));
         }
         if sending {
             submit = submit.role("status").label("Answer pending");

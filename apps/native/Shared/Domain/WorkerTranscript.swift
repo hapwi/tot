@@ -54,6 +54,7 @@ enum WorkerTranscript {
         var senderIdentity: MessageSenderIdentity? = nil
         var senderLabel: String? = nil
         var senderThreadId: String? = nil
+        var questionAnswers: [QuestionAnswer]? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
             guard let itemId else { return [] }
@@ -63,6 +64,7 @@ enum WorkerTranscript {
         }
         mutating func preserveContent(from previous: Item) {
             clientRequestId = clientRequestId ?? previous.clientRequestId
+            questionAnswers = questionAnswers ?? previous.questionAnswers
             if (attachments?.count ?? 0) < (previous.attachments?.count ?? 0) {
                 attachments = previous.attachments
             }

@@ -6,7 +6,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { PendingInput } from "../web/src/lib/api.ts";
 import type { PendingInputConnections } from "../src/pending-input.ts";
-import { memoryProfile, rememberFact } from "../src/personal-memory.ts";
+import { journalEntry, memoryProfile, rememberFact } from "../src/personal-memory.ts";
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(t: test.TestContext) {
@@ -237,6 +237,20 @@ test("focused model recall uses its budget for distinct facts and retains both s
     ["review.1", "user-1"], ["review.2", "user-2"],
   ]);
   assert.deepEqual(profile.retrieved, []);
+});
+
+test("Main recall by saved key finds the weather default ahead of matching journal notes", async (t) => {
+  const f = fixture(t);
+  f.chat.saveSession({ ...f.session, activeInputId: "input", activeRunId: "run", state: "running" });
+  const source = { kind: "user", reference: "fixture-preference" };
+  rememberFact(f.store, { key: "weather.location", category: "preference", value: "Boise", source });
+  for (let i = 0; i < 8; i++) journalEntry(f.store, {
+    id: `weather-note-${i}`, kind: "note", text: "Weather location weather location weather location", source,
+  });
+  const recall = async () => (await f.chat.tool("session", "tot_context", {
+    kind: "memory", query: "weather.location",
+  }) as { profile: { facts: { key: string; value: string }[] } }).profile.facts.map(({ key, value }) => [key, value]);
+  assert.deepEqual(await recall(), [["weather.location", "Boise"]]);
 });
 
 test("compact recall keeps a different hit as fallback when both full facts cannot fit", (t) => {

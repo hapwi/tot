@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import os
 
 /// Isolated native layout fixture. It never reads credentials or contacts a host.
 struct ViewportFixtureView: View {
@@ -8,6 +9,7 @@ struct ViewportFixtureView: View {
     @State private var sent: ChatMessage?
     @State private var cards = false
     @State private var working = false
+    @State private var activityRefreshes = 0
     @State private var question = false
     @State private var result = ProcessInfo.processInfo.environment["TOT_UI_RESULT_FIXTURE"] == "1"
 
@@ -21,6 +23,7 @@ struct ViewportFixtureView: View {
     @State private var showQuestionProject = false
     @State private var fixtureVoice = LiveVoice()
     private let workerQuestionScenario = ProcessInfo.processInfo.environment["TOT_UI_TEAM_QUESTION_FIXTURE"] == "1"
+    private let attachmentScenario = ProcessInfo.processInfo.environment["TOT_UI_ATTACHMENT_FIXTURE"] == "1"
 
     private var resultText: String {
         let body = richResult
@@ -31,7 +34,10 @@ struct ViewportFixtureView: View {
     }
 
     private var messages: [ChatMessage] {
-        (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map { index in
+        if attachmentScenario {
+            return [AttachmentFixtureHost.message]
+        }
+        return (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map { index in
             let speaker = speakerScenario && index < 35 && index.isMultiple(of: 3)
             let text = busyTranscript
                 ? "History message \(index). **The same transcript stays readable while work is in progress.** [Review the recorded result](https://example.com/report) without leaving the conversation. The next update will appear here."
@@ -43,7 +49,19 @@ struct ViewportFixtureView: View {
 
     var body: some View {
         if let count = ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"].flatMap(Int.init) {
-            RootView().onAppear { store.installViewportFixture(messages, activity: false, activityCount: count) }
+            RootView()
+                .onAppear { store.installViewportFixture(messages, activity: false, activityCount: count) }
+                .overlay(alignment: .top) {
+                    if ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_TRANSITION_FIXTURE"] == "1" {
+                        Button("Refresh fixture activity \(activityRefreshes)") {
+                            Task {
+                                await store.refreshPhoneActivity(forDrawer: true)
+                                activityRefreshes += 1
+                            }
+                        }
+                        .padding(.top, 65)
+                    }
+                }
         } else {
             viewport
         }
@@ -62,6 +80,8 @@ struct ViewportFixtureView: View {
                             Button("Worker questions") { prepareWorkerQuestion(extra: true) }
                             Button("Project chat") { showQuestionProject = true }
                         }
+                    } else if attachmentScenario {
+                        ToolbarItem(placement: .bottomBar) { Button("Project files") { showQuestionProject = true } }
                     } else {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("Activity") { activity.toggle(); update() }
@@ -93,13 +113,14 @@ struct ViewportFixtureView: View {
         }
         .fullScreenCover(isPresented: $showQuestionProject) {
             NavigationStack {
-                let bot = WorkerReference(threadId: "fixture-bot", environmentId: "fixture", title: "Viewport project", status: "waiting")
+                let bot = WorkerReference(threadId: attachmentScenario ? AttachmentFixtureHost.threadID : "fixture-bot",
+                                          environmentId: "fixture", title: "Viewport project", status: "waiting")
                 let channel = TotStore.PhoneChannel(id: "fixture-bot", title: bot.title, projectId: "fixture", thread: bot)
                 PhoneChannelView(channel: channel, hostID: "fixture", openChannels: {}, openTeam: { _ in },
                                  voice: fixtureVoice, openVoice: {}, callDock: AnyView(EmptyView()))
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { showQuestionProject = false }
+                            Button(attachmentScenario ? "Close project files" : "Done") { showQuestionProject = false }
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button {
@@ -164,6 +185,78 @@ struct AppearanceSyncFixtureView: View {
     }
 }
 
+final class AttachmentFixtureHost: URLProtocol, @unchecked Sendable {
+    static let threadID = "tot-project-bot:fixture-files"
+    static let record = ConnectionRecord(endpoint: "https://attachment.fixture.invalid",
+        instanceId: "00000000-0000-4000-8000-000000000046", origin: "https://attachment.fixture.invalid",
+        deviceId: "fixture", accessToken: "fixture", expiresAt: nil, scopes: ["read"])
+    private static let files: [(id: String, name: String, mime: String, data: Data)] = [
+        ("markdown", "Agent draft.md", "application/octet-stream", Data("# Investment draft\n\nA fixture sentence from the agent.".utf8)),
+        ("text", "Notes.txt", "text/plain", Data("Plain text from the agent.".utf8)),
+        ("document", "Field Notes.rtf", "application/rtf", Data(#"{\rtf1\ansi Document from the agent.}"#.utf8)),
+        ("pdf", "Field Notes.pdf", "application/pdf", pdf),
+        ("binary", "Export.bin", "application/octet-stream", Data([0, 1, 2, 3])),
+        ("denied", "Restricted.md", "text/markdown", Data()),
+        ("image", "Screenshot.png", "image/png", Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1cAAAAASUVORK5CYII=")!),
+    ]
+    static var message: ChatMessage {
+        ChatMessage(id: "generated", role: "assistant", text: "Files from the agent.", work_id: nil, run_id: nil,
+                    created_at: "2026-10-31T10:00:00Z", photos: files.filter { !["document", "pdf"].contains($0.id) }.map { file in
+            Photo(id: file.id, type: file.id == "image" ? "image" : "file", name: file.name, mimeType: file.mime,
+                  sizeBytes: file.data.count, url: "/api/media?messageId=generated&attachmentId=\(file.id)")
+        })
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "attachment.fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, request.httpMethod == "GET",
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture",
+              request.value(forHTTPHeaderField: "Origin") == Self.record.origin,
+              request.value(forHTTPHeaderField: "X-Tot-Instance") == Self.record.instanceId else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func has(_ name: String, _ value: String) -> Bool { query.contains { $0.name == name && $0.value == value } }
+        let project = url.path == "/api/agent" && has("threadId", Self.threadID) && has("environmentId", "fixture")
+        if project && (has("window", "recent") || has("afterPosition", "0")) && query.count == 3 {
+            let attachments = Self.files.filter { ["document", "pdf"].contains($0.id) }.map { file in
+                ["id": file.id, "name": file.name, "mimeType": file.mime, "type": "file", "sizeBytes": file.data.count] as [String: Any]
+            }
+            let body: [String: Any] = ["items": [["itemId": "generated", "type": "assistant_message", "position": 1,
+                                                  "text": "Files from the project agent.", "attachments": attachments]],
+                                       "hasMore": false]
+            respond(to: url, status: 200, mime: "application/json", data: try! JSONSerialization.data(withJSONObject: body))
+            return
+        }
+        guard let file = Self.files.first(where: {
+            has("attachmentId", $0.id) && ((url.path == "/api/media" && has("messageId", "generated") && query.count == 2)
+                                          || (project && has("itemId", "generated") && query.count == 4))
+        }) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let denied = file.id == "denied"
+        respond(to: url, status: denied ? 403 : 200, mime: denied ? "application/json" : file.mime,
+                data: denied ? Data(#"{"error":"Attachment access denied."}"#.utf8) : file.data)
+    }
+
+    private func respond(to url: URL, status: Int, mime: String, data: Data) {
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+            headerFields: ["X-Tot-Instance": Self.record.instanceId, "Content-Type": mime])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    // test/fixtures/documents/field-notes.pdf, inlined for the simulator's isolated transport.
+    private static let pdf = Data(base64Encoded: "JVBERi0xLjQKJZGSk5QACjEgMCBvYmoKPDwgL1R5cGUgL0NhdGFsb2cgL1BhZ2VzIDIgMCBSID4+CmVuZG9iagoyIDAgb2JqCjw8IC9UeXBlIC9QYWdlcyAvQ291bnQgMiAvS2lkcyBbMyAwIFIgNCAwIFJdID4+CmVuZG9iagozIDAgb2JqCjw8IC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNDAwIDUyMF0gL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gL0NvbnRlbnRzIDYgMCBSID4+CmVuZG9iago0IDAgb2JqCjw8IC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNDAwIDUyMF0gL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gL0NvbnRlbnRzIDcgMCBSID4+CmVuZG9iago1IDAgb2JqCjw8IC9UeXBlIC9Gb250IC9TdWJ0eXBlIC9UeXBlMSAvQmFzZUZvbnQgL0hlbHZldGljYSA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDE3NiA+PgpzdHJlYW0KMC4xNiAwLjIzIDAuNDAgcmcgNDUgNDcwIDMxMCAzIHJlIGYgQlQgL0YxIDIyIFRmIDQ1IDQyOCBUZCAoRmllbGQgTm90ZXMpIFRqIC9GMSAxMyBUZiAwIC0zNCBUZCAoQXR0YWNobWVudCBwcmV2aWV3IGZpeHR1cmUpIFRqIDAgLTI3IFRkIChQYWdlIG9uZTogcHJlcGFyYXRpb24gYW5kIHNjb3BlLikgVGogRVQKZW5kc3RyZWFtCmVuZG9iago3IDAgb2JqCjw8IC9MZW5ndGggMTM1ID4+CnN0cmVhbQowLjE2IDAuMjMgMC40MCByZyA0NSA0NzAgMzEwIDMgcmUgZiBCVCAvRjEgMjIgVGYgNDUgNDI4IFRkIChTZWNvbmQgUGFnZSkgVGogL0YxIDEzIFRmIDAgLTM0IFRkIChSZXZpZXcgYW5kIGRlbGl2ZXIgdGhlIGRvY3VtZW50LikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTYgMDAwMDAgbiAKMDAwMDAwMDA2NSAwMDAwMCBuIAowMDAwMDAwMTI4IDAwMDAwIG4gCjAwMDAwMDAyNTQgMDAwMDAgbiAKMDAwMDAwMDM4MCAwMDAwMCBuIAowMDAwMDAwNDUwIDAwMDAwIG4gCjAwMDAwMDA2NzcgMDAwMDAgbiAKdHJhaWxlcgo8PCAvU2l6ZSA4IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgo4NjMKJSVFT0YK")!
+}
+
 final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
     private static let endpoint = "https://activity-drawer.fixture.invalid"
     private static let instance = "00000000-0000-4000-8000-000000000043"
@@ -171,11 +264,13 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
     private nonisolated(unsafe) static var flightReads = 0
     private nonisolated(unsafe) static var lastFlightRead: TimeInterval?
     private nonisolated(unsafe) static var earlyFlightRead = false
+    private nonisolated(unsafe) static var stateReads = 0
+    private static let environment = ProcessInfo.processInfo.environment
 
     @MainActor static let client: BackendClient? = {
-        guard ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1",
-              ProcessInfo.processInfo.environment["TOT_UI_TEAM_HISTORY_DELAY"] != nil ||
-                ProcessInfo.processInfo.environment["TOT_UI_FLIGHT_LIVE_FIXTURE"] == "1" else { return nil }
+        guard environment["TOT_UI_VIEWPORT_FIXTURE"] == "1",
+              ["TOT_UI_TEAM_HISTORY_DELAY", "TOT_UI_FLIGHT_LIVE_FIXTURE", "TOT_UI_FLIGHT_CANCEL_FIXTURE",
+               "TOT_UI_ACTIVITY_TRANSITION_FIXTURE"].contains(where: { environment[$0] != nil }) else { return nil }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ActivityDrawerFixtureHost.self]
         let record = ConnectionRecord(endpoint: endpoint, instanceId: instance, origin: endpoint,
@@ -183,10 +278,20 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
         return BackendClient(record: record, configuration: config)
     }()
 
+    @MainActor static var stateClient: BackendClient? {
+        environment["TOT_UI_FLIGHT_CANCEL_FIXTURE"] == "1" ? client : nil
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "activity-drawer.fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let url = request.url, url.path == "/api/state", Self.environment["TOT_UI_FLIGHT_CANCEL_FIXTURE"] == "1" {
+            let read = Self.lock.withLock { Self.stateReads += 1; return Self.stateReads }
+            if read == 1 { return }
+            reply(["error": "Fixture host could not load activity."], url: url, status: 503)
+            return
+        }
         guard let url = request.url, url.path == "/api/act-as" else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
@@ -200,6 +305,16 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
                 Self.lastFlightRead = now
                 Self.flightReads += 1
                 return (Self.flightReads, Self.earlyFlightRead)
+            }
+            if Self.environment["TOT_UI_ACTIVITY_TRANSITION_FIXTURE"] == "1" {
+                let project: [String: Any] = ["projectId": "fixture", "id": "fixture-bot", "name": "Calendar",
+                    "projectBot": true, "threadId": "fixture-project",
+                    "threads": [["threadId": "fixture-project", "title": "Calendar", "queued": read == 2]]]
+                let work = read == 2 ? [["id": "fixture-hold", "title": "Waiting for review",
+                    "status": "On hold", "reason": "Waiting for a fixture decision"]] : []
+                reply(["personas": [], "projectBots": [project], "unfinishedWork": work,
+                       "activityWorkers": [], "activityWorkersCurrent": read > 1], url: url)
+                return
             }
             let work = (1...28).map { index in
                 ["id": "flight-\(index)", "title": index == 1
@@ -223,9 +338,129 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func reply(_ body: [String: Any], url: URL) {
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+    private func reply(_ body: [String: Any], url: URL, status: Int = 200) {
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
             headerFields: ["X-Tot-Instance": Self.instance])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+struct UsageLimitsFixtureView: View {
+    @State private var open = false
+
+    var body: some View {
+        Button("Open provider limits") { open = true }
+            .sheet(isPresented: $open) {
+                NavigationStack {
+                    UsageLimitsView().toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { open = false } }
+                    }
+                }
+            }
+    }
+}
+
+final class UsageLimitsFixtureHost: URLProtocol, @unchecked Sendable {
+    static let record = ConnectionRecord(endpoint: "https://usage.fixture.invalid",
+        instanceId: "00000000-0000-4000-8000-000000000045", origin: "https://usage.fixture.invalid",
+        deviceId: "usage-fixture", accessToken: "fixture", expiresAt: nil,
+        scopes: ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"])
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var reads = 0
+    private nonisolated(unsafe) static var refreshed = false
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "usage.fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let status: Int
+        let body: [String: Any]
+        switch (request.httpMethod, request.url?.path) {
+        case ("GET", "/api/usage/limits"):
+            status = 200
+            body = Self.lock.withLock {
+                Self.reads += 1
+                let now = Date.now
+                let checkedAt = now.ISO8601Format()
+                let codex: [String: Any] = ["id": "codex", "provider": "codex", "label": "Codex", "stale": true,
+                    "checkedAt": checkedAt, "windows": [["id": "weekly", "label": "Weekly", "usedPercent": 25]]]
+                let antigravity: [String: Any] = ["id": "antigravity-default", "provider": "antigravity", "label": "Antigravity",
+                    "plan": "Google account", "stale": false, "checkedAt": checkedAt, "windows": [
+                        ["id": "gemini-5h", "label": "Gemini · 5-hour", "usedPercent": 37,
+                         "resetsAt": now.addingTimeInterval(3600).ISO8601Format()],
+                        ["id": "3p-weekly", "label": "Claude & GPT (shared) · Weekly", "usedPercent": 100],
+                    ]]
+                if Self.reads > 1 && !Self.refreshed {
+                    return ["accounts": [antigravity, codex], "notices": [], "links": []]
+                }
+                let message = Self.refreshed ? "Gemini · 5-hour: Waiting for a post-reset reading." : "Limits not reported yet."
+                return ["accounts": [codex], "notices": [["driver": "antigravity", "subject": "Antigravity", "message": message]], "links": []]
+            }
+        case ("POST", "/api/usage/refresh"):
+            Self.lock.withLock { Self.refreshed = true }
+            status = 200
+            body = ["ok": true]
+        default:
+            status = 404
+            body = ["error": "Unexpected usage fixture request."]
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": Self.record.instanceId])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class QuestionAnswerFixtureHost: URLProtocol, @unchecked Sendable {
+    static let key = "fixture-answer-\(UUID().uuidString)"
+    private static let sent = OSAllocatedUnfairLock(initialState: false)
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let instance = request.value(forHTTPHeaderField: "X-Tot-Instance") else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let pairs = [
+            ["question": "Which scope should the change cover?", "answer": "Narrow"],
+            ["question": "Anything else to keep in mind?", "answer": "Keep the preview intact."]
+        ]
+        var body: [String: Any] = [:]
+        var status = 200
+        switch (request.httpMethod, url.path) {
+        case ("POST", "/api/coordinator/answer"):
+            let data = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open(); defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 2048)
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                return Data(bytes.prefix(max(0, count)))
+            }
+            let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            let answers = payload?["answers"] as? [String: [String: [String]]]
+            if payload?["key"] as? String == Self.key, payload?["schemaHash"] as? String == "fixture-schema",
+               answers == ["scope": ["answers": ["Narrow"]], "notes": ["answers": ["Keep the preview intact."]]] {
+                Self.sent.withLock { $0 = true }
+            } else { status = 400; body = ["error": "Unexpected fixture question payload"] }
+        case ("GET", "/api/state"):
+            let text = pairs.map { ($0["question"] ?? "") + "\n" + ($0["answer"] ?? "") }.joined(separator: "\n\n")
+            let messages: [[String: Any]] = Self.sent.withLock { $0 } ? [
+                ["id": "async-answer:fixture", "role": "user", "text": text,
+                 "created_at": "2026-10-31T10:05:00Z", "questionAnswers": pairs]
+            ] : []
+            body = ["instanceId": instance, "preferences": [:], "messages": messages]
+        default: break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": instance, "Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
         client?.urlProtocolDidFinishLoading(self)

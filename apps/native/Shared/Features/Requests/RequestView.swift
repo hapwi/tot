@@ -291,17 +291,24 @@ struct RequestDock: View {
         return Button {
             submit(docked)
         } label: {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                    .opacity(isSending ? 1 : 0).accessibilityHidden(true)
-                Text("Send answer")
-            }
-            .frame(minHeight: 34)
+            Text("Send answer")
+                .opacity(isSending ? 0 : 1)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .overlay {
+                    if isSending {
+                        ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(Color(uiColor: .systemBackground))
+                .background(Color(uiColor: .label), in: Capsule())
+                .opacity(valid && ready || isSending ? 1 : 0.45)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.glassProminent)
-        .tint(Color(uiColor: .label))
-        .foregroundStyle(Color(uiColor: .systemBackground))
+        .buttonStyle(.plain)
         .disabled(!valid || !ready)
+        .accessibilityLabel("Send answer")
         .accessibilityValue(isSending ? "Answer pending" : "")
         .accessibilityIdentifier("tot.request-dock.send")
     }

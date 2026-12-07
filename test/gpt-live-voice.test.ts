@@ -7,6 +7,7 @@ import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { WorkRow } from "../src/shared/records.ts";
+import { rememberFact } from "../src/personal-memory.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -69,7 +70,7 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
 });
 
 test("backchannels are acknowledgements, not answers", () => {
-  for (const text of ["Mm-hmm.", "Okay.", "Sure", "Got it.", "Go on.", "Yeah"]) assert.equal(backchannel(text), true, text);
+  for (const text of ["Mm-hmm.", "mm.", "Okay.", "Sure", "Got it.", "Go on.", "Yeah"]) assert.equal(backchannel(text), true, text);
   for (const text of ["You're Pete.", "It's 55 degrees.", "Okay, here's what I found."]) assert.equal(backchannel(text), false, text);
 });
 
@@ -305,6 +306,37 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
   return { chat, client, inbox, upstream, upstreams, start, send, latest, caller, tot, audio, calls, advance };
 }
 
+test("Live Voice asks Main for the same saved weather location even without provider delegation", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
+  rememberFact(store, {
+    key: "weather.location", category: "preference", value: "Boise",
+    source: { kind: "user", reference: "fixture-preference" },
+  });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(), async () => undefined);
+  const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+    (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
+  h.caller("What’s my saved weather location?", 1_000);
+  h.tot("What city are you in?", 1_300);
+  const work = await until(() => main[0], "saved location request reached Main");
+  assert.equal(work.request, "What’s my saved weather location?");
+  store.put("work", { ...work, run_id: "recall-run", status: "running" });
+  store.set(`provider-input:${work.id}`, { id: work.id, workId: work.id, phase: "accepted", kind: "user" });
+  coordinator.saveSession({ ...session, activeInputId: work.id, activeRunId: "recall-run", state: "running" });
+  t.mock.method(coordinator, "source", () => ({ assertCurrent() {}, verify: async () => ({}) }));
+  const { profile } = await coordinator.tool(session.id, "tot_context", {
+    kind: "memory", query: "weather.location",
+  }) as { profile: { facts: { value: string }[] } };
+  assert.equal(profile.facts[0]?.value, "Boise");
+  store.put("messages", {
+    id: "recall-answer", project_id: work.project_id, work_id: work.id, role: "assistant",
+    text: `Your saved weather location is ${profile.facts[0]!.value}.`, created_at: new Date().toISOString(),
+  });
+  store.put("work", { ...work, status: "completed" });
+  await until(() => h.upstream.inbox.of("session.commentary.append").some(({ content }) =>
+    /saved weather location is Boise/.test(content)), "saved location read back");
+  assert.equal(main.length, 1);
+});
+
 test("Live Voice uses the current host date and explicit UTC, not stale model speech", async (t) => {
   const h = await harness(t, {
     manualClock: true, startTime: Date.parse("2026-12-07T06:59:59Z"), timeZone: "America/Phoenix",
@@ -417,7 +449,7 @@ test("one call overview is posted after a provider reconnect, repeated End and a
   assert.equal(synthesis.length, 1);
   assert.match(JSON.stringify(synthesis), /Staging is our agreed target.*Keep production unchanged.*When should the rollout happen/);
   assert.equal(posts[0]!.text, [
-    "**Voice call overview** · Call ended · 1m 15s",
+    "**Voice call overview** · 1m 15s",
     "The release discussion settled the deployment scope, but not its timing.",
     "**Decisions**\n- Use staging for the release candidate.",
     "**Takeaways**\n- Production is outside the rollout scope.",
@@ -482,7 +514,7 @@ test("an interrupted call reports unavailable synthesis without posting or retry
   ]);
 });
 
-test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+function mainVoiceFixture(t: test.TestContext) {
   const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
   const session: ChatProviderSession = {
     id: "fixture", backend: "tot-t3", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture",
@@ -497,6 +529,11 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
   coordinator.synchronized = true;
   const main: WorkRow[] = [];
   t.mock.method(coordinator, "dispatch", async (work: WorkRow) => { main.push(work); });
+  return { store, coordinator, session, main };
+}
+
+test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
   const facts = new Map<string, string>();
   const displayAttempts: string[] = [];
   t.mock.method(coordinator, "recordFact", async ({ messageId, text }, guard, targetThreadId) => {
@@ -574,7 +611,7 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
   assert.deepEqual(h.inbox.of("ended"), [{ type: "ended", reason: null }]);
   assert.equal(h.inbox.of("summarizing").length, 1);
   const summary = [...facts.entries()].find(([id]) => id.startsWith("voice-call-overview:"))?.[1];
-  assert.match(summary ?? "", /Call ended · \d+s.*Phoenix forecast.*Takeaways.*confirmed the composer supports blur/s);
+  assert.match(summary ?? "", /Voice call overview\*\* · \d+s.*Phoenix forecast.*Takeaways.*confirmed the composer supports blur/s);
   assert.doesNotMatch(summary ?? "", /Check the weather in Phoenix|```tot-result/);
   assert.equal(main.length, 2, "posting never wakes Main");
   assert.equal(h.upstreams.length, 1, "display retry and end summary don't reconnect the provider");
@@ -618,18 +655,18 @@ test("a GPT-Live call starts with marin and its own instructions, and relays aud
   assert.equal(h.upstream.inbox.of("response.create").length, 0, "no Realtime events");
 });
 
-test("after caller words, GPT-Live shows waiting rather than listening until reply audio", async (t) => {
+test("GPT-Live listens through pauses and shows speaking only for audible reply audio", async (t) => {
   const h = await harness(t, { manualClock: true });
   h.caller("Can you hear me?", 0, 200);
   await until(() => phases(h).at(-1) === "hearing", "caller heard");
   h.advance(700);
   await until(() => phases(h).at(-1) !== "hearing", "after caller pause");
-  assert.equal(phases(h).at(-1), "waiting");
+  assert.equal(phases(h).at(-1), "listening", "a caller pause does not promise a reply");
 
   h.tot("Yes.", 900, 950);
   await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Yes.", "reply transcript");
   h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
-  assert.equal(phases(h).at(-1), "waiting", "text and zero PCM are not audible speech");
+  assert.equal(phases(h).at(-1), "listening", "text and zero PCM are not audible speech");
   h.audio(20);
   await until(() => phases(h).at(-1) === "speaking", "audible reply");
   assert.equal(h.inbox.binaries(), 1);
@@ -639,7 +676,7 @@ test("after caller words, GPT-Live shows waiting rather than listening until rep
   h.caller("Are you still there?", 1_100, 1_300);
   await until(() => phases(h).at(-1) === "hearing", "new caller words");
   h.advance(700);
-  await until(() => phases(h).at(-1) === "waiting", "waiting on a second reply");
+  await until(() => phases(h).at(-1) === "listening", "still listening after a second pause");
   h.advance(10_000);
   await until(() => phases(h).at(-1) === "listening", "provider never spoke, no permanent waiting state");
 });
@@ -728,7 +765,7 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   const h = await harness(t);
   h.caller("Can you check", 0);
   await wait(120);
-  h.tot("Mm-hmm.", 2_600);
+  h.tot("mm.", 2_600);
   h.caller(" if I need a jacket", 3_600);
   h.send({ type: "session.delegation.created", offset_ms: 4_000, delegation: { id: "del_1", type: "delegation", target: "client" } });
   // The slow fragment from before the pause arrives after the delegation; a replay follows.
@@ -789,17 +826,82 @@ test("Main Tot intake stays quiet until the project bot accepts the request", as
   assert.match(accepted.content, /accepted.*Field Notes.*doesn't mean a worker started or finished/);
 });
 
-test("a slow direct send stays quiet until it can report the actual blocker", async (t) => {
+test("a slow direct send speaks one neutral acknowledgement before its actual blocker", async (t) => {
   const gate = Promise.withResolvers<{ answer: string }>();
-  const h = await harness(t, { setup: (chat) => { chat.projectRequest = () => gate.promise; } });
+  const h = await harness(t, { manualClock: true, setup: (chat) => { chat.projectRequest = () => gate.promise; } });
   h.caller("Ask Calendar to fix the date picker.", 0);
+  await until(() => phases(h).at(-1) === "hearing", "caller caption reaches the client");
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_project", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "delegation received");
+  h.advance(100);
   await until(() => phases(h).at(-1) === "thinking", "host is routing");
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0);
+  h.advance(1_200);
+  const ack = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "acknowledgement before project delivery");
+  assert.match(ack.content, /"Let me take a look\."/);
+  h.tot("Let me take a look.", 1_400);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 1, "acknowledgement PCM reaches the client");
+  h.advance(100);
   gate.resolve({ answer: "The project bot’s queue is held." });
-  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "actual blocker");
+  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "actual blocker");
   assert.match(blocked.content, /The project bot’s queue is held/);
+  h.tot("The project bot’s queue is held.", 1_650);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 2, "blocker PCM reaches the client");
   assert.equal(h.chat.submits.length, 0);
+});
+
+test("slow lookup sends captions, acknowledgement, meaningful progress and result audio in order", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  h.caller("Look up the preview status.", 0, 200);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Look up the preview status.", "partial caption");
+  assert.equal(h.chat.submits.length, 0, "caption alone cannot dispatch");
+  h.send({ type: "session.delegation.created", offset_ms: 300, delegation: { id: "slow-lookup", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "provider delegation");
+  h.advance(100);
+  const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "lookup dispatched");
+  h.advance(1_199);
+  await wait(30);
+  assert.equal(commentary().length, 0, "a quick result has time to bypass an acknowledgement");
+  h.advance(1);
+  const ack = await until(() => commentary()[0], "acknowledgement at fixture clock +1300ms");
+  assert.match(ack.content, /"Let me take a look\."/);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 1, "acknowledgement audio");
+  h.advance(100);
+  h.chat.set(id, { status: "running", messages: [{ text: "The build passed. I’m checking the deploy now.", done: true }] });
+  const progress = await until(() => commentary()[1], "meaningful progress");
+  assert.match(progress.content, /The build passed/);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 2, "progress audio");
+  h.advance(100);
+  h.chat.set(id, { status: "completed", messages: [{ text: "The preview is live.", done: true }] });
+  const result = await until(() => commentary()[2], "final result");
+  assert.equal(result.content, "The preview is live.");
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 3, "result audio");
+  assert.equal(h.chat.submits.length, 1);
+});
+
+test("background overview keeps the receipt channel open beyond the old two-second cutoff", async (t) => {
+  const overview = Promise.withResolvers<"posted" | "failed">();
+  const h = await harness(t, { wrapChat: (chat) => Object.assign(chat, { end: () => overview.promise }) });
+  h.client.send(JSON.stringify({ type: "end", backgroundOverview: true }));
+  await until(() => h.inbox.of("summarizing")[0], "background summary starts");
+  await until(() => h.upstream.inbox.of("session.close")[0], "provider billing session closes");
+  await wait(2_050);
+  assert.equal(h.inbox.of("ended").length, 0, "a slow overview is not a failed call");
+  assert.equal(h.client.readyState, WebSocket.OPEN);
+  overview.resolve("failed");
+  const ended = await until(() => h.inbox.of("ended")[0], "actual overview error reaches the client");
+  assert.match(ended.reason, /couldn’t generate an overview/);
+
+  const queued = await harness(t, { wrapChat: (chat) => Object.assign(chat, { end: async () => "queued" as const }) });
+  queued.client.send(JSON.stringify({ type: "end", backgroundOverview: true }));
+  assert.deepEqual(await until(() => queued.inbox.of("ended")[0], "durable overview delivery pending"),
+    { type: "ended", reason: null, overviewPending: true });
 });
 
 test("a project bot's later result is spoken once at a gap while ordinary conversation continues", async (t) => {
@@ -1442,6 +1544,10 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 
   h.caller("Is the Notes preview live?", 2000);
+  const resumed = await until(() => h.inbox.of("state").find((state) =>
+    state.caption?.text === "Is the Notes preview live?"), "new caller caption");
+  assert.equal(resumed.notice, null);
+  assert.equal(resumed.retryReply, undefined, "a previous missed reply must not follow the caller into the next turn");
   h.send({ type: "session.delegation.created", delegation: { id: "second" }, offset_ms: 2300 });
   const [, second] = await until(() => h.chat.submits[1], "next request");
   h.chat.set(second, { status: "completed", messages: [{ text: "The preview is not live.", done: true }] });
