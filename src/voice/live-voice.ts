@@ -143,7 +143,7 @@ export type VoiceReply = {
 /** Milliseconds per critical-path stage of one answered turn. */
 export type VoiceLatency = {
   kind: "cue" | "chat";
-  /** End of the caller's speech to the final transcript. */
+  /** Provider's speech-stopped event (or commit) to release of the final transcript in order. */
   transcriptMs: number | null;
   /** Transcript enqueued to the first usable answer being requested. */
   answerMs: number;
@@ -258,7 +258,6 @@ type Turn = {
   text: string;
   delivery:
     | { type: "sending" }
-    | { type: "acknowledging-lookup" }
     | { type: "answered" }
     | { type: "sent"; workId: string }
     | { type: "failed"; reason: string };
@@ -269,6 +268,7 @@ type Turn = {
   silenced: boolean;
   askedInput: string | null;
   cue: string | null;
+  lookup: "tasks" | "external" | null;
   acknowledgeAt: number;
   acknowledged: boolean;
   /** Accepted project handoffs whose results were already handled on this call. */
@@ -666,8 +666,7 @@ export class VoiceCall {
     const turn: Turn = {
       id: `voice-${randomUUID()}`,
       text,
-      delivery: !cue && (openTasksQuestion(text) || externalLookupQuestion(text))
-        ? { type: "acknowledging-lookup" } : { type: "sending" },
+      delivery: { type: "sending" },
       spoken: new Set(),
       said: "",
       chars: 0,
@@ -675,6 +674,7 @@ export class VoiceCall {
       silenced: false,
       askedInput: null,
       cue,
+      lookup: cue ? null : openTasksQuestion(text) ? "tasks" : externalLookupQuestion(text) ? "external" : null,
       acknowledgeAt: Date.now() + this.timing.acknowledgeMs,
       acknowledged: false,
       results: new Set(),
@@ -689,13 +689,14 @@ export class VoiceCall {
     this.recentTurns.push(turn);
     if (this.recentTurns.length > CONTEXT_TURNS) this.recentTurns.shift();
     this.resetIdle();
-    // One chain keeps chat submissions in spoken order; retries reuse the same message ID.
-    if (turn.delivery.type === "acknowledging-lookup") this.queueAdvance();
-    else this.submissions = this.submissions.then(() => this.deliver(turn));
+    // Route finalized input in spoken order, independently of the playback queue.
+    this.submissions = this.submissions.then(() => {
+      if (!turn.lookup || this.phase === "open") return this.deliver(turn);
+    });
   }
 
   private async deliver(turn: Turn) {
-    const cue = turn.cue ?? (openTasksQuestion(turn.text)
+    const cue = turn.cue ?? (turn.lookup === "tasks"
       ? await this.chat.openTasks?.().catch(() => TASKS_UNAVAILABLE) ?? TASKS_UNAVAILABLE : null);
     const status = cue ? null : directWorkStatus(this.chat, turn.text);
     if (cue || status) {
@@ -754,7 +755,7 @@ export class VoiceCall {
         this.speaking || this.timers.has("barge")) return;
     this.needsInput = false;
     this.clearTimer("acknowledge");
-    const cueIndex = this.turns.findIndex((turn) => turn.cue !== null);
+    const cueIndex = this.turns.findIndex((turn) => turn.cue !== null && !turn.lookup);
     if (cueIndex >= 0) {
       const [turn] = this.turns.splice(cueIndex, 1);
       if (turn?.cue) return this.speak(turn, turn.cue, true);
@@ -764,20 +765,25 @@ export class VoiceCall {
     if (!this.speech) this.nextResult();
   }
 
+  private acknowledgeLookup(turn: Turn) {
+    if (!turn.lookup || turn.acknowledged || turn.silenced || turn.chars) return false;
+    turn.acknowledged = true;
+    this.speak(turn, LOOKUP_ACKNOWLEDGEMENT);
+    return true;
+  }
+
   private nextTurn() {
     while (this.turns.length) {
       const turn = this.turns[0]!;
-      if (turn.delivery.type === "acknowledging-lookup") {
-        turn.delivery = { type: "sending" };
-        turn.acknowledged = true;
-        this.speak(turn, LOOKUP_ACKNOWLEDGEMENT);
-        this.submissions = this.submissions.then(() => {
-          if (this.phase === "open") return this.deliver(turn);
-        });
+      if (turn.delivery.type === "sending") {
+        this.acknowledgeLookup(turn);
         return;
       }
-      if (turn.delivery.type === "sending") return;
-      if (turn.delivery.type === "answered") { this.turns.shift(); continue; }
+      if (turn.delivery.type === "answered") {
+        this.turns.shift();
+        if (turn.lookup && turn.cue) return this.speak(turn, turn.cue, true);
+        continue;
+      }
       if (turn.delivery.type === "failed") {
         this.turns.shift();
         return this.speak(null, turn.delivery.reason);
@@ -788,7 +794,10 @@ export class VoiceCall {
         continue;
       }
       const reply = this.chat.reply(turn.delivery.workId);
-      if (!reply) return;
+      if (!reply) {
+        this.acknowledgeLookup(turn);
+        return;
+      }
       const working = WORKING.has(reply.status);
       const units = turn.capped
         ? []
@@ -838,6 +847,7 @@ export class VoiceCall {
           this.watch(turn, reply);
           continue;
         }
+        if (this.acknowledgeLookup(turn)) return;
         if (reply.status === "running" && !turn.acknowledged && !turn.chars && this.turns.length === 1) {
           const delay = turn.acknowledgeAt - Date.now();
           if (delay > 0) this.timer("acknowledge", delay, () => this.queueAdvance());

@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
 import type { Store } from "../src/store.ts";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { cardSpeech, speechUnits } from "../src/voice/speakable.ts";
@@ -544,7 +545,7 @@ test("Realtime seeds session facts and answers scoped questions and fresh curren
     async openTasks() { return tasks; },
   });
   t.after(h.close);
-  const { upstream, send } = await h.open();
+  const { inbox, upstream, send } = await h.open();
   const { session } = await upstream.inbox.event("session.update");
   assert.match(session.instructions, /"Atlas".*head developer and project lead/);
   assert.match(session.instructions, /No name is saved/);
@@ -553,8 +554,9 @@ test("Realtime seeds session facts and answers scoped questions and fresh curren
   assert.match(session.instructions, /Fix the date picker.*not verified current/);
   assert.match(session.instructions, /Sunday, December 6, 2026.*America\/Phoenix/);
   let replyIndex = 0;
+  let turnIndex = 0;
   function ask(text: string) {
-    const item_id = `turn-${replyIndex}`;
+    const item_id = `turn-${turnIndex++}`;
     send({ type: "input_audio_buffer.committed", item_id });
     send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: text });
   }
@@ -580,6 +582,15 @@ test("Realtime seeds session facts and answers scoped questions and fresh curren
   await reply("Let me check.");
   await reply(tasks);
   assert.deepEqual(h.chat.submits, []);
+
+  ask("Did the build pass?");
+  const [, id] = await inbox.until(() => h.chat.submits[0], "initial Main request");
+  ask("What tasks are still open?");
+  await inbox.until(() => h.chat.records.filter((entry) => entry.caller === "What tasks are still open?")[1], "fresh task answer");
+  assert.equal(speeches(upstream).length, replyIndex, "a ready task answer does not cut ahead of the first answer");
+  h.chat.set(id!, { status: "completed", messages: [] });
+  await reply("I put the details in the chat.");
+  await reply(tasks);
 });
 
 test("a greeting uses the caller's saved name and tells the chat what was already said", async (t) => {
@@ -799,6 +810,95 @@ test("a clarifying question that a spoken reply can answer is asked aloud", asyn
     pending: [{ kind: "question", prompt: "Which branch should I deploy?", voice: true }] });
   const ask = await upstream.inbox.event("response.create");
   assert.equal(spokenText(ask), "Which branch should I deploy?");
+});
+
+test("Realtime starts a transcribed lookup while the previous answer is pending", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  const final = (item_id: string, transcript: string) =>
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+  send({ type: "input_audio_buffer.committed", item_id: "prior" });
+  final("prior", "Did the build pass?");
+  const [, prior] = await inbox.until(() => h.chat.submits[0], "initial question");
+
+  const lookup = "What's the weather in Phoenix?";
+  const followUp = "Also, how long did the build take?";
+  const item_id = "lookup";
+  const submit = h.chat.submit.bind(h.chat);
+  let lookupSubmittedAt = 0;
+  let lookupReadyAt = 0;
+  let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+  t.after(() => clearTimeout(lookupTimer));
+  h.chat.submit = async (words, id) => {
+    if (words === lookup) {
+      lookupSubmittedAt = performance.now();
+      lookupTimer = setTimeout(() => {
+        lookupReadyAt = performance.now();
+        h.chat.set(id, { status: "completed", messages: [{ text: weatherReply, done: true }] });
+      }, 400);
+    }
+    return submit(words, id);
+  };
+
+  send({ type: "input_audio_buffer.speech_started", item_id });
+  await inbox.event("state", (event) => event.phase === "hearing");
+  const lastFrame = Buffer.alloc(960, 1);
+  const endedAt = performance.now();
+  client.send(lastFrame);
+  const append = await upstream.inbox.event("input_audio_buffer.append");
+  const appendedAt = performance.now();
+  assert.deepEqual(Buffer.from(String(append.audio), "base64"), lastFrame);
+  await delay(180);
+  const stoppedAt = performance.now();
+  send({ type: "input_audio_buffer.speech_stopped", item_id });
+  send({ type: "input_audio_buffer.committed", item_id });
+  await delay(230);
+  const finalAt = performance.now();
+  final(item_id, lookup);
+  await delay(100);
+  send({ type: "input_audio_buffer.committed", item_id: "follow-up" });
+  final("follow-up", followUp);
+
+  await delay(600);
+  assert.equal(speeches(upstream).length, 0, "a lookup must not cut ahead of the first answer");
+  h.chat.set(prior!, { status: "completed", messages: [{ text: "The build passed.", done: true }] });
+  const answer = "It’s 55°F and mostly cloudy in Phoenix. There’s an alert: Wind Advisory until 5 PM.";
+  const spoken: string[] = [];
+  let requestAt = 0;
+  let audioSentAt = 0;
+  let audioAt = 0;
+  for (let index = 0; index < 3; index++) {
+    const response = await upstream.inbox.until(() => speeches(upstream)[index], "speech request");
+    const input = spokenText(response);
+    const words = input.startsWith("{") ? JSON.parse(input).update : input;
+    spoken.push(words);
+    if (words === answer) requestAt = performance.now();
+    const id = `response-${index}`;
+    send({ type: "response.created", response: { id } });
+    await delay(100);
+    const pcm = Buffer.alloc(words === answer ? 960 : index === 0 ? 11_520 : 7_680, index + 2);
+    if (words === answer) audioSentAt = performance.now();
+    send({ type: "response.output_audio.delta", response_id: id, delta: pcm.toString("base64") });
+    send({ type: "response.done", response: { id, status: "completed" } });
+    const frame = await inbox.until(() => inbox.items.filter((item) => item.binary)[index], "client audio");
+    assert.deepEqual(frame.data, pcm);
+    if (words === answer) {
+      audioAt = performance.now();
+      break;
+    }
+  }
+  assert.ok(audioAt && lookupSubmittedAt, "the lookup reached Main and returned audio to the client");
+  const ms = (end: number, start: number) => Math.round(end - start);
+  t.diagnostic(JSON.stringify({
+    appendMs: ms(appendedAt, endedAt), vadFixtureMs: ms(stoppedAt, endedAt), transcriptFixtureMs: ms(finalAt, stoppedAt),
+    finalToSubmitMs: ms(lookupSubmittedAt, finalAt), lookupFixtureMs: ms(lookupReadyAt, lookupSubmittedAt),
+    readyToReadbackMs: ms(requestAt, lookupReadyAt), readbackFixtureMs: ms(audioSentAt, requestAt),
+    relayMs: ms(audioAt, audioSentAt), totalToClientMs: ms(audioAt, endedAt),
+  }));
+  assert.deepEqual({ submissions: h.chat.submits.map(([words]) => words), spoken }, {
+    submissions: ["Did the build pass?", lookup, followUp], spoken: ["The build passed.", answer],
+  });
 });
 
 test("a weather card finished while the run waits is spoken at once without filler", async (t) => {

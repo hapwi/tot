@@ -87,6 +87,8 @@ Open **Settings → Providers → Live Voice** on Rune desktop or iPhone to choo
 
 GPT-Live decides when to speak from continuous input audio. Its WebSocket has no per-reply completion or interruption event. Tot queues the PCM in order and uses transcript offsets for chat, not as playback markers. Realtime has separate voice activity, response completion, and cancellation events. OpenAI recommends WebRTC for new voice integrations. Tot's host-mediated WebSocket keeps its current native audio path and the API key on the host. [OpenAI GPT-Live migration guide](https://developers.openai.com/api/docs/guides/live-migration), [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets), [OpenAI Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
+On Realtime, Tot routes lookups as soon as their final transcript is ready in spoken order. A lookup can run while an earlier reply is pending or playing. Tot still waits for a quiet gap to speak. If the answer is ready when the lookup reaches the front of the speech queue, Tot skips “Let me check.”
+
 ## Usage
 
 GPT-Live bills by call duration, per second, not by token. The active rate covers the whole connected time: speech, silence and time spent waiting for a lookup. Muting your microphone doesn't pause billing. OpenAI's lower standby rate applies only to WebRTC sessions; Tot connects from the host over WebSocket, so it doesn't apply. That's why a quiet call snoozes on desktop and iPhone. [GPT-Live costs](https://developers.openai.com/api/docs/guides/voice-latency-cost), [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
