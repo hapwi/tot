@@ -5,7 +5,7 @@
 //! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
 //! voice that stays clearly louder than Tot's own echo opens the microphone with the words
 //! already said. With GPT-Live the host's session owns turn-taking, so that cue only opens the
-//! microphone and GPT-Live decides whether to yield; the host flushes playback once it has.
+//! microphone, and the host flushes playback when it recognizes overlapping caller speech.
 //! With the Realtime rollback the cue also stops Tot locally. Speakers loud enough to mask the
 //! caller's voice can keep Tot talking; End stops the call.
 //!
@@ -1006,7 +1006,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             let _ = audio.barge.compare_exchange(BARGE_HEARD, BARGE_IDLE, Ordering::Relaxed, Ordering::Relaxed);
         } else if audio.barge.load(Ordering::Relaxed) == BARGE_HEARD && ending.is_none() {
             // The caller is talking over Tot. The microphone is now open; with Realtime, stop Tot
-            // here at once. With GPT-Live its session decides and the host flushes once it yields.
+            // here at once. With GPT-Live, wait for the host's confirmed speech interrupt.
             if stops_tot_locally(live_turns) {
                 audio.flush();
             }
