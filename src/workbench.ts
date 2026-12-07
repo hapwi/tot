@@ -50,7 +50,8 @@ import { request } from "node:http";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import {
-  captureRepoSnapshot,
+  beginRepoSnapshot,
+  commitNonGitDirectory,
   commitRepoSummary,
   readValidatedRepoSummary,
   scanWorkingTreeDirectories,
@@ -956,18 +957,38 @@ async function inspectProjectWorkingTreeSummary(root: string): Promise<WorkingTr
   const cached = await readValidatedRepoSummary(root);
   if (cached) return cached;
 
-  const snapshot = await captureRepoSnapshot(root);
-  const { stdout: counts } = await git(root, [
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--numstat",
-    "-z",
-    "HEAD",
-  ]);
+  const snapshot = beginRepoSnapshot(root);
+  let counts: string;
+  try {
+    ({ stdout: counts } = await git(root, [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--numstat",
+      "-z",
+      "HEAD",
+    ]));
+  } catch (error) {
+    if (
+      /not a git repository/i.test(
+        isRecord(error) && typeof error.stderr === "string"
+          ? error.stderr
+          : errorMessage(error),
+      )
+    ) {
+      commitNonGitDirectory(root);
+      return { kind: "non-git" };
+    }
+    throw error;
+  }
   const totals = numstatAllowedTotals(counts);
   if (!(totals.additions || totals.deletions)) {
-    const clean: WorkingTreeSummary = { additions: 0, deletions: 0, truncated: false };
+    const clean: Extract<WorkingTreeSummary, { kind: "git" }> = {
+      kind: "git",
+      additions: 0,
+      deletions: 0,
+      truncated: false,
+    };
     await commitRepoSummary(root, snapshot, clean, null);
     return clean;
   }
@@ -979,7 +1000,8 @@ async function inspectProjectWorkingTreeSummary(root: string): Promise<WorkingTr
       ? scanWorkingTreeDirectories(root, denied, 1000 - totals.entries)
       : null;
   if (dirScan) {
-    const summary: WorkingTreeSummary = {
+    const summary: Extract<WorkingTreeSummary, { kind: "git" }> = {
+      kind: "git",
       additions: totals.additions,
       deletions: totals.deletions,
       truncated: false,
@@ -994,7 +1016,7 @@ async function inspectProjectWorkingTreeSummary(root: string): Promise<WorkingTr
     "-z",
     "--untracked-files=all",
   ]);
-  return summarizeWorkingTreeChanges(status, counts);
+  return { kind: "git", ...summarizeWorkingTreeChanges(status, counts) };
 }
 
 /** Bounded, read-only inventory of authorized project checkouts with textual changes. */
@@ -1045,7 +1067,8 @@ export async function changedProjects(store: WorkbenchStore) {
             fail("This project is not available on the Tot host.", 404);
           }
           const changes = await inspectProjectWorkingTreeSummary(root);
-          if (changes.additions || changes.deletions)
+          if (changes.kind === "non-git") nonGit.push({ projectId: project.id, title: project.title });
+          else if (changes.additions || changes.deletions)
             items.push({
               projectId: project.id,
               title: project.title,

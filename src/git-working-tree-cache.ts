@@ -1,11 +1,10 @@
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 
-export type WorkingTreeSummary = {
-  additions: number;
-  deletions: number;
-  truncated: boolean;
-};
+export type WorkingTreeSummary =
+  | { kind: "git"; additions: number; deletions: number; truncated: boolean }
+  | { kind: "non-git" };
 
 type StatStamp = {
   exists: boolean;
@@ -24,7 +23,6 @@ type PathStamp = {
 type CachedRepoSummary = {
   summary: WorkingTreeSummary;
   meta: PathStamp[];
-  headContent: string;
   trackedFiles: PathStamp[];
   directories: PathStamp[] | null;
 };
@@ -33,7 +31,7 @@ const MAX_CACHE_ENTRIES = 128;
 const MAX_INDEX_ENTRIES = 8000;
 const MAX_TRACKED_DIRS = 400;
 const RACY_WINDOW_MS = 25;
-const LSTAT_YIELD_CHUNK = 250;
+const YIELD_SLICE_MS = 2;
 
 const repoCache = new Map<string, CachedRepoSummary>();
 
@@ -198,8 +196,12 @@ function yieldEventLoop(): Promise<void> {
 }
 
 async function stampsUnchanged(entries: readonly PathStamp[]): Promise<boolean> {
+  let sliceStart = performance.now();
   for (let i = 0; i < entries.length; i++) {
-    if (i > 0 && i % LSTAT_YIELD_CHUNK === 0) await yieldEventLoop();
+    if ((i & 63) === 63 && performance.now() - sliceStart >= YIELD_SLICE_MS) {
+      await yieldEventLoop();
+      sliceStart = performance.now();
+    }
     const entry = entries[i]!;
     if (!sameStamp(entry.stamp, readStamp(entry.path))) return false;
   }
@@ -208,8 +210,9 @@ async function stampsUnchanged(entries: readonly PathStamp[]): Promise<boolean> 
 
 /**
  * Validates a cached working-tree summary against live filesystem and git metadata stats.
- * Returns the cached summary only if every git ref/index/config, every tracked file, and
- * (for dirty repos) every non-denied directory matches its exact stat stamp.
+ * Returns the cached summary only if every git ref/index/config (or ancestor .git absence
+ * for confirmed non-git folders), every tracked file, and (for dirty repos) every non-denied
+ * directory matches its exact stat stamp.
  */
 export async function readValidatedRepoSummary(root: string): Promise<WorkingTreeSummary | null> {
   const cached = repoCache.get(root);
@@ -220,7 +223,7 @@ export async function readValidatedRepoSummary(root: string): Promise<WorkingTre
       return null;
     }
   }
-  if (!(await stampsUnchanged(cached.trackedFiles))) {
+  if (cached.trackedFiles.length > 0 && !(await stampsUnchanged(cached.trackedFiles))) {
     repoCache.delete(root);
     return null;
   }
@@ -236,79 +239,115 @@ export async function readValidatedRepoSummary(root: string): Promise<WorkingTre
 
 export type RepoSnapshotHandle = {
   meta: PathStamp[];
-  headContent: string;
-  trackedFiles: PathStamp[];
+  indexPath: string;
   observedAtMs: number;
 };
 
 /**
- * Captures pre-git filesystem stamps so a subsequent commit to cache can reject torn reads
- * (any modification occurring concurrently with git) and racy-git timestamps.
+ * Captures pre-git metadata stamps quickly (no tracked-file walk before spawning git) so git
+ * starts immediately; commitRepoSummary verifies metadata didn't move and rejects racy timestamps.
  */
-export async function captureRepoSnapshot(root: string): Promise<RepoSnapshotHandle | null> {
+export function beginRepoSnapshot(root: string): RepoSnapshotHandle | null {
   const observedAtMs = Date.now();
   const captured = captureGitMeta(root);
   if (!captured) return null;
   for (const entry of captured.meta) {
     if (isRacy(entry.stamp, observedAtMs)) return null;
   }
-  let indexBuf: Buffer;
-  try {
-    indexBuf = readFileSync(captured.indexPath);
-  } catch {
-    return null;
-  }
-  const relPaths = parseGitIndexPaths(indexBuf);
-  if (!relPaths) return null;
-  const trackedFiles: PathStamp[] = [];
-  for (let i = 0; i < relPaths.length; i++) {
-    if (i > 0 && i % LSTAT_YIELD_CHUNK === 0) await yieldEventLoop();
-    const absPath = join(root, relPaths[i]!);
-    const stamp = readStamp(absPath);
-    if (isRacy(stamp, observedAtMs)) return null;
-    trackedFiles.push({ path: absPath, stamp });
-  }
   return {
     meta: captured.meta,
-    headContent: captured.headContent,
-    trackedFiles,
+    indexPath: captured.indexPath,
     observedAtMs,
   };
 }
 
 /**
- * Stores a verified summary in the bounded LRU cache only if no file changed while git ran
- * and no directory timestamp falls inside the racy-git window.
+ * Stores a verified summary in the bounded LRU cache only if no git metadata changed while git
+ * ran and no tracked file or directory timestamp falls inside the racy-git window relative to
+ * when git started.
  */
 export async function commitRepoSummary(
   root: string,
   handle: RepoSnapshotHandle | null,
-  summary: WorkingTreeSummary,
+  summary: Extract<WorkingTreeSummary, { kind: "git" }>,
   directories: PathStamp[] | null,
 ): Promise<void> {
   if (!handle) return;
-  if (directories) {
-    const now = Date.now();
-    for (const dir of directories) {
-      if (isRacy(dir.stamp, now)) return;
-    }
-  }
-  // Confirm nothing mutated while git was executing (prevents caching torn reads).
   for (const entry of handle.meta) {
     if (!sameStamp(entry.stamp, readStamp(entry.path))) return;
   }
-  if (!(await stampsUnchanged(handle.trackedFiles))) return;
+  if (directories) {
+    for (const dir of directories) {
+      if (isRacy(dir.stamp, handle.observedAtMs)) return;
+    }
+  }
+  let indexBuf: Buffer;
+  try {
+    indexBuf = readFileSync(handle.indexPath);
+  } catch {
+    return;
+  }
+  const relPaths = parseGitIndexPaths(indexBuf);
+  if (!relPaths) return;
+  const trackedFiles: PathStamp[] = [];
+  let sliceStart = performance.now();
+  for (let i = 0; i < relPaths.length; i++) {
+    if ((i & 63) === 63 && performance.now() - sliceStart >= YIELD_SLICE_MS) {
+      await yieldEventLoop();
+      sliceStart = performance.now();
+    }
+    const absPath = join(root, relPaths[i]!);
+    const stamp = readStamp(absPath);
+    if (isRacy(stamp, handle.observedAtMs)) return;
+    trackedFiles.push({ path: absPath, stamp });
+  }
+  // Re-verify metadata after reading tracked files to guard against concurrent git mutations.
+  for (const entry of handle.meta) {
+    if (!sameStamp(entry.stamp, readStamp(entry.path))) return;
+  }
+  storeCacheEntry(root, {
+    summary,
+    meta: handle.meta,
+    trackedFiles,
+    directories,
+  });
+}
+
+/**
+ * Caches a git-confirmed non-git directory keyed by live stat stamps of root, root/HEAD,
+ * and every ancestor's `.git` entry so `git init` in root or any parent immediately invalidates.
+ */
+export function commitNonGitDirectory(root: string): void {
+  const observedAtMs = Date.now();
+  const meta: PathStamp[] = [];
+  const rootStamp = readStamp(root);
+  if (!rootStamp.exists || isRacy(rootStamp, observedAtMs)) return;
+  meta.push({ path: root, stamp: rootStamp });
+  meta.push({ path: join(root, "HEAD"), stamp: readStamp(join(root, "HEAD")) });
+  let dir = root;
+  while (true) {
+    const dotGit = join(dir, ".git");
+    const stamp = readStamp(dotGit);
+    if (stamp.exists) return;
+    meta.push({ path: dotGit, stamp });
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  storeCacheEntry(root, {
+    summary: { kind: "non-git" },
+    meta,
+    trackedFiles: [],
+    directories: null,
+  });
+}
+
+function storeCacheEntry(root: string, entry: CachedRepoSummary): void {
   if (repoCache.size >= MAX_CACHE_ENTRIES && !repoCache.has(root)) {
     const oldest = repoCache.keys().next().value;
     if (oldest !== undefined) repoCache.delete(oldest);
   }
-  repoCache.set(root, {
-    summary,
-    meta: handle.meta,
-    headContent: handle.headContent,
-    trackedFiles: handle.trackedFiles,
-    directories,
-  });
+  repoCache.set(root, entry);
 }
 
 export function clearRepoSummaryCache(): void {
