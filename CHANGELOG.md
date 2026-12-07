@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.2.0
+## 2.2.0 - 2026-12-07
 
 - Live Voice keeps desktop and iPhone captions in spoken order and keeps non-speech cues out of requests. Exact Tot version questions use published release notes directly, and post-call overviews have their own centered card in Main.
 
@@ -90,6 +90,10 @@ Candidate: 2.2.0
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+<!--
+Verified private Stable release 472015505, source 57d402035ec665689cf3a3ad8e9d8a8f06c0600e, 12 assets.
+-->
 
 ## 2.1.3 - 2026-12-07
 
