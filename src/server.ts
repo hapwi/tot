@@ -1672,7 +1672,7 @@ const server = createServer(async (req, res) => {
         if (!deviceControls)
           return json(res, 403, { error: "Managing account limits requires full control access." });
         if (url.pathname.endsWith("/refresh")) {
-          await chatProvider.rpc.request("server.refreshProviders", { fresh: true });
+          await chatProvider.rpc.request("server.refreshProviders", { fresh: input.fresh !== false });
           return json(res, 200, { ok: true });
         }
         const config = await readUsageConfig(chatProvider);

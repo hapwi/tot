@@ -24,6 +24,12 @@ mod tests;
 pub(crate) mod ui;
 mod usage;
 
+#[derive(Clone, Copy)]
+enum UsageRefresh {
+    Automatic { manual_queued: bool },
+    Manual,
+}
+
 pub use client::{AccessScopes, DesktopClient};
 pub use models::DesktopSurface;
 pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
@@ -113,6 +119,9 @@ pub struct DesktopSurfacesState {
     usage_order: Vec<String>,
     usage_drag: Option<usage::UsageProviderDrag>,
     pub(crate) usage: Option<UsageLimitsSnapshot>,
+    usage_read_failed: bool,
+    usage_refresh: Option<UsageRefresh>,
+    usage_last_refresh: Option<std::time::Instant>,
     pub(crate) pending_credit_redeem: Option<PendingCreditRedeem>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) last_opened_url: Option<String>,
@@ -357,6 +366,9 @@ impl DesktopSurfacesState {
             usage_hidden: usage::load_hidden(),
             usage_order: usage::load_order(),
             usage_drag: None,
+            usage_read_failed: false,
+            usage_refresh: None,
+            usage_last_refresh: None,
             usage: None,
             pending_credit_redeem: None,
             last_opened_url: None,
@@ -592,6 +604,7 @@ impl DesktopSurfacesState {
                 self.usage_notice = None;
                 self.pending_credit_redeem = None;
                 self.request_usage_load();
+                self.trigger_usage_refresh(false);
             }
         }
     }
@@ -757,9 +770,12 @@ impl DesktopSurfacesState {
                         }
                     }
                     self.usage = Some(snapshot);
+                    self.usage_read_failed = false;
                     self.usage_error = None;
                 }
                 Err(error) => {
+                    self.usage_read_failed = true;
+                    self.pending_credit_redeem = None;
                     self.usage_error = Some(error);
                 }
             }
@@ -767,9 +783,12 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.usage_action.take() {
+            let refresh = self.usage_refresh.take();
             match result {
                 Ok(message) => {
-                    self.usage_notice = Some(message);
+                    if !matches!(refresh, Some(UsageRefresh::Automatic { .. })) {
+                        self.usage_notice = Some(message);
+                    }
                     self.usage_error = None;
                     self.pending_credit_redeem = None;
                     self.request_usage_load();
@@ -778,6 +797,9 @@ impl DesktopSurfacesState {
                     self.usage_error = Some(error);
                     self.usage_notice = None;
                 }
+            }
+            if matches!(refresh, Some(UsageRefresh::Automatic { manual_queued: true })) {
+                self.trigger_usage_refresh(true);
             }
             changed = true;
         }
@@ -1295,6 +1317,7 @@ impl DesktopSurfacesState {
                 && !self.usage_load.is_pending()
             {
                 self.request_usage_load();
+                self.trigger_usage_refresh(false);
             }
             self.next_sync = now + if self.active == Some(DesktopSurface::Settings) { 5.0 } else { 20.0 };
         }
@@ -1708,18 +1731,42 @@ impl DesktopSurfacesState {
     // Usage actions (with scoped confirmation before credit redemption!)
     // -----------------------------------------------------------------------
 
-    pub(crate) fn trigger_usage_refresh(&mut self) {
+    fn can_queue_usage_refresh(&self) -> bool {
+        matches!(self.usage_refresh, Some(UsageRefresh::Automatic { manual_queued: false }))
+    }
+
+    fn trigger_usage_refresh(&mut self, fresh: bool) {
         if !self.client.scopes().can_manage_limits {
-            self.usage_error =
-                Some("Managing account limits requires full control access.".into());
             return;
         }
+        if self.usage_action.is_pending() {
+            if fresh && self.can_queue_usage_refresh() {
+                self.usage_refresh = Some(UsageRefresh::Automatic { manual_queued: true });
+                self.usage_notice = Some("Refreshing provider limits…".into());
+            }
+            return;
+        }
+        if !fresh && (self.pending_credit_redeem.is_some() ||
+            self.usage_last_refresh.is_some_and(|at| {
+                at.elapsed() < std::time::Duration::from_secs(5 * 60)
+            }))
+        {
+            return;
+        }
+        self.usage_refresh = Some(if fresh {
+            UsageRefresh::Manual
+        } else {
+            UsageRefresh::Automatic { manual_queued: false }
+        });
+        self.usage_last_refresh = Some(std::time::Instant::now());
         self.pending_credit_redeem = None;
         self.usage_error = None;
-        self.usage_notice = Some("Refreshing provider limits…".into());
+        if fresh {
+            self.usage_notice = Some("Refreshing provider limits…".into());
+        }
         let client = self.client.clone();
         self.usage_action.request((), move |_| {
-            client.refresh_usage_limits()?;
+            client.refresh_usage_limits(fresh)?;
             Ok("Limits refreshed.".into())
         });
     }

@@ -10,6 +10,7 @@ Candidate: 2.1.3
 
 ### Desktop
 
+- Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.
 - Main chat history, catalog, and worker-activity requests now negotiate gzip compression, cutting slow-link payload size and load time.
 - Cold project opens reuse an initial SSE history snapshot without issuing a duplicate HTTP read, silent SSE drops recover on a 65-second read timeout instead of a 10-minute total timeout, and transient worker or Main timeouts retry automatically in place.
 - Worker threads start loading summarized activity immediately after the first message page lands, retain cached activity segments on warm revisits, preserve scroll position when loading earlier activity, and request `runLimit: 1` for worker-progress pages.

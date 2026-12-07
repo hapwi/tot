@@ -284,11 +284,11 @@ impl DesktopClient {
         self.get_json("/api/usage/limits")
     }
 
-    pub fn refresh_usage_limits(&self) -> Result<(), String> {
+    pub fn refresh_usage_limits(&self, fresh: bool) -> Result<(), String> {
         if !self.scopes.can_manage_limits {
             return Err("Managing account limits requires full control access.".into());
         }
-        let _: Value = self.post_json("/api/usage/refresh", &json!({}))?;
+        let _: Value = self.post_json("/api/usage/refresh", &json!({ "fresh": fresh }))?;
         Ok(())
     }
 
