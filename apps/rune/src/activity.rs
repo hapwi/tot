@@ -76,6 +76,7 @@ pub(crate) fn project_bot_status(s: &crate::State, channel: &Channel) -> Option<
     channel.thread_id.as_deref().and_then(|id| s.decisions.live_attention_for_thread(id))
         .or_else(|| channel_bot_is_working(channel, &s.decisions).then_some("Working"))
         .or_else(|| channel.queued.then_some("Queued"))
+        .or_else(|| channel.starting.then_some("Starting"))
 }
 
 /// Resolves the sidebar trailing status for a project row.
@@ -83,7 +84,7 @@ pub(crate) fn project_bot_status(s: &crate::State, channel: &Channel) -> Option<
 /// Priority:
 /// 1. Live attention on the project or any of its workers (never masked by working).
 /// 2. Actually running project bot OR any actually running worker (`"Working"`).
-/// 3. Project queued (`"Queued"`, static — never working).
+/// 3. Project starting or queued (neither implies provider execution).
 /// 4. Non-running worker activity such as Paused / Waiting / Queued (static — never working).
 pub fn channel_sidebar_status(channel: &Channel, decisions: &DecisionState) -> Option<&'static str> {
     if let Some(att) = decisions.live_attention_for_channel(channel) {
@@ -106,6 +107,9 @@ pub fn channel_sidebar_status(channel: &Channel, decisions: &DecisionState) -> O
     }
     if channel.queued {
         return Some("Queued");
+    }
+    if channel.starting {
+        return Some("Starting");
     }
     channel
         .workers
@@ -160,7 +164,7 @@ impl ComposerActivity {
     pub fn reply_label(&self) -> Option<&'static str> {
         use crate::host::SendPhase;
         Some(match self.reply? {
-            SendPhase::Queued => "Queued",
+            SendPhase::Queued => "Queued on host",
             SendPhase::Starting => "Starting",
             SendPhase::Working => "Working",
             SendPhase::Unconfirmed => "Delivery unconfirmed",
@@ -1026,6 +1030,11 @@ mod tests {
             "workers": [{"threadId": "w2", "title": "Task", "status": "pending"}]
         }));
         assert_eq!(channel_sidebar_status(&queued_only, &decisions), Some("Queued"));
+
+        let mut starting = make(json!({"id": "starting", "name": "Starting bot", "starting": true}));
+        assert_eq!(channel_sidebar_status(&starting, &decisions), Some("Starting"));
+        starting.queued = true;
+        assert_eq!(channel_sidebar_status(&starting, &decisions), Some("Queued"));
 
         let paused_only = make(json!({
             "id": "p3", "name": "Gamma", "working": false, "queued": false,

@@ -19,7 +19,6 @@ struct WorkerThreadView: View {
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
-    var sendingMessageId: String? = nil
     var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
@@ -462,8 +461,7 @@ struct WorkerThreadView: View {
         switch row {
         case .message(let item): itemView(item)
         case .outgoing(let echo):
-            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
-                                 sending: sendingMessageId == echo.id)
+            ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
         case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
@@ -959,8 +957,7 @@ struct PhoneChannelView: View {
     @State private var dropTargeted = false
     @State private var uploading = false
     private var hasAttachmentUpload: Bool { uploading || attachmentPipeline.hasInFlight }
-    @State private var sendingMessageId: String?
-    private var sending: Bool { sendingMessageId != nil }
+    @State private var sending = false
     @AppStorage private var savedAttempt: Data
     @State private var outgoing: [WorkerTranscript.Echo] = []
     @State private var latestTranscriptRow: String?
@@ -1011,7 +1008,7 @@ struct PhoneChannelView: View {
         Group {
             if let reference {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
-                                 sentMessageRevision: sentMessageRevision, sendingMessageId: sendingMessageId, outgoing: outgoing,
+                                 sentMessageRevision: sentMessageRevision, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages,
                                  onLatestRow: { latestTranscriptRow = $0 })
@@ -1019,8 +1016,7 @@ struct PhoneChannelView: View {
             } else if !outgoing.isEmpty {
                 ScrollView {
                     ForEach(outgoing) { echo in
-                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion,
-                                             sending: sendingMessageId == echo.id)
+                        ChannelMessageBubble(id: echo.id, text: echo.text, photos: echo.photos, motion: sendMotion)
                     }
                         .padding(.horizontal, 16)
                 }.defaultScrollAnchor(.bottom)
@@ -1230,7 +1226,7 @@ struct PhoneChannelView: View {
     private var submissionControl: some View {
         let phase = dictation.phase
         let symbol = phase != .idle ? "checkmark" : sending || hasMessage ? "arrow.up" : "waveform"
-        let busy = hasAttachmentUpload || phase == .transcribing
+        let busy = sending || hasAttachmentUpload || phase == .transcribing
         let label = phase != .idle ? (phase == .transcribing ? "Transcribing dictation" : "Finish dictation")
             : sending ? "Sending message" : hasAttachmentUpload ? "Uploading attachment" : hasMessage ? "Send" : "Dictate"
         return Button {
@@ -1245,7 +1241,7 @@ struct PhoneChannelView: View {
         .buttonStyle(ComposerPrimaryButtonStyle())
         .accessibilityIdentifier("tot.channel.composer-action")
         .accessibilityLabel(label)
-        .disabled(!canWrite || sending || busy || phase == .preparing)
+        .disabled(!canWrite || busy || phase == .preparing)
     }
 
     private func beginChannelDictation() {
@@ -1304,9 +1300,9 @@ struct PhoneChannelView: View {
             ?? Submission(text: bodyText, draftText: self.text, files: files)
         guard let recovery = try? JSONEncoder().encode(submission) else { return }
         savedAttempt = recovery
-        sendingMessageId = submission.id
+        sending = true
         error = nil
-        defer { sendingMessageId = nil }
+        defer { sending = false }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
         outgoing.removeAll { $0.id == submission.id }
         outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files,
@@ -1438,7 +1434,6 @@ private struct ChannelMessageBubble: View {
     let text: String
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
-    var sending = false
     var questionAnswers: [QuestionAnswer]? = nil
 
     var body: some View {
@@ -1461,7 +1456,6 @@ private struct ChannelMessageBubble: View {
                     }
                     .accessibilityIdentifier("tot.channel.bubble.\(id)")
             }
-            if sending { Text("Sending…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
         }
         .padding(.leading, 48)
         .frame(maxWidth: .infinity, alignment: .trailing)

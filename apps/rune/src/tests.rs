@@ -2184,7 +2184,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     if persona_thread.is_none() {
         for (receipt_id, phase, working, earlier_running, label) in [
             (id1.as_str(), "working", true, false, None),
-            (id2.as_str(), "queued", true, true, Some("Queued")),
+            (id2.as_str(), "queued", true, true, Some("Queued on host")),
             (id2.as_str(), "unconfirmed", false, false, Some("Delivery unconfirmed")),
             (id2.as_str(), "starting", true, false, Some("Tot is working")),
             (id2.as_str(), "working", true, false, Some("Tot is working")),
@@ -2788,27 +2788,29 @@ fn routine_send_keeps_one_stable_bubble_through_ack_and_history() {
 
 #[test]
 fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
-    let mut s = state("http://127.0.0.1:1", false);
-    let page = Page::Project("project".into());
-    s.page = page.clone();
-    s.editor = TextEdit::new("First message");
-    assert!(s.send());
-    s.editor = TextEdit::new("Second message");
-    assert!(s.send());
-    let first = s.outbox.entries(&page)[0].id.clone();
-    let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
-    settle(&mut rt);
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Waiting to send")));
-    rt.update(|s, _| { s.outbox.apply_result(&page, &first, Err("Connection interrupted".into()), &s.host.clone(), None); });
-    settle(&mut rt);
-    let elements = rt.elements();
-    assert!(elements.iter().any(|e| e.label.as_deref() == Some("Delivery unconfirmed. Connection interrupted")));
-    for (key, label) in [("retry-send", "Retry"), ("edit-failed", "Edit")] {
-        assert!(elements.iter().any(|e| e.key.as_deref() == Some(key) && e.label.as_deref() == Some(label)));
+    for (page, width) in [(Page::Main, 1180.), (Page::Project("project".into()), 390.)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page.clone();
+        s.editor = TextEdit::new("First message");
+        assert!(s.send());
+        s.editor = TextEdit::new("Second message");
+        assert!(s.send());
+        let first = s.outbox.entries(&page)[0].id.clone();
+        let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Waiting to send") || e.text.as_deref() == Some("Waiting to send")));
+        assert_composer_bot_status(&rt, None);
+        rt.update(|s, _| { s.outbox.apply_result(&page, &first, Err("Connection interrupted".into()), &s.host.clone(), None); });
+        settle(&mut rt);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.label.as_deref() == Some("Delivery unconfirmed. Connection interrupted")));
+        for (key, label) in [("retry-send", "Retry"), ("edit-failed", "Edit")] {
+            assert!(elements.iter().any(|e| e.key.as_deref() == Some(key) && e.label.as_deref() == Some(label)));
+        }
+        press(&mut rt, "retry-send");
+        assert_eq!(rt.state.outbox.entries(&page)[0].id, first);
+        assert!(rt.state.outbox.entries(&page)[0].is_queued());
     }
-    press(&mut rt, "retry-send");
-    assert_eq!(rt.state.outbox.entries(&page)[0].id, first);
-    assert!(rt.state.outbox.entries(&page)[0].is_queued());
 }
 
 #[test]

@@ -483,7 +483,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   assert.equal(receipt.status, "queued");
   assert.deepEqual(await duplicate, receipt);
   assert.equal(f.dispatches(), 1);
-  assert.equal(f.threads.activity(bot.id).queued, true, "a committed receipt is not a running turn");
+  assert.equal(f.threads.activity(bot.id).queued, undefined, "a receipt alone does not prove a queue");
   assert.equal(f.threads.activity(bot.id).working, false);
   const acknowledgment = `act-as-handoff:${receipt.messageId}`;
   assert.deepEqual([...f.replies.entries()], [[acknowledgment, "Sent to the Calendar project bot."]]);
@@ -494,8 +494,8 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   const shellUpdate = () => ({
     ...thread,
     status: run.status,
-    activeRunId: ["starting", "running"].includes(run.status) ? run.id : null,
-    activityRunStatus: ["starting", "running"].includes(run.status) ? run.status : null,
+    activeRunId: ["preparing", "starting", "running"].includes(run.status) ? run.id : null,
+    activityRunStatus: ["preparing", "starting", "running"].includes(run.status) ? run.status : null,
     activityRunStartedAt: run.startedAt,
     latestRunStartedAt: run.startedAt,
   });
@@ -506,11 +506,17 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   assert.equal(activity().working, false);
   assert.equal(activity().executing, false);
 
-  run.status = "starting";
-  emit();
-  assert.equal(activity().queued, true);
-  assert.equal(activity().working, false, "an interruptible starting run has not begun executing");
-  assert.equal(activity().startedAt, null);
+  for (const status of ["preparing", "starting"]) {
+    run.status = status;
+    emit();
+    assert.equal(activity().queued, undefined, `${status} is not a queue`);
+    assert.equal(activity().starting, true);
+    assert.equal(activity().working, false, "an interruptible starting run has not begun executing");
+    assert.equal(activity().startedAt, null);
+  }
+  onItem({ kind: "thread.updated", location: "active", thread: { ...shellUpdate(), status: "queued" } });
+  assert.equal(activity().starting, true);
+  assert.equal(activity().queued, true, "a second queued message stays visible during startup");
   const execution = (async () => {
     await providerStart.promise;
     run.status = "running";
@@ -526,6 +532,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   providerStart.resolve();
   await Promise.resolve();
   assert.equal(activity().working, true);
+  assert.equal(activity().starting, undefined);
   assert.equal(activity().executing, true);
   assert.equal(activity().queued, undefined);
   assert.equal(activity().startedAt, run.startedAt);
@@ -558,7 +565,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   }));
 });
 
-test("project bot dispatch rejection is not acceptance; a pre-start failure clears the queue after restart", async (t) => {
+test("project bot dispatch rejection is not acceptance; a pre-start failure clears startup after restart", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
   const source = "project-input-retry";
@@ -578,11 +585,13 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   f.projection.runs.push(run);
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
   await check();
-  assert.equal(f.threads.activity(bot.id).queued, true);
+  assert.equal(f.threads.activity(bot.id).queued, undefined);
+  assert.equal(f.threads.activity(bot.id).starting, true);
   assert.equal(f.threads.activity(bot.id).working, false);
   run.status = "failed";
   await check();
   assert.equal(f.threads.activity(bot.id).queued, undefined);
+  assert.equal(f.threads.activity(bot.id).starting, undefined);
   assert.equal(f.threads.activity(bot.id).working, false);
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
   assert.deepEqual(f.recorded, [`act-as-handoff:${receipt.messageId}`, "act-as-reply:pre-start-failure"]);

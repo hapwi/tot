@@ -309,8 +309,8 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
             if Self.environment["TOT_UI_ACTIVITY_TRANSITION_FIXTURE"] == "1" {
                 let project: [String: Any] = ["projectId": "fixture", "id": "fixture-bot", "name": "Calendar",
                     "projectBot": true, "threadId": "fixture-project",
-                    "threads": [["threadId": "fixture-project", "title": "Calendar", "queued": read == 2]]]
-                let work = read == 2 ? [["id": "fixture-hold", "title": "Waiting for review",
+                    "threads": [["threadId": "fixture-project", "title": "Calendar", "starting": read == 2, "queued": read == 3]]]
+                let work = read == 3 ? [["id": "fixture-hold", "title": "Waiting for review",
                     "status": "On hold", "reason": "Waiting for a fixture decision"]] : []
                 reply(["personas": [], "projectBots": [project], "unfinishedWork": work,
                        "activityWorkers": [], "activityWorkersCurrent": read > 1], url: url)
@@ -574,7 +574,7 @@ struct SenderFixtureView: View {
 final class SenderFixtureHost: URLProtocol, @unchecked Sendable {
     static let record = ConnectionRecord(
         endpoint: "https://sender.fixture.invalid",
-        instanceId: "00000000-0000-4000-8000-000000000045",
+        instanceId: ProcessInfo.processInfo.environment["TOT_UI_CHANNEL_SEND_OFFLINE"] ?? "00000000-0000-4000-8000-000000000045",
         origin: "https://sender.fixture.invalid",
         deviceId: "fixture",
         accessToken: "fixture",
@@ -593,6 +593,14 @@ final class SenderFixtureHost: URLProtocol, @unchecked Sendable {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let threadId = query.first(where: { $0.name == "threadId" })?.value
         let isUpdates = query.first(where: { $0.name == "updates" })?.value == "1"
+        if request.httpMethod == "POST", url.path == "/api/project-chat/message",
+           ProcessInfo.processInfo.environment["TOT_UI_CHANNEL_SEND_OFFLINE"] != nil {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let self else { return }
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+            return
+        }
         if isUpdates {
             let response = HTTPURLResponse(url: url, statusCode: 501, httpVersion: nil,
                 headerFields: ["X-Tot-Instance": Self.record.instanceId, "Content-Type": "application/json"])!
