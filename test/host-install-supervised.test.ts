@@ -152,7 +152,7 @@ async function fixture(t: test.TestContext, options: {
           );
         if (specifier.endsWith("/chat/runtime.ts"))
           return next(
-            "data:text/javascript,export class TotChatRuntime{constructor(...a){return new globalThis.__totHostFixture.Runtime(...a)}}",
+            "data:text/javascript,export class TotChatRuntime{constructor(...a){return new globalThis.__totHostFixture.Runtime(...a)}} export const observeProviderSessionUpdateWait=async()=>undefined",
             context,
           );
       }

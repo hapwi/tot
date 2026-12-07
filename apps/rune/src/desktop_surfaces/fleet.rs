@@ -601,6 +601,8 @@ fn evaluate_host_view(
                     Some(pct) => format!("Downloading · {pct}%"),
                     None => "Downloading…".to_owned(),
                 },
+                "installing" if req.detail.as_deref() == Some(super::self_update::WAITING_FOR_PROVIDER_SESSION) =>
+                    super::self_update::WAITING_FOR_PROVIDER_SESSION.to_owned(),
                 _ => {
                     if backend_matches && !app_matches {
                         "Waiting for host app to reopen…".to_owned()

@@ -3,6 +3,7 @@ import { HostUpdateBusyError } from "../shared/host-update.ts";
 import {
   blockingUpdateDecision,
   canRetainUpdateInput,
+  ProviderSessionUpdatePending,
   updateDecisionError,
   updatePauseRuns,
   updateSendUnconfirmed,
@@ -40,11 +41,67 @@ import {
   runtimeManifest,
   type RuntimeManifest,
 } from "../shared/runtime-artifact.ts";
-import type { ChatRuntimeRecord, InputReceipt } from "../shared/settings.ts";
+import type { ChatProviderSession, ChatRuntimeRecord, InputReceipt } from "../shared/settings.ts";
 
 const exec = promisify(execFile);
 const unit = "tot-chat.service";
 const marker = "# Tot Chat owned backend v1";
+
+async function readControlledUpdate(store: Store, client: T3ChatClient, session: ChatProviderSession, retainedMain: boolean) {
+  const config = await client.config();
+  if (config.environment.environmentId !== session.environmentId)
+    throw new Error("The update backend environment changed.");
+  const shell = await client.shellSnapshot();
+  const ids = new Set([
+    session.threadId,
+    ...[...shell.threads, ...shell.archivedThreads]
+      .filter(thread => thread.activeRunId ||
+        ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
+        thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length)
+      .map(thread => thread.id),
+  ]);
+  const projections = await Promise.all([...ids].map(async threadId => {
+    const projection = await client.request("orchestration.getThreadProjection", { threadId });
+    if (projection.thread.id !== threadId)
+      throw new Error("The update thread identity changed.");
+    return projection;
+  }));
+  const main = projections[0]!;
+  const decision = retainedMain && main.runtimeRequests.find(blockingUpdateDecision);
+  if (decision) throw updateDecisionError(main, session.environmentId, decision);
+  return { projections, runs: updatePauseRuns(store, projections, config) };
+}
+
+async function awaitControlledUpdate(store: Store, client: T3ChatClient, session: ChatProviderSession, retainedMain: boolean) {
+  // A running record can arrive before its provider turn, or outlive its final turn event.
+  for (const wait of [250, 750]) {
+    try {
+      return await readControlledUpdate(store, client, session, retainedMain);
+    } catch (error) {
+      if (!(error instanceof ProviderSessionUpdatePending)) throw error;
+    }
+    await delay(wait);
+  }
+  return readControlledUpdate(store, client, session, retainedMain);
+}
+
+// Repeated deferrals shouldn't stop intake. The installer still checks every guard after stopping it.
+export async function observeProviderSessionUpdateWait(store: Store, environmentId: string) {
+  const connection = store.get("connection");
+  const session = store.get(`chat-session:${store.get("chat-current-session")}`);
+  if (store.get("coordinator-backend") !== "tot-t3" || connection?.owner !== "tot" ||
+    connection.environmentId !== environmentId || session?.environmentId !== environmentId)
+    return;
+  const client = new T3ChatClient(store);
+  try {
+    if (client.authorized()) await awaitControlledUpdate(store, client, session, false);
+  } catch (error) {
+    // Read failure or another blocker is handled by the authoritative installer path.
+    if (error instanceof ProviderSessionUpdatePending) return error;
+  } finally {
+    client.close();
+  }
+}
 export function chatGatewayUrl(port = process.env.TOT_PORT ?? 4317) {
   const value = Number(port);
   if (!Number.isInteger(value) || value < 1 || value > 65535)
@@ -513,38 +570,8 @@ export class TotChatRuntime {
       // authoritative idle check, while preserving the existing environment identity.
       if (!forQuit) await client.provisionAuthorization();
       if (controlled) {
-        const config = await client.config();
-        if (config.environment.environmentId !== saved.environmentId)
-          throw new Error("The update backend environment changed.");
-        const shell = await client.shellSnapshot();
-        const ids = new Set([
-          session.threadId,
-          ...[...shell.threads, ...shell.archivedThreads]
-            .filter(
-              (thread) =>
-                thread.activeRunId ||
-                ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
-                thread.pendingRuntimeRequest ||
-                thread.pendingBackgroundTasks?.length,
-            )
-            .map((thread) => thread.id),
-        ]);
-        // Read every active thread at once; the pause waits on the slowest, not on their sum.
-        const projections = await Promise.all(
-          [...ids].map(async (threadId) => {
-            const projection = await client.request("orchestration.getThreadProjection", {
-              threadId,
-            });
-            if (projection.thread.id !== threadId)
-              throw new Error("The update thread identity changed.");
-            return projection;
-          }),
-        );
-        const main = projections[0]!;
         const retainedMain = retained.some((input) => input.sessionId === session.id);
-        const decision = retainedMain && main.runtimeRequests.find(blockingUpdateDecision);
-        if (decision) throw updateDecisionError(main, session.environmentId, decision);
-        const runs = updatePauseRuns(this.store, projections, config);
+        const { projections, runs } = await awaitControlledUpdate(this.store, client, session, retainedMain);
         const receipt = {
           phase: "prepared" as const,
           fromCommit: saved.sourceCommit,

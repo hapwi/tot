@@ -18,7 +18,7 @@ export type HostUpdateDecisionRef = {
 export type HostInstallResult = {
   origin: string;
   version: string;
-  deferred?: { version: string; reason: string };
+  deferred?: { version: string; reason: string; retry?: "provider-session" };
 };
 
 export type HostUpdateStatus = {
@@ -28,6 +28,8 @@ export type HostUpdateStatus = {
   /** Download percent from the host, when it is downloading. */
   progress?: number;
 };
+
+export const waitingForProviderSession = "Waiting for active work to save a resumable provider session.";
 
 export const hostInstallStages = {
   preparing: "Verifying and staging the bundled Tot backend before stopping the host.",
@@ -54,7 +56,7 @@ export function hostUpdateNotice(
     instanceId: string;
     backendVersion: string;
     appVersion: string | null;
-    request: { id: string; version: string; phase: string } | null;
+    request: { id: string; version: string; phase: string; detail?: string } | null;
   },
 ): HostUpdateNotice {
   const { instanceId, backendVersion, appVersion, request } = view;
@@ -69,7 +71,8 @@ export function hostUpdateNotice(
       appVersion === request.version)
   )
     return { instanceId, request: null };
-  const phase = request.phase === "committing" ? "queued" : request.phase;
+  const waiting = request.phase === "installing" && request.detail === waitingForProviderSession;
+  const phase = request.phase === "committing" || waiting ? "queued" : request.phase;
   if (!isHostUpdatePhase(phase)) return { instanceId, request: null };
   return {
     instanceId,

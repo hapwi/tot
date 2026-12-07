@@ -149,7 +149,7 @@ test("failed Mac host activation restores both databases and services, including
           );
         if (specifier.endsWith("/chat/runtime.ts"))
           return next(
-            "data:text/javascript,export const TotChatRuntime=globalThis.__totHostFixture.Runtime",
+            "data:text/javascript,export const TotChatRuntime=globalThis.__totHostFixture.Runtime,observeProviderSessionUpdateWait=async()=>undefined",
             context,
           );
       }

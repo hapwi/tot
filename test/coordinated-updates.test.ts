@@ -9,6 +9,7 @@ import {
   hostUpdateNotice,
   readHostUpdateNotice,
   sameHostUpdate,
+  waitingForProviderSession,
 } from "../src/shared/host-update.ts";
 import { updateRemoteHost, type HostUpdateView } from "../desktop/host-update-client.ts";
 import {
@@ -276,6 +277,10 @@ test("waiting for active work and download progress reach remote clients without
   });
   assert.equal(v.request?.phase, "installing");
   assert.match(v.request?.detail ?? "", /current turn/);
+  v = f.host.controller({ id: "new", version: target, requestId: id, detail: waitingForProviderSession });
+  assert.equal(hostUpdateNotice(v).request?.phase, "queued", "chat remains live while the update waits");
+  assert.equal(v.request?.error, undefined);
+  assert.equal(v.request?.id, id);
 });
 
 test("PWA status distinguishes a failed or disconnected update and reloads only the exact completed pair", async () => {

@@ -116,12 +116,24 @@ test("controlled updates retain exact native runs and preserve disabled continua
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /thread to reach its hold/);
   const run = f.projection.runs[0];
   run.status = "interrupted";
+  f.config.environment.capabilities.threadRestartContinuation = false;
   assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), []);
+  f.config.environment.capabilities.threadRestartContinuation = true;
   assert.equal(f.projection.thread.settledOverride, "settled");
   run.status = "running";
   f.projection.thread.settledOverride = null;
   f.store.set("stop:request", { completed: false } as never);
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /held work/);
+  const oldRun = { ...run, id: "old-explicit-stop", status: "cancelled" } as typeof run;
+  f.projection.runs = [...f.projection.runs, oldRun];
+  f.store.set("workers:request", f.store.get("workers:request", []).map(worker => ({
+    ...worker, runId: oldRun.id,
+  })));
+  assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), [{ threadId: "thread", runId: "cut" }]);
+  assert.equal(f.store.get("stop:request")?.completed, false);
+  run.restartContinuationOfRunId = oldRun.id;
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /held work/);
+  delete run.restartContinuationOfRunId;
   f.store.set("stop:request", null);
   f.projection.runtimeRequests.push({
     status: "pending",
@@ -153,6 +165,7 @@ test("a cross-project update reveals only the exact pending decision to an autho
     responseCapability: { type: "message" },
   } as never];
   const bbp = structuredClone(main);
+  main.providerTurns = [];
   Object.assign(bbp.thread, { id: "bbp-worker", projectId: "bbp", title: "Check the roster" });
   bbp.runtimeRequests = [{
     id: "bbp-live-question",

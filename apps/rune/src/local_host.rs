@@ -6,6 +6,7 @@ use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tot_rune::HostUpdateInstallError;
 
 pub struct Receipt {
     pub origin: String,
@@ -291,10 +292,10 @@ fn is_host_bundle(root: &Path) -> bool {
 /// the app's Host setup does: the bundled installer runs under a Tot supervisor and reports the
 /// installed local address. Its output goes to a private diagnostic file, never the window.
 pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
-    set_up_host(bundle, diagnostic, false)
+    set_up_host(bundle, diagnostic, false).map_err(String::from)
 }
 
-fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<(), String> {
+fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<(), HostUpdateInstallError> {
     if !is_host_bundle(bundle) {
         return Err("This copy of Tot has no host program files to set up this computer.".into());
     }
@@ -307,7 +308,7 @@ fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<
     let Ownership::Hosting(session) = &mut *owned else {
         return Err("Tot is shutting down.".into());
     };
-    session.request(Operation::Install {
+    session.request_outcome(Operation::Install {
         bundle: bundle.into(),
         diagnostic: diagnostic.into(),
         stable_return,
@@ -361,7 +362,7 @@ pub(crate) fn run_installer(
     directory: &Path,
     diagnostic: &Path,
     stable_return: bool,
-) -> Result<(), String> {
+) -> Result<(), HostUpdateInstallError> {
     use std::process::{Command, Stdio};
     if !is_host_bundle(bundle) {
         return Err("This copy of Tot has no host program files to set up this computer.".into());
@@ -405,21 +406,23 @@ pub(crate) fn run_installer(
         return Err(format!(
             "Tot could not set up this computer's host. Its existing files were preserved. Details are in {}.",
             diagnostic.display()
-        ));
+        ).into());
     }
-    if let Some(reason) = result
-        .as_ref()
-        .and_then(|result| result["deferred"]["reason"].as_str())
-    {
-        return Err(reason.into());
-    }
-    match receipt()? {
-        Some(receipt) if Some(&receipt.origin) == reported.as_ref() => Ok(()),
-        _ => Err(
+    if !receipt()?.is_some_and(|receipt| Some(&receipt.origin) == reported.as_ref()) {
+        return Err(
             "The host setup finished without a matching install record. Its files were preserved."
                 .into(),
-        ),
+        );
     }
+    if let Some(deferred) = result.as_ref().and_then(|result| result.get("deferred"))
+        && let Some(reason) = deferred["reason"].as_str()
+    {
+        if deferred["retry"] == "provider-session" {
+            return Err(HostUpdateInstallError::WaitingForWork { reason: reason.into() });
+        }
+        return Err(reason.into());
+    }
+    Ok(())
 }
 /// Only an exact on-host coordinated update may activate a different bundled release.
 pub fn install_update(
@@ -428,7 +431,7 @@ pub fn install_update(
     instance: &str,
     stable_return: bool,
     relaunch: Option<&dyn Fn() -> Result<(), String>>,
-) -> Result<(), String> {
+) -> Result<(), HostUpdateInstallError> {
     let current = receipt()?.ok_or("The local host installation was removed.")?;
     if current.instance_id != instance {
         return Err("The local host identity changed.".into());
@@ -458,7 +461,7 @@ pub fn install_update(
     }
     let Some(relaunch) = relaunch else { return Ok(()) };
     if !supports_host_relaunch(&metadata) {
-        return relaunch();
+        return relaunch().map_err(Into::into);
     }
     // A systemd service can kill its whole cgroup when this app exits. Keep the
     // existing restart path there, regardless of whether the swap helper is detached.
@@ -468,7 +471,7 @@ pub fn install_update(
             unit.ends_with(".service") && !unit.starts_with("user@")
         }))
     }) {
-        return relaunch();
+        return relaunch().map_err(Into::into);
     }
     let target = serde_json::from_value::<RelaunchTarget>(installed)
         .map_err(|_| "Could not verify the updated host receipt.")?;
@@ -481,7 +484,7 @@ pub fn install_update(
     if prepared && result.is_err() {
         session.cancel_relaunch();
     }
-    result
+    result.map_err(Into::into)
 }
 
 fn supports_host_relaunch(metadata: &serde_json::Value) -> bool {

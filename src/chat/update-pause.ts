@@ -1,5 +1,5 @@
 import { ownerRequestId } from "../request-owner.ts";
-import { HostUpdateBusyError } from "../shared/host-update.ts";
+import { HostUpdateBusyError, waitingForProviderSession } from "../shared/host-update.ts";
 import type { ChatProjection, ChatRuntimeRequest } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { ChatProviderSession, InputReceipt } from "../shared/settings.ts";
@@ -78,23 +78,40 @@ export function canRetainUpdateInput(
 export const updateSendUnconfirmed =
   "Message saved. Backend delivery is unconfirmed. Tot did not resend it.";
 
+export class ProviderSessionUpdatePending extends HostUpdateBusyError {
+  readonly threadId: string;
+  readonly runId: string;
+
+  constructor(threadId: string, runId: string) {
+    super(waitingForProviderSession);
+    this.threadId = threadId;
+    this.runId = runId;
+  }
+}
+
 /** A shutdown may continue only work the native runtime can durably recover. */
 export function updatePauseRuns(
   store: Store,
   projections: ChatProjection[],
   config: ChatMethods["server.getConfig"]["output"],
 ) {
-  if (!config.environment.capabilities.threadRestartContinuation)
-    throw new HostUpdateBusyError(
-      "This backend needs an idle update before it supports safe continuation.",
-    );
-  const runs: UpdatePause["runs"] = [];
-  for (const projection of projections) {
-    const { thread } = projection;
-    const live = projection.runs.filter((run) =>
+  const active = projections.map(projection => ({
+    projection,
+    live: projection.runs.filter(run =>
       ["running", "waiting", "preparing", "starting", "queued"].includes(run.status),
-    );
-    if (!live.length) continue;
+    ),
+  })).filter(({ live }) => live.length > 0);
+  for (const { projection } of active) {
+    const decision = projection.runtimeRequests.find(blockingUpdateDecision);
+    if (decision) throw updateDecisionError(projection, config.environment.environmentId, decision);
+  }
+  const runs: UpdatePause["runs"] = [];
+  for (const { projection, live } of active) {
+    const { thread } = projection;
+    if (!config.environment.capabilities.threadRestartContinuation)
+      throw new HostUpdateBusyError(
+        "This backend needs an idle update before it supports safe continuation.",
+      );
     const override = config.settings.projectSettingsOverrides?.[thread.projectId];
     if (
       (override?.continueThreadsAfterServerUpdate ??
@@ -112,19 +129,32 @@ export function updatePauseRuns(
       throw new HostUpdateBusyError(
         "Waiting for an active thread to reach its hold before updating.",
       );
-    const decision = projection.runtimeRequests.find(blockingUpdateDecision);
-    if (decision) throw updateDecisionError(projection, config.environment.environmentId, decision);
+    const byId = new Map<string, ChatProjection["runs"][number]>(projection.runs.map(run => [run.id, run]));
+    const sources = new Set<string>(live.map(run => run.id));
+    for (const id of sources) {
+      const run = byId.get(id);
+      if (run?.restartContinuationOfRunId) sources.add(run.restartContinuationOfRunId);
+      if (run?.usageLimitContinuationOfRunId) sources.add(run.usageLimitContinuationOfRunId);
+    }
+    for (const id of sources) {
+      if (store.get(`stopped-run:${id}`))
+        throw new HostUpdateBusyError("Waiting for an explicit stop to finish before updating.");
+    }
+    const terminal = new Set<string>(projection.runs.filter(run => !sources.has(run.id) &&
+      ["completed", "failed", "interrupted", "cancelled"].includes(run.status),
+    ).map(run => run.id));
+    const mayBeLive = (runId?: string | null) => !runId || !terminal.has(runId);
     for (const work of store.all("work")) {
       const source = store.get(`work-source:${work.id}`);
       const belongs =
         (source?.environmentId === config.environment.environmentId &&
-          source.threadId === thread.id) ||
+          source.threadId === thread.id && mayBeLive(source.runId ?? work.run_id)) ||
         store
           .get(`workers:${work.id}`, [])
           .some(
             (worker) =>
               worker.environmentId === config.environment.environmentId &&
-              worker.threadId === thread.id,
+              worker.threadId === thread.id && mayBeLive(worker.runId),
           );
       if (!belongs) continue;
       const goal = ownerRequestId(store, work.id);
@@ -142,8 +172,6 @@ export function updatePauseRuns(
         throw new HostUpdateBusyError("Waiting for held work to reach its pause before updating.");
     }
     for (const run of live) {
-      if (store.get(`stopped-run:${run.id}`))
-        throw new HostUpdateBusyError("Waiting for an explicit stop to finish before updating.");
       // Queued runs keep their native queue identity and held state across shutdown.
       if (run.status === "queued") continue;
       const provider = projection.providerThreads.find(
@@ -174,9 +202,7 @@ export function updatePauseRuns(
               turn.status === "running",
           ))
       )
-        throw new HostUpdateBusyError(
-          "Waiting for active work to save a resumable provider session.",
-        );
+        throw new ProviderSessionUpdatePending(thread.id, run.id);
       runs.push({ threadId: thread.id, runId: run.id });
     }
   }

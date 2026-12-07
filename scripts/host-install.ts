@@ -18,7 +18,8 @@ import { constants } from "node:fs";
 import { snapshotDatabase } from "../src/sqlite-snapshot.ts";
 import { stableMigrationBlocker } from "../src/host-update-compatibility.ts";
 import { Store } from "../src/store.ts";
-import { TotChatRuntime } from "../src/chat/runtime.ts";
+import { observeProviderSessionUpdateWait, TotChatRuntime } from "../src/chat/runtime.ts";
+import { ProviderSessionUpdatePending } from "../src/chat/update-pause.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
 import { recordHostUpdateDecision } from "../src/chat/update-decision.ts";
 import type { HostAppUpdateState } from "../src/host-app-update.ts";
@@ -261,6 +262,14 @@ export async function installHost(
     version: receipt?.version ?? "unknown",
     deferred: { version: metadata.version, reason },
   });
+  const providerSessionWait = (error: ProviderSessionUpdatePending): HostInstallResult => {
+    console.warn(`Update waiting on thread ${error.threadId}, run ${error.runId}.`);
+    return {
+      origin,
+      version: receipt?.version ?? "unknown",
+      deferred: { version: metadata.version, reason: error.message, retry: "provider-session" },
+    };
+  };
   if (currentState === "active") {
     const response = await fetch(`${origin}/api/machines?identity=1`, {
       redirect: "error",
@@ -306,6 +315,15 @@ export async function installHost(
         state.projectExecution !== "tot"
       )
         return deferred("Waiting for Tot to finish its current turn.");
+      if (state.projectExecution === "tot") {
+        const live = new Store(dataDir, { readOnly: true });
+        try {
+          const wait = await observeProviderSessionUpdateWait(live, session.environmentId);
+          if (wait) return providerSessionWait(wait);
+        } finally {
+          live.close();
+        }
+      }
     }
   } else {
     if (receipt?.instanceId)
@@ -638,6 +656,7 @@ export async function installHost(
       );
     }
     if (error instanceof HostUpdateBusyError && previousInstance && originalUnit) {
+      if (error instanceof ProviderSessionUpdatePending) return providerSessionWait(error);
       if (error.decision && updateAttempt?.phase === "installing" &&
           updateAttempt.version === metadata.version &&
           (!updateAttempt.sourceCommit || updateAttempt.sourceCommit === metadata.sourceCommit))

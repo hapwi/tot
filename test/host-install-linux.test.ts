@@ -10,6 +10,7 @@ import { Store } from "../src/store.ts";
 import { serviceStop as realServiceStop } from "../src/host-service.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { HostUpdateBusyError } from "../src/shared/host-update.ts";
+import { ProviderSessionUpdatePending } from "../src/chat/update-pause.ts";
 
 test("Linux host updates defer busy turns, recheck after stopping intake, and restore failed installs", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "tot-host-rollback-"));
@@ -81,6 +82,7 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   let hostState = "active";
   let activeRunId: string | null = "busy-run";
   let controlled = false;
+  let providerSessionPending = false;
   let statusInstance = identity.instanceId;
   let boundaryStatus = 200;
   const services = {
@@ -135,7 +137,9 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
       throw new Error("Native install failed before creating its unit");
     }
   }
-  Reflect.set(globalThis, "__totHostFixture", { home, services, Runtime });
+  const observeProviderSessionUpdateWait = async () => providerSessionPending
+    ? new ProviderSessionUpdatePending("worker-thread", "starting-run") : undefined;
+  Reflect.set(globalThis, "__totHostFixture", { home, services, Runtime, observeProviderSessionUpdateWait });
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.includes("/scripts/host-install.ts")) {
@@ -151,7 +155,7 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
           );
         if (specifier.endsWith("/chat/runtime.ts"))
           return next(
-            "data:text/javascript,export const TotChatRuntime=globalThis.__totHostFixture.Runtime",
+            "data:text/javascript,export const {Runtime:TotChatRuntime,observeProviderSessionUpdateWait}=globalThis.__totHostFixture",
             context,
           );
       }
@@ -279,6 +283,16 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   activeRunId = "busy-owned-run";
   hostState = "active";
   refuseBoundary = false;
+  providerSessionPending = true;
+  const callsBeforeWait = calls.length;
+  const waiting = await installHost(bundle);
+  assert.deepEqual(waiting.deferred, {
+    version: "0.4.0-alpha.10",
+    reason: "Waiting for active work to save a resumable provider session.",
+    retry: "provider-session",
+  });
+  assert.equal(calls.length, callsBeforeWait, "the waiting updater must leave intake and the backend running");
+  providerSessionPending = false;
   await assert.rejects(installHost(bundle), /Native install failed/);
   const paused = new Store(dataDir);
   assert.equal(

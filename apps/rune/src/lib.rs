@@ -32,7 +32,7 @@ mod work_area_record;
 mod work_area_simulator;
 mod work_area_view;
 pub use host::Connection;
-pub use desktop_surfaces::hosting::start_host_update_controller;
+pub use desktop_surfaces::hosting::{start_host_update_controller, HostUpdateInstallError};
 /// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
