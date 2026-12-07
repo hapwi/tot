@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.3.1
+
 - Agent messages have their inset bubbles again and stay left-aligned with their sender in desktop and iPhone chats.
 - Realtime Live Voice shows each spoken caption once on iPhone and desktop. On iPhone, captions are centered and long transcripts scroll in one place.
 
