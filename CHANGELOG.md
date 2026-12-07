@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.7.0
+## 2.7.0 - 2026-12-07
 
 - Paired iPhones can open the details of a worker's activity, including the available command output.
 - Project workers receive the actual assignment without repeated standing instructions. Explicit Patcher and Ship commands point workers straight to the pinned skill. Workers can use a project board to spot overlapping files without sending coordination messages.
@@ -16,6 +16,10 @@ Candidate: 2.7.0
 - Project workers receive shorter Hap Mode dispatches. Recent Codex runtimes no longer receive a duplicate copy of the app instructions after context compaction.
 
 - Long project and worker conversations load a smaller recent window and keep receiving replies without repeatedly reloading history. Older messages remain available when you scroll back.
+
+<!--
+Verified private Stable release 472798273, source 578cb7028b632ad356b8e8ebf46e230b0b76df2d, 12 assets.
+-->
 
 ## 2.6.0 - 2026-12-07
 
