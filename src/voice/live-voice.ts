@@ -815,6 +815,7 @@ export class VoiceCall {
           speech.turn && !speech.turn.silenced && this.active ? speech.turn : null;
         if (toolTurn) {
           toolTurn.delivery = { type: "tool" };
+          toolTurn.answeredAt = null;
           this.clearSpeech();
           void this.runVoiceTools(toolTurn, speech.toolCalls);
           this.queueAdvance();
@@ -912,11 +913,12 @@ export class VoiceCall {
     const cue = route.kind === "direct_reply" ? route.answer : null;
     const lookup: Turn["lookup"] = route.kind === "open_tasks" ? "tasks"
       : route.kind === "main_chat" ? route.lookup : null;
+    const immediateConversation = route.kind === "voice_agent" && this.active;
     const turn: Turn = {
       id: `voice-${randomUUID()}`,
       text,
       route,
-      delivery: { type: "sending" },
+      delivery: immediateConversation ? { type: "conversation" } : { type: "sending" },
       handledUnits: new Set(),
       handledToolCalls: new Set(),
       delegated: false,
@@ -941,7 +943,8 @@ export class VoiceCall {
     this.recentTurns.push(turn);
     if (this.recentTurns.length > CALL_CONTEXT_TURNS) this.recentTurns.shift();
     this.resetIdle();
-    // Route finalized input in spoken order, independently of the playback queue.
+    if (immediateConversation) return;
+    // Route finalized host/Main input in spoken order, independently of the playback queue.
     this.submissions = this.submissions.then(() => {
       if (!turn.lookup || this.active) return this.deliver(turn);
     });
