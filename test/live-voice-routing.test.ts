@@ -56,6 +56,7 @@ async function openFixture(options: {
   searchWeb?: VoiceChat["searchWeb"];
   releaseNotes?: VoiceChat["releaseNotes"];
   shippedUpdate?: VoiceChat["shippedUpdate"];
+  recognizesReleaseProject?: VoiceChat["recognizesReleaseProject"];
   listProjects?: VoiceChat["listProjects"];
   projectRequest?: VoiceChat["projectRequest"];
   projectDelegate?: VoiceChat["projectDelegate"];
@@ -93,6 +94,7 @@ async function openFixture(options: {
       version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime."
         : version === "latest" ? "Tot 2.5.1, from its published GitHub release notes. Live Voice keeps tool context." : null),
     shippedUpdate: options.shippedUpdate,
+    recognizesReleaseProject: options.recognizesReleaseProject,
     searchWeb: options.searchWeb,
     listProjects: options.listProjects,
     projectRequest: options.projectRequest,
@@ -226,6 +228,7 @@ test("shipped-update corrections and project switches stay on one read path", as
     const f = await openFixture({
       desktop,
       runningWork() { assert.fail("A release lookup must not ask what work is running."); },
+      recognizesReleaseProject: (name) => /^(?:tot|nicolette)$/i.test(name),
       async shippedUpdate(project) {
         lookups.push(project);
         active = project ?? active;
@@ -238,6 +241,7 @@ test("shipped-update corrections and project switches stay on one read path", as
       ["No, what was the latest thing that was shipped?", undefined, /Thread replay stays live/],
       ["What about Nicolette?", "Nicolette", /Admin V2 shows payment status/],
       ["What's the latest update for Tot?", "Tot", /Thread replay stays live/],
+      ["Nicolette.", "Nicolette", /Admin V2 shows payment status/],
     ] as const;
     for (const [i, [question, project, expected]] of asks.entries()) {
       const id = `shipped-${i}`;
@@ -253,7 +257,7 @@ test("shipped-update corrections and project switches stay on one read path", as
       f.send({ type: "response.done", response: { id, status: "completed", metadata } });
       await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, id);
     }
-    assert.equal(lookups.length, 4);
+    assert.equal(lookups.length, asks.length);
     assert.deepEqual(f.submits, []);
   }
 });

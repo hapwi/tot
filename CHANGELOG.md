@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice understands familiar project names like “Nicolette” for numbered checkouts, uses that name back during the call, and asks when more than one project matches.
+
 - Live Voice checks what shipped in the project you named, reads the changes without asking again, and distinguishes published releases from merged PRs.
 - Worker activity keeps the last available command output when the provider finishes without a final output snapshot.
 - Project workers receive shorter Hap Mode dispatches. Recent Codex runtimes no longer receive a duplicate copy of the app instructions after context compaction.

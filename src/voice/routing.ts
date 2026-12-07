@@ -131,8 +131,9 @@ export function routeVoiceTurn(
       /^what (?:actually )?(?:shipped|was shipped|got shipped)(?: (?:in|on|for) (.+))?$/iu.exec(request);
     if (named) return { kind: "shipped_update", projectName: named[1] };
     if (options.followingShippedUpdate) {
-      const project = /^(?:what about|how about) (?:(?:in|for) )?(.+)$/iu.exec(question)?.[1];
-      if (project && (options.recognizesReleaseProject?.(project) ?? true))
+      const switchProject = /^(?:what about|how about) (?:(?:in|for) )?(.+)$/iu.exec(question)?.[1];
+      const project = switchProject ?? question;
+      if (options.recognizesReleaseProject?.(project) ?? Boolean(switchProject))
         return { kind: "shipped_update", projectName: project };
     }
   }
