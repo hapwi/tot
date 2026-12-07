@@ -2,17 +2,8 @@
 
 ## Unreleased
 
-Candidate: 2.1.3
-
-### Main and Live Voice
-
-- Main can save a preference you give while it’s replying and find the saved preference even when older notes match. Live Voice can ask Main for your saved weather city.
-
 ### Desktop
 
-- Main chat history, catalog, and worker-activity requests now negotiate gzip compression, cutting slow-link payload size and load time.
-- Cold project opens reuse an initial SSE history snapshot without issuing a duplicate HTTP read, silent SSE drops recover on a 65-second read timeout instead of a 10-minute total timeout, and transient worker or Main timeouts retry automatically in place.
-- Worker threads start loading summarized activity immediately after the first message page lands, retain cached activity segments on warm revisits, preserve scroll position when loading earlier activity, and request `runLimit: 1` for worker-progress pages.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
@@ -22,11 +13,6 @@ Candidate: 2.1.3
 
 ### iPhone development build
 
-- Fixed iPhone repeatedly showing "Updating your Tot host" in Main chat while connected by ignoring superseded active host-update records, clearing persisted update receipts as soon as updates settle, and keeping connected background download, pause, and routine resume states out of the updating banner.
-- Fixed Main chat showing Jump to latest while already at the newest message when floating dock cards extend above the reserved slot or UIKit and SwiftUI safe-area insets differ.
-- Composer photos now show an immediate local thumbnail preview while JPEG compression and upload run in the background, with preserved upload bytes, errors, cancellation, and one-tap retries.
-- Worker threads now open messages-first (`view=worker-progress&detail=messages`) with deferred safe activity interleaving and on-demand activity details instead of collapsing 50 raw tool items into a blank screen; project chats request `view=messages` for HTTP and SSE, skip duplicate cold-open fetches, reuse verified same-session cache on worker revisits, flush idle WebSocket pools on pause, and refresh activity directly on foreground return when the conversation revision is unchanged.
-- User-writable Main, project, and persona chats show verified agent sender names and icons (or "Unknown agent" when unverified) on the left while keeping only your messages on the right. Read-only worker threads keep agent-origin messages on the right with their verified sender headers and worker replies on the left.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
@@ -86,6 +72,28 @@ Candidate: 2.1.3
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.3 - 2026-12-07
+
+### Main and Live Voice
+
+- Main can save and recall preferences more reliably. Live Voice can ask Main for your saved weather city.
+
+### Desktop
+
+- Main chat and worker activity load more efficiently on slow connections. Cold project opens avoid duplicate history requests, and interrupted connections recover sooner.
+- Worker history loads messages and activity sooner, retains cached activity, and preserves scroll position when loading earlier messages.
+
+### iPhone development source
+
+- Fixed a stale host-update banner and a Jump to latest button appearing at the newest message.
+- Composer photos show a local preview while upload preparation runs. Worker history opens messages first, and chats show verified agent sender names and icons.
+
+The desktop packages do not update the separate iPhone development app.
+
+<!--
+Verified private Stable release 471900124, source 186e3fd5c65677712f25c137cd77a37c5d2d12f8, 12 assets.
+-->
 
 ## 2.1.2 - 2026-12-07
 
