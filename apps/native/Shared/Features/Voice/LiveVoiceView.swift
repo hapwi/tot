@@ -391,8 +391,8 @@ private struct LiveVoiceStatus: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 18, paused: reduceMotion || voice.phase.ending)) { frame in
-                    signal(at: frame.date.timeIntervalSinceReferenceDate)
+                TimelineView(.animation(minimumInterval: 1.0 / (reduceMotion ? 12 : 30), paused: voice.phase.ending)) { _ in
+                    signal()
                 }
             }
         }
@@ -402,28 +402,19 @@ private struct LiveVoiceStatus: View {
         .accessibilityIdentifier("tot.voice.status")
     }
 
-    private func signal(at time: TimeInterval) -> some View {
-        let output = voice.signalLevel(input: false)
-        let speaking = output > 0.025 || voice.phase == .speaking || voice.phase == .announcing
-        let receiving = !speaking && (voice.phase == .listening || voice.phase == .hearing)
-        let busy = !speaking && (voice.phase == .connecting || voice.phase == .thinking)
-        let level = speaking ? output : voice.signalLevel(input: true)
-        let silent = (receiving && voice.muted) || voice.phase.ending
-        let meter = silent ? 0 : (receiving || speaking) ? level : 0
+    private func signal() -> some View {
+        let output = voice.phase.ending ? 0 : voice.signalLevel(input: false)
+        let input = voice.phase.ending || voice.muted ? 0 : voice.signalLevel(input: true)
+        let level = max(input, output)
         let height: CGFloat = 28
         let resting: CGFloat = 3
-        let tint = speaking ? Color(hex: 0x22D3EE) : theme.foreground
+        let tint = output > input ? Color(hex: 0x22D3EE) : theme.foreground
         return HStack(spacing: 4) {
             ForEach(0..<13) { index in
-                let distance = Double(abs(index - 6))
-                let center = 1 - distance * 0.12
-                let phaseOffset = (compact ? distance : Double(index)) * 0.85
-                let pulse = reduceMotion ? 0.65 : 0.63 + 0.37 * sin(time * 9 - phaseOffset)
-                let idle = 0.12 + center * 0.16
-                let amplitude = silent ? 0 : busy ? 0.42 * pulse : max(idle, meter * pulse) * center
-                Capsule().fill(tint.opacity(silent ? 0.26 : 0.78))
+                let weight = 1 - Double(abs(index - 6)) * 0.12
+                Capsule().fill(tint.opacity(0.26 + 0.52 * level))
                     .frame(width: compact ? 4 : resting,
-                           height: resting + (height - resting) * amplitude)
+                           height: resting + (height - resting) * level * weight)
             }
         }
         .frame(height: height)

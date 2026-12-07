@@ -4,6 +4,7 @@
 
 - Follow-up lookups in Realtime Live Voice can answer sooner. Tot skips routine filler, gives brief updates for slow lookups, and can still speak the answer after you interrupt an update.
 - On desktop, Realtime Live Voice keeps listening for the end of your turn while it filters out its own playback.
+- The iPhone Live Voice waveform smoothly follows microphone and reply audio, and rests when both are quiet.
 
 ## 2.3.1 - 2026-12-07
 
