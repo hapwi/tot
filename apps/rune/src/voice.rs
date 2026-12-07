@@ -439,7 +439,6 @@ struct Audio {
     output_rate: u32,
     to_output: Resampler,
     muted: Arc<AtomicBool>,
-    live_turns: Arc<AtomicBool>,
     levels: Arc<AudioLevels>,
     barge: Arc<AtomicU8>,
     last_played: Arc<AtomicU64>,
@@ -525,7 +524,6 @@ impl Audio {
         let system = cpal::default_host();
 
         let muted = Arc::new(AtomicBool::new(false));
-        let live_turns = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(Mutex::new(None));
         let clock = Instant::now();
         let last_played = Arc::new(AtomicU64::new(0));
@@ -540,7 +538,6 @@ impl Audio {
                 pending: Vec::with_capacity(FRAME * 2),
                 frames: frames_tx,
                 muted: muted.clone(),
-                live_turns: live_turns.clone(),
                 levels: levels.clone(),
                 last_played: last_played.clone(),
                 clock,
@@ -590,7 +587,6 @@ impl Audio {
             output_rate: output_config.sample_rate(),
             to_output: Resampler::new(RATE, output_config.sample_rate()),
             muted,
-            live_turns,
             levels,
             barge,
             last_played,
@@ -643,7 +639,6 @@ struct Capture {
     pending: Vec<i16>,
     frames: Sender<Vec<i16>>,
     muted: Arc<AtomicBool>,
-    live_turns: Arc<AtomicBool>,
     levels: Arc<AudioLevels>,
     last_played: Arc<AtomicU64>,
     clock: Instant,
@@ -704,15 +699,11 @@ impl Capture {
             self.preroll.drain(..excess);
             let far = f32::from_bits(self.levels.far.load(Ordering::Relaxed));
             if !self.detector.observe(pcm, far) {
-                // GPT-Live needs a running audio clock even while withholding speaker echo.
-                self.pending.fill(0);
+                // The provider still needs elapsed audio time to detect the end of speech.
                 self.rumble.delay = [0.; 2];
-                if self.live_turns.load(Ordering::Relaxed) {
-                    self.pending.resize(self.pending.len() + out.len(), 0);
-                    self.send_frames();
-                } else {
-                    self.pending.clear();
-                }
+                self.pending.fill(0);
+                self.pending.resize(self.pending.len() + out.len(), 0);
+                self.send_frames();
                 return;
             }
             self.detector.reset();
@@ -1033,7 +1024,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                 let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
                 if event["type"] == "turns" {
                     live_turns = event["owner"] == "live";
-                    audio.live_turns.store(live_turns, Ordering::Relaxed);
                 }
                 if event["type"] == "mic" {
                     if ending.is_none() { audio.capture(event["on"] != false)?; }
@@ -1200,7 +1190,6 @@ mod tests {
             pending: Vec::new(),
             frames: frames_tx,
             muted: Arc::new(AtomicBool::new(false)),
-            live_turns: Arc::new(AtomicBool::new(false)),
             levels: levels.clone(),
             last_played: last_played.clone(),
             clock,
@@ -1217,21 +1206,15 @@ mod tests {
             levels.far.store(0.2_f32.to_bits(), Ordering::Relaxed);
             last.store((clock.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
         };
-        // Tot speaking, the microphone hearing only its echo: nothing reaches the host.
-        for _ in 0..100 {
-            playing(&levels, &last_played);
-            capture.push(&mut block(0.02, &mut noise));
-        }
-        assert_eq!(frames.try_iter().count(), 0);
-        assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
-        capture.live_turns.store(true, Ordering::Relaxed);
         for _ in 0..100 {
             playing(&levels, &last_played);
             capture.push(&mut block(0.02, &mut noise));
         }
         let held: Vec<_> = frames.try_iter().collect();
-        assert_eq!(held.len(), 50, "one second of capture advances the provider clock one second");
-        assert!(held.iter().flatten().all(|&sample| sample == 0), "speaker bleed never reaches GPT-Live");
+        let sent_ms = held.len() * FRAME * 1000 / RATE as usize;
+        assert!((980..=1000).contains(&sent_ms), "the provider receives {sent_ms} ms of silence after 1 s of capture");
+        assert!(held.iter().flatten().all(|&sample| sample == 0));
+        assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
         // The caller talks over Tot.
         let mut blocks = 0;
         while barge.load(Ordering::Relaxed) == BARGE_IDLE {
@@ -1265,7 +1248,6 @@ mod tests {
             pending: vec![4000; FRAME / 2],
             frames: frames_tx,
             muted: Arc::new(AtomicBool::new(true)),
-            live_turns: Arc::new(AtomicBool::new(true)),
             levels: levels.clone(), last_played: last_played.clone(), clock,
             barge: barge.clone(), detector: BargeIn::new(),
             preroll: VecDeque::from(vec![4000; PREROLL]),
@@ -1289,7 +1271,7 @@ mod tests {
         let (frames_tx, frames) = channel();
         let mut capture = Capture {
             resampler: Resampler::new(48_000, RATE), pending: Vec::new(), frames: frames_tx,
-            muted: Arc::new(AtomicBool::new(false)), live_turns: Arc::new(AtomicBool::new(true)),
+            muted: Arc::new(AtomicBool::new(false)),
             levels: Arc::new(AudioLevels::default()), last_played: Arc::new(AtomicU64::new(0)),
             clock: Instant::now(), barge: Arc::new(AtomicU8::new(BARGE_IDLE)),
             detector: BargeIn::new(), preroll: VecDeque::new(), rumble: RumbleFilter::new(),
