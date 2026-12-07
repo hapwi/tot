@@ -18,6 +18,7 @@ import {
   type VoiceState,
 } from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
+import { backchannel, bargeWords, matchesPlayback, normalized, spokenInput } from "./spoken-input.ts";
 import { isProjectInventoryQuestion, spokenMainRequest } from "./project-request.ts";
 import { clockContext, clockQuestion, hostTimeZone } from "./clock.ts";
 import { LiveVoiceUsage } from "./usage.ts";
@@ -212,19 +213,10 @@ export type TranscriptGroup = {
   delegation?: string;
 };
 
-const BACKCHANNEL =
-  /^(?:m{2,}|m+-?h+m+|m+ ?h+m+|uh-?huh|okay|ok|sure|right|yeah|yep|yes|got it|i see|go on|go ahead|alright|all right|mhm|i'm listening|take your time|no rush|hmm+)$/;
-/** A short acknowledgement while the caller is mid-thought, not an answer that ends their turn. */
-export function backchannel(text: string) {
-  const words = text.toLowerCase().replace(/[’‘]/g, "'").replace(/[,.!?…]/g, " ").replace(/\s+/g, " ").trim();
-  return !words || (words.split(" ").length <= 3 && BACKCHANNEL.test(words));
-}
-
 /** Transcript timings are approximate; an answer can start this much before the caller's end. */
 const OVERLAP_TOLERANCE_MS = 100;
-const nonSpeech = /(?:\[|\()(?:sigh(?:s|ing)?|coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)(?:\]|\))/giu;
 const joinFragments = (fragments: Fragment[]) =>
-  fragments.map((fragment) => fragment.text).join("").replace(nonSpeech, " ").replace(/\s+/g, " ").trim();
+  spokenInput(fragments.map((fragment) => fragment.text).join("")).replace(/\s+/g, " ").trim();
 // Acknowledging a lookup does not answer the question or finish the caller's turn.
 const lookupPreamble = (text: string) =>
   /^(?:sure |okay )?(?:i'll (?:take a look|check|look into (?:it|that))|let me (?:check|take a look)|one moment|checking)$/u.test(normalized(text));
@@ -541,8 +533,6 @@ function upstreamFailure(status: number | undefined) {
 }
 
 const unitKey = (unit: string) => unit.toLowerCase().replace(/[.!?…]+$/u, "").trim();
-const normalized = (text: string) =>
-  text.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
 
 export class LiveVoiceCall {
   private interrupted = false;
@@ -885,14 +875,17 @@ export class LiveVoiceCall {
         if (typeof event.delta !== "string" || up.mode !== "full") break;
         const start = typeof event.start_ms === "number" ? event.start_ms : now - up.startedAt;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
-        const spoken = event.delta.replace(nonSpeech, " ");
+        const spoken = spokenInput(event.delta);
         if (!spoken.trim()) break;
         const heard = normalized(spoken);
         const overlapping = now < this.playback.until;
-        const echoed = heard &&
-          ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
-        if (echoed && (overlapping || (this.stoppedAt !== null && now - this.stoppedAt < 300))) break;
-        if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
+        const playbackStart = this.playback.from - up.startedAt;
+        const playbackEnd = this.playback.until - up.startedAt;
+        const recordedDuringPlayback = this.playback.until > 0 && start < playbackEnd &&
+          (start >= playbackStart || end > playbackStart);
+        if (matchesPlayback(heard, this.recentTot) &&
+            (overlapping || recordedDuringPlayback || (this.stoppedAt !== null && now - this.stoppedAt < 300))) break;
+        if (!this.transcript.addCaller(spoken, start, end, eventId, now)) break;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
         this.captionSpeaker = "you";
@@ -900,11 +893,10 @@ export class LiveVoiceCall {
           const question = this.transcript.open;
           this.hostReadAwaited = this.isHostRead(question) ? normalized(question) : null;
           // Arrival order alone would let a late caption cut off its own answer.
-          const playbackStart = this.playback.from - up.startedAt;
           if (overlapping && typeof event.start_ms === "number" &&
-              start >= playbackStart && start < this.playback.until - up.startedAt) {
+              start >= playbackStart && start < playbackEnd) {
             const words = normalized(this.transcript.callerSince(playbackStart));
-            if (!backchannel(words) && (words.includes(" ") || /^(?:stop|wait)$/.test(words))) this.stop(true);
+            if (bargeWords(words)) this.stop(true);
           }
         }
         this.resetIdle();
