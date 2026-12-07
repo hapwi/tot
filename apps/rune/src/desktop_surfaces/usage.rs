@@ -6,7 +6,7 @@ use super::DesktopSurfacesState;
 use super::models::{UsageAccount, UsageNotice};
 use super::ui::{
     BADGE, BODY, LABEL, META, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
-    secondary_button, txt, well_box,
+    inset_control, secondary_button, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use rune::{Cursor, El, Icon, Key, Phase, ScrollSpec, col, el, icon, row};
@@ -174,6 +174,28 @@ pub fn usage_view<S: 'static>(
     let margin = if narrow { 14. } else { 24. };
     let can_manage = s.client.scopes().can_manage_limits;
     let refreshing = s.usage_load.is_pending() || s.usage_action.is_pending();
+    let refresh_disabled = !can_manage || (s.usage_action.is_pending() && !s.can_queue_usage_refresh());
+    let refresh = inset_control(
+        el().key("usage-refresh").size(34., 34.).center().radius(7.).continuous_corners(),
+        false,
+        refresh_disabled,
+        c,
+    )
+    .role("button")
+    .label("Refresh provider limits")
+    .help("Refresh provider limits")
+    .focusable(true)
+    .disabled(refresh_disabled)
+    .cursor(if refresh_disabled { Cursor::Default } else { Cursor::Pointer })
+    .child(icon(&crate::hugeicons::REFRESH, 15.).color(if refresh_disabled { c.muted } else { c.text }))
+    .on_press(move |root: &mut S| write(root).trigger_usage_refresh(true));
+    let controls = row().padding(3.).gap(3.).items_center()
+        .child(secondary_button("usage-providers".into(), "Providers", s.usage_selector_open,
+            !can_manage || s.usage.is_none(), c, move |root: &mut S| {
+                let state = write(root);
+                state.usage_selector_open = !state.usage_selector_open;
+            }))
+        .child(refresh);
 
     let header = row()
         .key("usage-header")
@@ -186,29 +208,7 @@ pub fn usage_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(txt("Usage", PAGE_TITLE, c.text))
         .child(el().grow(1.))
-        .child(secondary_button("usage-providers".into(), "Providers", s.usage_selector_open,
-            !can_manage || s.usage.is_none(), c, move |root: &mut S| {
-                let state = write(root);
-                state.usage_selector_open = !state.usage_selector_open;
-            }))
-        .child(secondary_button(
-            "usage-refresh".into(),
-            if refreshing { "Refreshing…" } else { "Refresh" },
-            false,
-            !can_manage || refreshing,
-            c,
-            move |root: &mut S| write(root).trigger_usage_refresh(),
-        ))
-        .child(secondary_button(
-            "usage-close".into(),
-            "Done",
-            false,
-            false,
-            c,
-            move |root: &mut S| {
-                write(root).close();
-            },
-        ));
+        .child(well_box(controls, c, 10.));
 
     let mut content = col()
         .w_full()
@@ -310,7 +310,7 @@ pub fn usage_view<S: 'static>(
                 if !snapshot.accounts.is_empty() && snapshot.accounts.iter().all(|a| s.usage_hidden.contains(&a.provider)) {
                     content = content.child(txt("Choose a provider to see its usage.", BODY, c.secondary));
                 }
-                if snapshot.accounts.is_empty() {
+                if snapshot.accounts.is_empty() && snapshot.notices.is_empty() {
                     content = content.child(card_box(
                         col()
                             .w_full()
@@ -412,8 +412,9 @@ fn usage_account_card<S: 'static>(
         identity = identity.child(txt(plan, META, c.secondary).w_full().wrap());
     }
     header = header.child(identity);
-    if account.stale {
-        header = header.child(badge_pill("Stale", c.paused_bg, c.paused));
+    let last_known = account.stale || s.usage_read_failed;
+    if last_known {
+        header = header.child(badge_pill("Last known", c.paused_bg, c.paused));
     }
 
     let mut card = col()
@@ -426,7 +427,17 @@ fn usage_account_card<S: 'static>(
     if account.windows.is_empty() {
         card = card.child(txt("Awaiting fresh usage window reading.", META, c.muted));
     } else {
+        let now = crate::work_area_project::models::now_secs();
         for window in &account.windows {
+            let reset = window.resets_at.as_deref().filter(|at| at.is_ascii())
+                .and_then(crate::work_area_project::models::parse_timestamp)
+                .map(|epoch| epoch - now);
+            if reset.is_some_and(|left| left <= 0) {
+                card = card.child(col().w_full().gap(5.)
+                    .child(txt(&window.label, LABEL, c.text).wrap())
+                    .child(txt("Waiting for a post-reset reading", META, c.muted)));
+                continue;
+            }
             let pct = window.used_percent.clamp(0.0, 100.0);
             let bar_color = if pct >= 90.0 {
                 c.error
@@ -447,14 +458,9 @@ fn usage_account_card<S: 'static>(
                 track = track.child(el().h_full().grow(pct as f32));
             }
             let mut meter = col().w_full().gap(5.).child(label_row).child(well_box(track, c, 5.));
-            if let Some(at) = window.resets_at.as_deref()
-                && at.is_ascii()
-                && let Some(epoch) = crate::work_area_project::models::parse_timestamp(at)
-            {
-                let left = epoch - crate::work_area_project::models::now_secs();
+            if let (Some(at), Some(left)) = (window.resets_at.as_deref(), reset) {
                 let reset = match left {
-                    ..=0 => "Reset due".to_owned(),
-                    1..60 => "Resets in under a minute".into(),
+                    ..60 => "Resets in under a minute".into(),
                     60..3600 => format!("Resets in {}m", left / 60),
                     3600..86400 => format!("Resets in {}h {}m", left / 3600, left % 3600 / 60),
                     _ => format!("Resets in {}d {}h", left / 86400, left % 86400 / 3600),
@@ -466,6 +472,7 @@ fn usage_account_card<S: 'static>(
     }
 
     if let (Some(credits), Some(credit_id)) = (account.credits, account.credit_id.as_ref())
+        && !last_known
         && credits > 0
         && !credit_id.trim().is_empty()
     {

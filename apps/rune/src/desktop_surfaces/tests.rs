@@ -56,7 +56,7 @@ fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
     assert!(read_only.save_preferences(&PreferencesPatch::default()).is_err());
     assert!(read_only.save_owner_name("Alex").is_err());
     assert!(read_only.fetch_usage_limits().is_err());
-    assert!(read_only.refresh_usage_limits().is_err());
+    assert!(read_only.refresh_usage_limits(true).is_err());
     assert!(read_only.redeem_reset_credit("acct-1", "cred-1").is_err());
     assert!(read_only.add_project("/tmp/repo", None).is_err());
     assert!(read_only.delete_project("p1", "Demo").is_err());
@@ -322,7 +322,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
     assert_eq!(limits.accounts.len(), 1);
     assert_eq!(limits.accounts[0].label, "Work Codex");
     assert_eq!(limits.accounts[0].credits, Some(2));
-    client.refresh_usage_limits().unwrap();
+    client.refresh_usage_limits(true).unwrap();
     client.redeem_reset_credit("codex-1", "cred-99").unwrap();
 
     let mem = client.fetch_memory(MemoryViewTab::Current, "", "", 0).unwrap();
@@ -343,6 +343,111 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
         Some("0.4.3")
     );
     assert!(!client.fetch_host_update_policy().unwrap().enabled);
+    fixture.join().unwrap();
+}
+
+#[test]
+fn usage_refreshes_automatically_and_from_the_manual_icon() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let (requests, observed) = std::sync::mpsc::channel();
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let unavailable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let unavailable_on_host = Arc::clone(&unavailable);
+    let fixture = thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut reading = None;
+        while std::time::Instant::now() < deadline {
+            if stopped.try_recv().is_ok() { return; }
+            let Ok((mut socket, _)) = server.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut status = "200 OK";
+            let reply = if first.starts_with("POST /api/usage/refresh ") {
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let fresh = body["fresh"].as_bool().unwrap();
+                requests.send(fresh).unwrap();
+                reading = Some(if fresh { 100 } else { 42 });
+                serde_json::json!({"ok":true})
+            } else if first.starts_with("GET /api/usage/limits ")
+                && unavailable_on_host.load(Ordering::SeqCst)
+            {
+                status = "503 Service Unavailable";
+                serde_json::json!({"error":"Limit snapshot unavailable."})
+            } else if first.starts_with("GET /api/usage/limits ") {
+                match reading {
+                    Some(used) => serde_json::json!({"accounts":[{"id":"antigravity","label":"Antigravity","provider":"antigravity",
+                        "windows":[
+                            {"id":"session","label":"Gemini 5-hour","usedPercent":used},
+                            {"id":"weekly","label":"Gemini Weekly","usedPercent":75,"resetsAt":"2026-01-01T00:00:00Z"}
+                        ]}],"notices":[]}),
+                    None => serde_json::json!({"accounts":[],"notices":[
+                        {"driver":"antigravity","subject":"Antigravity","message":"Limits not reported yet."}
+                    ]}),
+                }
+            } else {
+                status = "404 Not Found";
+                serde_json::json!({})
+            }.to_string();
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+        panic!("Usage fixture did not receive the manual refresh snapshot read");
+    });
+
+    let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
+    let mut surfaces = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.usage_hidden.clear();
+    surfaces.open_usage();
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, false, &Default::default(), 0.)
+        },
+        (900., 700.),
+        Env::new(false, 1.),
+    );
+    let read = |rt: &mut Runtime<HarnessState>, wanted: &str| {
+        for _ in 0..200 {
+            rt.update(|s, _| { s.surfaces.poll(1.); });
+            rt.frame(1. / 60.);
+            if rt.elements().iter().any(|e| e.text.as_deref() == Some(wanted)) { return; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        panic!("Usage did not render {wanted}. Visible text: {text:?}");
+    };
+    assert!(!observed.recv_timeout(Duration::from_secs(2)).unwrap());
+    read(&mut rt, "58% left");
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.focusable && e.label.as_deref() == Some("Refresh provider limits")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Waiting for a post-reset reading")));
+    assert!(!elements.iter().any(|e| matches!(e.text.as_deref(), Some("25% left" | "Done" | "Refresh"))));
+    click_key(&mut rt, "usage-providers");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Show Antigravity")));
+    click_key(&mut rt, "usage-refresh");
+    assert!(observed.recv_timeout(Duration::from_secs(2)).unwrap());
+    read(&mut rt, "0% left");
+    unavailable.store(true, Ordering::SeqCst);
+    rt.update(|s, _| { s.surfaces.request_usage_load(); });
+    read(&mut rt, "Last known");
+    stop.send(()).unwrap();
     fixture.join().unwrap();
 }
 

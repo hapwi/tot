@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
 ### Development and packaging
