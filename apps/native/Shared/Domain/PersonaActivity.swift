@@ -40,6 +40,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
                         ?? (try? Date.ISO8601FormatStyle().parse(value))
                 }
                 let snoozedUntil = parse(until)
+                if kind == "checkout" { return "Waiting for checkout" }
                 if kind == "manual" {
                     return snoozedUntil.map { "Until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Snoozed"
                 }

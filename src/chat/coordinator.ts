@@ -4437,7 +4437,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         assertInvocation();
         if (readStoredResult) {
           if (body.id == null) return reply(202);
-          const value = projectWorkerReport(childProjection, args.taskId);
+          const value = projectWorkerReport(childProjection, args.taskId, this.store, session.environmentId);
           return reply(200, {
             jsonrpc: "2.0", id: body.id,
             result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },

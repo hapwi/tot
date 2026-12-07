@@ -66,6 +66,13 @@ extension ProtocolChecks {
         """.utf8))
         check(idleProject.children(in: [activeWorker], environment: "host").map(\.threadId) == ["worker"])
         check(idleProject.children(in: [activeWorker], environment: "other-host").isEmpty)
+        let checkoutWait = try decoder.decode(PersonaActivity.Worker.self, from: Data("""
+        {"threadId":"checkout","title":"Continue desktop fix","status":"completed",
+         "snooze":{"kind":"checkout","autoResume":true}}
+        """.utf8))
+        check(checkoutWait.isInFlight && !checkoutWait.isWorking)
+        check(checkoutWait.statusLabel == "Snoozed")
+        check(checkoutWait.snooze?.detail == "Waiting for checkout")
 
         func liveAgent(_ thread: String, host: String, projectId: String = "project") throws -> Agent {
             try decoder.decode(Agent.self, from: Data("""

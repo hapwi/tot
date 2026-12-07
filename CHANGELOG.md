@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Workers waiting for a shared checkout stay under Snoozed and continue in the same thread after a verified handback.
 - A host update waits for active work to save its provider session and retries the same update when safe. It no longer reports this wait as a failed install.
 - Worker threads now show readable command text, tool names and targets, and expanded command input, tool payloads, diffs, search results, and provider-exposed thinking summaries across multiple open rows while keeping secret redaction, private-reasoning protection, and fast messages-first loading.
 - Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.
@@ -11,12 +12,14 @@
 
 ### Development and packaging
 
+- New Git writers delegated by project bots use independent worktrees by default and prefer the fetched default branch over unrelated checkout changes.
 - Simplified Tot coordinator, project-bot, and worker instructions with explicit stable/volatile tiers, role-scoped guidance, parallel tool-call batching, and per-turn runtime instruction deduplication on ACP, Cursor, and Muse sessions.
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
 ### iPhone development build
 
+- Team shows workers waiting for a shared checkout under Snoozed.
 - Worker activity rows align with desktop to show action labels, structured command/tool input and output sections, and live detail refreshes while running.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.

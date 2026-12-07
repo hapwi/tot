@@ -3553,6 +3553,7 @@ type ChatRecord209 = {
   restartContinuationOfRunId?: string | null;
   usageLimitContinuationOfRunId?: string | null;
   manualContinuationOfRunId?: string | null;
+  expectedIdleRun?: { runId: string; branch: string | null; worktreePath: string | null };
   resumeQueuedRunIds?: Array<string> | null;
   usageLimitRecoveryRequestId?: string | null;
   deliveryIntent?: "auto" | "steer" | "restart" | null;

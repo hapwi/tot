@@ -17,7 +17,7 @@ const clientRequestId = {
 };
 
 export const projectDelegateDescription =
-  `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git implementation defaults to a worktree at local HEAD. Use worktreeBase for a requested remote branch, local branch or commit. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use shared only for requested shared work or read-only checks. Use a stable clientRequestId. Results return automatically.`;
+  `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the last fetched origin default or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep an existing owner in its workspace. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Results return automatically.`;
 
 const projectWorkerDeliveryGuidance =
   "Follow repository rules and the assigned scope. An investigation is read-only. For an explicitly authorized merge, verify the exact PR, required checks, approvals and holds. Opening or updating a PR does not authorize merging it. Source integration does not authorize release, deployment, installation or restart.";

@@ -1012,7 +1012,8 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
                 {"threadId":"build","title":"Check desktop update channels","status":"running","activeRunId":"run-a","driverKind":"codex","model":"GPT-6.2 Sol"},
                 {"threadId":"pause","title":"Manually paused work","status":"interrupted","paused":true,"driverKind":"codex","model":"GPT-6.2 Sol"},
                 {"threadId":"neon","title":"Tune cold thread opening","status":"failed","driverKind":"antigravity","model":"gemini-4-neon","snooze":{"kind":"usage-limit","autoResume":false,"until":"2026-12-06T13:00:00Z"}},
-                {"threadId":"reset","title":"Check update downloads","status":"failed","driverKind":"codex","model":"GPT-6.2 Sol","snooze":{"kind":"usage-limit","autoResume":true,"until":"2026-12-06T12:30:00Z","resetAt":"2026-12-06T12:30:00Z"}}
+                {"threadId":"reset","title":"Check update downloads","status":"failed","driverKind":"codex","model":"GPT-6.2 Sol","snooze":{"kind":"usage-limit","autoResume":true,"until":"2026-12-06T12:30:00Z","resetAt":"2026-12-06T12:30:00Z"}},
+                {"threadId":"checkout","title":"Continue desktop fix","status":"completed","snooze":{"kind":"checkout","autoResume":true}}
             ])).unwrap();
             s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
                 thread_id: "stopped-neon".into(), title: "Make Tot interactions faster".into(),
@@ -1041,6 +1042,8 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
             }
             let unknown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("snooze-detail/neon")).unwrap();
             assert!(unknown.text.as_deref().unwrap().contains("reset unknown"));
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("snooze-detail/checkout")
+                && e.text.as_deref().is_some_and(|text| text.contains("Waiting for checkout"))));
             assert!(unknown.rect[0] >= 0. && unknown.rect[0] + unknown.rect[2] <= dims.0);
             if let Ok(dir) = std::env::var("TOT_SNOOZE_SNAP_DIR") {
                 let surface = if flight { "flight" } else { "team" };

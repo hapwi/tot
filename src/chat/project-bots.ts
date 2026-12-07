@@ -10,11 +10,12 @@ import { actingFor } from "../acting-for.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import { workerReasoning } from "../shared/reasoning-effort.ts";
+import { checkoutWait } from "./project-checkout-wait.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "For worker activity, use view: activity across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Eligible workers automatically continue at a verified provider reset. Report the observed wait, including when the reset is unknown or no retry is scheduled. Never send a duplicate follow-up or change models without the user’s instruction.",
+    "For worker activity, use view: activity across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Read status here instead of sending a worker a status prompt. Use tot_project_checkout for a confirmed checkout wait and handback. Eligible workers continue at a verified provider reset or checkout handback. Never send a duplicate follow-up or change models without the user’s instruction.",
   inputSchema: { type: "object", properties: { view: { enum: ["activity"] } }, additionalProperties: false },
 };
 
@@ -159,7 +160,10 @@ function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread)
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
   const snooze = !closed && !thread.activeRunId && !thread.pendingRuntimeRequest && !stop && !heldQueueCount
-    ? workerSnooze(thread) : undefined;
+    ? workerSnooze(thread) ?? (nativeStatus === "completed" &&
+        checkoutWait(store, store.get("chat-t3-runtime")?.environmentId, thread)
+          ? { kind: "checkout" as const, autoResume: true } : undefined)
+    : undefined;
   return {
     closed, nativeStatus, attention, paused, heldQueueCount, snooze,
     activeRunId: closed ? null : thread.activeRunId,
@@ -328,12 +332,30 @@ export function projectActivity(
 }
 
 /** Inspect a result already delivered to this project bot without acknowledging it or waking work. */
-export function projectWorkerReport(projection: ChatProjection, taskId: unknown) {
+export function projectWorkerReport(
+  projection: ChatProjection, taskId: unknown, store?: Pick<Store, "get">, environmentId?: string,
+) {
   const task = projection.subagents.find((item) =>
     item.id === taskId && item.origin === "app_owned" &&
     item.threadId === projection.thread.id && item.childThreadId,
   );
   if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
+  const wait = store && environmentId && task.childThreadId &&
+    store.get<import("./project-checkout-wait.ts").CheckoutWait>(
+      `project-checkout-wait:${environmentId}:${task.childThreadId}`,
+    );
+  if (wait && wait.phase !== "accepted" && wait.taskId === task.id &&
+      checkoutWait(store!, environmentId, {
+        id: task.childThreadId!, latestRunId: wait.runId, projectId: projection.thread.projectId,
+        lineage: { parentThreadId: projection.thread.id, relationshipToParent: "subagent",
+          rootThreadId: projection.thread.id },
+      })) {
+    return {
+      taskId: task.id, childThreadId: task.childThreadId, status: "waiting",
+      workState: "waiting_for_resource", resource: "checkout", blockingThreadId: wait.blockingThreadId,
+      latestTurnStatus: task.status, summary: task.result, readOnly: true,
+    };
+  }
   const hasResult = terminalRunStatuses.has(task.status);
   return {
     taskId: task.id,

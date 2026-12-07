@@ -2850,6 +2850,9 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    expectedIdleRun: Schema.optional(Schema.Struct({
+      runId: RunId, branch: Schema.NullOr(Schema.String), worktreePath: Schema.NullOr(Schema.String),
+    })),
     resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart", "steer_or_start"])),

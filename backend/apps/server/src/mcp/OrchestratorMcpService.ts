@@ -2210,7 +2210,8 @@ const make = Effect.gen(function* () {
           : "";
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
         let checkoutBrief = "";
-        const defaultSnapshot = projectBot && input.role === "implementation" && input.isolation === undefined;
+        const defaultSnapshot = projectBot && input.role !== "research" && input.role !== "review" &&
+          input.isolation === undefined;
         if ((defaultSnapshot || worktreeBase || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
             !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
@@ -2251,11 +2252,19 @@ const make = Effect.gen(function* () {
             if (status && !status.isRepo) {
               checkoutBrief = "This is not a Git checkout. Work in the assigned folder and do not run overlapping writers here.";
             } else {
-              const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(Effect.mapError(() =>
-                failure("invalid_request", "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work."),
+              // The registered checkout can be on another worker's branch. A bot explicitly
+              // bound to a worktree still uses that worktree, as do explicitly selected bases.
+              const reference = defaultSnapshot && status?.hasOriginRemote && parent.thread.worktreePath === null
+                ? yield* gitDriver.resolveCommit({ cwd, revision: "refs/remotes/origin/HEAD" }).pipe(
+                    Effect.orElseSucceed(() => null),
+                  )
+                : null;
+              const base = reference ?? (yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+                Effect.mapError(() => failure("invalid_request",
+                  "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work.")),
               ));
               workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-              checkoutBrief = `Worktree base: local HEAD at ${base.commitSha}. Uncommitted edits are not included.`;
+              checkoutBrief = `Worktree base: ${reference ? "last fetched origin default" : "local HEAD"} at ${base.commitSha}. Uncommitted edits are not included.`;
             }
           }
           if (integration) {

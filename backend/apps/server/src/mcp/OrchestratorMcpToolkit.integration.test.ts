@@ -91,6 +91,7 @@ const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({
     statusDetailsLocal: (cwd) => Effect.sync(() => ({
       isRepo: true,
+      hasOriginRemote: execFileSync("git", ["remote"], { cwd, encoding: "utf8" }).split("\n").includes("origin"),
       hasWorkingTreeChanges: Boolean(execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).trim()),
     }) as GitVcsDriver.GitStatusDetails),
     resolveCommit: ({ cwd, revision }) => Effect.sync(() => ({
@@ -4077,7 +4078,7 @@ describe("orchestrator MCP toolkit", () => {
             expect(readFileSync(teamDraft, "utf8")).toBe("Leave the in-progress edit in the registered checkout.");
             rmSync(teamDraft);
             const first = yield* invokeAs(botScope, "delegate_task", {
-              task: "Prepare the predecessor.", mode: "wait", clientRequestId: "prepare-predecessor",
+              task: "Prepare the predecessor.", mode: "wait", isolation: "shared", clientRequestId: "prepare-predecessor",
             });
             const predecessor = yield* decodeDelegateTaskResult(first.structuredContent).pipe(Effect.orDie);
             expect(predecessor.status).toBe("completed");
@@ -4110,6 +4111,65 @@ describe("orchestrator MCP toolkit", () => {
             });
             expect((yield* orchestrator.getThreadProjection(projectBot)).subagents
               .find((task) => task.id === dependent.taskId)?.predecessorTaskId).toBe(predecessor.taskId);
+
+            // An unrelated feature branch and its draft do not become the reference for new writers.
+            execFileSync("git", ["update-ref", "refs/remotes/origin/fixture-release", originHead], { cwd });
+            execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fixture-release"], { cwd });
+            execFileSync("git", ["switch", "-c", "unrelated-feature"], { cwd, stdio: "pipe" });
+            writeFileSync(`${cwd}/unrelated.txt`, "Unrelated committed work.");
+            execFileSync("git", ["add", "unrelated.txt"], { cwd });
+            execFileSync("git", ["commit", "-m", "Unrelated work"], { cwd, stdio: "pipe" });
+            const draft = `${cwd}/leave-draft.txt`;
+            writeFileSync(draft, "Leave this draft.");
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update", commandId: CommandId.make("command:predecessor-bot:root"),
+              threadId: projectBot, worktreePath: null,
+            });
+            const newWriters = yield* Effect.forEach([undefined, "general"] as const, (role, i) =>
+              Effect.gen(function* () {
+                const initiated = yield* invokeAs(botScope, "delegate_task", {
+                  task: `Independent Git writer ${i}.`, role, mode: "async", clientRequestId: `isolated-writer-${i}`,
+                });
+                const child = yield* decodeDelegateTaskResult(initiated.structuredContent).pipe(Effect.orDie);
+                const worker = yield* orchestrator.getThreadProjection(child.childThreadId);
+                expect(worker.runs[0]?.workspacePreparation).toMatchObject({
+                  type: "worktree", baseRef: originHead, startFromOrigin: false,
+                });
+                return child.childThreadId;
+              }), { concurrency: 2 });
+            expect(new Set(newWriters).size).toBe(2);
+            expect(execFileSync("git", ["branch", "--show-current"], { cwd, encoding: "utf8" }).trim()).toBe("unrelated-feature");
+            expect(readFileSync(draft, "utf8")).toBe("Leave this draft.");
+
+            const previous = yield* orchestrator.getThreadProjection(predecessor.childThreadId);
+            const completed = previous.runs.find(run => run.status === "completed")!;
+            const wake = {
+              type: "message.dispatch", commandId: CommandId.make("command:verified-checkout-handback"),
+              threadId: predecessor.childThreadId, senderThreadId: projectBot,
+              messageId: MessageId.make("message:verified-checkout-handback"),
+              expectedIdleRun: { runId: completed.id,
+                branch: previous.thread.branch, worktreePath: previous.thread.worktreePath },
+              text: "Continue after the checkout handback.", attachments: [],
+              dispatchMode: { type: "start_immediately" }, createdBy: "agent", creationSource: "server",
+            } as const;
+            yield* orchestrator.dispatch({
+              type: "thread.snooze", commandId: CommandId.make("command:checkout-writer-manual-snooze"),
+              threadId: predecessor.childThreadId,
+              snoozedUntil: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 })),
+            });
+            expect((yield* Effect.flip(orchestrator.dispatch(wake)))._tag).toBe("OrchestratorProjectRecoveryDeferredError");
+            yield* orchestrator.dispatch({
+              type: "thread.unsnooze", commandId: CommandId.make("command:checkout-writer-manual-wake"),
+              threadId: predecessor.childThreadId,
+            });
+            yield* orchestrator.dispatch(wake);
+            yield* orchestrator.dispatch(wake);
+            const resumed = (yield* orchestrator.getThreadProjection(predecessor.childThreadId)).runs
+              .filter(run => run.userMessageId === wake.messageId);
+            expect(resumed).toHaveLength(1);
+            const ownerTasks = (yield* orchestrator.getThreadProjection(projectBot)).subagents;
+            expect(ownerTasks.find(task => task.id === resumed[0]!.delegatedTaskId)?.runId)
+              .toBe(ownerTasks.find(task => task.id === predecessor.taskId)?.runId);
           }).pipe(Effect.provide(layerTest));
         }),
       ),

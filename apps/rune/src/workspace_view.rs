@@ -1604,6 +1604,9 @@ fn snooze_detail(s: &State, worker: &Worker, project: Option<&str>, c: &Colors) 
         let format_date = |seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok()
             .map(|date| format!("{} {} at {:02}:{:02} UTC", date.month(), date.day(), date.hour(), date.minute()));
         let until = snooze.until.as_deref().and_then(parse);
+        if snooze.kind == "checkout" {
+            return "Waiting for checkout".into();
+        }
         if snooze.kind == "manual" {
             return until.and_then(format_date).map_or_else(|| "Snoozed".into(), |date| format!("Until {date}"));
         }
