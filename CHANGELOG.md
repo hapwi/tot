@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.3.0
+
 - Live Voice ignores more background sounds and speaker echoes without cutting off replies. Realtime waits for your words before starting the next reply.
 - On iPhone and desktop, speaking over Tot in Live Voice cuts off the current reply so you can keep talking.
 - Choose GPT-Live 1.1 or GPT-Realtime 2.1 for your next Live Voice call in Settings → Providers on desktop and iPhone.
