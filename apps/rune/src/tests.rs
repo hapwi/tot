@@ -2656,29 +2656,57 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
 }
 
 #[test]
-fn project_agent_prompts_show_the_sender_and_fold_without_changing_main_chat() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
-    let handoff = json!({
-        "type":"user_message", "itemId":"route-1", "createdBy":"user", "senderLabel":"Tot",
-        "text":"Check the work currently underway.\nReport the outcome with the exact evidence.\nKeep the work local."
-    });
-    let from_tot: crate::transcript::ThreadItem = serde_json::from_value(handoff).unwrap();
-    let from_user: crate::transcript::ThreadItem = serde_json::from_value(json!({
-        "type":"user_message", "itemId":"user-1", "createdBy":"user", "text":"Keep the work local."
-    })).unwrap();
-    s.messages = vec![from_tot.present(true).unwrap(), from_user.present(true).unwrap()];
-    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
-    settle(&mut rt);
-    let elements = rt.elements();
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("entry/route-1/sender") && e.text.as_deref() == Some("Tot")));
-    assert!(find(&rt, "entry/user-1/sender").is_none());
-    assert!(find(&rt, "more/route-1").is_some());
-    press(&mut rt, "more/route-1");
-    assert!(rt.state.expanded_messages.contains("route-1"));
-    rt.update(|s, _| s.page = Page::Main);
-    settle(&mut rt);
-    assert!(find(&rt, "more/route-1").is_none());
+fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() {
+    for page in [Page::Project("project".into()), Page::Main, Page::Persona { id: "editor".into(), thread: None }] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page.clone();
+        let worker = "Checked the assigned workspace and will send the handoff when the panel is ready.";
+        let rows = [
+            json!({"id":"own","role":"user","createdBy":"user","text":"Move the spinner to the top right."}),
+            json!({"id":"reply","role":"assistant","text":"I’ll move it."}),
+            json!({"id":"status","role":"user","createdBy":"agent","text":worker,
+                "senderIdentity":{"kind":"worker","name":"Panel layout worker"}}),
+            json!({"id":"unknown","role":"user","createdBy":"agent","text":"A second check is in progress."}),
+            json!({"id":"legacy","role":"user","senderLabel":"Earlier sender","text":"An older handoff."}),
+        ];
+        s.messages = rows.into_iter().map(|mut row| {
+            if page == Page::Main {
+                return serde_json::from_value(row).unwrap();
+            }
+            row["type"] = if row["role"] == "assistant" { "assistant_message" } else { "user_message" }.into();
+            row["itemId"] = row["id"].take();
+            serde_json::from_value::<transcript::ThreadItem>(row).unwrap().present(matches!(page, Page::Project(_))).unwrap()
+        }).collect();
+        let mut rt = Runtime::new(s, view, (1265., 745.), Env::new(true, 1.));
+        for font in APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+        settle(&mut rt);
+        if let Some(dir) = std::env::var_os("TOT_SENDER_FIXTURE_CAPTURES") {
+            let gpu = rune::Gpu::headless();
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1265, 745);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            let path = std::path::PathBuf::from(dir).join(format!("alignment-{page:?}.png"));
+            rune::render::write_png(&path, 1265, 745, &target.read(&gpu.device)).unwrap();
+        }
+        let elements = rt.elements();
+        let text_rect = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text)).unwrap().rect;
+        let [left, _, width, _] = find(&rt, "entry/status").unwrap();
+        assert!((text_rect("I’ll move it.")[0] - left).abs() <= 1., "{page:?} reply should be leading");
+        assert!(text_rect("Move the spinner to the top right.")[0] > left + width / 2., "{page:?} own message should be trailing");
+        for (id, name, body) in [
+            ("status", "Panel layout worker", worker),
+            ("unknown", "Unknown agent", "A second check is in progress."),
+            ("legacy", "Earlier sender", "An older handoff."),
+        ] {
+            let key = format!("entry/{id}/sender-heading");
+            let heading = elements.iter().find(|el| el.key.as_deref() == Some(&key)).unwrap();
+            assert_eq!(heading.label.as_deref(), Some(format!("Message from {name}").as_str()));
+            assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
+            assert!((text_rect(body)[0] - left).abs() <= 1., "{page:?} {id} body should be leading");
+        }
+        assert!(find(&rt, "entry/own/sender-heading").is_none());
+    }
 }
 
 #[test]

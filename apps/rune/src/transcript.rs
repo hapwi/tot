@@ -14,6 +14,7 @@ pub struct Message {
     pub(crate) delivery: Option<MessageDelivery>,
     #[serde(skip)]
     pub(crate) worker_activity: Option<WorkerActivity>,
+    created_by: Option<String>,
     sender_thread_id: Option<String>,
     sender_label: Option<String>,
     sender_identity: Option<SenderIdentity>,
@@ -63,11 +64,12 @@ pub(crate) enum SenderIdentity {
 
 impl SenderIdentity {
     fn name(&self) -> Option<&str> {
-        match self {
+        let name = match self {
             Self::Main { name } | Self::Worker { name } |
-            Self::ProjectBot { name, .. } | Self::Persona { name, .. } => Some(name),
-            Self::Unknown => None,
-        }
+            Self::ProjectBot { name, .. } | Self::Persona { name, .. } => name.trim(),
+            Self::Unknown => return None,
+        };
+        (!name.is_empty()).then_some(name)
     }
 }
 
@@ -316,7 +318,7 @@ impl ThreadItem {
         let worker_activity = (!project).then(|| WorkerActivity::from_item(&self)).flatten();
         let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
-        let sender_thread_id = self.sender_thread_id;
+        let sender_thread_id = self.sender_thread_id.filter(|id| !id.trim().is_empty());
         let sender_label = self.sender_label.filter(|name| !name.trim().is_empty());
         let role = match self.kind.as_deref()? {
             "assistant_message" => "assistant",
@@ -361,6 +363,7 @@ impl ThreadItem {
             worker_activity,
             queue_status: self.queue_status,
             delivery: None,
+            created_by: self.created_by,
             sender_thread_id,
             sender_label,
             sender_identity: self.sender_identity,
@@ -493,17 +496,27 @@ impl Message {
 
     pub fn is_handoff(&self) -> bool {
         self.role == "agent" ||
-            (self.role == "user" && (self.sender_thread_id.is_some() || self.sender_label.is_some() ||
+            (self.role == "user" && (self.created_by.as_deref() == Some("agent") ||
+                self.sender_thread_id.as_deref().is_some_and(|id| !id.trim().is_empty()) || self.sender_label().is_some() ||
                 self.sender_identity.is_some()))
     }
 
+    pub(crate) fn is_own_message(&self) -> bool {
+        self.role == "user" && !self.is_handoff()
+    }
+
+    fn sender_label(&self) -> Option<&str> {
+        self.sender_label.as_deref().map(str::trim).filter(|name| !name.is_empty())
+    }
+
     pub(crate) fn sender_identity(&self) -> Option<&SenderIdentity> {
-        self.sender_identity.as_ref()
+        self.sender_identity.as_ref().filter(|identity| identity.name().is_some())
     }
 
     pub(crate) fn legacy_project_sender<'a>(&self, project: &'a Channel) -> Option<&'a str> {
-        let id = self.sender_thread_id.as_deref()?;
-        (project.thread_id.as_deref() == Some(id)).then_some(project.name.as_str())
+        let id = self.sender_thread_id.as_deref()?.trim();
+        (!id.is_empty() && project.thread_id.as_deref() == Some(id) && !project.name.trim().is_empty())
+            .then_some(project.name.trim())
     }
 
     fn attributed_reply(&self) -> Option<(&str, &str)> {
@@ -518,7 +531,7 @@ impl Message {
     }
 
     fn execution_note(&self) -> Option<(&str, Value)> {
-        if self.role != "user" || self.is_handoff() { return None; }
+        if !self.is_own_message() { return None; }
         let (visible, note) = self.text.trim().strip_suffix("</tot-act-as>")?.rsplit_once("\n\n<tot-act-as>")?;
         let data = serde_json::from_str::<Value>(note).ok()?;
         (data["invoke"].is_string() || data["available"].is_array() || data["create"] == true)
@@ -563,9 +576,8 @@ impl Message {
             }
             "agent" | "user" if self.is_handoff() => {
                 self.sender_identity.as_ref().and_then(SenderIdentity::name)
-                    .or(self.sender_label.as_deref())
                     .or_else(|| project.and_then(|p| self.legacy_project_sender(p)))
-                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| self.sender_label())
                     .unwrap_or("Unknown agent")
             }
             "user" => {

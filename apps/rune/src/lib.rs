@@ -1589,7 +1589,7 @@ impl State {
         self.older_messages
             .iter()
             .chain(&self.messages)
-            .filter(|m| m.role == "user" && m.text.trim() == text)
+            .filter(|m| m.is_own_message() && m.text.trim() == text)
             .count()
     }
     /// Replaces optimistic outbox entries only once the loaded history actually contains them.
@@ -2396,7 +2396,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.activity.watch_startup(outcome.page.clone(), now);
             let project_echo_visible = s.project_history_live()
                 && s.older_messages.iter().chain(&s.messages).any(|message| {
-                    message.role == "user" && message.delivery_id.as_ref() == Some(&outcome.id)
+                    message.is_own_message() && message.delivery_id.as_ref() == Some(&outcome.id)
                 });
             if outcome.page == s.page && !project_echo_visible {
                 s.load();
@@ -2546,7 +2546,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             return send.at.elapsed() < Duration::from_secs(4);
         }
         s.thread_starting() || (send.run_seen && s.messages.last()
-            .is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)))
+            .is_some_and(|m| m.is_own_message() && m.id.as_ref() == Some(&send.id)))
     });
     let thread_reply_streaming = matches!(s.page, Page::Project(_) | Page::Worker { .. })
         && s.messages.iter().rev().find(|message| message.role == "assistant")

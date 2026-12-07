@@ -1165,7 +1165,7 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
 }
 
 pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&str> {
-    if message.role == "user" && !message.is_handoff() {
+    if message.is_own_message() {
         message.delivery_id.as_deref().or(message.id.as_deref())
     } else {
         message.id.as_deref()
@@ -2807,7 +2807,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
-        let mine = message.role == "user" && !message.is_handoff();
+        let handoff = message.is_handoff();
+        let mine = message.is_own_message();
+        let trailing = mine || in_worker && handoff;
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
@@ -2830,7 +2832,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
         let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
         if !follows_merge { merge_run = None; }
-        let handoff = s.page != Page::Main && message.is_handoff();
         let delivery_unconfirmed = message.delivery.as_ref()
             .is_some_and(|receipt| receipt.phase == crate::host::SendPhase::Unconfirmed);
         let build_entry = || {
@@ -2844,11 +2845,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else if continues_project_reply {
                 item = item.mt(-8.);
             }
-            if mine || handoff {
+            if trailing {
                 item = item.items_end();
-                if handoff {
-                    item = item.child(handoff_sender(s, message, speaker, project, &entry, bubble_width, &c));
-                }
+            }
+            if handoff {
+                let width = if trailing { bubble_width } else { column };
+                item = item.child(handoff_sender(s, message, speaker, project, &entry, width, &c));
+            }
+            if trailing {
                 if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
                     let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
                         project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
@@ -2899,7 +2903,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .key(format!("{entry}/earlier-request")).max_lines(1));
                     }
                     item = item.child(heading);
-                } else {
+                } else if !handoff {
                     if overview.is_none() && speaker != assistant && !same_speaker_group {
                         item = item.child(role_pill(speaker, &c));
                     }
@@ -3523,8 +3527,6 @@ fn user_text_bubble(
         .shrink()
         .px(14.)
         .py(9.)
-        // Both are messages into this thread, so both sit at the trailing side with
-        // the tail at the bottom-right; replies from this thread stay at the leading side.
         .corners([16., 16., 6., 16.])
         .continuous_corners()
         .fill(if handoff { c.well } else { c.raised })
