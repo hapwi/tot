@@ -372,7 +372,8 @@ test("a call submits spoken turns in order exactly once and speaks only new fini
 
   // Barge-in cancels speech, flushes client playback and skips the rest of that reply.
   send({ type: "response.created", response: { id: "r2" } });
-  send({ type: "input_audio_buffer.speech_started" });
+  send({ type: "input_audio_buffer.speech_started", item_id: "barge" });
+  send({ type: "conversation.item.input_audio_transcription.delta", item_id: "barge", delta: "Wait, check the logs" });
   await upstream.inbox.event("response.cancel");
   await inbox.event("flush");
   await inbox.event("state", (event) => event.phase === "hearing");
@@ -613,6 +614,46 @@ test("Desktop asks for a local speech interrupt before dropping queued audio", a
   client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
   await upstream.inbox.event("response.cancel");
   await inbox.event("flush");
+});
+
+test("iPhone Realtime keeps playing through noise and echo, then yields to actual words", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const transcript = "The build is ready for the next check.";
+  send({ type: "input_audio_buffer.committed", item_id: "question" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "question", transcript: "How did the build go?" });
+  const [, id] = await inbox.until(() => h.chat.submits[0], "initial question");
+  h.chat.set(id!, { status: "completed", messages: [{ text: transcript, done: true }] });
+  await upstream.inbox.event("response.create");
+  send({ type: "response.created", response: { id: "readback" } });
+  const audio = () => send({ type: "response.output_audio.delta", response_id: "readback", delta: Buffer.alloc(48_000, 1).toString("base64") });
+  audio();
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "first reply audio");
+  send({ type: "response.output_audio_transcript.delta", response_id: "readback", delta: transcript });
+
+  for (const [item_id, words] of [["noise", "[keyboard clacking]"], ["echo", "ready for the next check"]]) {
+    send({ type: "input_audio_buffer.speech_started", item_id });
+    send({ type: "input_audio_buffer.speech_stopped", item_id });
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: words });
+  }
+  await upstream.inbox.event("conversation.item.delete", (event) => event.item_id === "echo");
+  assert.deepEqual(h.chat.submits.map(([words]) => words), ["How did the build go?"]);
+  assert.equal(inbox.json().filter(({ type }) => type === "flush").length, 0);
+  audio();
+  await inbox.until(() => inbox.items.filter(({ binary }) => binary).length === 2, "reply after the noise and echo");
+
+  const item_id = "caller";
+  send({ type: "input_audio_buffer.speech_started", item_id });
+  send({ type: "conversation.item.input_audio_transcription.delta", item_id, delta: "Wait, check the logs" });
+  await upstream.inbox.event("response.cancel", (event) => event.response_id === "readback");
+  await inbox.event("flush");
+  send({ type: "input_audio_buffer.speech_stopped", item_id });
+  send({ type: "input_audio_buffer.committed", item_id });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Wait, check the logs before the next build." });
+  const [words] = await inbox.until(() => h.chat.submits[1], "full caller request after interrupting");
+  assert.equal(words, "Wait, check the logs before the next build.");
 });
 
 const speeches = (upstream: { inbox: Inbox }) =>
