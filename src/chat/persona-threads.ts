@@ -18,6 +18,7 @@ import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
 import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { projectCheckoutWaitPrefix } from "./project-checkout-wait.ts";
 import { safeMemoryText } from "../personal-memory.ts";
 import { assignmentSourceStopped, type ProjectBotAssignment } from "./project-bot-assignments.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
@@ -308,6 +309,20 @@ export class PersonaThreads {
     this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     this.unsubscribe = main.store.subscribe((table, key) => {
+      const live = this.live;
+      const scope = live?.environmentId && `${projectCheckoutWaitPrefix}${live.environmentId}:`;
+      if (table === "settings" && scope && key?.startsWith(scope)) {
+        const id = key.slice(scope.length);
+        void main.rpc.shellSnapshot().then(snapshot => {
+          const thread = snapshot.threads.find(thread => thread.id === id);
+          if (!thread || this.closed || this.live !== live) return;
+          this.observeProjectWorkerActivity({ kind: "thread.updated", location: "active", sequence: snapshot.snapshotSequence, thread },
+            threadId => this.actAs.threadOwner(threadId));
+        }).catch(() => {});
+      }
+      if (table === "settings" && (key === "ordered-work" || key === `chat-automation:${main.session()?.id}` ||
+          key?.startsWith("stop:") || key?.startsWith("stopped-run:") || key?.startsWith("closed-worker:")))
+        queueMicrotask(() => { if (!this.closed) void main.nativeMcp.checkoutWaits.check(); });
       if (table !== "settings" || !key?.startsWith("chat-session:") ||
           !this.deferredProjectResults.size) return;
       const session = this.main.session();
@@ -322,6 +337,7 @@ export class PersonaThreads {
 
   close() {
     this.closed = true;
+    this.main.nativeMcp.checkoutWaits.close();
     this.unsubscribe();
     this.dirtyThreads.clear();
     if (this.timer) clearInterval(this.timer);
@@ -1131,7 +1147,7 @@ export class PersonaThreads {
       const queue = Boolean(options.jobKey || options.continuation || assignment);
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
-        ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages account usage and routines outside this project in the main conversation."
+        ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
         ? "For substantive project work, use tot_project_evidence to recall the feature's entry and states. Save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
@@ -1606,6 +1622,8 @@ export class PersonaThreads {
             this.projectWork.update(live, live.environmentId, item);
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
+            if (item.kind === "snapshot" || item.kind === "thread.updated")
+              void this.main.nativeMcp.checkoutWaits.check();
             if (item.kind === "snapshot") {
               clearTimeout(initialShell);
               if (this.watchedThreads.size) this.fullCheckPending = true;

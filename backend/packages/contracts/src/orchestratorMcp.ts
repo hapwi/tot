@@ -174,14 +174,14 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "Shared uses the parent's workspace. Worktree starts at an exact local commit and does not copy uncommitted edits. For a Tot project bot's implementation worker, worktree is the default in a Git project.",
+        "Shared uses the parent's workspace. Worktree starts at an exact commit and does not copy uncommitted edits. Git writers delegated by a Tot project bot default to isolated worktrees.",
     }),
   ),
   worktreeBase: Schema.optional(Schema.Struct({
     type: Schema.Literals(["origin", "local"]),
     ref: TrimmedNonEmptyString,
   }).annotate({
-    description: "Tot project bots only. Start a fresh worktree from this origin branch, local branch, or local commit. Omit for the default local HEAD. Incompatible with shared isolation, predecessorTaskId and integrationTaskIds.",
+    description: "Tot project bots only. Start a fresh worktree from this origin branch, local branch, or local commit. Incompatible with shared isolation, predecessorTaskId and integrationTaskIds.",
   })),
   userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   predecessorTaskId: Schema.optional(NodeId.annotate({

@@ -2934,7 +2934,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (command.limitRecovery.autoResume === true)
-        yield* assertProjectLimitRecovery(command, thread, run, projection.runs);
+        yield* assertProjectContinuation(command, thread, run, projection.runs);
     }
     let snoozedUntil: DateTime.Utc | null = null;
     if (command.type === "thread.snooze") {
@@ -4799,6 +4799,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         recent = undefined;
         projection = yield* getProjectionWithPendingEvents(command.threadId, events);
       }
+      if (command.expectedIdleRun !== undefined) {
+        const source = latestExecutedRun(projection.runs);
+        const now = yield* DateTime.now;
+        if (!isProjectWorkerThread(projection.thread) || command.createdBy !== "agent" ||
+            command.creationSource !== "server" || command.senderThreadId !== projection.thread.lineage.parentThreadId)
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "An idle continuation needs its original project worker.",
+          });
+        if (
+          source?.id !== command.expectedIdleRun.runId || source.status !== "completed" ||
+          projection.thread.branch !== command.expectedIdleRun.branch ||
+          projection.thread.worktreePath !== command.expectedIdleRun.worktreePath ||
+          command.dispatchMode.type !== "start_immediately" ||
+          projection.thread.archivedAt !== null || projection.thread.deletedAt !== null ||
+          projection.thread.settledAt !== null || projection.thread.settledOverride === "settled" ||
+          projection.thread.interactionMode === "plan" ||
+          !modelSelectionsEqual(projection.thread.modelSelection, source.modelSelection) ||
+          projection.runs.some((run) => run.status === "queued" || isBlockingRun(run)) ||
+          projection.runtimeRequests.some((request) => request.status === "pending") ||
+          (projection.thread.snoozedUntil != null &&
+            DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
+          (yield* stopReachedRun(command, command.threadId, source.id))
+        ) {
+          return yield* new OrchestratorProjectRecoveryDeferredError({
+            reason: "The expected idle worker changed, is stopped or is on hold.",
+          });
+        }
+        yield* assertProjectContinuation(command, projection.thread, source, projection.runs);
+      }
       if (command.manualContinuationOfRunId !== undefined) {
         const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
         const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
@@ -4879,7 +4910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
           return;
         }
-        yield* assertProjectLimitRecovery(command, projection.thread, run, projection.runs);
+        yield* assertProjectContinuation(command, projection.thread, run, projection.runs);
       }
 
       if (command.restartContinuationOfRunId !== undefined) {
@@ -7269,7 +7300,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.scheduledTaskId !== undefined ||
       command.notification !== undefined ||
       command.restartContinuationOfRunId !== undefined ||
-      (command.createdBy !== "user" && command.creationSource !== "mcp")
+      (command.createdBy !== "user" && command.creationSource !== "mcp" && command.expectedIdleRun === undefined)
     )
       return;
     const parentThreadId = child.lineage.parentThreadId;
@@ -7298,7 +7329,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (event.type === "run-attempt.created" && event.payload.runId === message.runId),
     );
     if (!startsAttempt && !projectBotFollowup) return;
-    const recoverySourceId = command.usageLimitContinuationOfRunId;
+    const recoverySourceId = command.usageLimitContinuationOfRunId ?? command.expectedIdleRun?.runId;
     const childRuns = recoverySourceId === undefined
       ? undefined
       : (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs;
@@ -9209,7 +9240,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         mapDispatchError(command),
       );
 
-  const assertProjectLimitRecovery = Effect.fnUntraced(function* (
+  const assertProjectContinuation = Effect.fnUntraced(function* (
     command: OrchestrationV2ServerCommand,
     thread: OrchestrationV2AppThread,
     run: OrchestrationV2Run,
@@ -9230,7 +9261,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (!providerThreads.some((row) => row.id === run.providerThreadId &&
       row.id === thread.activeProviderThreadId && row.providerInstanceId === run.providerInstanceId &&
       row.nativeThreadRef?.strength === "strong"))
-      return yield* refuse("The failed run has no verified provider conversation to continue.");
+      return yield* refuse("The previous run has no verified provider conversation to continue.");
 
     const parentThreadId = thread.lineage.parentThreadId!;
     const originalTaskId = thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : null;

@@ -1800,7 +1800,7 @@ test("a project bot delegates in its project and keeps authority when the native
       assert.ok(!response.result.isError, JSON.stringify(response.result));
       const receipt = response.result.structuredContent;
       assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
-      assert.equal(receipt.isolation, jobs[index]!.isolation ?? "shared");
+      assert.equal(receipt.isolation, jobs[index]!.isolation);
       if (jobs[index]!.target) assert.deepEqual(receipt.target, jobs[index]!.target);
       assert.equal(receipt.mode, "async");
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
@@ -1943,7 +1943,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(JSON.stringify(rejected.result), /fresh thread/);
   git("restore", "index.html");
   const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
-  assert.equal(fresh.result.structuredContent.isolation, "shared", JSON.stringify(fresh.result));
+  assert.equal(fresh.result.structuredContent.isolation, undefined, JSON.stringify(fresh.result));
   assert.equal(
     (await f.invoke("t3_thread_organize", { action: "settle", threadId: "thread" }, claims)).result
       .isError,
@@ -2803,6 +2803,22 @@ test("a direct project bot can continue its worker during native catalog failure
   f.store.set("stop:input", true);
   assert.match((await f.call(sendTool, send)).result.content[0].text, /stopped/);
   assert.equal(f.nativeCalls.length, before);
+});
+
+test("automatic worker follow-ups reuse a retry identity without collapsing distinct instructions", async t => {
+  const f = workerQuestionFixture(t);
+  f.question.status = "resolved";
+  const send = (message: string) => f.call("t3_thread_send", { threadId: f.target.threadId, message });
+  await send("Keep the failing fixture.");
+  await send("Keep the failing fixture.");
+  await send("Also check its idle case.");
+  const calls = f.nativeCalls.filter(call => call.name === "t3_thread_send");
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(call => (call.arguments as { mode: string }).mode), ["auto", "auto", "auto"]);
+  const ids = calls.map(call => (call.arguments as { clientRequestId: string }).clientRequestId);
+  assert.ok(ids[0]);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[0], ids[2]);
 });
 
 test("signed project bot send distinguishes queued work, native refusal and verified acceptance", async (t) => {

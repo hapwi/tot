@@ -11,6 +11,7 @@
   "test/settings-update.test.ts",
   "test/coordinator-policy.test.ts",
   "test/project-routing.test.ts",
+  "test/project-checkout-wait.test.ts",
   "test/default-branch-ref.test.ts",
   "test/project-status.test.ts",
   "test/managed-worktree-cleanup.test.ts",

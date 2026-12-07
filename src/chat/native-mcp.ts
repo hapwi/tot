@@ -12,7 +12,7 @@ import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from 
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
-import type { ChatProjection, ChatRun, ChatSubagent } from "./contracts.ts";
+import { latestExecutedRun, type ChatProjection, type ChatRun, type ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3, listMcpTools } from "../t3.ts";
@@ -64,10 +64,12 @@ import {
   projectBotOriginRun,
   projectBotRuns,
   projectWorkersTool,
+  projectWorkerReport,
   projectWorkerAssignments,
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { checkoutWait, ProjectCheckoutWaits, projectCheckoutTool } from "./project-checkout-wait.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
@@ -223,6 +225,7 @@ function isExactQuestionWake(
 export class NativeMcp {
   chat: T3ChatCoordinator;
   readonly worktreeCleanup: ProjectWorktreeCleanup;
+  readonly checkoutWaits: ProjectCheckoutWaits;
   browsers?: DesktopBrowsers;
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
@@ -243,6 +246,7 @@ export class NativeMcp {
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
+    this.checkoutWaits = new ProjectCheckoutWaits(chat);
     this.clients = new Map();
     this.worktreeCleanup = new ProjectWorktreeCleanup(chat.store, chat.rpc, () =>
       chat.notify(["connection"]),
@@ -324,6 +328,7 @@ export class NativeMcp {
     const names = new Set(nativeProjectTools.map((tool) => tool.name));
     return [
       projectWorkersTool,
+      projectCheckoutTool,
       projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
@@ -832,9 +837,10 @@ export class NativeMcp {
     const previewCommand = projectBot && name === projectDevServerTool.name;
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
+    const checkout = projectBot && name === projectCheckoutTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
     const answerQuestion = projectBot && name === projectWorkerQuestionTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !workerControl && !previewCommand && !reset && !answerQuestion)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !checkout && !workerControl && !previewCommand && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -864,6 +870,17 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (checkout) {
+      const value = await this.checkoutWaits.record(projection.thread, args, assertCurrent);
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
+    if (projectBot && name === "task_status" &&
+        projection.subagents.some(task => task.id === args.taskId && task.origin === "app_owned" && task.childThreadId)) {
+      const value = projectWorkerReport(projection, args.taskId, this.chat.store,
+        this.chat.requireSession().environmentId);
+      if (value.workState === "waiting_for_resource")
+        return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
     if (answerQuestion && activeRun) {
       const { threadId, requestId, answers } = args;
       if (typeof threadId !== "string" || !threadId || typeof requestId !== "string" ||
@@ -1180,6 +1197,9 @@ export class NativeMcp {
       )
         throw new Error("The live thread is outside this project assignment or was dismissed.");
       if (args.action === "settle") {
+        const latestRunId = latestExecutedRun(current.runs)?.id ?? null;
+        if (checkoutWait(this.chat.store, environmentId, { ...thread, latestRunId }))
+          throw new Error("This worker's assignment is waiting for its checkout.");
         const bot = this.chat.personaCollaboration.owner(
           claims as Record<string, unknown>,
           projection,
@@ -1369,16 +1389,13 @@ export class NativeMcp {
       let workspace: string | undefined;
       let projectRoot: string | undefined;
       // Let V2 resolve exact committed inputs and its Git/non-Git default for implementation.
-      const nativeIsolation = args.role === "implementation" || args.worktreeBase !== undefined ||
-        args.predecessorTaskId !== undefined || args.integrationTaskIds !== undefined;
-      if (writing && (isolation === "shared" || (isolation === undefined && !nativeIsolation))) {
+      if (writing && isolation === "shared") {
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
         );
         if (!project) throw new Error("The project bot's workspace is unavailable.");
         projectRoot = project.workspaceRoot;
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
-        isolation ??= project.id.startsWith("tot-group:") ? "worktree" : "shared";
       }
       assertCurrent();
       assertWorkerControl?.();
@@ -1420,9 +1437,11 @@ export class NativeMcp {
               ? {
                   ...(followup ? asyncArgs : args),
                   mode: afterCurrent ? "queue" : "auto",
-                  ...(afterCurrent && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
+                  ...(followup && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
-                        .update(JSON.stringify([bot.sourceWorkId, args.threadId, args.message])).digest("hex").slice(0, 40) }
+                        .update(JSON.stringify(afterCurrent ? [bot.sourceWorkId, args.threadId, args.message] :
+                          ["auto", bot.sourceWorkId, args.threadId, args.message, args.userEvidence ?? null]))
+                        .digest("hex").slice(0, 40) }
                     : {}),
                   ...(followup && workflow && typeof args.message === "string"
                     ? { message: `${args.message}\n\n${workflow}` }
