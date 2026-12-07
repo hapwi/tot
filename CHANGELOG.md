@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.6.0
+## 2.6.0 - 2026-12-07
 
 - iPhone shows separate server and hosting app versions and distinguishes the two install steps.
 - Send follow-ups from an authorized worker’s conversation on desktop and iPhone. Messages stay in that worker’s thread, and retries don’t send duplicates.
@@ -14,6 +14,10 @@ Candidate: 2.6.0
 - Tot can close a clean, finished worker checkout after a completed rebase or branch switch. After a switch it verifies both tips reached the default branch, preserves both branches, and returns the worker to the registered checkout without switching that checkout's branch.
 - On iPhone, project and persona messages appear without a separate “Sending…” line. On iPhone and desktop, a project response that is starting no longer appears queued, and Main distinguishes messages waiting to send from messages queued on the host.
 - Ordinary project messages no longer include an unrelated worker roster in the model prompt. Activity questions still get the project’s current roster.
+
+<!--
+Verified private Stable release 472667159, source 194e02e1f24274141b36c4dc7accbd872c6f4f13, 12 assets.
+-->
 
 ## 2.5.1 - 2026-12-07
 
