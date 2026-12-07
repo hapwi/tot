@@ -41,11 +41,13 @@ pub(crate) mod voice_strip;
 pub(crate) mod voice_strip {
     use super::{Colors, State};
     pub(crate) type Call = std::convert::Infallible;
+    pub(crate) type Overview = std::convert::Infallible;
     #[derive(Default)]
     pub(crate) struct OverlayPosition;
     pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
+    pub(super) fn overview_status(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
 }
 
@@ -1168,6 +1170,20 @@ pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&st
     } else {
         message.id.as_deref()
     }
+}
+
+fn voice_overview_message<'a>(message: &crate::transcript::Message, body: &'a str) -> Option<(&'a str, bool, &'a str)> {
+    let overview = |id: &str| id.starts_with("voice-call-overview:") ||
+        id.strip_prefix("tot-chat-message:").and_then(|id| id.split_once(':'))
+            .is_some_and(|(_, source)| source.starts_with("voice-call-overview:"));
+    if !message.delivery_id.as_deref().is_some_and(overview) && !message.id.as_deref().is_some_and(overview) { return None; }
+    let (heading, summary) = body.split_once("\n\n")?;
+    let heading = heading.strip_prefix("**Voice call overview** · ")?;
+    let (duration, interrupted) = match heading.strip_prefix("Call interrupted · ") {
+        Some(duration) => (duration, true),
+        None => (heading.strip_prefix("Call ended · ").unwrap_or(heading), false),
+    };
+    Some((duration, interrupted, summary))
 }
 
 /// A local send and its history row share the client delivery ID even if the host item ID differs.
@@ -2858,7 +2874,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .help("Message saved. Tot did not resend it."));
                 }
             } else {
-                let content = result_cards::markdown(body, &prose, &c, s, &entry, &palette.id, message);
+                let overview = voice_overview_message(message, body);
+                let content = result_cards::markdown(overview.map_or(body, |(_, _, body)| body), &prose, &c, s, &entry, &palette.id, message);
                 if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -2886,6 +2903,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         item = item.child(label("Earlier request", META, c.secondary)
                             .key(format!("{entry}/earlier-request")).max_lines(1));
                     }
+                }
+                if let Some((duration, interrupted, _)) = overview {
+                    let mut heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center()
+                        .child(glyph(&icons::PHONE, 14., c.secondary).a11y_hidden())
+                        .child(label("Voice call overview", LABEL, c.text))
+                        .child(label(duration, META, c.secondary));
+                    if interrupted { heading = heading.child(label("Interrupted", META, c.waiting)); }
+                    item = item.child(heading);
                 }
                 if !body.is_empty() {
                     item = item.child(content.w_full());
@@ -3053,6 +3078,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
         }
+    }
+
+    if !compact && let Some(status) = voice_strip::overview_status(s, &c) {
+        body = body.child(col().w_full().px(margin).items_center().child(col().w(column).child(status)));
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.

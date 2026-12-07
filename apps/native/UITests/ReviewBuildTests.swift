@@ -24,11 +24,29 @@ final class ReviewBuildTests: XCTestCase {
             capture("voice-two-speakers-\(width)")
 
             app.buttons["tot.voice.end"].tap()
-            XCTAssertTrue(app.staticTexts["Summarizing…"].waitForExistence(timeout: 2))
-            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Call ended · ")).firstMatch.exists)
+            let working = app.staticTexts["tot.voice.overview.status"]
+            XCTAssertTrue(working.waitForExistence(timeout: 2))
+            XCTAssertTrue(working.label.contains("Preparing the call overview"))
+            XCTAssertFalse(app.buttons["tot.voice.end"].exists)
             XCTAssertFalse(you.exists)
             XCTAssertFalse(tot.exists)
             capture("voice-summarizing-\(width)")
+            if width == 320 {
+                app.buttons["Fail fixture overview"].tap()
+                XCTAssertTrue(working.label.contains("couldn’t generate an overview"))
+                XCTAssertFalse(app.buttons["tot.voice.end"].exists)
+            } else {
+                app.buttons["Deliver fixture overview"].tap()
+                let heading = app.descendants(matching: .any)["tot.voice.overview"].firstMatch
+                XCTAssertTrue(heading.waitForExistence(timeout: 2))
+                XCTAssertTrue(heading.label.contains("Voice call overview"))
+                XCTAssertTrue(heading.label.contains("1m 7s"))
+                XCTAssertFalse(heading.label.contains("Call ended"))
+                let summary = app.textViews.containing(NSPredicate(format: "value == %@", "The build finished.")).firstMatch
+                XCTAssertTrue(summary.waitForExistence(timeout: 2))
+                XCTAssertFalse(working.exists)
+                capture("voice-overview-\(width)")
+            }
             app.terminate()
         }
     }

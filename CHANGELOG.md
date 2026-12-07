@@ -5,6 +5,8 @@
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
+- The Live Voice waveform stays visible during pauses. Retry audio appears with a missed-reply notice, not as a separate button in the call controls.
+- Ending Live Voice closes the call panel right away. Tot chat shows when the overview is being prepared and displays a phone icon and duration when it arrives.
 
 ### Development and packaging
 
@@ -12,6 +14,8 @@
 - Tot build and QA workflows reuse compatible caches and existing simulators. Finished runs remove their own scratch while keeping test evidence and release artifacts.
 
 ### iPhone development build
+
+- Live Voice acknowledges slow lookups and handoffs before speaking verified updates. Ending a call leaves the overview in the background and shows its duration in Tot chat.
 
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
