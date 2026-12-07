@@ -5,7 +5,6 @@ use std::{
 };
 
 const RETRY: Duration = Duration::from_secs(10);
-const FILE_FRESHNESS: Duration = Duration::from_secs(30);
 const ENTRIES: usize = 64;
 
 struct Entry<K> {
@@ -67,7 +66,7 @@ impl<K: PartialEq> PreviewCache<K> {
         fresh
     }
 
-    pub fn insert(&mut self, key: K, result: Result<Image, String>, mutable_source: bool, now: Instant) {
+    pub fn insert(&mut self, key: K, result: Result<Image, String>, fresh_for: Option<Duration>, now: Instant) {
         if let Some(i) = self.entries.iter().position(|entry| entry.key == key)
             && let Some(old) = self.entries.remove(i)
             && let Ok(image) = old.result {
@@ -81,11 +80,7 @@ impl<K: PartialEq> PreviewCache<K> {
             self.bytes += bytes;
             Ok(image)
         });
-        let until = match (&result, mutable_source) {
-            (Err(_), _) => Some(now + RETRY),
-            (Ok(_), true) => Some(now + FILE_FRESHNESS),
-            (Ok(_), false) => None,
-        };
+        let until = if result.is_err() { Some(now + RETRY) } else { fresh_for.map(|ttl| now + ttl) };
         self.entries.push_back(Entry { key, result, until });
         while self.bytes > self.budget || self.entries.len() > ENTRIES {
             let old = self.entries.pop_front().expect("over-budget cache is nonempty");
@@ -107,6 +102,8 @@ mod tests {
     use rune::ImageCache;
     use std::sync::Arc;
 
+    const FILE_FRESHNESS: Duration = Duration::from_secs(30);
+
     #[test]
     fn chat_previews_respect_budget_identity_and_freshness() {
         let decoder = ImageCache::new(Arc::new(|| {}));
@@ -121,23 +118,23 @@ mod tests {
         let a = ("main", "same-id");
         let b = ("project", "same-id");
         let c = ("worker", "same-id");
-        cache.insert(a, Ok(first.clone()), false, now);
-        cache.insert(b, Ok(img(130)), false, now);
+        cache.insert(a, Ok(first.clone()), None, now);
+        cache.insert(b, Ok(img(130)), None, now);
         assert!(cache.touch(&a, now));
-        cache.insert(c, Ok(img(140)), true, now);
+        cache.insert(c, Ok(img(140)), Some(FILE_FRESHNESS), now);
         assert_eq!(cache.len(), 2);
         assert_eq!(cache.get(&a, now).unwrap().id(), first.id());
         assert!(cache.get(&b, now).is_none());
         assert!(cache.get(&c, now).is_some());
         assert!(cache.get(&c, now + FILE_FRESHNESS).is_none());
         assert!(!cache.touch(&c, now + FILE_FRESHNESS));
-        cache.insert(c, Err("Image missing".into()), true, now);
+        cache.insert(c, Err("Image missing".into()), Some(FILE_FRESHNESS), now);
         assert!(cache.touch(&c, now));
         assert!(!cache.touch(&c, now + RETRY));
         assert_eq!(cache.result(&c, now + RETRY).unwrap().err(), Some("Image missing"));
         assert!(cache.get(&a, now + FILE_FRESHNESS).is_some());
         let updated = img(150);
-        cache.insert(c, Ok(updated.clone()), true, now + FILE_FRESHNESS);
+        cache.insert(c, Ok(updated.clone()), Some(FILE_FRESHNESS), now + FILE_FRESHNESS);
         assert_eq!(
             cache.get(&c, now + FILE_FRESHNESS).unwrap().id(),
             updated.id()

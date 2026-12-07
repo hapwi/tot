@@ -6,6 +6,8 @@ use std::{sync::Arc, time::{Duration, Instant}};
 use super::{chat_media_cache::PreviewCache, document_preview::{self, Document}};
 
 type InlineKey = (String, String);
+const INLINE_FRESHNESS: Duration = Duration::from_secs(30);
+const REOPEN_FRESHNESS: Duration = Duration::from_secs(30);
 
 #[derive(PartialEq, Eq)]
 enum PreviewKey {
@@ -42,7 +44,8 @@ pub(crate) struct Media {
     decoder: Arc<ImageCache>,
     next_check: Instant,
     pub viewer: Option<Viewer>,
-    full: Latest<(String, Result<Image, String>)>,
+    full: Latest<Result<Image, String>>,
+    full_previews: PreviewCache<Attachment>,
     pub(super) document_text: Latest<(String, Result<document_preview::TextPreview, String>)>,
     pub(super) pdf_window: Latest<(String, bool, Result<String, String>)>,
     thumbnail: Latest<(Attachment, Result<Image, String>)>,
@@ -62,6 +65,7 @@ impl Default for Media {
             next_check: Instant::now(),
             viewer: None,
             full: Latest::default(),
+            full_previews: PreviewCache::new(64 * 1024 * 1024),
             document_text: Latest::default(),
             pdf_window: Latest::default(),
             thumbnail: Latest::default(),
@@ -130,7 +134,6 @@ pub(crate) struct Viewer {
     pub size: u64,
     pub image: bool,
     pub source: ViewerSource,
-    pub thumbnail: Option<Image>,
     pub picture: Option<Image>,
     pub error: Option<String>,
     pub(super) file: Option<Attachment>,
@@ -141,6 +144,7 @@ pub(crate) struct Viewer {
 /// it uploads, the local bytes. Files that aren't images open as an honest summary.
 pub(crate) fn open_draft(s: &mut State, id: &str) {
     let Some(item) = s.attachments.entries(&s.page).iter().find(|i| i.id == id) else { return };
+    s.media.full.cancel();
     let size = match &item.status { DraftStatus::Ready(a) => a.size_bytes, _ => item.size };
     let image = item.is_image();
     let file = match &item.status {
@@ -154,7 +158,6 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         size,
         image,
         source: ViewerSource::Draft,
-        thumbnail: None,
         picture: None,
         error: None,
         file,
@@ -174,42 +177,34 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
         _ => { s.media.viewer.as_mut().unwrap().error = Some("This image isn’t available yet.".into()); return; }
     };
     if let Some(wake) = &s.wake { s.media.full.set_waker(wake.clone()); }
-    let id = item.id.clone();
-    s.media.full.request((), move |_| {
-        let picture = read().and_then(|bytes| {
-            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 1600., 2.);
-            image.wait().map_err(|_| "Couldn’t show this image.".to_owned())?;
-            Ok(image)
-        });
-        (id, picture)
-    });
+    s.media.full.request((), move |_| read().and_then(|bytes| decode_picture(bytes, &mime)));
 }
 
-/// Open a sent attachment and keep the cached thumbnail separate from the original.
 pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
+    s.media.full.cancel();
     let name = if file.name.is_empty() {
         "Photo".to_owned()
     } else {
         file.name.clone()
     };
     let image = file.is_image();
-    let cached = s.media.preview(file).cloned();
+    let picture = s.media.full_previews.get(file, Instant::now()).cloned();
     s.media.viewer = Some(Viewer {
         id: file.id.clone(),
         name,
         size: file.size_bytes,
         image,
         source: ViewerSource::Sent { page: s.page.clone() },
-        thumbnail: cached,
-        picture: None,
+        picture,
         error: None,
-        file: (!image).then(|| file.clone()),
+        file: Some(file.clone()),
         document: (!image).then(|| document_preview::classify(&file.name, &file.mime_type)),
     });
     if !image {
         document_preview::open_sent(s);
         return;
     }
+    if s.media.viewer.as_ref().is_some_and(|v| v.picture.is_some()) { return; }
     let host = s.host.clone();
     let file = file.clone();
     let mime = if file.mime_type.is_empty() {
@@ -220,41 +215,44 @@ pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
     if let Some(wake) = &s.wake {
         s.media.full.set_waker(wake.clone());
     }
-    let id = file.id.clone();
     s.media.full.request((), move |_| {
-        let picture = host.attachment_bytes(&file).and_then(|bytes| {
-            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 1600., 2.);
-            image.wait().map_err(|_| "Couldn’t show this image.".to_owned())?;
-            Ok(image)
-        });
-        (id, picture)
+        host.attachment_bytes(&file).and_then(|bytes| decode_picture(bytes, &mime))
     });
+}
+
+fn decode_picture(bytes: Vec<u8>, mime: &str) -> Result<Image, String> {
+    let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, mime, 1600., 2.);
+    image.wait().map_err(|_| "Couldn’t show this image.".to_owned())?;
+    Ok(image)
 }
 
 pub(crate) fn close_viewer(s: &mut State) {
     s.media.viewer = None;
+    s.media.full.cancel();
     s.media.pdf_window.cancel();
     s.media.document_text.cancel();
 }
 
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
-    if let Some((id, picture)) = s.media.full.take()
-        && let Some(viewer) = s.media.viewer.as_mut().filter(|v| v.id == id) {
-        match picture {
-            Ok(image) => {
-                viewer.picture = Some(image);
-                viewer.error = None;
-            }
-            Err(error) => viewer.error = Some(error),
-        }
-        changed = true;
-    }
     if s.media.viewer.as_ref().is_some_and(|v| match &v.source {
         ViewerSource::Draft => !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id),
         ViewerSource::Sent { page } => *page != s.page,
     }) {
         close_viewer(s);
+        changed = true;
+    }
+    if let Some(picture) = s.media.full.take()
+        && let Some(viewer) = s.media.viewer.as_mut() {
+        match picture {
+            Ok(image) => {
+                if matches!(viewer.source, ViewerSource::Sent { .. }) && let Some(file) = &viewer.file {
+                    s.media.full_previews.insert(file.clone(), Ok(image.clone()), Some(REOPEN_FRESHNESS), Instant::now());
+                }
+                viewer.picture = Some(image);
+            }
+            Err(error) => viewer.error = Some(error),
+        }
         changed = true;
     }
     if let Some((page,result)) = s.media.download.take() {
@@ -263,12 +261,12 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if let Some((id,thumbnail)) = s.media.thumbnail.take() {
         s.media.pending_thumbnail = None;
-        s.media.previews.insert(PreviewKey::of(&id), thumbnail, false, Instant::now());
+        s.media.previews.insert(PreviewKey::of(&id), thumbnail, None, Instant::now());
         changed = true;
     }
     if let Some((reference, image)) = s.media.inline_preview.take() {
         s.media.loading_inline = false;
-        s.media.inline_images.insert(reference, image, true, Instant::now());
+        s.media.inline_images.insert(reference, image, Some(INLINE_FRESHNESS), Instant::now());
         changed = true;
     }
     changed

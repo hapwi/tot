@@ -448,18 +448,10 @@ fn preview_placeholder(v: &Viewer, c: &Colors) -> El {
         .font(NAME).color(c.secondary).padding(24.).wrap().role("status")
 }
 
-fn sent_preview_body(v: &Viewer, bounds: (f32, f32), scale: f32, c: &Colors) -> El {
-    let stage = v.thumbnail.as_ref().map_or(bounds, |image| fit_picture(image, bounds, f32::INFINITY));
-    let body = if let Some(image) = &v.picture {
+fn sent_preview_body(v: &Viewer, thumbnail: Option<&Image>, bounds: (f32, f32), scale: f32, c: &Colors) -> El {
+    let stage = thumbnail.map_or(bounds, |image| fit_picture(image, bounds, f32::INFINITY));
+    let body = if let Some(image) = v.picture.as_ref().or(thumbnail) {
         preview_picture(v, image, fit_picture(image, stage, 1. / scale), c)
-    } else if let Some(image) = &v.thumbnail {
-        let fitted = fit_picture(image, stage, f32::INFINITY);
-        let native = fit_picture(image, stage, 1. / scale);
-        if fitted == native || v.error.is_some() {
-            preview_picture(v, image, native, c)
-        } else {
-            preview_placeholder(v, c)
-        }
     } else {
         preview_placeholder(v, c)
     };
@@ -484,7 +476,8 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> O
                 tx.focus_when_shown("message", false);
             }));
     let body = if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
-        sent_preview_body(v, bounds, scale, c)
+        let thumbnail = v.file.as_ref().and_then(|file| s.media.preview(file));
+        sent_preview_body(v, thumbnail, bounds, scale, c)
     } else if let Some(image) = &v.picture {
         preview_picture(v, image, fit_picture(image, bounds, 2.), c)
     } else if v.image {

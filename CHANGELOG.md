@@ -7,6 +7,7 @@
 ### Desktop
 
 - Project Team opens with Snoozed collapsed and shows its count. Working rows put the spinner beside the title and keep stop and delete in the worker thread.
+- Thread photos show a ready thumbnail while the detailed preview loads. Reopening a recent preview can show it without another download.
 - Workers waiting for a shared checkout stay under Snoozed and continue in the same thread after a verified handback.
 - Agent updates show on the left with their sender in Main, project, and persona chats. Only your own messages appear on the right.
 - A host update waits for active work to save its provider session and retries the same update when safe. It no longer reports this wait as a failed install.
