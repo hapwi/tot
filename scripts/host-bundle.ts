@@ -25,6 +25,7 @@ export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
   "backend/apps/server/src/totProjectRecovery.ts",
   "backend/packages/contracts/src/projectWorkerUpdate.ts",
+  "backend/packages/shared/src/changeRequestUrl.ts",
   "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
   "backend/packages/shared/src/totProjectMessage.ts",
@@ -35,6 +36,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/idleThreadDeletion.ts",
   "backend/packages/shared/src/projectWorkerQuestion.ts",
   "backend/packages/shared/src/totGroupThread.ts",
+  "backend/packages/shared/src/totToolNames.ts",
   "backend/packages/shared/src/workerActivityText.ts",
 ];
 

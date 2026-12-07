@@ -60,6 +60,14 @@ test("released host source loads host links without the development checkout", a
     pathToFileURL(join(output, "src/chat/project-limit-recovery.ts")).href
   );
   assert.equal(typeof authorizeProjectRecovery, "function");
+  const { readTotPullRequest } = await import(
+    pathToFileURL(join(output, "src/chat/pull-request-tools.ts")).href
+  );
+  assert.equal(typeof readTotPullRequest, "function");
+  const { nativeTotToolName } = await import(
+    pathToFileURL(join(output, "src/chat/tot-tool-catalog.ts")).href
+  );
+  assert.equal(nativeTotToolName("tot_queue"), "t3_queue");
   const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
   assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
