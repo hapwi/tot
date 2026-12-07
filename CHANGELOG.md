@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Main and Live Voice
+
+- Main can save a preference you give while it’s replying and find the saved preference even when older notes match. Live Voice can ask Main for your saved weather city.
+
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.

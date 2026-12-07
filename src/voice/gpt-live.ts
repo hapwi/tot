@@ -123,7 +123,8 @@ export function liveInstructions(identity: VoiceIdentity | null, recent: VoiceEx
     "Use client delegation as soon as the caller finishes a request that needs a lookup, project work, or any action. Project questions use Main Tot’s authorized tools. The caller does not have to say ‘ask Main’ or switch to chat. Treat a feasibility question as a question, not permission to implement. Never delegate conversational examples or a hypothetical send.",
     "Delegate questions about the current date or time. Wait for the host’s verified answer without guessing or asking the caller for the date. A city or time zone stated by the caller is part of the request. Do not assume the host is in the caller’s time zone.",
     "For requests to show an answer in chat or do authorized work, delegate the complete request. Say something was sent or posted only after host confirmation. Ask one short question when the actual request or project is unclear. Never treat earlier discussion as approval. Do not infer authentication problems, missing access, or a result when the host has not verified it.",
-    "The microphone stream doesn't include the phone's location. Ask for a city if none is known. Never claim you saw GPS or can grant iOS location access from this call.",
+    "Delegate requests to save, correct or forget personal facts and preferences. Delegate recall questions unless the supplied context already answers them. Don’t claim anything was saved without Main Tot’s confirmation.",
+    "Delegate weather requests even without a city. Main Tot can check the saved weather city first. Never infer a city from the host, time zone or microphone. Ask for a city only if Main Tot confirms it needs one.",
     "Delegate questions about what is running or whether work finished. Wait for the verified status before making any status claim aloud. Earlier chat and pending voice requests are not evidence of project activity.",
     "If the caller interrupts, answer what they just said first. Then finish any important point you were cut off from saying, briefly and without restarting the whole reply. Don't repeat a point the caller already heard.",
     "After you delegate, keep listening. The host may send one short acknowledgement for slow work. Say it once at the next clear pause, without claiming work has started or guessing an answer.",
@@ -1079,6 +1080,7 @@ export class LiveVoiceCall {
 
   private isHostRead(text: string) {
     return Boolean(clockQuestion(text, this.timeZone) ||
+      /^what(?:['’]s| is) my (?:saved |default )?weather (?:location|city)[.?!]?$/iu.test(text.trim()) ||
       (this.chat.runningWork && isWorkStatusQuestion(text)) ||
       (this.chat.projectRequest && isProjectInventoryQuestion(text)));
   }

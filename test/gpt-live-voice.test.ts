@@ -7,6 +7,7 @@ import { mainVoiceChat } from "../src/voice/main-chat.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { WorkRow } from "../src/shared/records.ts";
+import { rememberFact } from "../src/personal-memory.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -305,6 +306,37 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
   return { chat, client, inbox, upstream, upstreams, start, send, latest, caller, tot, audio, calls, advance };
 }
 
+test("Live Voice asks Main for the same saved weather location even without provider delegation", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
+  rememberFact(store, {
+    key: "weather.location", category: "preference", value: "Boise",
+    source: { kind: "user", reference: "fixture-preference" },
+  });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(), async () => undefined);
+  const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+    (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
+  h.caller("What’s my saved weather location?", 1_000);
+  h.tot("What city are you in?", 1_300);
+  const work = await until(() => main[0], "saved location request reached Main");
+  assert.equal(work.request, "What’s my saved weather location?");
+  store.put("work", { ...work, run_id: "recall-run", status: "running" });
+  store.set(`provider-input:${work.id}`, { id: work.id, workId: work.id, phase: "accepted", kind: "user" });
+  coordinator.saveSession({ ...session, activeInputId: work.id, activeRunId: "recall-run", state: "running" });
+  t.mock.method(coordinator, "source", () => ({ assertCurrent() {}, verify: async () => ({}) }));
+  const { profile } = await coordinator.tool(session.id, "tot_context", {
+    kind: "memory", query: "weather.location",
+  }) as { profile: { facts: { value: string }[] } };
+  assert.equal(profile.facts[0]?.value, "Boise");
+  store.put("messages", {
+    id: "recall-answer", project_id: work.project_id, work_id: work.id, role: "assistant",
+    text: `Your saved weather location is ${profile.facts[0]!.value}.`, created_at: new Date().toISOString(),
+  });
+  store.put("work", { ...work, status: "completed" });
+  await until(() => h.upstream.inbox.of("session.commentary.append").some(({ content }) =>
+    /saved weather location is Boise/.test(content)), "saved location read back");
+  assert.equal(main.length, 1);
+});
+
 test("Live Voice uses the current host date and explicit UTC, not stale model speech", async (t) => {
   const h = await harness(t, {
     manualClock: true, startTime: Date.parse("2026-12-07T06:59:59Z"), timeZone: "America/Phoenix",
@@ -482,7 +514,7 @@ test("an interrupted call reports unavailable synthesis without posting or retry
   ]);
 });
 
-test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+function mainVoiceFixture(t: test.TestContext) {
   const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
   const session: ChatProviderSession = {
     id: "fixture", backend: "tot-t3", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture",
@@ -497,6 +529,11 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
   coordinator.synchronized = true;
   const main: WorkRow[] = [];
   t.mock.method(coordinator, "dispatch", async (work: WorkRow) => { main.push(work); });
+  return { store, coordinator, session, main };
+}
+
+test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
   const facts = new Map<string, string>();
   const displayAttempts: string[] = [];
   t.mock.method(coordinator, "recordFact", async ({ messageId, text }, guard, targetThreadId) => {
