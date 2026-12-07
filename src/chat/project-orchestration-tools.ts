@@ -18,20 +18,9 @@ const clientRequestId = {
 export const projectDelegateDescription =
   `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the last fetched origin default or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep an existing owner in its workspace. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Describe the outcome, relevant files and checks. Do not copy the parent conversation, routine workflow instructions or full tool output. Results return automatically.`;
 
-const projectWorkerDeliveryGuidance =
-  "Stay in scope and follow repository rules. Investigations are read-only. An explicitly authorized merge needs the exact PR, required checks and cleared holds. Opening or updating a PR does not authorize merging it. Merging does not authorize release, deployment, install or restart.";
-
-export function projectWorkerBrief(
-  task: string,
-  thread: { id: string; projectId: string | null },
-  workflow: string | null,
-  evidence = "",
-) {
-  const reporting = `Flag checkout mismatches before writing. Use t3_thread_send to report to ${thread.id} (projectUpdate): progress (visible), report (result, decision or blocker), coordination (actionable logistics), note (activity only). Progress and notes do not wake the lead. Hand off results, checks and any scoped commit or PR.`;
-  const group = thread.projectId?.startsWith("tot-group:")
-    ? "Follow each member repository's rules and report its changes, branch and commit separately."
-    : null;
-  return [task.trim(), projectWorkerDeliveryGuidance, reporting, group, workflow, evidence].filter(Boolean).join("\n\n");
+/** Native workers get standing rules through the runtime and their exact Hap Mode pin through tot_skills. */
+export function projectWorkerBrief(task: string, evidence = "") {
+  return [task.trim(), evidence].filter(Boolean).join("\n\n");
 }
 
 export const projectWorkerFollowupTool: McpTool = {

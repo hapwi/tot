@@ -1,3 +1,6 @@
+import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
+import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { projectBoard, projectBoardTool } from "./project-board.ts";
 import { projectWorkerDetails } from "../shared/project-worker-details.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
@@ -4368,6 +4371,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         return reply(403, {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
+      if (body.method === "tools/call" && typeof body.params?.name === "string")
+        body = { ...body, params: { ...body.params, name: nativeTotToolName(body.params.name) } };
       const child = claims.threadId !== session.threadId;
       if (claims.threadId.startsWith("tot-voice-call:") &&
           (body.method === "tools/list" || body.method === "tools/call"))
@@ -4517,7 +4522,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (persona && !registeredPersona())
           throw new Error("The persona tool connection is no longer registered.");
         result = {
-          tools: [
+          tools: exposeTotTools([
             ...(!child || persona ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
@@ -4545,8 +4550,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(consultationWorker ? [personaCollaborationTool] : []),
+            ...(persona ? [readPullRequestTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4565,7 +4571,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
                   ),
                 ]),
-          ],
+          ]),
         };
       } else if (body.method === "tools/call") {
         const params = body.params;
@@ -4654,6 +4660,37 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             id: body.id,
             result: { content: [{ type: "text", text: JSON.stringify(value) }] },
           });
+        }
+        if (child && params.name === readPullRequestTool.name) {
+          if (!registeredPersona() || !childProjection)
+            throw new Error("Use the pull request reader in your assigned project.");
+          const owner = this.personaCollaboration.owner(claims, childProjection);
+          const binding = actingFor(this.store, {
+            environmentId: session.environmentId, threadId: claims.threadId, runId: owner.run.id,
+          });
+          const projectId = projectBot ? childProjection.thread.projectId : binding?.projectId;
+          if (!projectId)
+            throw new Error("A persona needs a project assignment before reading private pull requests.");
+          const value = await readTotPullRequest(this, params.arguments ?? {}, {
+            environmentId: session.environmentId, projectId,
+            linkedUrl: childProjection.thread.linkedPullRequest?.url ?? childProjection.thread.branchPullRequest?.url,
+          }, assertInvocation);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
+        }
+        if (child && params.name === projectBoardTool.name) {
+          if (!projectBot || !registeredPersona() || !childProjection?.thread.projectId)
+            throw new Error("The project board belongs to the assigned project.");
+          const owner = this.personaCollaboration.owner(claims, childProjection);
+          const value = await projectBoard(this, {
+            environmentId: session.environmentId, projectId: childProjection.thread.projectId,
+            threadId: claims.threadId, runId: owner.run.id,
+          }, params.arguments ?? {}, assertInvocation);
+          assertInvocation();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (child && params.name === projectPullRequestsTool.name) {
           const projectId = childProjection?.thread.projectId;

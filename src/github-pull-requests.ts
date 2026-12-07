@@ -1,3 +1,4 @@
+import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isRecord } from "./shared/json.ts";
@@ -530,6 +531,92 @@ export class GitHubPullRequests {
     return listResult(repo.nameWithOwner, repo.pullRequests);
   }
 
+  async openWorkerPullRequest(input: {
+    projectId: string;
+    repository: string;
+    worktreePath: string | null;
+    title: string;
+    body: string;
+    headSha: string;
+    base?: string;
+    draft?: boolean;
+  }, guard: () => Promise<void>) {
+    const git = promisify(execFile);
+    const checkBranch = (branch: string) => {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,180}$/u.test(branch) ||
+          branch.includes("..") || branch.endsWith("/") || branch.endsWith(".lock"))
+        throw new GitHubError("Choose an exact local or base branch name.", 400);
+      return branch;
+    };
+    const root = await this.checkout(input.projectId);
+    const checkout = input.worktreePath ? await realpath(input.worktreePath) : root;
+    if (checkout !== root) {
+      const { stdout } = await git("git", ["worktree", "list", "--porcelain", "-z"], { cwd: root, timeout: 4000 });
+      const paths = await Promise.all(stdout.split("\0").filter((row) => row.startsWith("worktree "))
+        .map((row) => realpath(row.slice(9)).catch(() => null)));
+      if (!paths.includes(checkout)) throw new GitHubError("The worker checkout no longer belongs to this project.", 403);
+    }
+    const origin = await this.repository(root);
+    if (!origin.canWrite || origin.nameWithOwner.toLowerCase() !== input.repository.toLowerCase())
+      throw new GitHubError("The authenticated GitHub repository does not match this project's write scope.", 403);
+    const repo = origin.nameWithOwner;
+    const branch = checkBranch((await git("git", ["branch", "--show-current"], { cwd: checkout, timeout: 4000 })).stdout.trim());
+    const verifyHead = async () => {
+      const current = await git("git", ["rev-parse", "HEAD"], { cwd: checkout, timeout: 4000 });
+      const checked = await git("git", ["branch", "--show-current"], { cwd: checkout, timeout: 4000 });
+      if (current.stdout.trim() !== input.headSha || checked.stdout.trim() !== branch)
+        throw new GitHubError("The worker branch moved. Check its new head before retrying.", 409);
+    };
+    await verifyHead();
+    const base = checkBranch(input.base ?? text(object(object(JSON.parse(await this.run(
+      ["repo", "view", `github.com/${repo}`, "--json", "defaultBranchRef"], root,
+    ))).defaultBranchRef).name));
+    const find = async () => {
+      const rows: unknown = JSON.parse(await this.run(
+        ["pr", "list", "--repo", `github.com/${repo}`, "--state", "open", "--head", branch, "--base", base,
+          "--limit", "10", "--json", "number,url,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft"], root,
+      ));
+      const matches = Array.isArray(rows) ? rows.filter(isRecord).filter((row) =>
+        row.isCrossRepository === false && row.headRefName === branch && row.baseRefName === base) : [];
+      if (matches.length > 1) throw new GitHubError("More than one PR matched this branch and base.", 409);
+      const found = matches[0];
+      if (!found) return null;
+      const id = number(found.number);
+      const url = `https://github.com/${repo}/pull/${id}`;
+      if (typeof found.url !== "string" || found.url.toLowerCase() !== url.toLowerCase())
+        throw new GitHubError("The forge returned a pull request outside the project.", 409);
+      return { number: id, url, headSha: typeof found.headRefOid === "string" ? found.headRefOid : null };
+    };
+    await guard();
+    const existing = await find();
+    await guard();
+    if (existing) {
+      if (existing.headSha !== input.headSha)
+        throw new GitHubError("An existing PR points at a different commit. Read it before taking action.", 409);
+      return { ...existing, created: false, branch, base };
+    }
+    const ref = branch.split("/").map(encodeURIComponent).join("/");
+    const remote = object(JSON.parse(await this.run(["api", "--hostname", "github.com", `repos/${repo}/git/ref/heads/${ref}`], root)));
+    if (object(remote.object).sha !== input.headSha)
+      throw new GitHubError("The published branch does not match the checked commit. Use your normal approved Git push first.", 409);
+    await verifyHead();
+    await guard();
+    let opened = false;
+    try {
+      await this.run(["pr", "create", "--repo", `github.com/${repo}`, "--head", branch, "--base", base, "--title", input.title,
+        "--body-file", "-", ...(input.draft ? ["--draft"] : [])], root, input.body);
+      opened = true;
+    } catch {
+      // Reconcile the exact branch once. A timeout may mean the forge already created the PR.
+    }
+    const actual = await find().catch(() => null);
+    if (!actual)
+      throw new GitHubError("PR creation was not confirmed. Read the exact branch on GitHub before trying again.", 409);
+    this.listReads.delete(root);
+    return { ...actual, created: opened ? true : null, branch, base,
+      ...(actual.headSha !== input.headSha ? { warning: "The head moved. Review the PR before using it." } : {}) };
+  }
+
   async detail(projectId: string | null, value: unknown): Promise<PullRequestDetail> {
     const root = await this.checkout(projectId);
     const repo = await this.repository(root);
@@ -540,9 +627,11 @@ export class GitHubPullRequests {
     return detail(JSON.parse(output), repo);
   }
 
-  async diff(projectId: string | null, value: unknown) {
+  async diff(projectId: string | null, value: unknown, expectedRepository?: string) {
     const root = await this.checkout(projectId);
     const repo = await this.repository(root);
+    if (expectedRepository !== undefined && expectedRepository.toLowerCase() !== repo.nameWithOwner.toLowerCase())
+      throw new GitHubError("The GitHub checkout no longer matches the registered PR repository.", 409);
     const patch = await this.run(
       ["pr", "diff", String(number(value)), "--repo", repo.nameWithOwner, "--color", "never"],
       root,

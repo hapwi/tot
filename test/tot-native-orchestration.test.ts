@@ -1,3 +1,4 @@
+import { nativeTotToolName, totToolName } from "../backend/packages/shared/src/totToolNames.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -576,7 +577,7 @@ test("routine cleanup is advertised and callable through the signed conversation
 test("project registration is advertised and uses the signed native path, then refreshes Tot's list", async (t) => {
   const f = projectFixture(t);
   const tools = (await f.invoke()).result.tools;
-  const create = tools.find((tool: { name: string }) => tool.name === "t3_project_create");
+  const create = tools.find((tool: { name: string }) => tool.name === "tot_project_create");
   assert.ok(create);
   assert.ok(create.inputSchema.required.includes("workspaceRoot"));
   assert.match(create.description, /not browser-only HTTP/);
@@ -662,7 +663,7 @@ test("private setup children register projects without a browser session, retain
   };
   f.store.set("desktop-browser-thread:child", { binding: "unresolved" });
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
-  assert.ok(tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_create"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name.startsWith("worker_")));
   assert.equal(
     (await f.invoke("t3_project_create", f.args, claims)).result.structuredContent.id,
@@ -2560,7 +2561,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const automatic = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread", auto: true }, claims);
   assert.equal(automatic.result.structuredContent?.status, "removed", JSON.stringify(automatic.result));
   assert.equal((cleaned as { expectedHead: string }).expectedHead, git("rev-parse", "HEAD").toString().trim());
-  assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_project_create"));
   const prs = [
     "https://github.com/example/calendar/pull/1",
     "https://github.com/example/calendar/pull/2",
@@ -2617,23 +2618,21 @@ test("a project bot delegates in its project and keeps authority when the native
   }
   const usage = () => new HapstackUpdates(f.store, f.directory).view().usage;
   const delivered = usage();
-  assert.equal(delivered.workerCount, jobs.length, "count accepted project-bot dispatches");
-  assert.ok(delivered.lastSuppliedAt);
-  assert.ok(delivered.lastVersion);
+  assert.equal(delivered.workerCount, 0, "dispatching work does not claim the worker read the skill");
   const correction = await f.invoke(
-    "t3_thread_send",
+    "tot_thread_send",
     { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
     claims,
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
-  assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string }).message, "Keep the date visible on small screens.");
   const decision = "Keep the PR open and apply the agreed credit rule.";
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
   assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
-  assert.equal(usage().workerCount, jobs.length + 1, "guidance on the same worker does not inflate the count");
+  assert.equal(usage().workerCount, 0, "steering does not inject or count unused workflow text");
   const countBeforeRefusal = usage();
   const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
     rpc: async (...params: Parameters<typeof client.rpc>) => {
@@ -2652,7 +2651,7 @@ test("a project bot delegates in its project and keeps authority when the native
   }
   f.store.set("preferences", { hapstack: false });
   await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
-  assert.match((f.nativeCalls.at(-1)?.arguments as {message: string}).message, /Hapstack is OFF/);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, "Follow up with Hapstack off.");
   assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
   f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
@@ -2700,13 +2699,7 @@ test("a project bot delegates in its project and keeps authority when the native
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.match(independent.result.structuredContent.task, /Flag checkout mismatches before writing/);
-  assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
-  assert.doesNotMatch(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
-  assert.match(
-    independent.result.structuredContent.task,
-    /name the Hapmode playbook or skill you actually used/,
-  );
+  assert.equal(independent.result.structuredContent.task, "Make an independent change on committed source.");
   sharedCheckoutBusy = false;
   const shared = await f.invoke(
     "delegate_task",
@@ -2808,6 +2801,38 @@ function signedWorkerFixture(t: test.TestContext) {
   return { ...f, botId, call };
 }
 
+test("Tot's signed project catalog reads exact PRs without exposing another project's data or old names", async (t) => {
+  const f = signedWorkerFixture(t);
+  const projects = [
+    { id: "project", title: "Own project", workspaceRoot: f.directory,
+      repositoryIdentity: { canonicalKey: "github.com/example/own" } },
+    { id: "another", title: "Other project", workspaceRoot: f.directory,
+      repositoryIdentity: { canonicalKey: "github.com/example/other" } },
+  ];
+  f.store.set("discovery", { projects });
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => projects);
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  const reads: string[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: unknown) => {
+    if (method === "pullRequests.detail") {
+      reads.push(method);
+      assert.deepEqual(input, { projectId: "project", host: "github.com", repository: "example/own", number: 7 });
+      return { projectId: "project", repository: "example/own", number: 7,
+        url: "https://github.com/example/own/pull/7", title: "Fix",
+        state: "open", headSha: "a".repeat(40), body: "Fixture receipt", checks: [] };
+    }
+    return request(method as never, input as never);
+  });
+  const { tools } = (await f.invoke(undefined, {}, { threadId: f.botId, runtimeProviderSessionId: "bot-session" })).result;
+  assert.ok(tools.some(({ name }: { name: string }) => name === "tot_pr_read"));
+  assert.ok(tools.every(({ name }: { name: string }) => !name.includes("t3_")));
+  const read = await f.call("tot_pr_read", { number: 7, include: ["body"] });
+  assert.equal(read.result.structuredContent?.body, "Fixture receipt");
+  const wrong = await f.call("tot_pr_read", { url: "https://github.com/example/other/pull/7" });
+  assert.equal(wrong.result.isError, true);
+  assert.deepEqual(reads, ["pullRequests.detail"]);
+});
+
 test("project implementation and multi-result integration preserve native isolation defaults", async (t) => {
   const f = signedWorkerFixture(t);
   t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
@@ -2818,7 +2843,7 @@ test("project implementation and multi-result integration preserve native isolat
   assert.ok(!implementation.result.isError, JSON.stringify(implementation.result));
   assert.equal(implementation.result.structuredContent.isolation, undefined);
   assert.ok(implementation.result.structuredContent.task.startsWith(task));
-  assert.match(implementation.result.structuredContent.task, /explicitly authorized.*merge/i);
+  assert.equal(implementation.result.structuredContent.task, task);
   assert.doesNotMatch(implementation.result.structuredContent.task, /The bot owns integration/);
 
   const integrationTaskIds = ["worker-a", "worker-b"];
@@ -2909,15 +2934,7 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
 
   }
   for (const [index, prompt] of prompts.entries()) {
-    assert.equal(prompt.split("\n\n", 1)[0], briefs[index]);
-    assert.doesNotMatch(prompt, /0\.4\.0|old README|retired bootstrap|The bot owns integration|Relevant saved context/);
-    assert.match(prompt, /Hapstack is ON.*hap-mode\/SKILL\.md.*references\/runtime\.md/);
-    assert.match(prompt, /explicitly authorized.*merge/i);
-    assert.match(prompt, /Opening or updating a PR does not authorize merging it/);
-    assert.match(prompt, /report \(result, decision or blocker\)/);
-    assert.match(prompt, /coordination \(actionable logistics\), note \(activity only\)/);
-    assert.match(prompt, /Progress and notes do not wake the lead/);
-    assert.equal(prompt.match(/Hapstack is ON/g)?.length, 1);
+    assert.equal(prompt, briefs[index], "dispatch only the assignment, without unrelated notes or standing rules");
   }
 });
 
@@ -3254,8 +3271,8 @@ test("the project bot can answer its pending worker question without exposing ra
   const args = { ...f.target, answers: { url: "https://example.com/" } };
   const send = await f.call("t3_thread_send", { threadId: f.target.threadId, message: args.answers.url });
   assert.match(send.result.content[0].text, /pending decision/);
-  assert.ok((await list()).includes(name), "project bot catalog advertises the backend question response");
-  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === name));
+  assert.ok((await list()).includes(totToolName(name)), "project bot catalog advertises the backend question response");
+  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === totToolName(name)));
   assert.match((await f.invoke(name, args)).result.content[0].text, /unavailable through this gateway/);
   f.startWake();
   const answer = () => f.call(name, args);
@@ -3587,8 +3604,8 @@ test("a direct project bot can continue its worker during native catalog failure
   const answered = (await f.call(answerTool, answer)).result;
   const continued = (await f.call(sendTool, send)).result;
   assert.deepEqual({
-    available: tools.filter((tool: { name: string }) => [readTool, answerTool, sendTool].includes(tool.name))
-      .map((tool: { name: string }) => tool.name).sort(),
+    available: tools.map((tool: { name: string }) => nativeTotToolName(tool.name))
+      .filter((tool: string) => [readTool, answerTool, sendTool].includes(tool)).sort(),
     question: question.structuredContent ?? question.content?.[0]?.text,
     answer: answered.structuredContent ?? answered.content?.[0]?.text,
     continuation: continued.structuredContent?.delivery ?? continued.content?.[0]?.text,
@@ -3598,7 +3615,7 @@ test("a direct project bot can continue its worker during native catalog failure
   assert.equal(forwarded?.name, sendTool);
   assert.deepEqual(forwarded?.arguments, { threadId: send.threadId, message: send.message,
     clientRequestId: send.clientRequestId, mode: "queue" });
-  const followup = tools.find((tool: { name: string }) => tool.name === sendTool);
+  const followup = tools.find((tool: { name: string }) => tool.name === totToolName(sendTool));
   assert.deepEqual(Object.keys(followup.inputSchema.properties).sort(),
     ["afterCurrent", "clientRequestId", "message", "threadId", "userEvidence"]);
 
@@ -4468,7 +4485,7 @@ test("shared connections use the exact main conversation gateway and preserve na
   const tools = (await f.invoke()).result.tools.map((tool: { name: string }) => tool.name);
   assert.ok(tools.includes("app_fixture_lookup"));
   assert.ok(tools.includes("delegate_task"));
-  assert.ok(tools.includes("worker_t3_thread_launch"));
+  assert.ok(tools.includes("tot_worker_thread_launch"));
   assert.equal((await f.invoke("app_fixture_lookup")).result.content[0].text, "shared result");
   assert.deepEqual(calls, [
     { environmentId: "native", threadId: "thread", providerInstanceId: "fixture-provider" },
@@ -4527,7 +4544,7 @@ test("Tot owns the full native catalog and delegates exact provider/model/option
   assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
   assert.ok(!list.result.tools.some((tool: { name: string }) => tool.name === "tot_specialists"));
   assert.ok(
-    list.result.tools.some((tool: { name: string }) => tool.name === "worker_t3_thread_launch"),
+    list.result.tools.some((tool: { name: string }) => tool.name === "tot_worker_thread_launch"),
   );
   const args = {
     task: "Research this question",
@@ -4728,6 +4745,7 @@ test("child gateways expose native tools and scoped browser and terminal access"
     tools.every(
       (name: string) =>
         (!name.startsWith("tot_") ||
+          nativeTotToolName(name).startsWith("t3_") ||
           name.startsWith("tot_browser_") ||
           ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry", "tot_skills", "tot_thread_findings"].includes(name)) &&
         !name.startsWith("worker_"),

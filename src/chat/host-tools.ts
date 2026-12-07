@@ -1,3 +1,5 @@
+import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { projectBoard, projectBoardTool } from "./project-board.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
@@ -19,6 +21,8 @@ import {
 export const hostTools: McpTool[] = [
   projectOverviewTool,
   projectPullRequestsTool,
+  projectBoardTool,
+  readPullRequestTool,
   {
     name: "tot_hosts",
     description:
@@ -153,6 +157,15 @@ export async function callHostTool(
       return [];
     });
     return { day, hostGaps, ...pageOverview(projects, offset) };
+  }
+  if (name === readPullRequestTool.name)
+    return readTotPullRequest(chat, input, {
+      environmentId: session.environmentId, projectId: receipt.routineScope?.projectId,
+    }, assertCurrent);
+  if (name === projectBoardTool.name) {
+    if (receipt.routineScope?.projectId && input.projectId !== receipt.routineScope.projectId)
+      throw new Error("This routine is scoped to its saved project.");
+    return projectBoard(chat, { environmentId: session.environmentId }, input, assertCurrent);
   }
   if (name === projectPullRequestsTool.name) {
     const result = await readRegisteredProjectPullRequests(chat.rpc, input, assertCurrent);

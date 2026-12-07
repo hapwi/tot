@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Project workers receive the actual assignment without repeated standing instructions. They can look up their pinned Hap Mode and use a project board to spot overlapping files without sending coordination messages.
+- Tot agents can read an exact PR and inspect its checks, discussion, or diff as needed. An authorized worker can open and link a GitHub PR from its checked, published branch.
+- Agent terminals can list saved project scripts and start one by name from the owning thread’s checkout. Existing tool calls remain compatible while Tot advertises its own names.
+
 - Live Voice understands familiar project names like “Nicolette” for numbered checkouts, uses that name back during the call, and asks when more than one project matches.
 
 - Live Voice checks what shipped in the project you named, reads the changes without asking again, and distinguishes published releases from merged PRs.

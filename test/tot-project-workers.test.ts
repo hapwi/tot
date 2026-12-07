@@ -51,5 +51,5 @@ test("the backend preserves separate conversation and project-worker roles", asy
   assert.match(project, /Tot project worker/);
   assert.doesNotMatch(project, /Private Tot conversation identity/);
   assert.match(project, /repository instructions and native permissions/);
-  assert.match(project, /never delegate project execution to a separate T3 application/);
+  assert.match(project, /keep project execution inside Tot/);
 });

@@ -7,7 +7,7 @@ export const isReadTool = (name: string) =>
 export const isPullRequestWatchTool = (name: string) =>
   name === "watch_pull_request" || name === "unwatch_pull_request";
 export const isPullRequestWatchRead = (name: unknown) =>
-  name === "pull_request_read" || name === "list_thread_pull_requests" || name === "ci_logs";
+  name === "tot_pr_read" || name === "tot_pull_requests" || name === "list_thread_pull_requests";
 const parentTools = new Set([
   "delegate_task",
   "task_status",

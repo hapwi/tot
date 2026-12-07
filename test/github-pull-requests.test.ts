@@ -172,3 +172,49 @@ test("explicit merged search does not conflict with Open, and results stay in th
   });
   assert.deepEqual((await reader.list("test", { state: "open", search: "is:merged" })).pullRequests.map((row) => row.number), [7]);
 });
+
+test("a worker PR uses its exact published commit and reconciles an uncertain create without repeating it", async (t) => {
+  const [{ execFileSync }, { mkdtempSync, rmSync }, { tmpdir }, { join }] = await Promise.all([
+    import("node:child_process"), import("node:fs"), import("node:os"), import("node:path"),
+  ]);
+  const root = mkdtempSync(join(tmpdir(), "tot-pr-open-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git(["init", "-q", "-b", "fix"]);
+  git(["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "checked", "--allow-empty"]);
+  const headSha = git(["rev-parse", "HEAD"]);
+  const localStore = {
+    get: (key: string) => key === "discovery"
+      ? { environmentId: "local", projects: [{ id: "test", workspaceRoot: root }] }
+      : store.get(key),
+  } as ReaderStore;
+  let remote = "0".repeat(40);
+  let opened = false;
+  let creates = 0;
+  const client = new GitHubPullRequests(localStore, async (args, cwd, body) => {
+    assert.equal(cwd, root);
+    if (args[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r", viewerPermission: "WRITE" });
+    if (args[0] === "api") return JSON.stringify({ object: { sha: remote } });
+    if (args[1] === "list") return JSON.stringify(opened ? [
+      { number: 7, url: "https://github.com/o/r/pull/7", headRefOid: headSha,
+        headRefName: "fix", baseRefName: "main", isCrossRepository: false },
+    ] : []);
+    assert.equal(args[1], "create");
+    assert.ok(args.includes("--draft"));
+    assert.equal(body, "Checked at the fixture SHA");
+    opened = true;
+    creates++;
+    throw new Error("Lost write receipt");
+  });
+  const input = { projectId: "test", repository: "o/r", worktreePath: null, title: "Fix",
+    base: "main", body: "Checked at the fixture SHA", draft: true, headSha };
+  await assert.rejects(client.openWorkerPullRequest(input, async () => {}), /published branch does not match/);
+  assert.equal(creates, 0);
+  remote = headSha;
+  const result = await client.openWorkerPullRequest(input, async () => {});
+  assert.equal(result.url, "https://github.com/o/r/pull/7");
+  assert.equal(result.created, null, "the PR exists but the first create receipt was lost");
+  const retry = await client.openWorkerPullRequest(input, async () => {});
+  assert.equal(retry.created, false);
+  assert.equal(creates, 1, "both attempts reconcile to one PR");
+});

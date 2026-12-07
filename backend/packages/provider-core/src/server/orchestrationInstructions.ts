@@ -1,3 +1,4 @@
+import { totToolWording } from "../../../shared/src/totToolNames.ts";
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -33,7 +34,7 @@ ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
-  ? TOT_ORCHESTRATION_INSTRUCTIONS
+  ? totToolWording(TOT_ORCHESTRATION_INSTRUCTIONS)
   : T3_ORCHESTRATION_INSTRUCTIONS;
 
 const TOT_BROWSER_TOOL_INSTRUCTIONS =
@@ -61,7 +62,7 @@ export function shouldIncludeTotOrchestrationInstructions(threadId?: string): bo
 
 function activeOrchestrationInstructions(): string {
   return process.env.TOT_CHAT_GATEWAY_URL
-    ? TOT_ORCHESTRATION_INSTRUCTIONS
+    ? totToolWording(TOT_ORCHESTRATION_INSTRUCTIONS)
     : T3_ORCHESTRATION_INSTRUCTIONS;
 }
 
@@ -122,14 +123,16 @@ export function t3AcpPromptWithInstructions(input: {
         ]
       : []),
   ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  const tag = process.env.TOT_CHAT_GATEWAY_URL ? "tot_instructions" : "t3_code_instructions";
+  return `<${tag}>\n${instructions.join("\n\n")}\n</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 /**
  * Keep the wrapper explicit so it cannot be mistaken for text authored by the user.
  */
 function prependT3OrchestrationInstructions(prompt: string): string {
-  return `<t3_code_orchestration_instructions>${activeOrchestrationInstructions().trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
+  const tag = process.env.TOT_CHAT_GATEWAY_URL ? "tot_orchestration_instructions" : "t3_code_orchestration_instructions";
+  return `<${tag}>${activeOrchestrationInstructions().trim()}</${tag}>\n\n<user_request>\n${prompt}\n</user_request>`;
 }
 
 export function t3OrchestrationPromptForFirstRun(input: {

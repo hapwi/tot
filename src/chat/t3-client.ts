@@ -1,3 +1,4 @@
+import type { PullRequestActivity, PullRequestDetail } from "../../backend/packages/contracts/src/pullRequest.ts";
 import { resolveProjectScripts } from "../../backend/packages/shared/src/projectScripts.ts";
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
@@ -50,7 +51,12 @@ type NativeMethods = ChatMethods & {
   };
   "pullRequests.detail": {
     input: { projectId: string; host: string; repository: string; number: number };
-    output: { projectId: string; repository: string; number: number; title: string; body: string; url: string; state: string };
+    output: PullRequestDetail;
+    event: never;
+  };
+  "pullRequests.activity": {
+    input: { projectId: string; host: string; repository: string; number: number };
+    output: PullRequestActivity;
     event: never;
   };
   "pullRequests.list": {
