@@ -1739,10 +1739,14 @@ test("call transcript follows speech offsets across settlement and reconnect", a
     ({ speaker, text }: { speaker: string; text: string }) => [speaker, text],
   );
   h.tot("Hello there.", 0, 300);
-  h.caller("What was", 400, 600);
+  const callerDelta = { type: "session.input_transcript.delta", delta: "What was", start_ms: 400, end_ms: 600, event_id: "replayed-caller" };
+  h.send(callerDelta);
+  h.send(callerDelta);
   await until(() => lines()?.length === 2, "greeting and partial question", 750);
   assert.deepEqual(lines(), [["tot", "Hello there."], ["you", "What was"]]);
-  h.tot("It passed.", 950, 1100);
+  const replyDelta = { type: "session.output_transcript.delta", delta: "It passed.", start_ms: 950, end_ms: 1100, event_id: "replayed-reply" };
+  h.send(replyDelta);
+  h.send(replyDelta);
   h.caller(" the result?", 650, 850);
   h.tot("It passed.", 950, 1100);
   const first = [["tot", "Hello there."], ["you", "What was the result?"], ["tot", "It passed."]];
@@ -1756,10 +1760,10 @@ test("call transcript follows speech offsets across settlement and reconnect", a
   h.client.send(JSON.stringify({ type: "wake" }));
   await until(() => h.upstreams[1], "reconnected provider");
   h.latest({ type: "session.started", session: { id: "sess_2" } });
-  h.latest({ type: "session.input_transcript.delta", delta: "And the second check?", start_ms: 0, end_ms: 400 });
+  h.latest({ type: "session.input_transcript.delta", delta: "What was the result?", start_ms: 0, end_ms: 400 });
   h.latest({ type: "session.output_transcript.delta", delta: "It passed.", start_ms: 450, end_ms: 600 });
   await until(() => lines()?.length === 5, "fresh session with reset offsets");
-  assert.deepEqual(lines(), [...first, ["you", "And the second check?"], ["tot", "It passed."]]);
+  assert.deepEqual(lines(), [...first, ["you", "What was the result?"], ["tot", "It passed."]]);
   const ids = h.inbox.of("transcript-lines").at(-1)!.lines.map(({ id }: { id: string }) => id);
   assert.equal(new Set(ids).size, 5, "a reset provider clock does not reuse row IDs");
 });

@@ -384,14 +384,13 @@ fn transcript(shown: &Snapshot, c: &Colors) -> El {
         .child(label(text, META, c.text).w_full().wrap_anywhere());
     let mut log = col().key("voice-transcript").label("Call transcript")
         .w_full().h(96.).gap(8.).px(4.).scroll(ScrollSpec { stick_bottom: true });
+    let empty = || label("Main gets a summary when the call ends.", META, c.muted).w_full().wrap_anywhere();
     if let Some(lines) = &shown.transcript_lines {
-        if !lines.is_empty() {
-            for entry in lines {
-                let name = if entry.speaker == crate::voice::Speaker::Tot { "Tot" } else { "You" };
-                log = log.child(line(name, &entry.text).key(&entry.id));
-            }
-            return log;
+        for entry in lines {
+            let name = if entry.speaker == crate::voice::Speaker::Tot { "Tot" } else { "You" };
+            log = log.child(line(name, &entry.text).key(&entry.id));
         }
+        return if lines.is_empty() && !shown.summarizing { log.child(empty()) } else { log };
     }
     for turn in &shown.transcript {
         let mut exchange = col().key(&turn.id).w_full().gap(6.).child(line("You", &turn.caller));
@@ -411,8 +410,7 @@ fn transcript(shown: &Snapshot, c: &Colors) -> El {
         }
     }
     if shown.transcript.is_empty() && shown.caption.is_none() && !shown.summarizing {
-        log = log.child(label("Main gets a summary when the call ends.", META, c.muted)
-            .w_full().wrap_anywhere());
+        log = log.child(empty());
     }
     log
 }
@@ -579,12 +577,39 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
-    use super::timer;
+    use super::{timer, transcript};
+    use crate::voice::{CallTurn, Speaker, SpokenLine, VoiceCall};
+    use rune::{Env, Runtime};
 
     #[test]
     fn connected_clock_displays_minutes_and_hours() {
         assert_eq!(timer(0), "00:00");
         assert_eq!(timer(65), "01:05");
         assert_eq!(timer(3665), "1:01:05");
+    }
+
+    #[test]
+    fn voice_transcript_uses_spoken_rows_instead_of_saved_text_or_live_previews() {
+        let mut shown = VoiceCall::connecting_fixture().snapshot();
+        shown.transcript = vec![CallTurn {
+            id: "saved".into(), caller: "Did it pass?".into(), tot: Some("It passed.".into()),
+        }];
+        shown.caption = Some((true, "It pass".into()));
+        let captions = |shown| {
+            let colors = crate::tests::state("http://127.0.0.1:1", false).surfaces.colors(true);
+            let mut rt = Runtime::new((shown, colors), |(shown, colors), _| transcript(shown, colors),
+                (256., 180.), Env::new(true, 1.));
+            rt.frame(0.);
+            rt.elements().into_iter().filter_map(|entry| entry.text).collect::<Vec<_>>()
+        };
+        shown.transcript_lines = Some(vec![]);
+        assert_eq!(captions(shown.clone()), ["Main gets a summary when the call ends."]);
+        shown.transcript_lines = Some([
+            ("1", Speaker::You, "Did it pass?"),
+            ("2", Speaker::Tot, "It passed."),
+            ("3", Speaker::You, "Did it pass?"),
+            ("4", Speaker::Tot, "It passed."),
+        ].into_iter().map(|(id, speaker, text)| SpokenLine { id: id.into(), speaker, text: text.into() }).collect());
+        assert_eq!(captions(shown), ["You", "Did it pass?", "Tot", "It passed.", "You", "Did it pass?", "Tot", "It passed."]);
     }
 }

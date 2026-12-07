@@ -297,6 +297,67 @@ test("voice sockets require a fresh single-use ticket and the voice protocol", a
   client.close();
 });
 
+test("Realtime captions replace partials by speech identity on each side of the call", async (t) => {
+  const h = await harness({ identity: { assistant: "Tot", caller: "Pete" } });
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  const lines = () => inbox.json().filter(({ type }) => type === "transcript-lines").at(-1)?.lines as
+    { id: string; speaker: string; text: string }[] | undefined;
+  const waitForText = (text: string) =>
+    inbox.until(() => lines()?.at(-1)?.text === text ? lines() : undefined, `caption: ${text}`);
+  for (const index of [1, 2]) {
+    const item_id = `caller-${index}`;
+    const response_id = `reply-${index}`;
+    send({ type: "input_audio_buffer.speech_started", item_id });
+    const delta = { type: "conversation.item.input_audio_transcription.delta", item_id,
+      event_id: `heard-${index}`, delta: "What's my" };
+    send(delta);
+    send(delta);
+    if (index === 1) {
+      await inbox.event("state", ({ caption }) => (caption as { text?: string } | null)?.text?.endsWith("What's my") === true);
+      const pong = once(upstream.socket, "pong");
+      upstream.socket.ping();
+      await pong;
+      assert.equal(inbox.json().filter(({ type }) => type === "state").at(-1)?.caption?.text, "What's my",
+        "a replayed caller delta is not appended");
+    }
+    const partial = await waitForText("What's my");
+    send({ type: "input_audio_buffer.speech_stopped", item_id });
+    send({ type: "input_audio_buffer.committed", item_id });
+    const complete = { type: "conversation.item.input_audio_transcription.completed", item_id,
+      event_id: `caller-final-${index}`, transcript: "What's my name?" };
+    send(complete);
+    send({ ...complete, event_id: `caller-final-retry-${index}` });
+    send({ ...delta, event_id: `caller-late-${index}`, delta: " appended after final" });
+    const finished = await waitForText("What's my name?");
+    assert.equal(finished.at(-1)?.id, partial.at(-1)?.id);
+    await upstream.inbox.until(() => speeches(upstream)[index - 1], "readback requested");
+    send({ type: "response.created", response: { id: response_id } });
+    const reply = { type: "response.output_audio_transcript.delta", response_id,
+      event_id: `spoken-${index}`, delta: "You're" };
+    send(reply);
+    send(reply);
+    const spoken = await waitForText("You're");
+    const final = { type: "response.output_audio_transcript.done", response_id,
+      event_id: `reply-final-${index}`, transcript: "You’re Pete." };
+    send(final);
+    send({ ...final, event_id: `reply-final-retry-${index}` });
+    send({ ...reply, event_id: `reply-late-${index}`, delta: " appended after final" });
+    const answer = await waitForText("You’re Pete.");
+    assert.equal(answer.at(-1)?.id, spoken.at(-1)?.id);
+    send({ type: "response.done", response: { id: response_id, status: "completed" } });
+    await inbox.until(() => inbox.json().filter(({ type }) => type === "state").at(-1)?.phase === "listening"
+      ? true : undefined, "readback settled");
+  }
+  const final = lines()!;
+  assert.deepEqual(final.map(({ speaker, text }) => [speaker, text]), [
+    ["you", "What's my name?"], ["tot", "You’re Pete."],
+    ["you", "What's my name?"], ["tot", "You’re Pete."],
+  ]);
+  assert.equal(new Set(final.map(({ id }) => id)).size, 4);
+  assert.equal(h.chat.records.length, 2);
+});
+
 test("a call submits spoken turns in order exactly once and speaks only new finished updates", async (t) => {
   const h = await harness();
   t.after(h.close);
@@ -323,6 +384,9 @@ test("a call submits spoken turns in order exactly once and speaks only new fini
   assert.equal(second![0], "and run the tests");
   assert.notEqual(second![1], first![1]);
   await inbox.event("state", (event) => event.phase === "thinking");
+  const lines = inbox.json().filter(({ type }) => type === "transcript-lines").at(-1)?.lines;
+  assert.deepEqual(lines?.map(({ text }: { text: string }) => text), ["Check the build", "and run the tests"],
+    "the display follows commit order even when finals arrive out of order");
 
   const a = first![1]!;
   h.chat.set(a, { status: "running", messages: [
@@ -649,11 +713,18 @@ test("iPhone Realtime keeps playing through noise and echo, then yields to actua
   send({ type: "conversation.item.input_audio_transcription.delta", item_id, delta: "Wait, check the logs" });
   await upstream.inbox.event("response.cancel", (event) => event.response_id === "readback");
   await inbox.event("flush");
+  send({ type: "response.output_audio_transcript.delta", response_id: "readback", delta: " Late words." });
+  send({ type: "response.output_audio_transcript.done", response_id: "readback", transcript: `${transcript} Late words.` });
   send({ type: "input_audio_buffer.speech_stopped", item_id });
   send({ type: "input_audio_buffer.committed", item_id });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "Wait, check the logs before the next build." });
   const [words] = await inbox.until(() => h.chat.submits[1], "full caller request after interrupting");
   assert.equal(words, "Wait, check the logs before the next build.");
+  const lines = () => inbox.json().filter(({ type }) => type === "transcript-lines").at(-1)?.lines;
+  await inbox.until(() => lines()?.at(-1)?.text === words ? true : undefined, "final interrupted caption");
+  assert.deepEqual(lines().map(({ speaker, text }: { speaker: string; text: string }) => [speaker, text]), [
+    ["you", "How did the build go?"], ["tot", transcript], ["you", "Wait, check the logs before the next build."],
+  ]);
 });
 
 test("Realtime holds a ready reply through the pause between commit and transcription", async (t) => {

@@ -10,6 +10,8 @@ import {
   finishVoiceClient,
   VoiceRequestBlocked,
   WORKING,
+  MAX_TRANSCRIPT_LINES,
+  type SpokenLine,
   type VoiceChat,
   type VoiceExchange,
   type VoiceIdentity,
@@ -224,9 +226,7 @@ const isThoughtContinuation = (text: string) =>
   /^\s*(?:[?,.;:]|like\b|i mean\b|as in\b)/iu.test(text);
 const byTimeline = (a: Fragment, b: Fragment) => a.start - b.start || a.order - b.order;
 
-type SpokenLine = { id: string; speaker: "you" | "tot"; text: string };
 type SpokenFragment = Fragment & Pick<SpokenLine, "speaker">;
-const MAX_TRANSCRIPT_LINES = 40;
 
 /**
  * Groups GPT-Live transcript fragments into saved messages. A delta is a fragment on the
