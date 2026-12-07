@@ -9,6 +9,8 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { WorkRow } from "../src/shared/records.ts";
 import { rememberFact } from "../src/personal-memory.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { nativeThread } from "./fixtures/native-projection.ts";
+import { ProjectWorkFeed, type ProjectWorkSnapshot } from "../src/chat/project-work-feed.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -24,7 +26,7 @@ import {
   liveSessionStart,
   voiceEngine,
 } from "../src/voice/gpt-live.ts";
-import { VoiceSockets, VOICE_PROTOCOL, VOICE_SOCKET_PATH, type VoiceChat, type VoiceExchange, type VoiceReply } from "../src/voice/live-voice.ts";
+import { VoiceSockets, VOICE_PROTOCOL, VOICE_SOCKET_PATH, type VoiceChat, type VoiceExchange, type VoiceIdentity, type VoiceReply } from "../src/voice/live-voice.ts";
 
 // A symptom fixture shaped like the reported call, not current weather.
 const weatherReply = "```tot-result\n" + JSON.stringify({
@@ -56,16 +58,18 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.equal(start.session.store, false);
   assert.deepEqual(start.session.delegation, { type: "client", acknowledgement_delay_ms: 800 });
   assert.equal(start.session.safety_identifier, "f".repeat(64));
-  assert.match(start.session.instructions, /saved name is "Pete"/);
+  assert.match(start.session.input[0]!.content[0]!.text, /saved name is "Pete"/);
   assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
   assert.match(start.session.instructions, /stable general knowledge.*Don't delegate these/);
+  assert.match(start.session.instructions, /host date and time questions directly, with no preface/);
+  assert.doesNotMatch(start.session.instructions, /Delegate questions about the current date or time/);
   assert.match(start.session.instructions, /Stay silent while the caller speaks.*No 'mm-hmm'/);
-  assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
+  assert.match(start.session.instructions, /I’m Tot, your head developer and project lead\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
   assert.equal(start.session.instructions.includes('"caller":"old"'), false, "only the last three exchanges");
   assert.equal(start.session.instructions.includes('"caller":"c"'), true);
   const unnamed = liveSessionStart({ model: GPT_LIVE_MODEL, identity: { assistant: "Tot", caller: null } });
-  assert.match(unnamed.session.instructions, /No name is saved/);
+  assert.match(unnamed.session.input[0]!.content[0]!.text, /No name is saved/);
   assert.equal(unnamed.session.instructions.includes("Recent exchanges"), false);
 });
 
@@ -242,7 +246,7 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; startTime?: number; timeZone?: string; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat, socket: WebSocket) => VoiceChat } = {}) {
+async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; startTime?: number; timeZone?: string; identity?: VoiceIdentity; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat, socket: WebSocket) => VoiceChat } = {}) {
   const startTime = options.startTime ?? Date.now();
   let offset = 0;
   const chat = new FakeChat();
@@ -267,7 +271,7 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
   });
   const ticket = sockets.ticket((client, closed) => {
     const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), options.wrapChat?.(chat, client) ?? chat, {
-      identity: { assistant: "Tot", caller: "Pete" },
+      identity: options.identity ?? { assistant: "Tot", caller: "Pete" },
       safetyIdentifier: "a".repeat(64),
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
       resultStartMs: options.resultStartMs ?? 10_000,
@@ -354,6 +358,7 @@ test("Live Voice uses the current host date and explicit UTC, not stale model sp
     "host-local date commentary");
   assert.equal(h.inbox.binaries(), 0, "unverified date speech was suppressed");
   assert.equal(commentary()[0].delegation_id, null, "the host did not invent a provider delegation ID");
+  assert.doesNotMatch(commentary()[0].content, /check|delegate|route/i, "clock answers have no lookup preface");
   assert.match(JSON.stringify(h.start.session.input), /Sunday, December 6, 2026.*America\/Phoenix/);
   h.audio(20);
   await until(() => h.inbox.binaries() === 1, "verified date audio forwarded");
@@ -375,11 +380,17 @@ test("Live Voice uses the current host date and explicit UTC, not stale model sp
     "host date refreshed after midnight");
   h.audio(20);
   await until(() => h.inbox.binaries() === 3, "refreshed date audio forwarded");
-  h.advance(100);
+  h.advance(61 * 60_000);
+  h.client.send(Buffer.alloc(960));
+  const frames = await until(() => h.upstream.inbox.of("session.input_audio.append").length &&
+    h.upstream.inbox.json(), "audio after an hour");
+  const clock = frames.findIndex((event) => event.type === "session.thinking.append" && event.delegation_id === null);
+  assert.match(frames[clock]?.content, /Monday, December 7, 2026 at 1:01:01 AM.*America\/Phoenix/);
+  assert.equal(frames[clock + 1]?.type, "session.input_audio.append", "new clock context precedes audio");
   h.caller("What time is it in America/New_York?", 7_000);
   await until(() => h.inbox.of("state").at(-1)?.caption?.text?.includes("New_York"), "explicit IANA zone question");
   h.advance(300);
-  await until(() => commentary().some(({ content }) => /2:00 AM.*America\/New_York/.test(content)), "explicit IANA zone time");
+  await until(() => commentary().some(({ content }) => /3:01 AM.*America\/New_York/.test(content)), "explicit IANA zone time");
   assert.deepEqual(h.chat.submits, [], "clock reads do not wake Main or a provider tool");
 });
 
@@ -534,6 +545,82 @@ function mainVoiceFixture(t: test.TestContext) {
   return { store, coordinator, session, main };
 }
 
+test("GPT-Live seeds scoped facts before speaking and checks changing open tasks through the authorized host", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
+  const project = { id: "calendar", title: "Calendar", workspaceRoot: "/fixtures/calendar" };
+  const outside = { id: "outside", title: "Outside", workspaceRoot: "/fixtures/outside" };
+  const feed = coordinator.projectWorkFeed = new ProjectWorkFeed();
+  const source = {};
+  const task = (title: string, projectId: string) => ({
+    ...nativeThread(title, { title, projectId, status: "running" }),
+    activeRunId: title, activityRunStatus: "running",
+  }) satisfies ProjectWorkSnapshot["threads"][number];
+  function update(title: string) {
+    feed.update(source, "host", { kind: "snapshot", snapshot: {
+      projects: [project, outside], threads: [task(title, project.id), task("Unregistered work", outside.id)],
+    } });
+  }
+  update("Fix the date picker");
+  store.set("connection", { environmentId: "host", owner: "tot" });
+  store.set("discovery", { environmentId: "host", projects: [project] });
+  store.set("preferences", { customInstructions: "Ask before deploying." });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(), async () => undefined);
+  const h = await harness(t, {
+    identity: { assistant: "Atlas", caller: "Pete" },
+    wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+      (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true, undefined,
+      { projectId: project.id })!,
+  });
+  const initial = h.start.session.input[0].content[0].text;
+  assert.match(initial, /Assistant name: "Atlas"\. Assistant role: the user's head developer and project lead/);
+  assert.match(initial, /caller's saved name is "Pete"/);
+  assert.match(initial, /"Calendar".*"\/fixtures\/calendar"/);
+  assert.match(initial, /Ask before deploying/);
+  assert.match(initial, /Fix the date picker/);
+  assert.doesNotMatch(initial, /Unregistered work|\/fixtures\/outside/);
+
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  h.caller("What's the repository path?", 100);
+  const path = await until(() => commentary()[0], "direct repository answer");
+  assert.equal(path.content, "The registered repository path is /fixtures/calendar.");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "first reply audio");
+  update("Check calendar invites");
+
+  t.mock.method(coordinator.rpc, "shellSnapshot", async () => { throw new Error("Fixture connection down"); });
+  const read = t.mock.method(coordinator, "readProjectWork", coordinator.readProjectWork.bind(coordinator));
+  async function askTasks(offset: number, replyIndex: number, answer: string) {
+    h.caller("What are our open tasks?", offset);
+    const ack = await until(() => commentary()[replyIndex], "lookup acknowledgement");
+    assert.match(ack.content, /say only "Let me check\."/);
+    h.tot("Let me check.", offset + 300);
+    h.audio(20);
+    await until(() => commentary()[replyIndex + 1], "current task answer");
+    assert.equal(commentary()[replyIndex + 1].content, answer);
+    h.audio(20);
+    await until(() => h.inbox.binaries() === replyIndex + 2, "task answer audio");
+  }
+  await askTasks(1_000, 1, "I found 1 open task in Calendar. Check calendar invites.");
+  feed.disconnect(source);
+  await askTasks(2_000, 3, "I can’t verify the current open tasks right now.");
+  update("Restricted after the project was removed");
+  store.set("discovery", { environmentId: "host", projects: [] });
+  await askTasks(3_000, 5, "I can’t verify the current open tasks right now.");
+  assert.equal(read.mock.callCount(), 2);
+  assert.equal(main.length, 0, "neither scoped facts nor the host task read start a Main model turn");
+  assert.equal(coordinator.session()?.id, session.id);
+});
+
+test("GPT-Live supplies explicit unknown caller and project context without guessing", async (t) => {
+  const h = await harness(t, { identity: { assistant: "Atlas", caller: null } });
+  assert.match(h.start.session.input[0].content[0].text, /No name is saved.*Do not guess their identity/);
+  assert.match(h.start.session.input[0].content[0].text, /Active project and repository path are unknown/);
+  h.caller("Which project am I in?", 100);
+  const answer = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "unknown project answer");
+  assert.match(answer.content, /don’t have a verified active project/);
+  assert.deepEqual(h.chat.submits, []);
+});
+
 test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
   const { store, coordinator, session, main } = mainVoiceFixture(t);
   const facts = new Map<string, string>();
@@ -583,16 +670,20 @@ test("Live Voice hands work to Main, speaks progress and results, and posts requ
 
   callRequest("Check the weather in Phoenix.", "weather", 3_000);
   const weather = await until(() => main[1], "weather admitted to the same Main intake");
+  const ack = await until(() => commentary().find((event) => /"Let me check\."/.test(event.content)), "weather acknowledgement");
+  assert.equal(ack.delegation_id, "weather");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 3, "acknowledgement audio forwarded");
   report(weather, "weather-card", weatherReply, "completed");
   await until(() => commentary().some((event) => /55°F.*Phoenix/.test(event.content)), "spoken weather card");
   h.audio(20);
-  await until(() => h.inbox.binaries() === 3, "weather audio forwarded");
+  await until(() => h.inbox.binaries() === 4, "weather audio forwarded");
   assert.equal(weather.thread_id, session.threadId);
   callRequest("Can you put that weather in Main chat?", "show-weather", 5_000);
   await until(() => commentary().some((event) => /results are in Main chat/.test(event.content)), "already displayed");
   assert.equal(facts.size, 0, "a result already in Main is not reposted");
   h.audio(20);
-  await until(() => h.inbox.binaries() === 4, "display status audio forwarded");
+  await until(() => h.inbox.binaries() === 5, "display status audio forwarded");
 
   h.caller("Which approach would keep the chat tidy?", 7_000);
   h.tot("Keep the full details in a separate note.", 7_350);
@@ -711,7 +802,7 @@ test("a stale call gets one warm opening without old chat, and a quick reconnect
   const stale = await harness(t, { setup: (chat, now) => {
     chat.exchanges[0]!.at = now - 45 * 60_000;
   } });
-  assert.match(stale.start.session.input[0].content[0].text, /Hey Pete, what are we working on\?/);
+  assert.match(stale.start.session.input[1].content[0].text, /Hey Pete, what are we working on\?/);
   assert.doesNotMatch(stale.start.session.instructions, /The build passed/);
   const resumed = await harness(t, { setup: (chat, now) => {
     chat.exchanges = [];
@@ -783,16 +874,20 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   assert.equal(h.chat.submits.length, 1, "exactly one Main Tot dispatch");
   assert.equal(h.upstream.inbox.of("session.thinking.append").length, 1);
   assert.deepEqual(h.chat.records, [], "the dispatched bubble isn't saved twice");
+  const ack = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "weather acknowledgement");
+  assert.match(ack.content, /"Let me check\."/);
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "acknowledgement audio");
 
   h.chat.set(id!, { status: "running", messages: [{ text: "Let me check.", done: true }] });
   h.chat.set(id!, { status: "completed", messages: [{ text: "Let me check.", done: true }, { text: weatherReply, done: true }] });
-  const [result] = await until(() => h.upstream.inbox.of("session.commentary.append").length && h.upstream.inbox.of("session.commentary.append"), "result");
+  const result = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "result");
   assert.equal(result.delegation_id, "del_1");
   assert.match(result.content, /It’s 55°F and mostly cloudy in Phoenix\. There’s an alert: Wind Advisory until 5 PM\./);
   assert.equal(result.content.includes("Let me check"), false, "no filler");
   h.chat.set(id!, { status: "completed", messages: [{ text: "Let me check.", done: true }, { text: weatherReply, done: true }] });
   await wait(80);
-  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1, "the result is given once");
+  assert.equal(h.upstream.inbox.of("session.commentary.append").length, 2, "acknowledgement and one result");
 });
 
 test("a second delegation of the same words reuses the dispatch; a genuine follow-up is a new one", async (t) => {

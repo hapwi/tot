@@ -20,6 +20,7 @@ import {
   VoiceSockets,
   VOICE_PROTOCOL,
   VOICE_SOCKET_PATH,
+  type VoiceChat,
   type VoiceLatency,
   type VoiceReply,
 } from "../src/voice/live-voice.ts";
@@ -82,9 +83,9 @@ test("the caller's name question is answered locally from the saved profile", ()
 });
 
 test("a spoken identity question introduces the assistant without treating it as a lookup", () => {
-  assert.equal(conversationalReply("Who are you?"), "I’m Tot, your personal assistant. I can help with your projects.");
+  assert.equal(conversationalReply("Who are you?"), "I’m Tot, your head developer and project lead.");
   assert.equal(conversationalReply("Hey Rune, who are you?", { assistant: "Rune", caller: "Pete" }),
-    "I’m Rune, your personal assistant. I can help with your projects.");
+    "I’m Rune, your head developer and project lead.");
   assert.equal(conversationalReply("What's your name?"), "I’m Tot.");
   assert.equal(conversationalReply("Who are you working with on this project?"), null);
 });
@@ -207,10 +208,13 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
 
 async function harness(options: {
   reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number; now?: () => number;
+  wallNow?: () => number; timeZone?: string;
+  context?: VoiceChat["context"]; openTasks?: VoiceChat["openTasks"];
   identity?: { assistant: string; caller: string | null }; anchor?: { caller: string; tot?: string }[];
 } = {}) {
   const chat = new FakeChat();
   chat.anchor = options.anchor ?? [];
+  const voiceChat = Object.assign(chat, { context: options.context, openTasks: options.openTasks });
   const openaiHttp = createServer();
   const openai = new WebSocketServer({
     server: openaiHttp,
@@ -227,13 +231,15 @@ async function harness(options: {
   const hostPort = await listen(host);
   const ticket = () =>
     sockets.ticket((client, closed) => {
-      const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
+      const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), voiceChat, {
         retryMs: options.retryMs ?? 5,
         finishMs: 400,
         acknowledgeMs: options.acknowledgeMs ?? 60_000,
         ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
         ...(options.identity ? { identity: options.identity } : {}),
         ...(options.now ? { now: options.now } : {}),
+        wallNow: options.wallNow,
+        timeZone: options.timeZone,
         onLatency: (latency) => latencies.push(latency),
         onClose: closed,
       });
@@ -437,7 +443,8 @@ test("a fresh call stays quiet until the caller speaks, then picks up the last e
   const update = upstream.inbox.json().find(({ type }) => type === "session.update");
   assert.deepEqual(upstream.inbox.json().map(({ type }) => type), ["session.update"],
     "opening a call sends no history, greeting or recap");
-  assert.doesNotMatch(JSON.stringify(update), /pick'em|Hap/);
+  assert.match(update?.session.instructions, /saved name is "Hap"/);
+  assert.doesNotMatch(JSON.stringify(update), /pick'em/);
   assert.equal(h.chat.recentCalls, 1, "the anchor is read locally once");
   assert.equal(h.chat.submits.length, 0);
   assert.equal(inbox.items.some(({ binary }) => binary), false);
@@ -457,6 +464,57 @@ test("a fresh call stays quiet until the caller speaks, then picks up the last e
     update: "Production is on 0.36.0 at commit 7c146ad.",
     moreInChat: false,
   });
+});
+
+test("Realtime seeds session facts and answers scoped questions and fresh current reads on the call", async (t) => {
+  let wallNow = Date.parse("2026-12-07T06:59:59Z");
+  let tasks = "I found 1 open task in Calendar. Check calendar invites.";
+  const h = await harness({
+    identity: { assistant: "Atlas", caller: null }, wallNow: () => wallNow, timeZone: "America/Phoenix",
+    context: {
+      project: { name: "Calendar", repositoryPath: "/fixtures/calendar" },
+      openTasks: { observedAt: "2026-12-07T06:59:59Z", titles: ["Fix the date picker"], total: 1 },
+      standingRules: "Ask before deploying.",
+    },
+    async openTasks() { return tasks; },
+  });
+  t.after(h.close);
+  const { upstream, send } = await h.open();
+  const { session } = await upstream.inbox.event("session.update");
+  assert.match(session.instructions, /"Atlas".*head developer and project lead/);
+  assert.match(session.instructions, /No name is saved/);
+  assert.match(session.instructions, /"Calendar".*"\/fixtures\/calendar"/);
+  assert.match(session.instructions, /Ask before deploying/);
+  assert.match(session.instructions, /Fix the date picker.*not verified current/);
+  assert.match(session.instructions, /Sunday, December 6, 2026.*America\/Phoenix/);
+  let replyIndex = 0;
+  function ask(text: string) {
+    const item_id = `turn-${replyIndex}`;
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: text });
+  }
+  async function reply(expected: string) {
+    const response = await upstream.inbox.until(() => speeches(upstream)[replyIndex], expected);
+    assert.equal(spokenText(response), expected);
+    const id = `response-${replyIndex++}`;
+    send({ type: "response.created", response: { id } });
+    send({ type: "response.done", response: { id, status: "completed" } });
+  }
+  ask("Which project am I in?");
+  await reply("The active project when this call started was Calendar.");
+  ask("What’s my name?");
+  await reply("I don’t have your name saved yet. What should I call you?");
+  wallNow += 61 * 60_000;
+  ask("What's the current time?");
+  await reply("It’s 1:00 AM in the Tot host’s time zone, America/Phoenix.");
+  ask("What are the open tasks?");
+  await reply("Let me check.");
+  await reply(tasks);
+  tasks = "I can’t verify the current open tasks right now.";
+  ask("What tasks are still open?");
+  await reply("Let me check.");
+  await reply(tasks);
+  assert.deepEqual(h.chat.submits, []);
 });
 
 test("a greeting uses the caller's saved name and tells the chat what was already said", async (t) => {
@@ -620,17 +678,21 @@ test("a weather card finished while the run waits is spoken at once without fill
   await settle();
   clock = 1_350;
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "weather", transcript: "What's the weather in Phoenix?" });
+  const acknowledgement = await upstream.inbox.event("response.create");
+  assert.equal(spokenText(acknowledgement), "Let me check.");
+  send({ type: "response.created", response: { id: "ack" } });
+  send({ type: "response.done", response: { id: "ack", status: "completed" } });
   const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
   assert.equal(h.chat.records.length, 0, "a lookup goes to Main Tot");
   h.chat.set(id!, { status: "running", messages: [{ text: "Let me check.", done: true }] });
   await settle();
-  assert.equal(speeches(upstream).length, 0, "a bare preamble is not read aloud");
+  assert.equal(speeches(upstream).length, 1, "Main's preamble isn't spoken a second time");
   clock = 3_350;
   h.chat.set(id!, { status: "waiting", messages: [
     { text: "Let me check.", done: true },
     { text: weatherReply, done: true },
   ] });
-  const answer = await upstream.inbox.event("response.create");
+  const answer = await upstream.inbox.until(() => speeches(upstream)[1], "verified weather");
   const update = JSON.parse(spokenText(answer)).update;
   assert.equal(update, "It’s 55°F and mostly cloudy in Phoenix. There’s an alert: Wind Advisory until 5 PM.");
   assert.doesNotMatch(spokenText(answer), /in the chat|Let me check|tot-result|Mostly cloudy\\"|weather\.gov/);
@@ -644,7 +706,7 @@ test("a weather card finished while the run waits is spoken at once without fill
     { text: weatherReply, done: true },
   ] });
   await settle();
-  assert.equal(speeches(upstream).length, 1, "nothing else is said while the run still waits");
+  assert.equal(speeches(upstream).length, 2, "nothing else is said while the run still waits");
   assert.deepEqual(h.latencies, [{ kind: "chat", transcriptMs: 350, answerMs: 2_000, audioMs: 250 }]);
 
   // An answered waiting turn gives way to the caller's next request.
@@ -652,7 +714,7 @@ test("a weather card finished while the run waits is spoken at once without fill
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "next", transcript: "Is the build green?" });
   const [, next] = await inbox.until(() => h.chat.submits[1], "next submission");
   h.chat.set(next!, { status: "completed", messages: [{ text: "Yes, the build is green.", done: true }] });
-  const second = await upstream.inbox.until(() => speeches(upstream)[1], "next answer");
+  const second = await upstream.inbox.until(() => speeches(upstream)[2], "next answer");
   assert.equal(JSON.parse(spokenText(second)).update, "Yes, the build is green.");
 });
 

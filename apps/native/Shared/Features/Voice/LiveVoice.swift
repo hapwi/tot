@@ -82,7 +82,7 @@ final class LiveVoice {
         let path: String
     }
 
-    func start(api: BackendClient) {
+    func start(api: BackendClient, projectId: String?) {
         guard !active else { return }
         let id = UUID()
         call = id
@@ -112,7 +112,8 @@ final class LiveVoice {
                     throw TotError.message("Allow microphone access for Tot in Settings › Privacy & Security › Microphone, then start voice again.")
                 }
                 guard self?.call == id else { return }
-                let ticket: Ticket = try await api.postResult("/api/voice/call", [:])
+                let context: [String: Any] = projectId.map { ["projectId": $0] } ?? [:]
+                let ticket: Ticket = try await api.postResult("/api/voice/call", context)
                 guard let self, self.call == id else { return }
                 guard ticket.path == "/api/voice/socket", ticket.ticket.count == 43,
                       let address = try api.request(ticket.path).url,
