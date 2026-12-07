@@ -95,6 +95,7 @@ struct ActivityDrawerRow<Content: View>: View {
 struct ProjectActivityView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.conversationTheme) private var theme
+    @State private var snoozedExpanded = false
     @State private var settledExpanded = false
     @Environment(TotStore.self) private var store
     let group: ProjectActivity
@@ -185,16 +186,27 @@ struct ProjectActivityView: View {
             }.padding(.bottom, team ? 12 : 0)
             if let environment = shown.environmentId, !snoozed.isEmpty {
                 ActivityDrawerCard {
-                    SnoozedWorkerHeading()
-                    ForEach(snoozed) { worker in
-                        NavigationLink(value: worker.reference(environment: environment, project: shown.project)) {
-                            ActivityDrawerRow { ProjectWorkerRow(worker) }
-                        }.buttonStyle(.plain)
+                    if team {
+                        teamHeading("Snoozed", count: snoozed.count, expanded: $snoozedExpanded)
+                            .accessibilityIdentifier("tot.team.snoozed")
+                    } else {
+                        SnoozedWorkerHeading()
+                    }
+                    if !team || snoozedExpanded {
+                        ForEach(snoozed) { worker in
+                            NavigationLink(value: worker.reference(environment: environment, project: shown.project)) {
+                                ActivityDrawerRow { ProjectWorkerRow(worker) }
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }.padding(.bottom, team ? 12 : 0)
             }
             if let teamKey {
-                settledHeading(count: history?.count)
+                teamHeading("Settled", count: history?.count, expanded: $settledExpanded)
+                    .background(theme.activityWell, in: UnevenRoundedRectangle(
+                        topLeadingRadius: 13, bottomLeadingRadius: settledExpanded ? 0 : 13,
+                        bottomTrailingRadius: settledExpanded ? 0 : 13, topTrailingRadius: 13))
+                    .accessibilityIdentifier("tot.team.settled")
                 if settledExpanded {
                     if let history, !history.isEmpty {
                         ForEach(history) { worker in
@@ -236,31 +248,27 @@ struct ProjectActivityView: View {
         }
     }
 
-    private func settledHeading(count: Int?) -> some View {
+    private func teamHeading(_ title: String, count: Int?, expanded: Binding<Bool>) -> some View {
         Button {
-            settledExpanded.toggle()
+            expanded.wrappedValue.toggle()
         } label: {
             HStack(spacing: 6) {
-                Text("Settled").font(.tot(.subheadline, weight: .semibold))
+                Text(title).font(.tot(.subheadline, weight: .semibold))
                 if let count {
                     Text(count, format: .number).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 }
                 Spacer()
-                Image(systemName: settledExpanded ? "chevron.down" : "chevron.forward")
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.forward")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.mutedForeground)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
-            .background(theme.activityWell, in: UnevenRoundedRectangle(
-                topLeadingRadius: 13, bottomLeadingRadius: settledExpanded ? 0 : 13,
-                bottomTrailingRadius: settledExpanded ? 0 : 13, topTrailingRadius: 13))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(count.map { "Settled \($0)" } ?? "Settled")
-        .accessibilityValue(settledExpanded ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("tot.team.settled")
+        .accessibilityLabel(count.map { "\(title) \($0)" } ?? title)
+        .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
     }
 
     private func reference(_ agent: Agent, in group: ProjectActivity) -> WorkerReference {

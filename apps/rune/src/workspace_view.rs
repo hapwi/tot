@@ -623,12 +623,8 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
     if !active {
         return worker_footer(s, worker, status, None, c);
     }
-    let lead = if status == "Starting" {
+    let lead = if matches!(status, "Starting" | "Working") {
         None
-    } else if status == "Working" {
-        Some(activity::working_glyph(&s.activity, 12., 16., status)
-            .key(format!("team-working/{}", worker.thread_id))
-            .a11y_hidden())
     } else {
         Some(row().gap(5.).items_center().shrink().min_w(0.)
             .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
@@ -1702,6 +1698,18 @@ fn team_fade(pane: El, motion: bool) -> El {
     }
 }
 
+fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: bool) -> El {
+    row().w_full().min_h(if s.embedded { 44. } else { 28. })
+        .px(8.).gap(6.).items_center().radius(7.)
+        .hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").label(format!("{title}, {count}")).expanded(expanded)
+        .focusable(true).press_on_return()
+        .child(label(title, SECTION, c.muted))
+        .child(label(&count.to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary))
+}
+
 /// The split roster is permanent. Only the dismissible inset takes over the conversation.
 fn project_team(
     s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
@@ -1805,18 +1813,26 @@ fn project_team(
         );
     }
     let worker_busy = s.worker_action.is_pending();
-    let groups = [
-        "Working",
-        "Snoozed",
-    ];
-    for title in groups {
+    for snoozed in [false, true] {
         let workers = roster.workers.iter().copied()
-            .filter(|(_, state)| (*state == Some("Snoozed")) == (title == "Snoozed"));
+            .filter(|(_, state)| (*state == Some("Snoozed")) == snoozed);
         let mut workers = workers.peekable();
         if workers.peek().is_none() {
             continue;
         }
-        list = list.child(section(title));
+        if snoozed {
+            let expanded = s.expanded_snoozed.contains(&p.id);
+            let id = p.id.clone();
+            let heading = team_disclosure(s, c, "Snoozed", workers.clone().count(), expanded)
+                .key("team-snoozed-toggle")
+                .on_press(move |s: &mut State| {
+                    if !s.expanded_snoozed.remove(&id) { s.expanded_snoozed.insert(id.clone()); }
+                });
+            list = list.child(col().key("team-snoozed-heading").w_full().pt(15.).pb(5.).child(heading));
+            if !expanded { continue; }
+        } else {
+            list = list.child(section("Working"));
+        }
         let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
         for (worker, active_state) in workers {
             let page = Page::Worker {
@@ -1838,7 +1854,11 @@ fn project_team(
                 .child(label(&title, LABEL, if active { c.text } else { c.secondary })
                     .key(format!("team-title/{}", worker.thread_id))
                     .grow(1.).min_w(0.).max_lines(2));
-            if s.can_operate {
+            if state == "Working" {
+                heading = heading.child(activity::working_glyph(&s.activity, 12., 16., state)
+                    .key(format!("team-working/{}", worker.thread_id))
+                    .a11y_hidden());
+            } else if s.can_operate {
                 if confirming_delete {
                     let project_id = p.id.clone();
                     let tid = worker.thread_id.clone();

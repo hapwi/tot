@@ -892,7 +892,8 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     assert!(find(&rt, "elapsed/build").is_some());
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")
         && e.label.as_deref().is_some_and(|label| label.contains("Working · Codex · 6.2 Sol"))));
-    assert!(find(&rt, "team-stop/build").is_some());
+    assert!(find(&rt, "team-stop/build").is_none());
+    assert!(find(&rt, "team-delete/build").is_none());
     assert!(find(&rt, "team-delete/done").is_some());
     press(&mut rt, "team-delete/done");
     settle(&mut rt);
@@ -1029,6 +1030,23 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
             }
             let mut rt = Runtime::new(s, view, dims, Env::new(true, 1.));
             settle(&mut rt);
+            if !flight {
+                let toggle = |rt: &Runtime<super::State>| rt.elements().into_iter()
+                    .find(|e| e.key.as_deref() == Some("team-snoozed-toggle")).unwrap();
+                let collapsed = toggle(&rt);
+                assert_eq!(collapsed.label.as_deref(), Some("Snoozed, 3"));
+                assert_eq!(collapsed.expanded, Some(false));
+                assert!(find(&rt, "team/neon").is_none());
+                let active = find(&rt, "team/build").unwrap();
+                for show in [true, false, true] {
+                    press(&mut rt, "team-snoozed-toggle");
+                    settle(&mut rt);
+                    assert_eq!(toggle(&rt).expanded, Some(show));
+                    assert_eq!(toggle(&rt).rect, collapsed.rect);
+                    assert_eq!(find(&rt, "team/build"), Some(active));
+                    assert_eq!(find(&rt, "team/neon").is_some(), show);
+                }
+            }
             let y = |key| find(&rt, key).unwrap()[1];
             if flight {
                 assert!(y("worker/pause") < y("flight-snoozed"));
@@ -1056,6 +1074,9 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
                 rune::App::new(spec).init(move || fixture)
                     .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
                     .try_run().unwrap();
+            } else if !flight {
+                press(&mut rt, "team/neon");
+                assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "neon".into() });
             }
         }
     }

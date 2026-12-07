@@ -581,7 +581,7 @@ final class ViewportTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1", "TOT_UI_TEAM_HISTORY_DELAY": "7",
-                                 "TOT_UI_APPEARANCE": "dark"]
+                                 "TOT_UI_TEAM_SNOOZED_FIXTURE": "1", "TOT_UI_APPEARANCE": "dark"]
         app.launch()
         XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
         app.totChannels.tap()
@@ -596,6 +596,27 @@ final class ViewportTests: XCTestCase {
         let team = app.navigationBars["Project team"]
         XCTAssertTrue(team.waitForExistence(timeout: 5))
         capture("project-team-first-open")
+        let snoozed = app.buttons["tot.team.snoozed"]
+        let snoozedTitle = "Finish the fixture checkout"
+        let snoozedWorker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", snoozedTitle)).firstMatch
+        XCTAssertEqual(snoozed.label, "Snoozed 1")
+        XCTAssertEqual(snoozed.value as? String, "Collapsed")
+        XCTAssertFalse(snoozedWorker.exists)
+        let snoozedPosition = snoozed.frame.minY
+        snoozed.tap()
+        XCTAssertEqual(snoozed.value as? String, "Expanded")
+        XCTAssertTrue(snoozedWorker.isHittable)
+        capture("project-team-snoozed-expanded")
+        snoozedWorker.tap()
+        let snoozedWorkerBar = app.navigationBars[snoozedTitle]
+        XCTAssertTrue(snoozedWorkerBar.waitForExistence(timeout: 5))
+        snoozedWorkerBar.buttons.firstMatch.tap()
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        XCTAssertTrue(snoozedWorker.isHittable)
+        snoozed.tap()
+        XCTAssertEqual(snoozed.value as? String, "Collapsed")
+        XCTAssertFalse(snoozedWorker.exists)
+        XCTAssertEqual(snoozed.frame.minY, snoozedPosition, accuracy: 2)
         let settled = app.buttons["tot.team.settled"]
         XCTAssertTrue(settled.exists, "Settled must have a stable place on the first frame, before the host replies")
         let closedFrame = settled.frame
@@ -639,6 +660,8 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(team.waitForExistence(timeout: 5))
         XCTAssertEqual(settled.label, "Settled 55", "Reopening must paint the already-loaded count immediately")
         XCTAssertEqual(settled.value as? String, "Collapsed")
+        XCTAssertEqual(snoozed.label, "Snoozed 1")
+        XCTAssertEqual(snoozed.value as? String, "Collapsed")
         capture("project-team-reopened")
     }
 
