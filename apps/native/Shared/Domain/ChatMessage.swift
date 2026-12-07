@@ -1,6 +1,5 @@
 import Foundation
 
-<<<<<<< HEAD
 /// Verified sender attribution emitted by the Tot host (`src/chat/thread-sender.ts`),
 /// with a lossy fallback for unrecognized kinds so forward-compatible payloads still decode.
 enum MessageSenderIdentity: Equatable, Hashable, Sendable, Codable {
