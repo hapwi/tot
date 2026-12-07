@@ -77,7 +77,7 @@ struct ThreadsView: View {
         let agentsById = Dictionary(grouping: workers, by: \.threadId)
         let grouped = Set(projects.flatMap { project in
             project.workers.filter(\.isInFlight).map(\.id) + project.threads.map(\.id)
-        } + store.personaActivity.flatMap { $0.visibleThreads.filter(isActive).map(\.id) })
+        } + store.personaActivity.flatMap { $0.visibleThreads.filter(\.isInFlight).map(\.id) })
         let extraAgents = workers.filter { !grouped.contains($0.threadId) }
         let activity = store.composerActivity()
         let extraWorkers = activity.workers.filter { worker in
@@ -99,7 +99,7 @@ struct ThreadsView: View {
             }
             if let environment = store.personaEnvironment {
                 ForEach(store.personaActivity) { persona in
-                    ForEach(persona.visibleThreads.filter(isActive)) { thread in
+                    ForEach(persona.visibleThreads.filter(\.isInFlight)) { thread in
                         if let openChannel, let channel = store.phonePersonas.first(where: { $0.id == persona.id }),
                            store.phoneThread(for: channel)?.threadId == thread.id {
                             Button { openChannel(channel) } label: {
@@ -113,7 +113,7 @@ struct ThreadsView: View {
                     }
                 }
                 ForEach(projects) { project in
-                    if project.isWorking || project.needsInput ||
+                    if project.threads.contains(where: \.isInFlight) ||
                         project.workers.contains(where: { $0.isInFlight && $0.snooze == nil }) {
                         projectGroup(project, environment: environment, agentsById: agentsById)
                     }
@@ -193,14 +193,10 @@ struct ThreadsView: View {
         }
     }
 
-    private func isActive(_ thread: PersonaActivity.Thread) -> Bool {
-        thread.isWorking || thread.needsInput || thread.waitingForWorkers == true
-    }
-
     private func projectGroup(_ project: PersonaActivity, environment: String, agentsById: [String: [Agent]]) -> some View {
         let channel = store.phoneChannel(forProjectBot: project.id)
         let activeWorkers = project.workers.filter { $0.isInFlight && $0.snooze == nil }
-        let otherThreads = project.visibleThreads.filter { $0.id != project.mainProjectThreadId && isActive($0) }
+        let otherThreads = project.visibleThreads.filter { $0.id != project.mainProjectThreadId && $0.isInFlight }
         let mainThread = project.mainProjectThread
         let count = activeWorkers.count + otherThreads.count
         let showLeadStatus = !activeWorkers.contains { $0.statusLabel == mainThread?.statusLabel }
@@ -264,14 +260,18 @@ struct ThreadsView: View {
 
     private func readFlight() async {
         guard inFlightOnly, let api = store.phoneDrawerAPI else { return }
-        let refreshed = await store.refreshPhoneActivity(includeUnfinished: true)
+        let refreshed = await store.refreshPhoneActivity(forDrawer: true)
         guard store.phoneDrawerAPI === api, !Task.isCancelled else { return }
         flightReadError = refreshed ? nil : "Couldn’t refresh project activity. Tot will retry automatically."
     }
 
     private func refresh() async {
-        do { try await store.refresh() }
-        catch { store.error = error.localizedDescription }
+        do { try await store.refresh(forFlightDrawer: inFlightOnly) }
+        catch {
+            guard !Task.isCancelled else { return }
+            store.error = error.localizedDescription
+        }
+        guard !Task.isCancelled else { return }
         await readFlight()
     }
 }

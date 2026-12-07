@@ -428,7 +428,7 @@ final class TotStore {
     }
 
     var phoneFlightProjects: [PersonaActivity] {
-        projectBotActivities.values.filter { $0.isWorking || $0.needsInput || $0.workers.contains(where: \.isInFlight) }.sorted {
+        projectBotActivities.values.filter { $0.threads.contains(where: \.isInFlight) || $0.workers.contains(where: \.isInFlight) }.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
@@ -464,6 +464,14 @@ final class TotStore {
     var phoneDrawerAPI: BackendClient? {
         #if DEBUG
         api ?? ActivityDrawerFixtureHost.client
+        #else
+        api
+        #endif
+    }
+
+    private var phoneFlightStateAPI: BackendClient? {
+        #if DEBUG
+        api ?? ActivityDrawerFixtureHost.stateClient
         #else
         api
         #endif
@@ -531,10 +539,13 @@ final class TotStore {
     }
 
     var phoneFlightIsEmpty: Bool {
-        (phoneUnfinishedWork?.isEmpty ?? true) && composerActivity().count == 0 && phoneFlightWorkers.isEmpty && (personaEnvironment == nil ||
-            (phoneFlightProjects.isEmpty && !personaActivity.contains { persona in
-                persona.visibleThreads.contains { $0.isWorking || $0.needsInput || $0.waitingForWorkers == true }
-            }))
+        composerActivity().count == 0 && !hasOtherFlightItems
+    }
+
+    private var hasOtherFlightItems: Bool {
+        if phoneUnfinishedWork?.isEmpty == false || !phoneFlightWorkers.isEmpty { return true }
+        guard personaEnvironment != nil else { return false }
+        return !phoneFlightProjects.isEmpty || personaActivity.contains { $0.visibleThreads.contains(where: \.isInFlight) }
     }
 
     func phoneProjectIsRunning(_ id: String) -> Bool {
@@ -690,9 +701,9 @@ final class TotStore {
         let root = threadId ?? persona?.mainProjectThreadId ?? channel.flatMap { channel in
             personaSummaries.first { $0.id == channel.id }?.threadId
         }
-        let working = channel == nil ? composerCoordinatorWorking : activityCatalogCurrent &&
-            persona?.threads.contains { $0.id == root &&
-                ($0.executing ?? (channel?.projectId != nil && $0.isWorking)) } == true
+        let thread = activityCatalogCurrent ? persona?.threads.first { $0.id == root } : nil
+        let working = channel == nil ? composerCoordinatorWorking :
+            (thread?.executing ?? (channel?.projectId != nil && thread?.isWorking == true))
 
         var workers: [WorkerReference] = []
         if activityCatalogCurrent {
@@ -722,17 +733,17 @@ final class TotStore {
         } : []
         var seen: Set<String> = []
         let runningWorkers = workers.filter { seen.insert($0.id).inserted }
-        let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : nil)
+        let queued = channel?.projectId != nil && thread?.queued == true
+        let reply = (channel == nil ? mainSendStatus : nil) ?? (working ? .working : queued ? .queued : nil)
         let waiting: ComposerActivity.Work?
         if !activityCatalogCurrent && (channel == nil || channel?.projectId != nil || root != nil) {
             waiting = .unavailable
-        }
-        else if channel == nil && runningWorkers.isEmpty && children.isEmpty {
+        } else if channel == nil && runningWorkers.isEmpty && children.isEmpty {
             let snoozed = Set(projectBotActivities.values.flatMap(\.workers)
                 .filter { $0.snooze != nil }.map(\.id)).count
             if snoozed > 0 { waiting = .snoozed(snoozed) }
-            else { waiting = .inFlight }
-        } else { waiting = channel?.projectId == nil ? nil : .projectTeam }
+            else { waiting = hasOtherFlightItems ? .inFlight : nil }
+        } else { waiting = nil }
         return ComposerActivity(reply: reply, waiting: waiting, workers: runningWorkers, children: children)
     }
     var localWorkers: [Agent] {
@@ -1302,14 +1313,15 @@ final class TotStore {
         }
     }
 
-    func refresh(resetHistory: Bool = false) async throws {
-        guard let api else { return }
+    func refresh(resetHistory: Bool = false, forFlightDrawer: Bool = false) async throws {
+        guard let api = forFlightDrawer ? phoneFlightStateAPI : api else { return }
         let query = api.record.fullControl ? "&native=1" : ""
         let restoringUpdateID = restoringHostUpdate ? hostUpdate?.id : nil
         let payload = try await api.getData("/api/state?messages=150" + query)
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
-        guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
+        guard (forFlightDrawer ? phoneFlightStateAPI : self.api) === api,
+              next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
         let readPersonas = !activityCatalogCurrent || personaWorking || personaWaiting || !loadedPersonas || personaRevision != next.personasRevision
         // The first host state, or one replacing a restored copy, is projected in the same update so the
@@ -1370,8 +1382,8 @@ final class TotStore {
 
     /// One exact, session-bound activity snapshot backs Channels and In flight.
     @discardableResult
-    func refreshPhoneActivity(includeUnfinished: Bool = false) async -> Bool {
-        guard let api = includeUnfinished ? phoneDrawerAPI : api, phase == "Connected" else { return false }
+    func refreshPhoneActivity(forDrawer: Bool = false) async -> Bool {
+        guard let api = forDrawer ? phoneDrawerAPI : api, phase == "Connected" else { return false }
         if activityRefreshAPI === api { return true }
         activityRefreshAPI = api
         defer { if activityRefreshAPI === api { activityRefreshAPI = nil } }
@@ -1401,16 +1413,16 @@ final class TotStore {
             let personas: [Persona]
             let projectBots: [Persona]?
             let activityWorkers: [ActivityWorker]?
+            let activityWorkersCurrent: Bool?
             let unfinishedWork: [FlightWork]?
         }
         let stream = streamID
-        let catalog: Catalog? = try? await api.get(includeUnfinished ? "/api/act-as?inFlight=1" : "/api/act-as")
-        guard (includeUnfinished ? phoneDrawerAPI : self.api) === api, stream == streamID,
+        let catalog: Catalog? = try? await api.get("/api/act-as?inFlight=1")
+        guard let catalog, (forDrawer ? phoneDrawerAPI : self.api) === api, stream == streamID,
               phase == "Connected", !Task.isCancelled else { return false }
-        activityCatalogCurrent = catalog != nil
-        guard let catalog else { return false }
-        activityWorkers = catalog.activityWorkers
-        if includeUnfinished { unfinishedWork = catalog.unfinishedWork ?? [] }
+        activityCatalogCurrent = true
+        if catalog.activityWorkersCurrent != false { activityWorkers = catalog.activityWorkers }
+        unfinishedWork = catalog.unfinishedWork ?? []
         let recipients = catalog.personas + (catalog.projectBots ?? [])
         allPhonePersonaActivities = Dictionary(catalog.personas.map { ($0.id, $0.activity) },
             uniquingKeysWith: { _, new in new })

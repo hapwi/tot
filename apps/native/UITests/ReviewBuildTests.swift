@@ -159,12 +159,16 @@ final class ReviewBuildTests: XCTestCase {
         let channels = app.buttons["tot.channels"]
         XCTAssertTrue(channels.waitForExistence(timeout: 25))
         let flight = app.navigationBars["In flight"]
+        let activity = app.buttons["tot.composer-activity"]
         for cycle in 1...2 {
             channels.tap()
             XCTAssertFalse(app.buttons["tot.channels.in-flight"].exists)
             app.buttons["tot.channels.close"].tap()
-            let activity = app.buttons["tot.composer-activity"]
-            XCTAssertTrue(activity.waitForExistence(timeout: 6))
+            guard app.buttons["tot.channels.close"].waitForNonExistence(timeout: 6) else {
+                XCTFail("Channels did not close")
+                return
+            }
+            if !activity.isHittable { break }
             activity.tap()
             XCTAssertTrue(flight.waitForExistence(timeout: 8))
             XCTAssertFalse(activity.isHittable)
@@ -190,9 +194,8 @@ final class ReviewBuildTests: XCTestCase {
             .firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
-        let team = app.buttons["tot.composer-activity"]
+        let team = app.navigationBars.buttons["tot.channel.team"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars.buttons["tot.channel.team"].isHittable)
         let transcript = app.scrollViews["tot.channel.transcript"]
         XCTAssertTrue(transcript.waitForExistence(timeout: 8))
         let visibleContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -236,8 +239,6 @@ final class ReviewBuildTests: XCTestCase {
         }
         app.openTotChat()
         XCTAssertTrue(app.descendants(matching: .any)["tot.composer"].firstMatch.waitForExistence(timeout: 40))
-        XCTAssertTrue(app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.composer-activity")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertFalse(app.staticTexts["Working…"].exists)
         XCTAssertFalse(app.staticTexts["Thinking"].exists)
@@ -444,8 +445,6 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         capture("initial-chat-layout")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.composer-activity")).firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Working…"].exists, "Internal worker status must not become a standalone chat row")
         capture("live-conversation-cards")
 
