@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.1.1
+
 ### Chat
 
 - Tot uses its configured scratch storage when creating PDFs, so a full shared temp quota no longer blocks the export.
