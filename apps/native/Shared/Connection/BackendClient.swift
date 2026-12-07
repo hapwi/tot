@@ -300,12 +300,12 @@ final class BackendClient {
         }
     }
 
-    func threadRefreshes(query: String, projectConversation: Bool = false, working: @escaping @MainActor () -> Bool)
+    func threadRefreshes(query: String, projectConversation: Bool = false, workerMessages: Bool = false, working: @escaping @MainActor () -> Bool)
         -> (updates: AsyncStream<ThreadUpdate>, stop: () -> Void) {
         let (updates, wake) = AsyncStream<ThreadUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var live = false
         var resetID: UUID?
-        let view = projectConversation ? "&view=messages" : ""
+        let view = projectConversation ? "&view=messages" : workerMessages ? "&view=worker-progress&detail=messages" : ""
         let subscription = Task {
             var delay = 1
             while !Task.isCancelled {

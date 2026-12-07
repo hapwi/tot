@@ -996,10 +996,12 @@ fn cold_project_open_with_live_sse_does_not_fire_duplicate_http_read() {
         }],
         "historyBefore": 0
     }).to_string();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_done = done.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let (reads_seen, page_json) = (reads_seen.clone(), page_json.clone());
+            let (reads_seen, page_json, server_done) = (reads_seen.clone(), page_json.clone(), server_done.clone());
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -1012,11 +1014,11 @@ fn cold_project_open_with_live_sse_does_not_fire_duplicate_http_read() {
                 }
                 if path.starts_with("/api/events?chatUpdates=1") {
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n");
-                    thread::sleep(Duration::from_secs(5));
+                    while !server_done.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); }
                 } else if path.starts_with("/api/agent?") && path.contains("updates=1") {
                     let frame = json!({"v": 1, "sequence": 1, "page": serde_json::from_str::<Value>(&page_json).unwrap()}).to_string();
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: thread-history-v1\ndata: {frame}\n\n");
-                    thread::sleep(Duration::from_secs(5));
+                    while !server_done.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); }
                 } else if path.starts_with("/api/agent?") {
                     reads_seen.fetch_add(1, Ordering::Relaxed);
                     thread::sleep(Duration::from_millis(180));
@@ -1049,11 +1051,13 @@ fn cold_project_open_with_live_sse_does_not_fire_duplicate_http_read() {
     press(&mut rt, "project/project");
     drive(&mut rt, start, "project reply visible", |rt| find(rt, "entry/project-49").is_some());
     // Let any redundant follow-up HTTP read start if reply_changed was falsely armed.
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(15));
+    let settle = Instant::now();
+    while settle.elapsed() < Duration::from_millis(350) {
+        thread::sleep(Duration::from_millis(25));
         rt.update(|_, tx| tx.request_poll());
         rt.frame(start.elapsed().as_secs_f64());
     }
+    done.store(true, Ordering::Relaxed);
     assert_eq!(http_reads.load(Ordering::Relaxed), 1, "SSE initial snapshot during cold HTTP open must not trigger a second HTTP read");
 }
 

@@ -14,6 +14,7 @@ final class TotStore {
         didSet {
             userText.clear()
             replyLayout.clear()
+            attachmentPipeline.reset()
             retireConversationSocket()
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
@@ -32,6 +33,7 @@ final class TotStore {
     private(set) var busy = false
     private(set) var uploading = false
     private(set) var importingAttachments = false
+    let attachmentPipeline = ComposerAttachmentPipeline()
     @ObservationIgnored private var threadProjection: ConversationProjection?
     @ObservationIgnored private var snapshotPayload: Data?
     @ObservationIgnored private var feedID = UUID()
@@ -868,7 +870,8 @@ final class TotStore {
 
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: verifiedForDraft,
-                                  pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
+                                  pairingRequired: phase == "Pairing required", busy: busy || sending,
+                                  uploading: uploading || importingAttachments || attachmentPipeline.hasInFlight,
                                   pending: draft.pending != nil, text: draft.text.isEmpty && (draft.task != nil || draft.contextRecords != nil) ? "Context" : draft.text, photos: draft.photos.count)
     }
     var canSend: Bool { sendAvailability == .ready }
@@ -1647,6 +1650,7 @@ final class TotStore {
         outgoingDraft.beginSubmission(id: id, personaID: recipient, personaText: body, wireText: wireText,
                                       conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId,
                                       participants: participants)
+        attachmentPipeline.reset()
         guard let pending = outgoingDraft.pending else { return }
         if target != nil, !trimmed.hasPrefix("/") {
             if let active = threadWindow?.active, threadCurrent {
@@ -2007,6 +2011,47 @@ final class TotStore {
     }
 
     private func accepted() { draft.acceptSubmission(); persist(immediately: true) }
+
+    func stageAttachments(_ action: (BackendClient) async -> Void) async {
+        guard let api, connection?.canChat == true, !uploading, draft.pending == nil else { return }
+        importingAttachments = true
+        defer { importingAttachments = false }
+        await action(api)
+    }
+
+    func enqueueAttachment(_ source: ImagePreparation.StagedInput, using api: BackendClient) {
+        guard self.api === api, connection?.canChat == true, draft.pending == nil else { return }
+        attachmentPipeline.enqueue(
+            source: source,
+            api: api,
+            existingCount: { [weak self] in self?.draft.photos.count ?? 0 },
+            existingImageBytes: { [weak self] in
+                self?.draft.photos.filter { !$0.isFile }.reduce(0) { $0 + $1.sizeBytes } ?? 0
+            },
+            isCurrentAPI: { [weak self] in self?.api === api && self?.draft.pending == nil },
+            rememberPreview: { data, photo, client in
+                await AttachmentImage.rememberUpload(data, photo: photo, api: client)
+            },
+            onReady: { [weak self] photos in
+                guard let self, self.api === api else { return }
+                self.draft.photos.append(contentsOf: photos)
+                self.persist()
+            },
+            onError: { [weak self] message in
+                guard let self, self.api === api else { return }
+                self.error = message
+            }
+        )
+    }
+
+    func retryPendingAttachment(_ id: String) {
+        error = nil
+        attachmentPipeline.retry(id: id)
+    }
+
+    func removePendingAttachment(_ id: String) {
+        attachmentPipeline.remove(id: id)
+    }
 
     func importAttachments(_ action: (BackendClient) async -> Void) async {
         guard let api, connection?.canChat == true, !uploading, draft.pending == nil else { return }

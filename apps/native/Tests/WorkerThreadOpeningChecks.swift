@@ -35,11 +35,14 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
         else if let after = value("afterPosition").flatMap(Int.init) {
             range = (after + 1)..<min(after + 1 + Self.windowSize, end)
         } else { range = 0..<0 }
-        let threadId = value("threadId") ?? ""
-        Self.observedViews.withLock { $0[threadId, default: []].append(value("view")) }
+        let workerId = value("threadId") ?? ""
+        Self.observedViews.withLock { $0[workerId, default: []].append(value("view").map { view in
+            if let detail = value("detail") { return "\(view):\(detail)" }
+            return view
+        }) }
         let authorized = request.url?.path == "/api/agent" &&
             request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" &&
-            [Self.thread, Self.otherThread, Self.workerThread].contains(threadId) &&
+            [Self.thread, Self.otherThread, Self.workerThread].contains(workerId) &&
             value("environmentId") == Self.environment
         let headers = ["X-Tot-Instance": "project-fixture"]
         let response = HTTPURLResponse(url: request.url!, statusCode: authorized ? 200 : 403,
@@ -211,14 +214,32 @@ private final class ProjectHistoryResponse: URLProtocol, @unchecked Sendable {
 
         let plainWorker = WorkerReference(threadId: Fixture.workerThread, environmentId: Fixture.environment, title: "Synthetic worker", status: "")
         let workerPage = try await WorkerThreadCache.readPage(plainWorker, window: .recent, api: api)
+        let workerMessagesPage = try await WorkerThreadCache.readPage(plainWorker, window: .recent, messagesFirst: true, api: api)
+        precondition(!workerMessagesPage.items.isEmpty)
         WorkerThreadCache.store(Entry.opening(workerPage, cached: nil), key: key(plainWorker), persist: false, verifiedBy: api)
         precondition(WorkerThreadCache.revisit(key(plainWorker), api: api) != nil)
         precondition(WorkerThreadCache.revisit(key(plainWorker), api: replacedSession) == nil)
         let views = Fixture.observedViews.withLock { $0 }
         precondition(views[Fixture.thread]?.isEmpty == false && views[Fixture.thread]?.allSatisfy { $0 == "messages" } == true)
         precondition(views[Fixture.otherThread]?.isEmpty == false && views[Fixture.otherThread]?.allSatisfy { $0 == "messages" } == true)
-        precondition(views[Fixture.workerThread] == [nil])
+        precondition(views[Fixture.workerThread] == [nil, "worker-progress:messages"])
         WorkerThreadCache.forget(key(plainWorker))
+
+        // Verify worker-progress activity interleaving preserves exact workerOrder and safe summaries.
+        let msg1 = WorkerTranscript.Item(itemId: "m1", type: "user_message", title: nil, text: "Prompt", status: "completed",
+                                         createdBy: "user", creationSource: "server", runId: "r1", position: 0, workerOrder: 1)
+        let msg2 = WorkerTranscript.Item(itemId: "m2", type: "assistant_message", title: nil, text: "Reply", status: "completed",
+                                         createdBy: "agent", creationSource: "provider", runId: "r1", position: 1, workerOrder: 4)
+        let act1 = WorkerTranscript.Item(itemId: "a1", type: "command_execution", title: "Run focused checks", text: nil,
+                                         status: "completed", createdBy: "agent", creationSource: "provider", runId: "r1",
+                                         position: 1, workerOrder: 2, workerProgress: true,
+                                         workerContext: .init(preview: "cargo test", detail: nil, inputHidden: nil, command: true, thought: nil, outcome: nil))
+        let actDup = WorkerTranscript.Item(itemId: "m2", type: "assistant_message", title: nil, text: "Stale", status: "running",
+                                           createdBy: "agent", creationSource: "provider", runId: "r1", position: 2, workerOrder: 4)
+        let merged = WorkerTranscript.mergeWorkerActivity(messages: [msg1, msg2], activity: [act1, actDup])
+        precondition(merged.map(\.id) == ["m1", "a1", "m2"])
+        precondition(merged.last?.text == "Reply")
+        precondition(WorkerTranscript.label(act1) == "cargo test")
     }
 
     private struct FixturePage: Encodable {

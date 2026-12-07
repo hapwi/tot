@@ -7,7 +7,8 @@ private final class ThreadEventsResponse: URLProtocol, @unchecked Sendable {
         let query = request.url?.query ?? ""
         let compact = query == "threadId=compact&updates=1&content=recent&delta=1"
         let projectMessages = query == "threadId=project-bot&environmentId=native&updates=1&content=recent&delta=1&view=messages"
-        let supported = compact || projectMessages || query == "threadId=project&environmentId=native&updates=1&content=recent&delta=1"
+        let workerMessages = query == "threadId=worker-1&environmentId=native&updates=1&content=recent&delta=1&view=worker-progress&detail=messages"
+        let supported = compact || projectMessages || workerMessages || query == "threadId=project&environmentId=native&updates=1&content=recent&delta=1"
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         precondition(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
         let response = HTTPURLResponse(url: request.url!, statusCode: supported ? 200 : 501,
@@ -64,6 +65,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--image-reply") { imageReply(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
+        if CommandLine.arguments.contains("--composer-attachments") { try await composerAttachments(); return }
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--host-events") { try await hostEvents(); return }
@@ -110,6 +112,14 @@ struct ProtocolChecks {
         } else { check(false, "Project conversation live updates must request view=messages") }
         projectLive.stop()
         check(await projectSignals.next() == nil)
+
+        let workerLive = api.threadRefreshes(query: "worker-1&environmentId=native", workerMessages: true, working: { false })
+        var workerSignals = workerLive.updates.makeAsyncIterator()
+        if case .history(let page, nil)? = await workerSignals.next() {
+            check(page.items.first?.id == "reply")
+        } else { check(false, "Worker live updates must request view=worker-progress&detail=messages") }
+        workerLive.stop()
+        check(await workerSignals.next() == nil)
 
         let ordered = api.threadRefreshes(query: "compact", working: { false })
         defer { ordered.stop() }

@@ -57,6 +57,18 @@ struct WorkerThreadView: View {
     @State private var openedFromProjectCache = false
     @State private var historyAccessLost = false
     @State private var appliedHistoryReset: UUID?
+    @State private var activityItems: [WorkerTranscript.Item] = []
+    @State private var activityDetails: [String: WorkerTranscript.WorkerDetail] = [:]
+    @State private var loadingDetails: Set<String> = []
+    @State private var loadingActivity = false
+
+    private var isWorkerMessagesFirst: Bool {
+        channel == nil && !WorkerThreadCache.isProjectConversation(worker)
+    }
+
+    private var usesWorkerProgress: Bool {
+        isWorkerMessagesFirst && items.contains(where: { $0.workerOrder != nil })
+    }
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
@@ -198,6 +210,7 @@ struct WorkerThreadView: View {
             let feed = api.threadRefreshes(
                 query: threadQuery,
                 projectConversation: WorkerThreadCache.isProjectConversation(worker),
+                workerMessages: isWorkerMessagesFirst,
                 working: { activelyUpdating }
             )
             defer { feed.stop() }
@@ -207,8 +220,14 @@ struct WorkerThreadView: View {
                         await reconcileUpdate(from: api, delivered: page, reset: reset)
                     }
                     else { await read(delivered: page, reset: reset) }
+                    if usesWorkerProgress && (workerIsWorking || activelyUpdating) {
+                        Task { await loadWorkerActivity(api: api) }
+                    }
                 } else if case .reload(let reset) = update {
                     await reconcileUpdate(from: api, reset: reset)
+                    if usesWorkerProgress && (workerIsWorking || activelyUpdating) {
+                        Task { await loadWorkerActivity(api: api) }
+                    }
                 }
             }
         }
@@ -381,7 +400,7 @@ struct WorkerThreadView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if readingOlder { ProgressView().controlSize(.mini) }
-                        Text("Load earlier activity")
+                        Text(usesWorkerProgress ? "Load earlier messages" : "Load earlier activity")
                     }.font(.tot(.footnote)).frame(minHeight: 44)
                 }
                 .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
@@ -542,8 +561,18 @@ struct WorkerThreadView: View {
 
     private func activityView(_ item: WorkerTranscript.Item, text: String) -> some View {
         let open = expanded.contains(item.id)
+        let hasLazyDetail = item.workerProgress == true && item.itemId != nil
+        let expandable = !text.isEmpty || hasLazyDetail
+        let fetched = activityDetails[item.id]
+        let detailText = (fetched?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 6) {
-            Button { if !text.isEmpty { toggle(item.id) } } label: {
+            Button {
+                guard expandable else { return }
+                toggle(item.id)
+                if hasLazyDetail, expanded.contains(item.id), let itemId = item.itemId, activityDetails[item.id] == nil {
+                    Task { await loadWorkerDetail(item: item, itemId: itemId) }
+                }
+            } label: {
                 HStack(spacing: 8) {
                     Group {
                         if item.running { ProgressView().controlSize(.mini) }
@@ -556,7 +585,7 @@ struct WorkerThreadView: View {
                     }.frame(width: 16)
                     Text(WorkerTranscript.label(item)).lineLimit(1)
                         .foregroundStyle(item.failed ? theme.destructive : theme.foreground.opacity(0.85))
-                    if !text.isEmpty {
+                    if expandable {
                         Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(theme.mutedForeground.opacity(0.6))
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
@@ -568,11 +597,31 @@ struct WorkerThreadView: View {
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(text.isEmpty)
+            .disabled(!expandable)
             if open {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !detailText.isEmpty {
+                        Text(verbatim: detailText).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if !text.isEmpty {
+                        Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if loadingDetails.contains(item.id) {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("Loading details…").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                        }
+                    } else if let fetched {
+                        let note = switch fetched.state {
+                        case "hidden": item.type == "command_execution" ? "Output hidden" : "Tool payload hidden"
+                        case "empty": "No output"
+                        case "waiting": "Waiting for output…"
+                        default: "No additional detail recorded"
+                        }
+                        Text(note).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    } else {
+                        Text("No additional detail recorded").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    }
                     moreText(item)
                 }
                 .padding(10)
@@ -634,7 +683,7 @@ struct WorkerThreadView: View {
                       let last = delivered.items.last?.position, last >= cursor {
                 next = delivered
             } else {
-                next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
+                next = try await WorkerThreadCache.readPage(worker, window: window, messagesFirst: isWorkerMessagesFirst, api: api)
             }
             try Task.checkCancellation()
             guard store.api === api else { return }
@@ -642,12 +691,15 @@ struct WorkerThreadView: View {
             if replacing || (window == .recent && fresh && next.replacesTimeline(items)) {
                 let replacement = WorkerThreadCache.Entry.opening(next, cached: nil)
                 appliedHistoryReset = reset
+                activityItems = []
+                activityDetails = [:]
                 firstDisplayedID = nil
                 historyAnchor = nil
                 fresh = true
                 error = nil
                 restore(replacement)
                 WorkerThreadCache.store(replacement, key: key, verifiedBy: api)
+                if usesWorkerProgress { Task { await loadWorkerActivity(api: api) } }
                 return
             }
             if window == .recent && !fresh {
@@ -662,6 +714,7 @@ struct WorkerThreadView: View {
                 error = nil
                 restore(opening)
                 WorkerThreadCache.store(opening, key: key, verifiedBy: api)
+                if usesWorkerProgress { Task { await loadWorkerActivity(api: api) } }
                 return
             }
             let updated = merge(next.items)
@@ -688,6 +741,8 @@ struct WorkerThreadView: View {
             }
             if accessLost || (openedFromProjectCache && !cacheAllowed) {
                 historyAccessLost = accessLost
+                activityItems = []
+                activityDetails = [:]
                 WorkerThreadCache.forget(key)
                 openedFromProjectCache = false
                 fresh = false
@@ -708,8 +763,46 @@ struct WorkerThreadView: View {
         return false
     }
 
+    private func loadWorkerActivity(api: BackendClient) async {
+        guard usesWorkerProgress, !loadingActivity, store.api === api else { return }
+        loadingActivity = true
+        defer { loadingActivity = false }
+        do {
+            let activityPage = try await WorkerThreadCache.readWorkerActivity(worker, api: api)
+            guard !Task.isCancelled, store.api === api, !historyAccessLost else { return }
+            let next = activityPage.items.filter { !$0.isUser && !$0.isAssistant }
+            if next != activityItems {
+                activityItems = next
+                rebuildRows()
+            }
+        } catch {
+            if case TotError.http(let status, _) = error, [401, 403, 404].contains(status) {
+                historyAccessLost = true
+                activityItems = []
+                activityDetails = [:]
+                WorkerThreadCache.forget(cacheKey)
+                restore(.init(items: [], page: nil, before: nil, after: nil))
+            }
+        }
+    }
+
+    private func loadWorkerDetail(item: WorkerTranscript.Item, itemId: String) async {
+        guard let api = store.api, !loadingDetails.contains(item.id) else { return }
+        loadingDetails.insert(item.id)
+        defer { loadingDetails.remove(item.id) }
+        do {
+            if let detail = try await WorkerThreadCache.readWorkerDetail(worker, itemId: itemId, api: api),
+               store.api === api {
+                activityDetails[item.id] = detail
+            }
+        } catch {}
+    }
+
     private func rebuildRows() {
-        rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
+        let merged = usesWorkerProgress
+            ? WorkerTranscript.mergeWorkerActivity(messages: items, activity: activityItems)
+            : items
+        rows = WorkerTranscript.rows(merged, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
             artifacts: page?.artifacts ?? [], projectBot: worker.threadId.hasPrefix("tot-project-bot:"))
     }
 
@@ -767,11 +860,13 @@ struct PhoneChannelView: View {
     @State private var sentThreadId: String?
     @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
+    @State private var attachmentPipeline = ComposerAttachmentPipeline()
     @State private var importing = false
     @State private var choosingPhoto = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var uploading = false
+    private var hasAttachmentUpload: Bool { uploading || attachmentPipeline.hasInFlight }
     @State private var sendingMessageId: String?
     private var sending: Bool { sendingMessageId != nil }
     @AppStorage private var savedAttempt: Data
@@ -938,7 +1033,7 @@ struct PhoneChannelView: View {
     }
 
     private var needsExpandedComposerLayout: Bool {
-        !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
+        !text.isEmpty || !pendingFiles.isEmpty || !attachmentPipeline.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
     }
 
     private func composer(progress: CGFloat) -> some View {
@@ -953,11 +1048,16 @@ struct PhoneChannelView: View {
                     .lineLimit(2).accessibilityAddTraits(.updatesFrequently)
             }
             VStack(alignment: .leading, spacing: 0) {
-                if !pendingFiles.isEmpty || uploading {
-                    ComposerAttachmentStrip(photos: pendingFiles, uploading: uploading,
-                                            canRemove: canWrite && !uploading && !sending) { photo in
-                        pendingFiles.removeAll { $0.id == photo.id }
-                    }
+                if !pendingFiles.isEmpty || !attachmentPipeline.isEmpty || uploading {
+                    ComposerAttachmentStrip(
+                        photos: pendingFiles,
+                        pending: attachmentPipeline.items,
+                        uploading: uploading,
+                        canRemove: canWrite && !hasAttachmentUpload && !sending,
+                        remove: { photo in pendingFiles.removeAll { $0.id == photo.id } },
+                        retryPending: { error = nil; attachmentPipeline.retry(id: $0) },
+                        removePending: { attachmentPipeline.remove(id: $0) }
+                    )
                     .padding(.top, 10)
                 }
                 ComposerInputLayout(progress: progress, actionsWidth: hasMessage ? 88 : 44) {
@@ -985,7 +1085,7 @@ struct PhoneChannelView: View {
                                 Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                            .disabled(!canWrite || sending || uploading)
+                            .disabled(!canWrite || sending || hasAttachmentUpload)
                             .accessibilityLabel("Continue dictating")
                         }
                     }
@@ -1038,9 +1138,9 @@ struct PhoneChannelView: View {
     private var submissionControl: some View {
         let phase = dictation.phase
         let symbol = phase != .idle ? "checkmark" : sending || hasMessage ? "arrow.up" : "waveform"
-        let busy = uploading || phase == .transcribing
+        let busy = hasAttachmentUpload || phase == .transcribing
         let label = phase != .idle ? (phase == .transcribing ? "Transcribing dictation" : "Finish dictation")
-            : sending ? "Sending message" : uploading ? "Uploading attachment" : hasMessage ? "Send" : "Dictate"
+            : sending ? "Sending message" : hasAttachmentUpload ? "Uploading attachment" : hasMessage ? "Send" : "Dictate"
         return Button {
             if phase == .recording { dictation.finish() }
             else if hasMessage { Task { await send() } }
@@ -1065,8 +1165,30 @@ struct PhoneChannelView: View {
         }
     }
 
+    private func enqueueAttachment(_ source: ImagePreparation.StagedInput, using api: BackendClient) {
+        guard store.api === api, canWrite, !sending else { return }
+        attachmentPipeline.enqueue(
+            source: source,
+            api: api,
+            existingCount: { pendingFiles.count },
+            existingImageBytes: { pendingFiles.filter { !$0.isFile }.reduce(0) { $0 + $1.sizeBytes } },
+            isCurrentAPI: { store.api === api && canWrite },
+            rememberPreview: { data, photo, client in
+                await AttachmentImage.rememberUpload(data, photo: photo, api: client)
+            },
+            onReady: { photos in
+                guard store.api === api else { return }
+                pendingFiles.append(contentsOf: photos)
+            },
+            onError: { message in
+                guard store.api === api else { return }
+                self.error = message
+            }
+        )
+    }
+
     private func attachPhotos(_ photos: [PhotosPickerItem]) async {
-        guard !uploading, !sending, let api = store.api, canWrite else { return }
+        guard !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
         defer { uploading = false }
@@ -1074,13 +1196,13 @@ struct PhoneChannelView: View {
             guard store.api === api, canWrite else { return }
             do {
                 let data = try await photo.attachmentData()
-                await uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
+                enqueueAttachment(ImagePreparation.stagedImage(data, name: "Photo"), using: api)
             } catch { if store.api === api { self.error = error.localizedDescription } }
         }
     }
 
     private func send() async {
-        guard let api = store.api, canWrite, hasMessage, !sending, !uploading else { return }
+        guard let api = store.api, canWrite, hasMessage, !sending, !hasAttachmentUpload else { return }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let bodyText = message.isEmpty ? "Review these attachments." : message
         guard bodyText.utf16.count <= 20_000 else { error = "Write a message of up to 20,000 characters."; return }
@@ -1099,6 +1221,7 @@ struct PhoneChannelView: View {
                                               afterItem: latestTranscriptRow, afterPending: outgoing.last?.id))
         text = ""
         pendingFiles = []
+        attachmentPipeline.reset()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         var body: [String: Any] = ["id": channel.id, "text": bodyText, "messageId": submission.id, "clientBrowser": "none"]
         if channel.projectId == nil, let sentThreadId { body["threadId"] = sentThreadId }
@@ -1153,7 +1276,7 @@ struct PhoneChannelView: View {
     }
 
     private func dropAttachments(_ items: [DroppedAttachment]) -> Bool {
-        guard !items.isEmpty, canWrite, !uploading, !sending, let api = store.api else {
+        guard !items.isEmpty, canWrite, !sending, let api = store.api else {
             items.forEach { $0.discardCopy() }
             return false
         }
@@ -1166,14 +1289,19 @@ struct PhoneChannelView: View {
             }
             for item in items {
                 guard store.api === api, canWrite else { return }
-                await uploadImportedAttachment(item, imageName: "Dropped image", api: api)
+                do {
+                    let staged = try await Task.detached(priority: .userInitiated) {
+                        try item.stagedForUpload(imageName: "Dropped image")
+                    }.value
+                    enqueueAttachment(staged, using: api)
+                } catch { if store.api === api { self.error = error.localizedDescription } }
             }
         }
         return true
     }
 
     private func pasteAttachments(_ providers: [NSItemProvider]) {
-        guard canWrite, !uploading, !sending, let api = store.api else { return }
+        guard canWrite, !sending, let api = store.api else { return }
         uploading = true
         error = nil
         Task {
@@ -1183,47 +1311,27 @@ struct PhoneChannelView: View {
                 do {
                     let item = try await DroppedAttachment.load(from: provider)
                     defer { item.discardCopy() }
-                    await uploadImportedAttachment(item, imageName: "Pasted image", api: api)
+                    let staged = try await Task.detached(priority: .userInitiated) {
+                        try item.stagedForUpload(imageName: "Pasted image")
+                    }.value
+                    enqueueAttachment(staged, using: api)
                 } catch { self.error = error.localizedDescription }
             }
         }
     }
 
-    private func uploadImportedAttachment(_ item: DroppedAttachment, imageName: String, api: BackendClient) async {
-        await uploadAttachment(using: api) { try item.preparedForUpload(imageName: imageName) }
-    }
-
-    private func uploadAttachment(
-        using api: BackendClient,
-        prepare: @escaping @Sendable () throws -> ImagePreparation.Attachment
-    ) async {
-        do {
-            guard pendingFiles.count < 100 else { throw TotError.message("Attach up to 100 files per message.") }
-            let prepared = try await Task.detached(priority: .userInitiated, operation: prepare).value
-            guard store.api === api, canWrite else { return }
-            guard !prepared.mime.hasPrefix("image/") ||
-                pendingFiles.filter({ !$0.isFile }).reduce(prepared.data.count, { $0 + $1.sizeBytes }) <= 80 * 1024 * 1024 else {
-                throw TotError.message("Images in one message must total at most 80 MiB.")
-            }
-            let attachment = try await api.upload(prepared.data, name: prepared.name, mime: prepared.mime)
-            await AttachmentImage.rememberUpload(prepared.data, photo: attachment, api: api)
-            guard store.api === api else { return }
-            pendingFiles.append(attachment)
-        } catch {
-            guard store.api === api else { return }
-            self.error = error.localizedDescription
-        }
-    }
-
     private func attach(_ result: Result<[URL], any Error>) async {
-        guard !uploading, !sending, let api = store.api, canWrite else { return }
+        guard !sending, let api = store.api, canWrite else { return }
         uploading = true
         error = nil
         defer { uploading = false }
         do {
             for url in try result.get() {
                 guard store.api === api, canWrite else { return }
-                await uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: url) }
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try ImagePreparation.stagedFile(at: url)
+                }.value
+                enqueueAttachment(staged, using: api)
             }
         } catch {
             guard store.api === api else { return }

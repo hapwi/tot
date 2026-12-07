@@ -51,7 +51,8 @@ struct ComposerView: View {
     }
 
     private var needsExpandedLayout: Bool {
-        !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.importingAttachments || store.draft.reply != nil ||
+        !store.draft.text.isEmpty || !store.draft.photos.isEmpty || !store.attachmentPipeline.isEmpty ||
+            store.importingAttachments || store.draft.reply != nil ||
             store.draft.task != nil || !store.draft.extraTasks.isEmpty || store.draft.contextRecords != nil ||
             showsRecipientChips || dynamicTypeSize.isAccessibilitySize
     }
@@ -103,12 +104,12 @@ struct ComposerView: View {
             guard !items.isEmpty else { return }
             photos = []
             Task {
-                await store.importAttachments { api in
+                await store.stageAttachments { api in
                     for item in items {
                         guard store.api === api else { return }
                         do {
                             let data = try await item.attachmentData()
-                            await store.uploadAttachment(using: api) { try ImagePreparation.attachment(data, name: "Photo") }
+                            store.enqueueAttachment(ImagePreparation.stagedImage(data, name: "Photo"), using: api)
                         } catch { if store.api === api { store.error = error.localizedDescription } }
                     }
                 }
@@ -116,10 +117,14 @@ struct ComposerView: View {
         }
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             Task {
-                await store.importAttachments { api in
+                await store.stageAttachments { api in
                     do {
                         for file in try result.get() {
-                            await store.uploadAttachment(using: api) { try ImagePreparation.attachment(fileAt: file) }
+                            guard store.api === api else { return }
+                            let staged = try await Task.detached(priority: .userInitiated) {
+                                try ImagePreparation.stagedFile(at: file)
+                            }.value
+                            store.enqueueAttachment(staged, using: api)
                         }
                     } catch { if store.api === api { store.error = error.localizedDescription } }
                 }
@@ -132,9 +137,15 @@ struct ComposerView: View {
             }
             Task {
                 defer { items.forEach { $0.discardCopy() } }
-                await store.importAttachments { api in
+                await store.stageAttachments { api in
                     for item in items {
-                        await store.uploadAttachment(using: api) { try item.preparedForUpload(imageName: "Dropped image") }
+                        guard store.api === api else { return }
+                        do {
+                            let staged = try await Task.detached(priority: .userInitiated) {
+                                try item.stagedForUpload(imageName: "Dropped image")
+                            }.value
+                            store.enqueueAttachment(staged, using: api)
+                        } catch { if store.api === api { store.error = error.localizedDescription } }
                     }
                 }
             }
@@ -189,11 +200,16 @@ struct ComposerView: View {
                 HStack { Label("Saved context", totIcon: .attach, size: 16); clearButton("Remove saved context") { store.clearSavedContext() } }
                     .font(.footnote)
             }
-            if !store.draft.photos.isEmpty || store.importingAttachments {
-                ComposerAttachmentStrip(photos: store.draft.photos, uploading: store.importingAttachments,
-                                        canRemove: editable && store.draft.pending == nil && !store.uploading) { photo in
-                    Task { await store.remove(photo) }
-                }
+            if !store.draft.photos.isEmpty || !store.attachmentPipeline.isEmpty || store.importingAttachments {
+                ComposerAttachmentStrip(
+                    photos: store.draft.photos,
+                    pending: store.attachmentPipeline.items,
+                    uploading: store.importingAttachments,
+                    canRemove: editable && store.draft.pending == nil && !store.uploading,
+                    remove: { photo in Task { await store.remove(photo) } },
+                    retryPending: { store.retryPendingAttachment($0) },
+                    removePending: { store.removePendingAttachment($0) }
+                )
                 .padding(.top, 10)
             }
             if let hint = store.suggestedReply, hint.runId != dismissedSuggestion {
@@ -244,15 +260,16 @@ struct ComposerView: View {
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
                     Task {
-                        await store.importAttachments { api in
+                        await store.stageAttachments { api in
                             for provider in providers {
                                 guard store.api === api else { return }
                                 do {
                                     let item = try await DroppedAttachment.load(from: provider)
                                     defer { item.discardCopy() }
-                                    await store.uploadAttachment(using: api) {
-                                        try item.preparedForUpload(imageName: "Pasted image")
-                                    }
+                                    let staged = try await Task.detached(priority: .userInitiated) {
+                                        try item.stagedForUpload(imageName: "Pasted image")
+                                    }.value
+                                    store.enqueueAttachment(staged, using: api)
                                 } catch { if store.api === api { store.error = error.localizedDescription } }
                             }
                         }

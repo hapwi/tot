@@ -1,4 +1,63 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import Synchronization
+import UniformTypeIdentifiers
+
+private final class ComposerUploadFixture: URLProtocol, @unchecked Sendable {
+    static let failOnce = Mutex(true)
+    static let uploadedBodies = Mutex<[Data]>([])
+    static let uploadDelay = Mutex<TimeInterval>(0.18)
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "composer-upload.invalid"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body: Data
+        if let direct = request.httpBody {
+            body = direct
+        } else if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var collected = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buffer, maxLength: buffer.count)
+                if n <= 0 { break }
+                collected.append(buffer, count: n)
+            }
+            body = collected
+        } else {
+            body = Data()
+        }
+        let delay = Self.uploadDelay.withLock { $0 }
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        let shouldFail = Self.failOnce.withLock { value -> Bool in
+            if value { value = false; return true }
+            return false
+        }
+        if shouldFail {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil,
+                                           headerFields: ["X-Tot-Instance": "composer-fixture"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(#"{"error":"Host busy"}"#.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let count = Self.uploadedBodies.withLock { list -> Int in
+            list.append(body)
+            return list.count
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["X-Tot-Instance": "composer-fixture"])!
+        let json = #"{"id":"photo-\#(count)","type":"image","name":"Photo.jpg","mimeType":"image/jpeg","sizeBytes":\#(body.count),"url":"/api/photo?id=photo-\#(count)"}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
 
 extension ProtocolChecks {
     static func savedConversation() throws {
@@ -139,5 +198,95 @@ extension ProtocolChecks {
         check(attachment.replyExcerpt == "Image")
         check(attachment.replyImage?.photo.id == "photo" && attachment.replyImage?.linked == false)
         print("Image reply previews: linked images, image attachments, readable labels, and host-only detection passed")
+    }
+
+    @MainActor
+    static func composerAttachments() async throws {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(data: nil, width: 2400, height: 1800, bitsPerComponent: 8, bytesPerRow: 2400 * 4,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.25, green: 0.55, blue: 0.85, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1800))
+        let out = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        check(CGImageDestinationFinalize(dest))
+        let sourceData = out as Data
+        let expectedUploadBytes = try ImagePreparation.jpeg(sourceData)
+
+        ComposerUploadFixture.failOnce.withLock { $0 = true }
+        ComposerUploadFixture.uploadedBodies.withLock { $0 = [] }
+        ComposerUploadFixture.uploadDelay.withLock { $0 = 0.20 }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ComposerUploadFixture.self]
+        let api = BackendClient(record: ConnectionRecord(endpoint: "https://composer-upload.invalid",
+            instanceId: "composer-fixture", origin: "https://composer-upload.invalid", deviceId: "phone",
+            accessToken: "fixture", expiresAt: nil, scopes: ["chat:write"]), configuration: config)
+        defer { api.close() }
+
+        let pipeline = ComposerAttachmentPipeline()
+        var ready: [Photo] = []
+        var errors: [String] = []
+        let clock = ContinuousClock()
+        let start = clock.now
+        let id = pipeline.enqueue(
+            source: ImagePreparation.stagedImage(sourceData, name: "Photo"),
+            api: api,
+            existingCount: { ready.count },
+            existingImageBytes: { ready.reduce(0) { $0 + $1.sizeBytes } },
+            isCurrentAPI: { true },
+            rememberPreview: { _, _, _ in },
+            onReady: { ready.append(contentsOf: $0) },
+            onError: { errors.append($0) }
+        )
+        check(id != nil)
+        // Local preview thumbnail must arrive well before the 200ms network upload finishes.
+        var previewElapsed: Duration?
+        for _ in 0..<200 {
+            if let item = pipeline.items.first, item.thumbnail != nil {
+                previewElapsed = start.duration(to: clock.now)
+                break
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        check(previewElapsed != nil && previewElapsed! < .milliseconds(150),
+              "Local composer preview must appear before slow upload finishes: \(String(describing: previewElapsed))")
+        check(pipeline.hasInFlight, "Upload must still block send while in flight.")
+        // First upload fails with HTTP 503; thumbnail and retryable state must remain.
+        for _ in 0..<200 where pipeline.hasInFlight {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(pipeline.items.first?.failureMessage != nil && pipeline.items.first?.retryable == true)
+        check(pipeline.items.first?.thumbnail != nil, "Failed upload retains its local preview for retry.")
+        check(!errors.isEmpty && ready.isEmpty)
+
+        // Retry reuses cached prepared JPEG bytes and succeeds with exact upload bytes.
+        pipeline.retry(id: id!)
+        for _ in 0..<200 where pipeline.hasInFlight {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(pipeline.isEmpty && ready.count == 1)
+        let uploaded = ComposerUploadFixture.uploadedBodies.withLock { $0 }
+        check(uploaded.count == 1 && uploaded[0] == expectedUploadBytes,
+              "Retry upload must preserve exact ImagePreparation.jpeg bytes.")
+
+        // Invalid image fails as non-retryable without blocking later attachments.
+        let badId = pipeline.enqueue(
+            source: ImagePreparation.stagedImage(Data("not-an-image".utf8), name: "Broken"),
+            api: api,
+            existingCount: { ready.count },
+            existingImageBytes: { ready.reduce(0) { $0 + $1.sizeBytes } },
+            isCurrentAPI: { true },
+            rememberPreview: { _, _, _ in },
+            onReady: { ready.append(contentsOf: $0) },
+            onError: { errors.append($0) }
+        )
+        for _ in 0..<200 where pipeline.hasInFlight {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        check(pipeline.items.first?.id == badId && pipeline.items.first?.retryable == false)
+        pipeline.remove(id: badId!)
+        check(pipeline.isEmpty)
+        print("Composer attachments: immediate local preview (\(previewElapsed!)), preserved upload bytes, failure retention, and retry passed")
     }
 }
