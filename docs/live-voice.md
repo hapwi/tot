@@ -14,7 +14,7 @@ Live Voice defaults to OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Li
 
 - GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a text-model turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
 - At call start, both voice models receive Tot’s name and role, the saved caller name if available, the host clock, and saved standing rules. If you start from a registered project, the call also knows that project and its registered path if available. This does not change where requests are sent or what they can do.
-- Tot can answer from those facts directly. If you ask which tasks are open, it briefly acknowledges the lookup and checks the current project work it can access. It says when it cannot verify the current list, even if it had a list at the start.
+- Tot can answer from those facts directly. If you ask which tasks are open, it checks the current project work it can access. It says when it cannot verify the current list, even if it had a list at the start.
 - Ask about a project, request a lookup, or tell Tot what you want it to do. You don't need to say “Ask Main.” Requests that need Main's tools use its regular intake and appear there with their results. Main can coordinate under its normal permissions, approvals, and stop rules. A feasibility question doesn't approve a change. For slow work, Tot gives a short acknowledgement at a pause, then speaks meaningful verified updates and the result.
 - Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” can go straight to that registered project bot. If the project name matches more than one checkout, Tot asks which one.
 - Ask what an exact Tot version changed to hear its published release notes. This read-only lookup does not wait for Main. If the release cannot be verified, Tot says so.
@@ -87,7 +87,7 @@ Open **Settings → Providers → Live Voice** on Rune desktop or iPhone to choo
 
 GPT-Live decides when to speak from continuous input audio. Its WebSocket has no per-reply completion or interruption event. Tot queues the PCM in order and uses transcript offsets for chat, not as playback markers. Realtime has separate voice activity, response completion, and cancellation events. OpenAI recommends WebRTC for new voice integrations. Tot's host-mediated WebSocket keeps its current native audio path and the API key on the host. [OpenAI GPT-Live migration guide](https://developers.openai.com/api/docs/guides/live-migration), [OpenAI WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets), [OpenAI Realtime conversations guide](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
-On Realtime, Tot routes lookups as soon as their final transcript is ready in spoken order. A lookup can run while an earlier reply is pending or playing. Tot still waits for a quiet gap to speak. If the answer is ready when the lookup reaches the front of the speech queue, Tot skips “Let me check.”
+On Realtime, Tot routes lookups as soon as their final transcript is ready in spoken order. A lookup can run while an earlier reply is pending or playing. Tot waits for a quiet gap to speak and leads with the answer when it is ready. If a lookup takes longer, Tot can give one short progress update without repeating it on nearby turns. Cutting off that update does not discard the answer.
 
 ## Usage
 
