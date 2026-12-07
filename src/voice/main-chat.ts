@@ -80,11 +80,11 @@ export function mainVoiceChat(
     return true;
   };
   const direct = new Map<string, { text: string; error?: string }>();
-  // Only this caller’s accepted delivery and final project reply are eligible for readback.
+  // Only this caller's accepted delivery and its settled project reply are eligible for readback.
   const voiceReceipts = chat.store.db.prepare(
     "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
   );
-  const handoffs = (workId: string): VoiceHandoff[] => {
+  const handoffs = (workId: string, sourceRunId?: string | null): VoiceHandoff[] => {
     const prefix = `act-as-delivered:project-bot:${workId}:`;
     // ':' and ';' are consecutive in SQLite's binary key order. This bounds
     // the query to the exact prefix and uses the settings primary-key index.
@@ -104,11 +104,16 @@ export function mainVoiceChat(
         };
         if (!botId || typeof threadId !== "string" || !threadId ||
             messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
-        const result = chat.store.get<{ text?: unknown; delivered?: unknown }>(`act-as-result:${messageId}`);
+        const owner = chat.actAs?.threadOwner(threadId);
+        if (owner?.id !== botId || !registeredProjects()?.some((project) => project.id === owner.projectId)) return [];
+        const result = chat.store.get<{ text: string; runId: string; anchorRunId: string }>(`act-as-voice-result:${messageId}`);
+        const stopped = chat.store.get(`stop:${workId}`) ||
+          (sourceRunId && chat.store.get(`stopped-run:${sourceRunId}`)) || (result && (
+          chat.store.get(`stopped-run:${result.anchorRunId}`) || chat.store.get(`stopped-run:${result.runId}`)));
         return [{
           id: messageId,
           bot: typeof persona === "string" ? persona : "",
-          result: result?.delivered === true && typeof result.text === "string" ? result.text : null,
+          result: stopped ? "The project request was stopped." : result?.text ?? null,
         }];
       });
   };
@@ -141,7 +146,7 @@ export function mainVoiceChat(
           chat.store.get(`chat-request:${request.key}`)?.runId === work.run_id)
         .map((request) => ({ kind: request.kind, prompt: "", voice: false }))
       : [];
-    const accepted = handoffs(workId);
+    const accepted = handoffs(workId, work.run_id);
     const result = accepted.findLast((handoff) => handoff.result)?.result ??
       messages.findLast((message) => message.done)?.text;
     call.put({ id: workId, caller: text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
@@ -363,7 +368,8 @@ export function mainVoiceChat(
     },
     subscribe(listener) {
       return chat.store.subscribe((_table, key) => {
-        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-result:") ||
+        if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-voice-result:") ||
+            key?.startsWith("stop:") || key?.startsWith("stopped-run:") ||
             (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
               _table === "work" || _table === "messages")))
           listener();
