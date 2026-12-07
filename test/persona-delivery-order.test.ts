@@ -1386,6 +1386,7 @@ test("a project bot remains responsible for detached work and relays its final r
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
   assert.equal(f.messages.at(-1)?.text, "How is it going?");
   const dispatchContext = (f.messages.at(-1)?.context as { totProjectContext: string }).totProjectContext;
+  assert.match(dispatchContext, /Project activity at dispatch/);
   const activity = JSON.parse(dispatchContext.split("\n").at(-1)!);
   assert.deepEqual(activity.workers, [
     { threadId: "calendar-worker", status: "running", title: "Update the calendar", startedAt: null },
