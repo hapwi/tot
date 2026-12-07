@@ -664,10 +664,10 @@ test("Realtime plays a ready answer before progress starts and drops late progre
   const [, id] = await inbox.until(() => h.chat.submits[0], "submission");
   const progress = await upstream.inbox.event("response.create");
   h.chat.set(id!, { status: "completed", messages: [{ text: "Phoenix is mostly cloudy.", done: true }] });
-  send({ type: "response.created", response: { id: "progress" } });
-  await upstream.inbox.event("response.cancel", (event) => event.response_id === "progress");
   const answer = await upstream.inbox.event("response.create", (event) => event.event_id !== progress.event_id);
   assert.equal(JSON.parse(spokenText(answer)).update, "Phoenix is mostly cloudy.");
+  send({ type: "response.created", response: { id: "progress", metadata: progress.response.metadata } });
+  await upstream.inbox.event("response.cancel", (event) => event.response_id === "progress");
   send({ type: "response.created", response: { id: "answer" } });
   send({ type: "response.output_audio.delta", response_id: "progress", delta: Buffer.alloc(960, 1).toString("base64") });
   const pcm = Buffer.alloc(960, 2);
@@ -707,6 +707,39 @@ test("the app's speech interrupt holds the next reply for the caller, then resum
   await inbox.event("state", (event) => event.phase === "hearing");
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(speeches().length, 2, "nothing is spoken while the caller talks");
+});
+
+test("Realtime cancels the exact out-of-band reply even when barge-in beats response.created", async (t) => {
+  const h = await harness({ bargeMs: 25 });
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  client.send(JSON.stringify({ type: "desktop-barge" }));
+  for (const [item_id, transcript] of [["first", "Check the Calendar build."], ["next", "And the tests?"]]) {
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+  }
+  const [, secondId] = await inbox.until(() => h.chat.submits[1], "ordered work requests");
+  h.chat.set(h.chat.submits[0]![1], { status: "completed", messages: [{ text: "The build is ready.", done: true }] });
+  h.chat.set(secondId, { status: "completed", messages: [{ text: "Tests passed.", done: true }] });
+  const first = await upstream.inbox.event("response.create");
+  assert.equal(first.response.conversation, "none");
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await inbox.event("flush");
+  const second = await upstream.inbox.event("response.create", (event) => event.event_id !== first.event_id);
+  assert.equal(upstream.inbox.json().some((event) => event.type === "response.cancel"), false,
+    "an unscoped cancel cannot cancel a response outside the default conversation");
+
+  send({ type: "response.created", response: { id: "late-reply", metadata: first.response.metadata } });
+  await upstream.inbox.event("response.cancel", (event) => event.response_id === "late-reply");
+  send({ type: "response.output_audio.delta", response_id: "late-reply", delta: Buffer.alloc(960, 1).toString("base64") });
+  send({ type: "response.done", response: { id: "late-reply", status: "cancelled", metadata: first.response.metadata } });
+  const pcm = Buffer.alloc(960, 2);
+  send({ type: "response.created", response: { id: "next-reply", metadata: second.response.metadata } });
+  send({ type: "response.output_audio.delta", response_id: "next-reply", delta: pcm.toString("base64") });
+  const played = await inbox.until(() => inbox.items.find(({ binary }) => binary), "new reply streams");
+  assert.deepEqual(played.data, pcm);
+  assert.equal(upstream.inbox.json().filter((event) => event.type === "response.cancel").length, 1);
+  assert.equal(h.chat.submits.length, 2);
 });
 
 test("Desktop asks for a local speech interrupt before dropping queued audio", async (t) => {
@@ -780,7 +813,12 @@ test("iPhone Realtime keeps playing through noise and echo, then yields to actua
 });
 
 test("a conversational clarification stays in Realtime and does not claim interrupted audio was spoken", async (t) => {
-  const h = await harness({ bargeMs: 25 });
+  const h = await harness({
+    bargeMs: 25,
+    model: () => "gpt-realtime-2.1",
+    identity: { assistant: "Tot", caller: "Pat" },
+    context: { project: null, standingRules: "Keep voice answers brief.", openTasks: null },
+  });
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
   const say = (item_id: string, transcript: string) => {
@@ -796,6 +834,8 @@ test("a conversational clarification stays in Realtime and does not claim interr
   const answer = "The connection itself and processed audio are billed differently.";
   h.chat.set(workId!, { status: "completed", messages: [{ done: true, text: answer }] });
   const initial = await upstream.inbox.event("response.create");
+  assert.deepEqual(initial.response.reasoning, { effort: "minimal" });
+  assert.equal(initial.response.tool_choice, "none");
   started("initial", String(initial.event_id));
   send({ type: "response.output_audio.delta", response_id: "initial", delta: Buffer.alloc(48000, 1).toString("base64") });
   send({ type: "response.output_audio_transcript.done", response_id: "initial", transcript: answer });
@@ -806,8 +846,12 @@ test("a conversational clarification stays in Realtime and does not claim interr
 
   say("clarification", clarification);
   const next = await upstream.inbox.event("response.create", (event) => event.event_id !== initial.event_id);
+  assert.deepEqual(next.response.reasoning, { effort: "low" });
+  assert.equal(next.response.tool_choice, "none");
   const context = JSON.parse(spokenText(next));
   assert.equal(context.request, clarification);
+  assert.equal(context.callerName, "Pat");
+  assert.equal(context.standingRules, "Keep voice answers brief.");
   assert.equal(context.recent.at(-1).tot, undefined, "completed generation is not completed playback");
   assert.equal(context.recent.at(-1).interrupted, true);
   assert.deepEqual(h.chat.submits.map(([text]) => text), [first]);
